@@ -39,7 +39,7 @@ for what is intentionally not covered.
 ```powershell
 cargo check --all-targets
 cargo test                       # unit tests (85 at the time of writing)
-cargo clippy --all-targets       # no clippy errors; style warnings remain
+cargo clippy --all-targets -- -D warnings   # clean
 cargo run --release
 ```
 

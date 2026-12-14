@@ -587,12 +587,11 @@ impl eframe::App for OxidePublisherApp {
                         handled_cut_event = true;
                     }
                 }
-                egui::Event::Paste(text) => {
-                    if !is_typing {
+                egui::Event::Paste(text)
+                    if !is_typing => {
                         pasted_text_from_event = Some(text.clone());
                         handled_paste_event = true;
                     }
-                }
                 _ => {}
             }
         }
@@ -880,7 +879,7 @@ impl eframe::App for OxidePublisherApp {
                         let cache = FontCache::build_and_save();
                         let count = cache.fonts.len();
                         let mut names: Vec<String> = cache.fonts.iter().map(|f| f.family.clone()).collect();
-                        names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+                        names.sort_by_key(|a| a.to_lowercase());
                         names.dedup();
                         self.font_cache = cache;
                         self.system_font_list = names;
@@ -927,8 +926,8 @@ impl eframe::App for OxidePublisherApp {
                             }
                         });
                     }
-                    if self.autosave_available() {
-                        if ui
+                    if self.autosave_available()
+                        && ui
                             .button("♻ Recover Auto-Save")
                             .on_hover_text("Restore the auto-saved multi-tab session or legacy auto-save")
                             .clicked()
@@ -937,7 +936,6 @@ impl eframe::App for OxidePublisherApp {
                             let _ = self.recover_autosave();
                             ui.close_menu();
                         }
-                    }
                     ui.separator();
                     if ui.button("💾 Save Project (Ctrl+S)").clicked() {
                         self.save_project();
@@ -962,8 +960,8 @@ impl eframe::App for OxidePublisherApp {
                         self.load_csv_data_merge();
                         ui.close_menu();
                     }
-                    if !self.doc.csv_rows.is_empty() {
-                        if ui.button(format!("✕ Clear CSV Data ({} rows)", self.doc.csv_rows.len())).clicked() {
+                    if !self.doc.csv_rows.is_empty()
+                        && ui.button(format!("✕ Clear CSV Data ({} rows)", self.doc.csv_rows.len())).clicked() {
                             self.snapshot_for_undo();
                             self.doc.csv_headers.clear();
                             self.doc.csv_rows.clear();
@@ -972,7 +970,6 @@ impl eframe::App for OxidePublisherApp {
                             self.notify("Cleared CSV Data Merge");
                             ui.close_menu();
                         }
-                    }
                     ui.separator();
                     if ui.button(if self.print_setup_settings.layout_mode != PrintLayoutMode::OnePagePerSheet { "📑 Export PDF (Multi-Up Tiled Layout) (Ctrl+E)..." } else { "📑 Export PDF (Single Page) (Ctrl+E)..." }).clicked() {
                         self.export_pdf_to_file(true);
@@ -1646,11 +1643,10 @@ impl eframe::App for OxidePublisherApp {
                                         egui::ScrollArea::vertical().max_height(240.0_f32).show(ui, |ui| {
                                             let q = self.font_search_query.to_lowercase();
                                             for f_name in &self.system_font_list {
-                                                if q.is_empty() || f_name.to_lowercase().contains(&q) {
-                                                    if ui.selectable_value(&mut style.font_family, f_name.clone(), f_name).clicked() {
+                                                if (q.is_empty() || f_name.to_lowercase().contains(&q))
+                                                    && ui.selectable_value(&mut style.font_family, f_name.clone(), f_name).clicked() {
                                                         selected_new_font = Some(f_name.clone());
                                                     }
-                                                }
                                             }
                                         });
                                         if let Some(fam) = selected_new_font {
@@ -2514,11 +2510,10 @@ impl eframe::App for OxidePublisherApp {
                                                             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                                                                 let q = self.font_search_query.to_lowercase();
                                                                 for f_name in &self.system_font_list {
-                                                                    if q.is_empty() || f_name.to_lowercase().contains(&q) {
-                                                                        if ui.selectable_value(&mut style.font_family, f_name.clone(), f_name).clicked() {
+                                                                    if (q.is_empty() || f_name.to_lowercase().contains(&q))
+                                                                        && ui.selectable_value(&mut style.font_family, f_name.clone(), f_name).clicked() {
                                                                             sb_selected_new_font = Some(f_name.clone());
                                                                         }
-                                                                    }
                                                                 }
                                                             });
                                                             if let Some(fam) = sb_selected_new_font {

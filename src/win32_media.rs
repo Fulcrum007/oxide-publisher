@@ -565,7 +565,7 @@ fn parse_dib_to_rgba(raw: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let row_stride = if bpp == 32 {
         w.checked_mul(4)?
     } else {
-        ((w.checked_mul(24)? + 31) / 32).checked_mul(4)?
+        w.checked_mul(24)?.div_ceil(32).checked_mul(4)?
     };
     let required = h.checked_mul(row_stride)?;
     let end = pixel_offset.checked_add(required)?;
@@ -605,7 +605,7 @@ fn parse_dib_to_rgba(raw: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     }
     // Some apps emit 32-bit DIBs with alpha=0 for all opaque pixels.
     if bpp == 32 && !any_nonzero_alpha {
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }
@@ -766,7 +766,7 @@ pub fn paste_image_from_windows_clipboard() -> Option<String> {
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
-#[allow(non_snake_case)]
+#[allow(non_snake_case, clippy::upper_case_acronyms)]
 pub(crate) struct OPENFILENAMEW {
     pub(crate) lStructSize: u32,
     pub(crate) hwndOwner: usize,
@@ -934,7 +934,7 @@ fn ensure_proof_extension(path: &str, filter_index: u32) -> String {
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
-#[allow(non_snake_case)]
+#[allow(non_snake_case, clippy::upper_case_acronyms)]
 pub(crate) struct DEVNAMES {
     pub wDriverOffset: u16,
     pub wDeviceOffset: u16,
@@ -1501,7 +1501,7 @@ pub fn parse_bmp_bytes(data: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let row_bytes = if bpp == 32 {
         w.checked_mul(4)?
     } else {
-        ((w.checked_mul(24)? + 31) / 32).checked_mul(4)?
+        w.checked_mul(24)?.div_ceil(32).checked_mul(4)?
     };
     let required = h.checked_mul(row_bytes)?;
     let end = offset.checked_add(required)?;
@@ -1561,7 +1561,7 @@ pub fn apply_color_mode_to_pixels(rgba: &mut [u8], mode: ImageColorMode) {
     match mode {
         ImageColorMode::Original => {}
         ImageColorMode::Grayscale => {
-            for chunk in rgba.chunks_exact_mut(4) {
+            for chunk in rgba.as_chunks_mut::<4>().0 {
                 let r = chunk[0] as u32;
                 let g = chunk[1] as u32;
                 let b = chunk[2] as u32;
@@ -1572,7 +1572,7 @@ pub fn apply_color_mode_to_pixels(rgba: &mut [u8], mode: ImageColorMode) {
             }
         }
         ImageColorMode::BlackAndWhite => {
-            for chunk in rgba.chunks_exact_mut(4) {
+            for chunk in rgba.as_chunks_mut::<4>().0 {
                 let r = chunk[0] as u32;
                 let g = chunk[1] as u32;
                 let b = chunk[2] as u32;
@@ -1584,7 +1584,7 @@ pub fn apply_color_mode_to_pixels(rgba: &mut [u8], mode: ImageColorMode) {
             }
         }
         ImageColorMode::WashoutWatermark => {
-            for chunk in rgba.chunks_exact_mut(4) {
+            for chunk in rgba.as_chunks_mut::<4>().0 {
                 chunk[0] = (((chunk[0] as u32 * 77) >> 8) + 178).min(255) as u8;
                 chunk[1] = (((chunk[1] as u32 * 77) >> 8) + 178).min(255) as u8;
                 chunk[2] = (((chunk[2] as u32 * 77) >> 8) + 178).min(255) as u8;
@@ -1711,14 +1711,16 @@ fn render_svg_to_rgba_with_base(
     data: &[u8],
     base_dir: Option<&std::path::Path>,
 ) -> Option<(usize, usize, Vec<u8>)> {
-    let mut opt = resvg::usvg::Options::default();
-    opt.resources_dir = base_dir.map(|p| p.to_path_buf());
-    opt.fontdb = svg_fontdb();
-    opt.image_href_resolver = resvg::usvg::ImageHrefResolver {
-        resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
-        resolve_string: Box::new(|_href: &str, _opts: &resvg::usvg::Options| {
-            None::<resvg::usvg::ImageKind>
-        }),
+    let opt = resvg::usvg::Options {
+        resources_dir: base_dir.map(|p| p.to_path_buf()),
+        fontdb: svg_fontdb(),
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_href: &str, _opts: &resvg::usvg::Options| {
+                None::<resvg::usvg::ImageKind>
+            }),
+        },
+        ..Default::default()
     };
 
     let rtree = resvg::usvg::Tree::from_data(data, &opt).ok()?;
@@ -1748,7 +1750,7 @@ fn render_svg_to_rgba_with_base(
 
     // Convert tiny-skia premultiplied RGBA into egui's unmultiplied RGBA.
     let mut rgba = pixmap.take();
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let a = pixel[3] as u32;
         if a > 0 && a < 255 {
             pixel[0] = ((pixel[0] as u32 * 255) / a).min(255) as u8;
@@ -2347,7 +2349,7 @@ mod tests {
         let row_bytes = if bpp == 32 {
             (w as usize) * 4
         } else {
-            (((w as usize) * 24 + 31) / 32) * 4
+            ((w as usize) * 24).div_ceil(32) * 4
         };
         let rows = h_raw.unsigned_abs() as usize;
         let offset = 54usize;
@@ -2372,7 +2374,7 @@ mod tests {
         let row_bytes = if bpp == 32 {
             (w as usize) * 4
         } else {
-            (((w as usize) * 24 + 31) / 32) * 4
+            ((w as usize) * 24).div_ceil(32) * 4
         };
         let rows = h_raw.unsigned_abs() as usize;
         let mut v = vec![0u8; 40 + rows * row_bytes];
@@ -2495,7 +2497,7 @@ mod tests {
             }
         }
         // Oversized dimension rejected before allocation.
-        assert!(build_clipboard_dib(100_000, 100_000, &vec![0u8; 16], false).is_none());
+        assert!(build_clipboard_dib(100_000, 100_000, &[0u8; 16], false).is_none());
     }
 
     #[test]

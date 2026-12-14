@@ -541,7 +541,7 @@ fn decode_name_value(platform_id: u16, raw: &[u8]) -> Option<String> {
                 return None;
             }
             let u16s: Vec<u16> = raw
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect();
             String::from_utf16(&u16s).ok()
@@ -642,7 +642,7 @@ fn parse_face_at(
     file.read_exact(&mut hdr).ok()?;
 
     let tag = &hdr[0..4];
-    if tag != &[0, 1, 0, 0] && tag != b"true" && tag != b"OTTO" && tag != b"typ1" {
+    if tag != [0, 1, 0, 0] && tag != b"true" && tag != b"OTTO" && tag != b"typ1" {
         return None;
     }
 
@@ -974,7 +974,7 @@ impl FontCache {
                 }
             })
             .collect();
-        list.sort_by(|a, b| a.family.to_lowercase().cmp(&b.family.to_lowercase()));
+        list.sort_by_key(|a| a.family.to_lowercase());
         list
     }
 
@@ -1156,7 +1156,7 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
 
         let fallbacks = available_fallback_chain(&fonts);
         if let Some(rk) = reg_key {
-            let family_chain = chain_with_fallbacks(&[rk.clone()], &fallbacks);
+            let family_chain = chain_with_fallbacks(std::slice::from_ref(&rk), &fallbacks);
             fonts.families.insert(egui::FontFamily::Name(item.family.clone().into()), family_chain);
             valid_families.insert(item.family.clone());
 
@@ -1206,7 +1206,7 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
     }
 
     ctx.set_fonts(fonts.clone());
-    system_font_list.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    system_font_list.sort_by_key(|a| a.to_lowercase());
     (fonts, valid_families, system_font_list)
 }
 pub fn apply_studio_theme(ctx: &egui::Context, dark_mode: bool) {
@@ -1332,6 +1332,7 @@ mod tests {
         face
     }
 
+    #[allow(clippy::type_complexity)]
     fn build_fake_ttc(faces: &[(String, String, Option<(u16, String)>)]) -> Vec<u8> {
         let face_bytes: Vec<Vec<u8>> = faces
             .iter()

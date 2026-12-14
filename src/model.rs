@@ -556,7 +556,7 @@ pub fn paint_styled_polyline(
 
         while dist < seg_len {
             let step = rem_in_phase.min(seg_len - dist);
-            let is_draw = pat_idx % 2 == 0;
+            let is_draw = pat_idx.is_multiple_of(2);
             if is_draw && step > 0.01_f32 {
                 let a = p0 + dir * dist;
                 let b = p0 + dir * (dist + step);
@@ -593,6 +593,7 @@ pub fn paint_styled_polygon(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn paint_gradient_polygon(
     painter: &egui::Painter,
     pts: &[egui::Pos2],
@@ -3642,6 +3643,7 @@ impl PublisherDocument {
 // ============================================================================
 
 #[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
