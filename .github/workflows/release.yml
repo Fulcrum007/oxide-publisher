@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check, test and lint
+        run: |
+          cargo check --all-targets
+          cargo test --all-targets
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Build release binaries
+        run: cargo build --release
+
+      - name: Sign executables (optional; requires signing secrets)
+        if: ${{ env.SIGNING_CERT != '' }}
+        env:
+          SIGNING_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          SIGNING_PASS: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT))
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe not found' }
+          & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:SIGNING_PASS /tr http://timestamp.digicert.com /td SHA256 target\release\oxide-studio-publisher.exe
+          if ($LASTEXITCODE -ne 0) { throw 'signing main exe failed' }
+          & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:SIGNING_PASS /tr http://timestamp.digicert.com /td SHA256 target\release\oxide-diag.exe
+          if ($LASTEXITCODE -ne 0) { throw 'signing diag exe failed' }
+
+      - name: Package zip and installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          ./scripts/build-release.ps1 -SkipChecks -Installer
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/release/oxide-studio-publisher-*-win64.zip
+            dist/oxide-studio-publisher-*-setup.exe
+          fail_on_unmatched_files: true
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: oxide-studio-publisher-windows
+          path: |
+            target/release/oxide-studio-publisher-*-win64.zip
+            dist/oxide-studio-publisher-*-setup.exe
+            CHANGELOG.md
+            docs/PRINT_TEST_MATRIX.md

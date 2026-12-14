@@ -31,25 +31,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui;
+use oxide_studio_publisher::*;
 
 // ============================================================================
-
-mod units;
-mod theme;
-mod model;
-mod pdf_export;
-mod app;
-mod win32_media;
-mod ui_update;
-mod ui_canvas;
-
-pub use units::*;
-pub use theme::*;
-pub use model::*;
-pub use pdf_export::*;
-pub use app::*;
-pub use win32_media::*;
-use crate::ui_canvas::install_crash_telemetry_hook;
 
 fn main() -> Result<(), eframe::Error> {
     install_crash_telemetry_hook();

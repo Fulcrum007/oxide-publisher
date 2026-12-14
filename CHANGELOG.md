@@ -1,0 +1,78 @@
+# Changelog
+
+## [1.3.0] — Production Workflow release (in progress)
+
+### Background jobs and responsiveness
+- Added a background job engine for PDF export, N-up export, data-merge batch export, background
+  removal, and print spooling, with a progress window and Cancel. The UI no longer freezes while
+  a large PDF or ONNX matte is being produced.
+- Job results are applied on the UI thread with stale-target protection; cancelled/failed jobs
+  leave no partial output files.
+
+### PDF and prepress options
+- Single-page PDF export now honors the Print Setup page range (all / custom / current previewed
+  page).
+- New PDF options: JPEG quality presets (Auto/Compact/High/Maximum), metadata (title/author/
+  creator), and an experimental vector export path on Windows.
+- PDFs include a `/Info` dictionary and correct Media/Crop/Trim/Bleed boxes in both raster and
+  vector paths.
+- New 2-up saddle-stitch Booklet layout mode with front/back side ordering, blank-page padding,
+  printable creep, duplex guidance, and preview/PDF/print parity.
+- Print diagnostics CLI (`oxide-diag print-diagnostics`) reports printers, drivers, device caps,
+  printable area, DirectML/ONNX availability for the manual printer matrix.
+
+### Text and preflight
+- Shared text layout core for wrapping, explicit newlines, column fill, auto-shrink and overset;
+  canvas, preflight and (where practical) export paths use the same line-breaking rules.
+- Master-page overset is checked on every page after page-number/CSV token expansion (not only
+  page 0); non-text master issues are reported once.
+
+### Workflow
+- Multi-selection inspector: geometry, opacity, text style, fills/strokes, picture color/crop/
+  flip, and table border/padding edits now apply to the whole selection; text content, table
+  cells and image paths are never copied. One undo snapshot restores all edited elements.
+- Page rename dialog and drag-reorder in the Pages deck.
+- Startup recovery prompt for an auto-saved session (mandatory Recover/Discard; autosave can no
+  longer be silently overwritten or cleared before a choice is made).
+- Data Merge dialog with CSV preview and batch export (one PDF per CSV row) into a `_merge`
+  folder.
+- Facing-page Spread Preview window (read-only) with previous/next navigation.
+- Paste sanitization: externally pasted `LayoutElement` JSON is finite-checked, clamped and
+  table/crop/column-normalized before it enters the document.
+- Print Diagnostics and Open Crash Log/App Data menu entries.
+
+### Performance and robustness
+- Dirty-baseline and print-preview relevance caching to avoid serializing/hashing the whole
+  document every frame.
+- Settings loading tolerates a UTF-8 BOM; saved UI scale is verified at startup.
+- Library crate split (`src/lib.rs`) so logic can be integration-tested headlessly; console
+  diagnostics binary `oxide-diag`.
+- CI: formatting, clippy `-D warnings`, unit/integration tests, dependency audit, coverage
+  workflow (optional), release workflow with optional signing and Inno Setup installer.
+- Release packaging includes README, CHANGELOG and the print test matrix; zero-byte DirectML
+  placeholders are removed and never shipped.
+
+### Known limitations
+- CMYK/ICC colour management, spot colours, PDF/X certification and embedded fonts are not
+  implemented; the Windows vector path is experimental and uses base-14 font substitutes.
+- Text layout still uses platform font metrics; canvas and GDI+/base-14 output can differ in
+  glyph widths and line spacing.
+- Booklet mode emits one side per page; duplex ("flip on short edge") is handled by the printer
+  or manually. Creep is a linear per-sheet offset.
+- Real printer hardware behavior requires the manual matrix in `docs/PRINT_TEST_MATRIX.md`.
+
+## [1.2.7] — Review hardening
+
+- Data integrity: load repair/save validation, schema versioning, atomic writes, autosave session
+  recovery, unique IDs on z-order changes, accurate dirty tracking, undo clearing on open,
+  undo/redo view preservation, page-selection fixes, flip-aware crop reset.
+- PDF/print: Result-based exports, page boxes/bleed/crop marks, master content always included,
+  gap-aware marks, text clipping and WinAnsi escaping, printable-area fit, driver-managed copies,
+  imposed-sheet 1:1 setup, accurate notifications.
+- UI: modal gating and stable close prompts, exit Save All, edit-session undo coalescing, toolbar
+  wrapping, page-range status, preview invalidation, dark mode persistence, numeric guards.
+- Win32/media/fonts: WIC GUIDs, TTC face indices, font validation, CSV parser, EXIF orientation,
+  SVG external-href blocking, owner-aware dialogs, ShellExecute open, crash-hook guard.
+- Canvas: crop panic elimination and rotated/flip crop correctness, line/arrow geometry, rotation
+  stalk, rotated snapping, guide/inline-editor conflicts, locked/group handling, master rendering.
+- 86 unit tests; clippy clean with `-D warnings`; git repository, README, CI, release package.
