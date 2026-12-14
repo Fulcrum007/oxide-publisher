@@ -1,0 +1,27 @@
+/target/
+*.pdb
+*.zip
+
+# Runtime/user artifacts that must not be committed
+/Untitled_Document.pdf
+/oxide_autosave*.oxpub
+/oxide_autosave_session.json
+/oxide_settings.json
+/oxide_font_cache.json
+/oxide_publisher_crash.log
+/oxide_bg_error.log
+/clipboard_assets/
+/processed_assets/
+
+# Legacy one-off patch/sed scripts kept out of the source history
+/apply_*.py
+/patch_*.py
+/fix_*.py
+/remove_*.py
+/restore_*.py
+/split_modules.py
+/polish_*.py
+
+*.bak
+check-output.txt
+clippy-output.txt

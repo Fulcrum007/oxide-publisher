@@ -1,0 +1,22 @@
+[package]
+name = "oxide-studio-publisher"
+version = "1.2.7"
+edition = "2021"
+authors = ["Dan Borja"]
+description = "Oxide Studio Publisher Pro — Native Desktop Publishing (DTP) & Prepress Suite"
+
+[dependencies]
+ort = "=2.0.0-rc.15"
+eframe = "0.27"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", features = ["png", "jpeg", "webp", "bmp", "gif", "tiff"] }
+resvg = "0.42"
+ab_glyph = "0.2"
+
+[profile.release]
+opt-level = "z"      # Optimize for smallest binary size (or "s" for balanced size/speed)
+lto = "thin"         # Link-time optimization across crates (use true for max shrinkage & slower build)
+codegen-units = 1    # Better cross-function optimization and smaller output
+strip = "symbols"    # Strip debug symbols from the final .exe
+panic = "abort"      # Removes unwinding tables (smaller .exe; verify it fits your crash needs)

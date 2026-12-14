@@ -1,0 +1,6545 @@
+use crate::*;
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::Write;
+use std::time::Instant;
+
+// 6. TOOLS, INTERACTION STATE & APPLICATION CONTROLLER
+// ============================================================================
+
+/// Autosave session file (all tabs + baselines). Kept alongside the legacy
+/// single-document `AUTOSAVE_FILE` so old recovery files can still be opened.
+pub const AUTOSAVE_SESSION_FILE: &str = "oxide_autosave_session.json";
+
+/// On-disk representation of one tab in an autosave session.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct AutosaveSessionTab {
+    doc: PublisherDocument,
+    current_project_path: Option<String>,
+    print_setup_settings: PrintSetupSettings,
+    last_saved_state_json: String,
+}
+
+/// On-disk representation of the whole multi-tab workspace.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct AutosaveSession {
+    version: u32,
+    active_idx: usize,
+    tabs: Vec<AutosaveSessionTab>,
+}
+
+/// Write `data` to `path` atomically: a sibling temporary file is written,
+/// flushed and fsynced, then renamed over the destination. On any error the
+/// temporary file is removed and the previous destination is left untouched.
+fn atomic_write_file<P: AsRef<std::path::Path>>(path: P, data: &[u8]) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let target = path.as_ref();
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "invalid target file name".to_string())?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".{}.tmp-{}-{}-{}",
+        file_name,
+        std::process::id(),
+        nonce,
+        seq
+    ));
+
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(data)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp_path, target)?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+/// True when a path points at one of the autosave files (session or legacy).
+fn is_autosave_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| {
+            n.eq_ignore_ascii_case(AUTOSAVE_SESSION_FILE) || n.eq_ignore_ascii_case(AUTOSAVE_FILE)
+        })
+        .unwrap_or(false)
+}
+
+/// View/session fields that should survive undo/redo. They are excluded from the
+/// dirty baseline (`content_json`); restoring a full snapshot must not make the
+/// view jump back to an old page or revert guide/master/unit toggles.
+#[derive(Clone, Copy, Debug)]
+struct ViewSnapshot {
+    active_page_id: Option<u64>,
+    active_page_idx: usize,
+    editing_master_page: bool,
+    show_master_items: bool,
+    guides: LayoutGuideSettings,
+    unit_system: UnitSystem,
+    active_layer_id: u8,
+}
+
+fn capture_view_state(doc: &PublisherDocument) -> ViewSnapshot {
+    ViewSnapshot {
+        active_page_id: doc.pages.get(doc.active_page_idx).map(|p| p.id),
+        active_page_idx: doc.active_page_idx,
+        editing_master_page: doc.editing_master_page,
+        show_master_items: doc.show_master_items,
+        guides: doc.guides,
+        unit_system: doc.unit_system,
+        active_layer_id: doc.active_layer_id,
+    }
+}
+
+fn apply_view_state(doc: &mut PublisherDocument, view: ViewSnapshot) {
+    doc.editing_master_page = view.editing_master_page;
+    doc.show_master_items = view.show_master_items;
+    doc.guides = view.guides;
+    doc.unit_system = view.unit_system;
+    let page_idx = view
+        .active_page_id
+        .and_then(|id| doc.pages.iter().position(|p| p.id == id))
+        .unwrap_or_else(|| view.active_page_idx.min(doc.pages.len().saturating_sub(1)));
+    doc.active_page_idx = page_idx;
+    if doc.layers.iter().any(|l| l.id == view.active_layer_id) {
+        doc.active_layer_id = view.active_layer_id;
+    } else {
+        doc.active_layer_id = doc.layers.first().map(|l| l.id).unwrap_or(0);
+    }
+}
+
+/// Apply an eyedropper/palette color to one element payload. Returns the
+/// notification message via `notify_msg`; does not touch undo or caches.
+fn apply_color_to_payload(
+    payload: &mut ElementPayload,
+    rgba: [u8; 4],
+    is_stroke: bool,
+    notify_msg: &mut Option<&'static str>,
+) {
+    match payload {
+        ElementPayload::TextFrame { style, .. } => {
+            if !is_stroke {
+                style.color = rgba;
+                *notify_msg = Some("Changed Text Color");
+            } else {
+                style.outline_color = rgba;
+                if style.outline_width == 0.0_f32 {
+                    style.outline_width = 1.5_f32;
+                }
+                *notify_msg = Some("Changed Text Outline Color");
+            }
+        }
+        ElementPayload::Shape { fill, stroke, .. } => {
+            if is_stroke {
+                stroke.color = rgba;
+                if stroke.width == 0.0_f32 {
+                    stroke.width = 1.5_f32;
+                }
+                *notify_msg = Some("Changed Border Color");
+            } else {
+                *fill = FillStyle::Solid(rgba);
+                *notify_msg = Some("Changed Fill Color");
+            }
+        }
+        ElementPayload::PictureFrame { stroke, fill, .. } => {
+            if is_stroke {
+                stroke.color = rgba;
+                if stroke.width == 0.0_f32 {
+                    stroke.width = 1.5_f32;
+                }
+                *notify_msg = Some("Changed Border Color");
+            } else {
+                *fill = FillStyle::Solid(rgba);
+                *notify_msg = Some("Changed Tint Color");
+            }
+        }
+        ElementPayload::Table { border_color, .. } => {
+            if is_stroke {
+                *border_color = rgba;
+                *notify_msg = Some("Changed Table Border Color");
+            }
+        }
+    }
+}
+
+/// Highest element ID currently present on any page or on the master page.
+fn max_existing_element_id(doc: &PublisherDocument) -> ElementId {
+    let mut max_id: ElementId = 0;
+    for page in &doc.pages {
+        for (&key, elem) in &page.elements {
+            max_id = max_id.max(key).max(elem.id);
+        }
+    }
+    for (&key, elem) in &doc.master_page.elements {
+        max_id = max_id.max(key).max(elem.id);
+    }
+    max_id
+}
+
+pub const INKSCAPE_PALETTE: [[u8; 4]; 48] = [
+    // Monochromes & Grays
+    [0, 0, 0, 255], [30, 30, 30, 255], [60, 60, 60, 255], [90, 90, 90, 255],
+    [128, 128, 128, 255], [160, 160, 160, 255], [192, 192, 192, 255], [220, 220, 220, 255],
+    [240, 240, 240, 255], [255, 255, 255, 255],
+    // Reds & Pinks
+    [128, 0, 0, 255], [178, 34, 34, 255], [220, 20, 60, 255], [255, 0, 0, 255],
+    [255, 99, 71, 255], [255, 105, 180, 255], [255, 20, 147, 255], [199, 21, 133, 255],
+    // Oranges & Yellows
+    [255, 69, 0, 255], [255, 140, 0, 255], [255, 165, 0, 255], [255, 215, 0, 255],
+    [255, 255, 0, 255], [240, 230, 140, 255],
+    // Greens & Teals
+    [85, 107, 47, 255], [0, 100, 0, 255], [34, 139, 34, 255], [0, 128, 0, 255],
+    [50, 205, 50, 255], [0, 255, 0, 255], [127, 255, 0, 255], [0, 255, 127, 255],
+    [46, 139, 87, 255], [32, 178, 170, 255], [0, 128, 128, 255], [0, 206, 209, 255],
+    // Cyans, Blues & Purples
+    [0, 255, 255, 255], [70, 130, 180, 255], [30, 144, 255, 255], [0, 102, 204, 255],
+    [0, 0, 255, 255], [0, 0, 139, 255], [25, 25, 112, 255], [75, 0, 130, 255],
+    [138, 43, 226, 255], [148, 0, 211, 255], [186, 85, 211, 255], [139, 69, 19, 255],
+];
+
+pub const CANVA_PALETTE: [[u8; 4]; 24] = [
+    // Neutrals
+    [0, 0, 0, 255], [45, 55, 72, 255], [113, 128, 150, 255], [160, 174, 192, 255], [226, 232, 240, 255], [255, 255, 255, 255],
+    // Vibrant Blues & Teals
+    [0, 82, 204, 255], [0, 102, 255, 255], [0, 196, 204, 255], [0, 163, 137, 255], [0, 135, 90, 255], [87, 217, 163, 255],
+    // Warm Oranges & Reds
+    [255, 171, 0, 255], [255, 139, 0, 255], [255, 86, 48, 255], [222, 53, 11, 255], [191, 38, 0, 255], [255, 116, 82, 255],
+    // Purples & Soft Tints
+    [101, 84, 192, 255], [82, 67, 170, 255], [234, 230, 255, 255], [222, 235, 255, 255], [227, 252, 239, 255], [255, 240, 179, 255],
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EyedropperTarget {
+    Fill,
+    Outline,
+    TextColor,
+    TextOutline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolKind {
+    Pointer,
+    Hand,
+    Eyedropper,
+    TextFrame,
+    Table,
+    PictureFrame,
+    // Pure Vector Shapes
+    Rectangle,
+    RoundedRect,
+    Ellipse,
+    Triangle,
+    Diamond,
+    Star,
+    Hexagon,
+    Callout,
+    Heart,
+    Cloud,
+    Octagon,
+    // Lines & Annotations
+    Line,
+    Arrow,
+    DimensionLine,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidebarDeck {
+    Properties,
+    Pages,
+    Layers,
+    Preflight,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CanvasViewport {
+    pub pan: egui::Vec2,
+    pub zoom: f32,
+    pub canvas_origin: egui::Pos2,
+}
+
+impl CanvasViewport {
+    pub fn doc_to_screen(&self, doc: egui::Pos2) -> egui::Pos2 {
+        egui::pos2(
+            self.canvas_origin.x + self.pan.x + doc.x * self.zoom,
+            self.canvas_origin.y + self.pan.y + doc.y * self.zoom,
+        )
+    }
+
+    pub fn screen_to_doc(&self, screen: egui::Pos2) -> egui::Pos2 {
+        egui::pos2(
+            (screen.x - self.canvas_origin.x - self.pan.x) / self.zoom,
+            (screen.y - self.canvas_origin.y - self.pan.y) / self.zoom,
+        )
+    }
+
+    pub fn doc_rect_to_screen(&self, r: egui::Rect) -> egui::Rect {
+        egui::Rect::from_min_max(self.doc_to_screen(r.min), self.doc_to_screen(r.max))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeHandle {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    RightCenter,
+    BottomRight,
+    BottomCenter,
+    BottomLeft,
+    LeftCenter,
+    RotateStalk,
+}
+
+pub struct ActiveDragState {
+    pub initial_mouse_doc: egui::Pos2,
+    pub initial_elem_rect: egui::Rect,
+    pub initial_rotation: f32,
+    pub handle: Option<ResizeHandle>,
+    pub multi_origins: Vec<(ElementId, f32, f32)>,
+}
+
+pub struct ActiveDrawState {
+    pub start_doc_pos: egui::Pos2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DtpAction {
+    ToggleLock,
+    ToggleCropMode,
+    AlignLeft,
+    AlignHCenter,
+    AlignRight,
+    AlignTop,
+    AlignVCenter,
+    AlignBottom,
+    SetTextAlign(HorizontalAlign),
+    SetTextVAlign(VerticalAlign),
+    SetTextColumns(usize),
+    RotCcw,
+    RotCw,
+    Rot180,
+    BringToFront,
+    SendToBack,
+    GroupSelected,
+    UngroupSelected,
+    Duplicate,
+    Delete,
+    Copy,
+    Cut,
+    Paste,
+    FlipH,
+    FlipV,
+    ToggleLockAspect,
+    ResetAspect,
+    ResetOriginalSize,
+    ChooseImage,
+    ResetCrop,
+    RemoveBg(IdBackdrop),
+    AddTableRow,
+    DelTableRow,
+    AddTableCol,
+    DelTableCol,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignTargetMode {
+    RelativeToMargins,
+    RelativeToObjects,
+}
+
+impl AlignTargetMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RelativeToMargins => "Margins",
+            Self::RelativeToObjects => "Objects",
+        }
+    }
+}
+
+pub struct DecodedImageResult {
+    pub cache_key: (String, ImageColorMode),
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+pub struct DocumentTab {
+    pub doc: PublisherDocument,
+    pub undo_stack: Vec<PublisherDocument>,
+    pub redo_stack: Vec<PublisherDocument>,
+    pub viewport: CanvasViewport,
+    pub current_project_path: Option<String>,
+    pub last_saved_state_json: String,
+    pub print_setup_settings: PrintSetupSettings,
+    pub first_frame_fit: bool,
+    pub is_dirty: bool,
+}
+
+impl DocumentTab {
+    pub fn placeholder() -> Self {
+        Self {
+            doc: PublisherDocument::default(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            viewport: CanvasViewport {
+                pan: egui::Vec2::ZERO,
+                zoom: 1.0_f32,
+                canvas_origin: egui::Pos2::ZERO,
+            },
+            current_project_path: None,
+            last_saved_state_json: String::new(),
+            print_setup_settings: PrintSetupSettings::default(),
+            first_frame_fit: true,
+            is_dirty: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetUnit {
+    Points,
+    Inches,
+    Millimeters,
+}
+
+impl SheetUnit {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Points => "pt",
+            Self::Inches => "in",
+            Self::Millimeters => "mm",
+        }
+    }
+
+    pub fn to_pt(self, val: f64) -> f64 {
+        match self {
+            Self::Points => val,
+            Self::Inches => val * 72.0_f64,
+            Self::Millimeters => val * (72.0_f64 / 25.4_f64),
+        }
+    }
+
+    pub fn from_pt(self, pt: f64) -> f64 {
+        match self {
+            Self::Points => pt,
+            Self::Inches => pt / 72.0_f64,
+            Self::Millimeters => pt * (25.4_f64 / 72.0_f64),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetBackdropChoice {
+    KeepCurrent,
+    Backdrop(IdBackdrop),
+}
+
+impl SheetBackdropChoice {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::KeepCurrent => "Keep Current Image",
+            Self::Backdrop(b) => b.label(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SheetImpositionConfig {
+    pub unit: SheetUnit,
+    pub sheet_w: f64,
+    pub sheet_h: f64,
+    pub item_w: f64,
+    pub item_h: f64,
+    pub margin: f64,
+    pub gap_x: f64,
+    pub gap_y: f64,
+    pub rows: usize,
+    pub cols: usize,
+    pub backdrop: SheetBackdropChoice,
+    pub draw_cut_marks: bool,
+}
+
+impl SheetImpositionConfig {
+    pub fn auto_fit_grid(&mut self) {
+        let avail_w = (self.sheet_w - 2.0_f64 * self.margin).max(0.0_f64);
+        let avail_h = (self.sheet_h - 2.0_f64 * self.margin).max(0.0_f64);
+        let step_w = (self.item_w + self.gap_x).max(0.01_f64);
+        let step_h = (self.item_h + self.gap_y).max(0.01_f64);
+        self.cols = (((avail_w + self.gap_x + 1e-6_f64) / step_w).floor() as usize).clamp(1, 50);
+        self.rows = (((avail_h + self.gap_y + 1e-6_f64) / step_h).floor() as usize).clamp(1, 50);
+    }
+}
+
+impl Default for SheetImpositionConfig {
+    fn default() -> Self {
+        let mut cfg = Self {
+            unit: SheetUnit::Inches,
+            sheet_w: 8.27_f64,
+            sheet_h: 11.69_f64,
+            item_w: 2.0_f64,
+            item_h: 2.0_f64,
+            margin: 0.375_f64,
+            gap_x: 0.125_f64,
+            gap_y: 0.125_f64,
+            rows: 5,
+            cols: 3,
+            backdrop: SheetBackdropChoice::KeepCurrent,
+            draw_cut_marks: true,
+        };
+        cfg.auto_fit_grid();
+        cfg
+    }
+}
+
+
+
+pub struct OxidePublisherApp {
+    pub(crate) doc: PublisherDocument,
+    pub(crate) undo_stack: Vec<PublisherDocument>,
+    pub(crate) redo_stack: Vec<PublisherDocument>,
+    pub tabs: Vec<DocumentTab>,
+    pub active_tab_idx: usize,
+    pub pending_close_tab_idx: Option<usize>,
+    pub show_sheet_imposition_dialog: bool,
+    pub sheet_imposition_cfg: SheetImpositionConfig,
+    pub(crate) clipboard: Option<LayoutElement>,
+    pub(crate) clipboard_multi: Vec<LayoutElement>,
+    pub(crate) clipboard_multi_grouped: bool,
+    pub(crate) last_copied_clipboard_seq: Option<u32>,
+    pub(crate) was_ctrl_v_down: bool,
+    pub(crate) viewport: CanvasViewport,
+    pub eyedropper_target: Option<EyedropperTarget>,
+    pub active_fill_color: [u8; 4],
+    pub active_stroke_color: [u8; 4],
+    pub eyedropper_loaded_color: Option<([u8; 4], bool)>,
+    pub recent_colors: Vec<[u8; 4]>,
+    pub eyedropper_page_buffer: Option<(u32, u32, Vec<u8>)>,
+    pub show_eyedropper_dialog: bool,
+    pub last_saved_state_json: String,
+    pub show_exit_confirmation_dialog: bool,
+    pub show_about_dialog: bool,
+    pub show_help_guide_dialog: bool,
+    pub help_guide_tab: usize,
+    pub author_name: String,
+    pub(crate) active_tool: ToolKind,
+    pub(crate) selected_id: Option<ElementId>,
+    pub(crate) selected_ids: std::collections::BTreeSet<ElementId>,
+    pub(crate) selected_page_indices: std::collections::BTreeSet<usize>,
+    pub(crate) page_selection_anchor: Option<usize>,
+    pub(crate) scroll_to_page_idx: Option<usize>,
+    pub studio_settings: StudioSettings,
+    pub last_autosave: Instant,
+    pub print_preview_tex: Option<(u64, egui::TextureHandle)>,
+    pub page_thumbnail_cache: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
+    pub(crate) preflight_issues: Vec<PreflightIssue>,
+    pub(crate) preflight_dirty: bool,
+    #[allow(dead_code)]
+    pub(crate) imposition_mode: ImpositionMode,
+    pub(crate) active_deck: SidebarDeck,
+    pub(crate) show_right_sidebar: bool,
+    pub(crate) show_rulers: bool,
+    pub(crate) magnetic_snapping: bool,
+    pub(crate) show_grid: bool,
+    pub(crate) export_crop_marks: bool,
+    pub(crate) status_notification: Option<(String, Instant)>,
+    #[allow(dead_code)]
+    pub(crate) scale_factor: f32,
+    pub(crate) dark_mode: bool,
+    pub(crate) active_drag: Option<ActiveDragState>,
+    pub(crate) active_draw: Option<ActiveDrawState>,
+    pub(crate) marquee_start: Option<egui::Pos2>,
+    pub(crate) dragging_new_guide: Option<GuideOrientation>,
+    pub(crate) mouse_doc_pos: egui::Pos2,
+    pub(crate) show_page_number_dialog: bool,
+    pub(crate) show_page_setup_dialog: bool,
+    pub(crate) show_insert_page_dialog: bool,
+    pub show_print_setup_dialog: bool,
+    pub show_print_layout_options_subdialog: bool,
+    pub print_setup_settings: PrintSetupSettings,
+    pub print_preview_sheet_idx: usize,
+    pub(crate) insert_page_count: usize,
+    pub(crate) insert_page_target_idx: usize,
+    pub(crate) insert_page_mode_duplicate: bool,
+    pub(crate) insert_page_position_mode: usize, // 0 = After Current, 1 = Before Current, 2 = At End
+    pub(crate) editing_text_id: Option<ElementId>,
+    pub(crate) first_frame_fit: bool,
+    pub align_mode: AlignTargetMode,
+    pub current_project_path: Option<String>,
+    pub editing_table_cell: Option<(ElementId, usize, usize)>,
+    pub context_menu: Option<(egui::Pos2, Option<ElementId>)>,
+    pub font_cache: FontCache,
+    pub loaded_fonts: egui::FontDefinitions,
+    pub system_font_list: Vec<String>,
+    pub valid_font_families: std::collections::HashSet<String>,
+	pub pending_font_families: std::collections::HashSet<String>,
+    pub font_search_query: String,
+    pub just_started_text_edit: bool,
+    pub just_started_table_edit: bool,
+    pub is_crop_mode: bool,
+    pub active_crop_handle: Option<ResizeHandle>,
+    pub crop_initial_full_rect: Option<egui::Rect>,
+    pub selected_user_guide: Option<usize>,
+    pub dragging_user_guide: Option<usize>,
+    pub show_layout_guides_dialog: bool,
+    pub element_aspect_locked: bool,
+
+    #[allow(dead_code)]
+    pub(crate) image_texture_cache: std::collections::HashMap<(String, ImageColorMode), egui::TextureHandle>,
+    #[allow(dead_code)]
+    pub(crate) custom_image_input_path: String,
+    pub(crate) image_loader_tx: std::sync::mpsc::Sender<DecodedImageResult>,
+    pub(crate) image_loader_rx: std::sync::mpsc::Receiver<DecodedImageResult>,
+    pub(crate) pending_image_loads: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, ImageColorMode)>>>,
+    pub(crate) failed_image_loads: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, ImageColorMode)>>>,
+    pub(crate) active_snap_lines_x: Vec<f32>,
+    pub(crate) active_snap_lines_y: Vec<f32>,
+}
+
+pub fn strip_copy_parentheticals(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut rest = label;
+    while let Some(open) = rest.find('(') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find(')') {
+            let inner = after_open[..close].trim();
+            let lower = inner.to_ascii_lowercase();
+            let is_copy_tag = lower == "copy" || lower.starts_with("copy ");
+            if !is_copy_tag {
+                out.push('(');
+                out.push_str(&after_open[..close]);
+                out.push(')');
+            }
+            rest = &after_open[close + 1..];
+        } else {
+            out.push_str(&rest[open..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn split_text_into_tokens(text: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut in_ws = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        let is_ws = b == b' ' || b == b'\t' || b == b'\n' || b == b'\r';
+        if in_ws && !is_ws {
+            tokens.push(&text[start..i]);
+            start = i;
+            in_ws = false;
+        } else if !in_ws && is_ws {
+            in_ws = true;
+        }
+    }
+    if start < text.len() {
+        tokens.push(&text[start..]);
+    }
+    tokens
+}
+
+pub fn resolve_safe_font_family(valid_font_families: &std::collections::HashSet<String>, base_family: &str, bold: bool, italic: bool) -> egui::FontFamily {
+    let target = if bold && italic {
+        format!("{}-BoldItalic", base_family)
+    } else if bold {
+        format!("{}-Bold", base_family)
+    } else if italic {
+        format!("{}-Italic", base_family)
+    } else {
+        base_family.to_string()
+    };
+
+    if valid_font_families.contains(&target) {
+        egui::FontFamily::Name(target.into())
+    } else if bold && valid_font_families.contains(&format!("{}-Bold", base_family)) {
+        egui::FontFamily::Name(format!("{}-Bold", base_family).into())
+    } else if italic && valid_font_families.contains(&format!("{}-Italic", base_family)) {
+        egui::FontFamily::Name(format!("{}-Italic", base_family).into())
+    } else if valid_font_families.contains(base_family) {
+        egui::FontFamily::Name(base_family.to_string().into())
+    } else if base_family == "Consolas" || base_family == "Courier New" {
+        egui::FontFamily::Monospace
+    } else if bold {
+        semibold_family()
+    } else {
+        egui::FontFamily::Proportional
+    }
+}
+
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PagePanelAction {
+    Select { idx: usize, ctrl: bool, shift: bool },
+    AddBlankAfter(usize),
+    AddBlankTop,
+    Duplicate(usize),
+    Delete(usize),
+    DeleteSelected,
+    MoveUp(usize),
+    MoveDown(usize),
+    Rename(usize, String),
+}
+
+impl OxidePublisherApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let font_cache = FontCache::load_or_create();
+        let (loaded_fonts, valid_font_families, system_font_list) = setup_cleartype_fonts(&cc.egui_ctx, &font_cache);
+        let studio_settings = StudioSettings::load();
+        let initial_scale = studio_settings.ui_scale.clamp(0.85_f32, 1.5_f32);
+        let dark_mode = studio_settings.dark_mode;
+        apply_studio_theme(&cc.egui_ctx, dark_mode);
+        cc.egui_ctx.set_pixels_per_point(initial_scale);
+
+        let default_doc = PublisherDocument::default();
+        let issues = PreflightEngine::audit(&default_doc);
+        let default_print_setup = default_doc.print_setup.clone().unwrap_or_default();
+        let (image_loader_tx, image_loader_rx) = std::sync::mpsc::channel();
+
+        let mut app = Self {
+            doc: default_doc,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            tabs: vec![DocumentTab::placeholder()],
+            active_tab_idx: 0,
+            pending_close_tab_idx: None,
+            show_sheet_imposition_dialog: false,
+            sheet_imposition_cfg: SheetImpositionConfig::default(),
+            clipboard: None,
+            clipboard_multi: Vec::new(),
+            clipboard_multi_grouped: false,
+            last_copied_clipboard_seq: None,
+            was_ctrl_v_down: false,
+            viewport: CanvasViewport {
+                pan: egui::Vec2::ZERO,
+                zoom: 1.0_f32,
+                canvas_origin: egui::Pos2::ZERO,
+            },
+            eyedropper_target: None,
+            active_fill_color: [0, 110, 220, 255],
+            active_stroke_color: [0, 0, 0, 255],
+            eyedropper_loaded_color: None,
+            recent_colors: Vec::new(),
+            eyedropper_page_buffer: None,
+            show_eyedropper_dialog: true,
+            last_saved_state_json: String::new(),
+            show_exit_confirmation_dialog: false,
+            show_about_dialog: false,
+            show_help_guide_dialog: false,
+            help_guide_tab: 0,
+            author_name: "Dan Borja".to_string(),
+            active_tool: ToolKind::Pointer,
+            selected_id: None,
+            selected_ids: std::collections::BTreeSet::new(),
+            selected_page_indices: std::collections::BTreeSet::new(),
+            page_selection_anchor: Some(0),
+            scroll_to_page_idx: None,
+            studio_settings,
+            last_autosave: Instant::now(),
+            print_preview_tex: None,
+            page_thumbnail_cache: std::collections::HashMap::new(),
+            preflight_issues: issues,
+            preflight_dirty: false,
+            imposition_mode: ImpositionMode::SinglePage,
+            active_deck: SidebarDeck::Properties,
+            show_right_sidebar: true,
+            show_rulers: true,
+            magnetic_snapping: true,
+            show_grid: false,
+            export_crop_marks: true,
+            status_notification: Some(("Oxide Studio Publisher Professional ready".into(), Instant::now())),
+            scale_factor: initial_scale,
+            dark_mode,
+            active_drag: None,
+            active_draw: None,
+            marquee_start: None,
+            dragging_new_guide: None,
+            mouse_doc_pos: egui::Pos2::ZERO,
+            show_page_number_dialog: false,
+            show_page_setup_dialog: false,
+            show_insert_page_dialog: false,
+            show_print_setup_dialog: false,
+            show_print_layout_options_subdialog: false,
+            print_setup_settings: default_print_setup,
+            print_preview_sheet_idx: 0,
+            insert_page_count: 1,
+            insert_page_target_idx: 0,
+            insert_page_mode_duplicate: false,
+            insert_page_position_mode: 0, // 0 = After Current
+            editing_text_id: None,
+            first_frame_fit: true,
+            align_mode: AlignTargetMode::RelativeToMargins,
+            current_project_path: None,
+            editing_table_cell: None,
+            context_menu: None,
+            font_cache,
+            loaded_fonts,
+            system_font_list,
+            valid_font_families,
+			pending_font_families: std::collections::HashSet::new(),
+            font_search_query: String::new(),
+            just_started_text_edit: false,
+            just_started_table_edit: false,
+            is_crop_mode: false,
+            active_crop_handle: None,
+            crop_initial_full_rect: None,
+            selected_user_guide: None,
+            dragging_user_guide: None,
+            show_layout_guides_dialog: false,
+            element_aspect_locked: true,
+
+            image_texture_cache: std::collections::HashMap::new(),
+            custom_image_input_path: String::new(),
+            image_loader_tx,
+            image_loader_rx,
+            pending_image_loads: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            failed_image_loads: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            active_snap_lines_x: Vec::new(),
+            active_snap_lines_y: Vec::new(),
+        };
+        app.adapt_print_setup_for_document();
+        app.last_saved_state_json = app.doc.content_json(&app.print_setup_settings);
+        app
+    }
+
+    pub fn notify(&mut self, msg: impl Into<String>) {
+        self.status_notification = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn clear_transient_modes(&mut self) {
+        self.is_crop_mode = false;
+        self.active_crop_handle = None;
+        self.crop_initial_full_rect = None;
+        self.selected_user_guide = None;
+        self.dragging_user_guide = None;
+        self.active_drag = None;
+        self.marquee_start = None;
+    }
+
+pub fn ensure_font_loaded(&mut self, ctx: &egui::Context, family: &str) {
+        if family.is_empty()
+            || self.valid_font_families.contains(family)
+            || self.pending_font_families.contains(family)
+        {
+            return;
+        }
+
+        let Some(item) = self.font_cache.fonts.iter().find(|f| f.family == family).cloned() else {
+            self.loaded_fonts.families.insert(
+                egui::FontFamily::Name(family.to_string().into()),
+                vec!["segoe_ui".into()],
+            );
+            self.pending_font_families.insert(family.to_string());
+            ctx.set_fonts(self.loaded_fonts.clone());
+            ctx.request_repaint();
+            return;
+        };
+
+        let mut load_variant = |file: &str, suffix: &str, face_index: u32| -> Option<String> {
+            let p = resolve_font_path(file)?;
+            let bytes = fs::read(&p).ok()?;
+            if !is_valid_font(&bytes, face_index) {
+                return None;
+            }
+            let key = format!("lazy_{}_{}", item.family.replace(' ', "_"), suffix);
+            self.loaded_fonts
+                .font_data
+                .insert(key.clone(), make_font_data(bytes, face_index));
+            Some(key)
+        };
+
+        if let Some(rk) = load_variant(&item.regular_file, "reg", item.regular_index) {
+            let bk = item
+                .bold_file
+                .as_deref()
+                .and_then(|f| load_variant(f, "bold", item.bold_index));
+            let ik = item
+                .italic_file
+                .as_deref()
+                .and_then(|f| load_variant(f, "italic", item.italic_index));
+            let bik = item
+                .bold_italic_file
+                .as_deref()
+                .and_then(|f| load_variant(f, "bi", item.bold_italic_index));
+
+            self.loaded_fonts.families.insert(
+                egui::FontFamily::Name(item.family.clone().into()),
+                vec![rk.clone(), "segoe_ui".into()],
+            );
+            self.pending_font_families.insert(item.family.clone());
+
+            let b_name = format!("{}-Bold", item.family);
+            self.loaded_fonts.families.insert(
+                egui::FontFamily::Name(b_name.clone().into()),
+                vec![bk.clone().unwrap_or_else(|| rk.clone()), rk.clone(), "segoe_ui".into()],
+            );
+            self.pending_font_families.insert(b_name);
+
+            let i_name = format!("{}-Italic", item.family);
+            self.loaded_fonts.families.insert(
+                egui::FontFamily::Name(i_name.clone().into()),
+                vec![ik.clone().unwrap_or_else(|| rk.clone()), rk.clone(), "segoe_ui".into()],
+            );
+            self.pending_font_families.insert(i_name);
+
+            let bi_name = format!("{}-BoldItalic", item.family);
+            self.loaded_fonts.families.insert(
+                egui::FontFamily::Name(bi_name.clone().into()),
+                vec![bik.or(bk).or(ik).unwrap_or_else(|| rk.clone()), rk, "segoe_ui".into()],
+            );
+            self.pending_font_families.insert(bi_name);
+        } else {
+            self.loaded_fonts.families.insert(
+                egui::FontFamily::Name(item.family.clone().into()),
+                vec!["segoe_ui".into()],
+            );
+            self.pending_font_families.insert(item.family.clone());
+        }
+
+        ctx.set_fonts(self.loaded_fonts.clone());
+        ctx.request_repaint();
+    }
+
+    pub fn get_safe_font_family(&self, base_family: &str, bold: bool, italic: bool) -> egui::FontFamily {
+        resolve_safe_font_family(&self.valid_font_families, base_family, bold, italic)
+    }
+
+    /// Adapt print settings once for documents that have no saved print setup
+    /// (`doc.print_setup` is `None`): choose a paper/orientation that fits the
+    /// document and a sensible multi-up mode. Called from `new`,
+    /// `new_document_tab`, `open_project_from_path` and the last-tab reset --
+    /// never from `open_print_setup_dialog` (which must not overwrite choices
+    /// the user made in the current session).
+    pub fn adapt_print_setup_for_document(&mut self) {
+        if self.doc.print_setup.is_some() {
+            return;
+        }
+        let norm_fmt = self.doc.format.normalize_standard();
+        let doc_dim = norm_fmt.dimensions_pt();
+        // If the current target paper cannot physically contain the page (e.g. a
+        // custom 600x400 pt page with the default A4 host), use the document's
+        // own format as the sheet so printing/export is not refused later.
+        let target_dim = self.print_setup_settings.target_paper.dimensions_pt();
+        if target_dim.x + 0.5_f32 < doc_dim.x || target_dim.y + 0.5_f32 < doc_dim.y {
+            self.print_setup_settings.target_paper = norm_fmt;
+        }
+        let is_full_sheet = matches!(
+            norm_fmt,
+            PageFormat::LetterPortrait
+                | PageFormat::LetterLandscape
+                | PageFormat::FolioPortrait
+                | PageFormat::FolioLandscape
+                | PageFormat::LegalPortrait
+                | PageFormat::LegalLandscape
+                | PageFormat::A4Portrait
+                | PageFormat::A4Landscape
+                | PageFormat::A3Portrait
+                | PageFormat::A3Landscape
+                | PageFormat::Tabloid
+        ) || (doc_dim.x.min(doc_dim.y) >= 500.0_f32 && doc_dim.x.max(doc_dim.y) >= 700.0_f32);
+        if is_full_sheet {
+            self.print_setup_settings.target_paper = norm_fmt;
+            self.print_setup_settings.layout_mode = PrintLayoutMode::OnePagePerSheet;
+            self.print_setup_settings.copies_count = 1;
+        } else {
+            let mut probe = self.print_setup_settings.clone();
+            probe.layout_mode = PrintLayoutMode::MultipleCopiesPerSheet;
+            probe.auto_calculate_grid = true;
+            let probe_grid = probe.calculate_grid(&self.doc);
+            if probe_grid.tiles_per_sheet > 1 {
+                self.print_setup_settings.layout_mode = if self.doc.pages.len() > 1 {
+                    PrintLayoutMode::MultiplePagesPerSheet
+                } else {
+                    PrintLayoutMode::MultipleCopiesPerSheet
+                };
+                self.print_setup_settings.copies_count = probe_grid.tiles_per_sheet;
+            } else {
+                self.print_setup_settings.layout_mode = PrintLayoutMode::OnePagePerSheet;
+                self.print_setup_settings.copies_count = 1;
+            }
+        }
+        self.print_setup_settings.source_page_idx = self
+            .print_setup_settings
+            .source_page_idx
+            .min(self.doc.pages.len().saturating_sub(1));
+    }
+
+    /// Verify the configured target sheet can contain a document page.
+    /// When there is no saved per-document print setup, adapt once to a fitting
+    /// paper; when the user explicitly saved a smaller target sheet, refuse
+    /// rather than clipping content.
+    pub fn ensure_print_job_fits_document(&mut self) -> bool {
+        let page_dim = self.doc.format.dimensions_pt();
+        let mut sheet_dim = self.print_setup_settings.target_paper.dimensions_pt();
+        let fits = sheet_dim.x + 0.5_f32 >= page_dim.x && sheet_dim.y + 0.5_f32 >= page_dim.y;
+        if fits {
+            return true;
+        }
+        if self.doc.print_setup.is_none() {
+            self.adapt_print_setup_for_document();
+            sheet_dim = self.print_setup_settings.target_paper.dimensions_pt();
+            if sheet_dim.x + 0.5_f32 >= page_dim.x && sheet_dim.y + 0.5_f32 >= page_dim.y {
+                return true;
+            }
+        }
+        let dims_in = |d: egui::Vec2| (d.x / POINTS_PER_INCH, d.y / POINTS_PER_INCH);
+        let (pw, ph) = dims_in(page_dim);
+        let (sw, sh) = dims_in(sheet_dim);
+        self.notify(format!(
+            "Print Setup target sheet ({:.2} × {:.2} in) is smaller than the document page ({:.2} × {:.2} in). Choose a larger target paper before printing/exporting.",
+            sw, sh, pw, ph
+        ));
+        false
+    }
+
+    fn layer_allows_edit(&self, layer_id: u8) -> bool {
+        self.doc
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .map(|l| l.visible && !l.locked)
+            .unwrap_or(true)
+    }
+
+    fn element_is_locked_for_edit(&self, elem: &LayoutElement) -> bool {
+        elem.locked || !self.layer_allows_edit(elem.layer_id)
+    }
+
+    fn element_is_selectable(&self, elem: &LayoutElement) -> bool {
+        elem.visible && !self.element_is_locked_for_edit(elem)
+    }
+
+    fn current_page_map(&self) -> Option<&BTreeMap<ElementId, LayoutElement>> {
+        if self.doc.editing_master_page {
+            Some(&self.doc.master_page.elements)
+        } else {
+            self.doc
+                .pages
+                .get(self.doc.active_page_idx)
+                .map(|p| &p.elements)
+        }
+    }
+
+    fn group_member_ids_current_page(&self, gid: u64) -> Vec<ElementId> {
+        let Some(page) = self.current_page_map() else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        for (&id, &g) in &self.doc.element_groups {
+            if g == gid {
+                if let Some(elem) = page.get(&id) {
+                    if self.element_is_selectable(elem) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    fn next_group_id(&self) -> u64 {
+        let max_id = self
+            .doc
+            .element_groups
+            .values()
+            .max()
+            .copied()
+            .unwrap_or(0);
+        let mut candidate = max_id.saturating_add(1).max(1);
+        if candidate == u64::MAX {
+            // u64::MAX is reserved/rejected by validate_for_save; reuse the
+            // smallest unused positive group ID instead of overflowing.
+            let used: HashSet<u64> = self.doc.element_groups.values().copied().collect();
+            candidate = 1;
+            while used.contains(&candidate) && candidate < u64::MAX - 1 {
+                candidate += 1;
+            }
+        }
+        candidate
+    }
+
+    fn allocate_page_id(&self) -> u64 {
+        let max_id = self.doc.pages.iter().map(|p| p.id).max().unwrap_or(0);
+        let mut candidate = max_id.saturating_add(1).max(1);
+        while self.doc.pages.iter().any(|p| p.id == candidate) {
+            let next = candidate.saturating_add(1);
+            if next == candidate {
+                break;
+            }
+            candidate = next;
+        }
+        candidate
+    }
+
+    /// Guarantee `doc.next_element_id` is ahead of every element ID currently
+    /// present on any page or on the master page, and return it.
+    fn ensure_next_element_id_ahead(&mut self) -> ElementId {
+        let max_existing = max_existing_element_id(&self.doc);
+        let min_next = max_existing.saturating_add(1).max(1);
+        if self.doc.next_element_id < min_next {
+            self.doc.next_element_id = min_next;
+        }
+        self.doc.next_element_id
+    }
+
+    /// Allocate a globally unique element ID (never collides with existing
+    /// page/master elements) and advance `next_element_id`.
+    pub fn allocate_next_id(&mut self) -> ElementId {
+        let id = self.ensure_next_element_id_ahead();
+        self.doc.next_element_id = id.checked_add(1).unwrap_or(id);
+        id
+    }
+
+    /// Re-key every element on the current page/master page to fresh globally
+    /// unique IDs, in `desired_order` first and then any remaining elements in
+    /// their original BTreeMap order. Returns old-id -> new-id. Group
+    /// memberships for all page IDs are remapped; `next_element_id` is updated.
+    fn reassign_page_element_ids(&mut self, desired_order: &[ElementId]) -> HashMap<ElementId, ElementId> {
+        let editing_master = self.doc.editing_master_page;
+        let start_id = self.ensure_next_element_id_ahead();
+        let old_elements: BTreeMap<ElementId, LayoutElement> = if editing_master {
+            std::mem::take(&mut self.doc.master_page.elements)
+        } else if let Some(page) = self.doc.pages.get_mut(self.doc.active_page_idx) {
+            std::mem::take(&mut page.elements)
+        } else {
+            return HashMap::new();
+        };
+
+        let mut remaining = old_elements;
+        let mut next_id = start_id;
+        let mut remap: HashMap<ElementId, ElementId> = HashMap::new();
+        let mut rebuilt: BTreeMap<ElementId, LayoutElement> = BTreeMap::new();
+        let move_old_to = |old_id: ElementId,
+                               remaining: &mut BTreeMap<ElementId, LayoutElement>,
+                               remap: &mut HashMap<ElementId, ElementId>,
+                               rebuilt: &mut BTreeMap<ElementId, LayoutElement>,
+                               next_id: &mut ElementId| {
+            if let Some(mut elem) = remaining.remove(&old_id) {
+                let new_id = *next_id;
+                *next_id = (*next_id).checked_add(1).unwrap_or(new_id);
+                elem.id = new_id;
+                rebuilt.insert(new_id, elem);
+                remap.insert(old_id, new_id);
+            }
+        };
+        for &old_id in desired_order {
+            if remap.contains_key(&old_id) {
+                continue;
+            }
+            move_old_to(old_id, &mut remaining, &mut remap, &mut rebuilt, &mut next_id);
+        }
+        for old_id in remaining.keys().copied().collect::<Vec<_>>() {
+            move_old_to(old_id, &mut remaining, &mut remap, &mut rebuilt, &mut next_id);
+        }
+
+        if editing_master {
+            self.doc.master_page.elements = rebuilt;
+        } else if let Some(page) = self.doc.pages.get_mut(self.doc.active_page_idx) {
+            page.elements = rebuilt;
+        }
+        self.doc.next_element_id = next_id.max(self.doc.next_element_id);
+
+        // Remap group memberships for every page element that got a new ID.
+        let old_page_ids: Vec<ElementId> = remap.keys().copied().collect();
+        let mut moved_groups: Vec<(ElementId, u64)> = Vec::new();
+        for old_id in old_page_ids {
+            if let Some(gid) = self.doc.element_groups.remove(&old_id) {
+                moved_groups.push((old_id, gid));
+            }
+        }
+        for (old_id, gid) in moved_groups {
+            if let Some(&new_id) = remap.get(&old_id) {
+                self.doc.element_groups.insert(new_id, gid);
+            }
+        }
+        remap
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        // Compare content only (view/session state excluded) and include the
+        // live print setup, so print-setup changes dirty the document while
+        // page navigation / master view / unit toggles do not.
+        self.doc.content_json(&self.print_setup_settings) != self.last_saved_state_json
+    }
+
+    pub fn has_any_unsaved_changes(&self) -> bool {
+        if self.has_unsaved_changes() {
+            return true;
+        }
+        self.tabs
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != self.active_tab_idx && t.is_dirty)
+    }
+
+    pub fn tab_display_title(&self, idx: usize) -> String {
+        let raw = if idx == self.active_tab_idx {
+            self.doc.title.as_str()
+        } else {
+            self.tabs.get(idx).map(|t| t.doc.title.as_str()).unwrap_or("Untitled")
+        };
+        let clean = raw.trim_end_matches(".oxpub");
+        if clean.is_empty() {
+            "Untitled".to_string()
+        } else {
+            clean.to_string()
+        }
+    }
+
+    fn swap_active_with_slot(&mut self, slot_idx: usize) {
+        if let Some(slot) = self.tabs.get_mut(slot_idx) {
+            std::mem::swap(&mut self.doc, &mut slot.doc);
+            std::mem::swap(&mut self.undo_stack, &mut slot.undo_stack);
+            std::mem::swap(&mut self.redo_stack, &mut slot.redo_stack);
+            std::mem::swap(&mut self.viewport, &mut slot.viewport);
+            std::mem::swap(&mut self.current_project_path, &mut slot.current_project_path);
+            std::mem::swap(&mut self.last_saved_state_json, &mut slot.last_saved_state_json);
+            std::mem::swap(&mut self.print_setup_settings, &mut slot.print_setup_settings);
+            std::mem::swap(&mut self.first_frame_fit, &mut slot.first_frame_fit);
+            slot.is_dirty =
+                slot.doc.content_json(&slot.print_setup_settings) != slot.last_saved_state_json;
+        }
+    }
+
+    pub fn switch_to_tab(&mut self, target_idx: usize) {
+        if target_idx >= self.tabs.len() || target_idx == self.active_tab_idx {
+            return;
+        }
+        self.swap_active_with_slot(self.active_tab_idx);
+        self.active_tab_idx = target_idx;
+        self.swap_active_with_slot(target_idx);
+        self.selected_page_indices.clear();
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = None;
+        self.select_single(None);
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.print_preview_tex = None;
+        self.page_thumbnail_cache.clear();
+        self.eyedropper_page_buffer = None;
+        self.clear_transient_modes();
+        self.preflight_issues = PreflightEngine::audit(&self.doc);
+    }
+
+    pub fn new_document_tab(&mut self, doc: PublisherDocument, msg: impl Into<String>) {
+        self.swap_active_with_slot(self.active_tab_idx);
+        self.tabs.push(DocumentTab::placeholder());
+        self.active_tab_idx = self.tabs.len() - 1;
+        self.doc = doc;
+        self.selected_page_indices.clear();
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.print_setup_settings = self.doc.print_setup.clone().unwrap_or_default();
+        self.adapt_print_setup_for_document();
+        self.last_saved_state_json = self.doc.content_json(&self.print_setup_settings);
+        self.current_project_path = None;
+        self.select_single(None);
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.print_preview_tex = None;
+        self.page_thumbnail_cache.clear();
+        self.eyedropper_page_buffer = None;
+        self.clear_transient_modes();
+        self.first_frame_fit = true;
+        self.preflight_issues = PreflightEngine::audit(&self.doc);
+        self.notify(msg);
+    }
+
+    pub fn request_close_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let dirty = if idx == self.active_tab_idx {
+            self.has_unsaved_changes()
+        } else {
+            self.tabs[idx].is_dirty
+        };
+        if dirty {
+            if idx != self.active_tab_idx {
+                self.switch_to_tab(idx);
+            }
+            self.pending_close_tab_idx = Some(idx);
+        } else {
+            self.force_close_tab(idx);
+        }
+    }
+
+    pub fn force_close_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() <= 1 {
+            self.doc = PublisherDocument::default();
+            self.undo_stack.clear();
+            self.redo_stack.clear();
+            self.print_setup_settings = PrintSetupSettings::default();
+            self.adapt_print_setup_for_document();
+            self.last_saved_state_json = self.doc.content_json(&self.print_setup_settings);
+            self.current_project_path = None;
+            self.active_tab_idx = 0;
+            self.selected_page_indices.clear();
+            self.page_selection_anchor = Some(self.doc.active_page_idx);
+            self.scroll_to_page_idx = None;
+            self.select_single(None);
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.print_preview_tex = None;
+            self.page_thumbnail_cache.clear();
+            self.eyedropper_page_buffer = None;
+            self.clear_transient_modes();
+            self.first_frame_fit = true;
+            self.preflight_issues = PreflightEngine::audit(&self.doc);
+            self.optimize_memory();
+            self.notify("Closed document");
+            return;
+        }
+
+        if idx == self.active_tab_idx {
+            self.tabs.remove(idx);
+            let new_idx = idx.min(self.tabs.len() - 1);
+            let next_tab = std::mem::replace(&mut self.tabs[new_idx], DocumentTab::placeholder());
+            self.doc = next_tab.doc;
+            self.undo_stack = next_tab.undo_stack;
+            self.redo_stack = next_tab.redo_stack;
+            self.viewport = next_tab.viewport;
+            self.current_project_path = next_tab.current_project_path;
+            self.last_saved_state_json = next_tab.last_saved_state_json;
+            self.print_setup_settings = next_tab.print_setup_settings;
+            self.first_frame_fit = next_tab.first_frame_fit;
+            self.active_tab_idx = new_idx;
+            self.selected_page_indices.clear();
+            self.page_selection_anchor = Some(self.doc.active_page_idx);
+            self.scroll_to_page_idx = None;
+            self.select_single(None);
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.print_preview_tex = None;
+            self.page_thumbnail_cache.clear();
+            self.eyedropper_page_buffer = None;
+            self.clear_transient_modes();
+            self.preflight_issues = PreflightEngine::audit(&self.doc);
+        } else {
+            self.tabs.remove(idx);
+            if idx < self.active_tab_idx {
+                self.active_tab_idx -= 1;
+            }
+        }
+        self.optimize_memory();
+        self.notify("Closed tab");
+    }
+
+    pub fn compute_page_thumbnail_hash(&self, page_idx: usize) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        page_idx.hash(&mut h);
+        let dim = self.doc.format.dimensions_pt();
+        dim.x.to_bits().hash(&mut h);
+        dim.y.to_bits().hash(&mut h);
+        // Renderers always include master-page elements (the view toggle is
+        // UI-only), so master content always participates in the hash.
+        self.doc.page_numbering.start_number.hash(&mut h);
+        (self.doc.page_numbering.format as u8).hash(&mut h);
+        self.doc.page_numbering.show_on_first_page.hash(&mut h);
+        // {#total}, CSV header tokens and the CSV row count all affect the
+        // rendered text.
+        self.doc.pages.len().hash(&mut h);
+        self.doc.csv_headers.hash(&mut h);
+        self.doc.csv_rows.len().hash(&mut h);
+        if !self.doc.csv_rows.is_empty() {
+            self.doc.csv_rows[page_idx % self.doc.csv_rows.len()].hash(&mut h);
+        }
+        for l in &self.doc.layers {
+            l.id.hash(&mut h);
+            l.visible.hash(&mut h);
+            l.printable.hash(&mut h);
+        }
+        let hash_fill = |fill: &FillStyle, hasher: &mut std::collections::hash_map::DefaultHasher| {
+            match fill {
+                FillStyle::None => 0u8.hash(hasher),
+                FillStyle::Solid(c) => { 1u8.hash(hasher); c.hash(hasher); }
+                FillStyle::LinearGradient { start_color, end_color, angle_deg } => {
+                    2u8.hash(hasher);
+                    start_color.hash(hasher);
+                    end_color.hash(hasher);
+                    angle_deg.to_bits().hash(hasher);
+                }
+            }
+        };
+        let hash_elem = |elem: &LayoutElement, hasher: &mut std::collections::hash_map::DefaultHasher| {
+            elem.id.hash(hasher);
+            elem.x.to_bits().hash(hasher);
+            elem.y.to_bits().hash(hasher);
+            elem.width.to_bits().hash(hasher);
+            elem.height.to_bits().hash(hasher);
+            elem.rotation_deg.to_bits().hash(hasher);
+            elem.opacity.to_bits().hash(hasher);
+            elem.visible.hash(hasher);
+            elem.layer_id.hash(hasher);
+            match &elem.payload {
+                ElementPayload::TextFrame { text, style, columns, column_gutter_pt, padding_pt, vertical_align, .. } => {
+                    1u8.hash(hasher);
+                    text.hash(hasher);
+                    style.font_family.hash(hasher);
+                    style.font_size.to_bits().hash(hasher);
+                    style.line_height_factor.to_bits().hash(hasher);
+                    style.color.hash(hasher);
+                    (style.align as u8).hash(hasher);
+                    style.bold.hash(hasher);
+                    style.italic.hash(hasher);
+                    style.underline.hash(hasher);
+                    style.strikethrough.hash(hasher);
+                    style.outline_width.to_bits().hash(hasher);
+                    style.outline_color.hash(hasher);
+                    style.shadow.enabled.hash(hasher);
+                    style.shadow.offset_x.to_bits().hash(hasher);
+                    style.shadow.offset_y.to_bits().hash(hasher);
+                    style.shadow.blur.to_bits().hash(hasher);
+                    style.shadow.color.hash(hasher);
+                    style.auto_shrink_to_fit.hash(hasher);
+                    columns.hash(hasher);
+                    column_gutter_pt.to_bits().hash(hasher);
+                    for p in padding_pt { p.to_bits().hash(hasher); }
+                    (*vertical_align as u8).hash(hasher);
+                }
+                ElementPayload::Shape { kind, fill, stroke, shadow } => {
+                    2u8.hash(hasher);
+                    std::mem::discriminant(kind).hash(hasher);
+                    if let ShapeKind::Rectangle { corner_radius } | ShapeKind::RoundedRect { corner_radius } = kind {
+                        corner_radius.to_bits().hash(hasher);
+                    }
+                    hash_fill(fill, hasher);
+                    stroke.color.hash(hasher);
+                    stroke.width.to_bits().hash(hasher);
+                    (stroke.effective_dash_pattern() as u8).hash(hasher);
+                    shadow.enabled.hash(hasher);
+                    shadow.offset_x.to_bits().hash(hasher);
+                    shadow.offset_y.to_bits().hash(hasher);
+                    shadow.blur.to_bits().hash(hasher);
+                    shadow.color.hash(hasher);
+                }
+                ElementPayload::PictureFrame { image_path, fill, stroke, corner_radius, shadow, crop, color_mode, flip_h, flip_v, .. } => {
+                    3u8.hash(hasher);
+                    image_path.hash(hasher);
+                    hash_fill(fill, hasher);
+                    stroke.color.hash(hasher);
+                    stroke.width.to_bits().hash(hasher);
+                    (stroke.effective_dash_pattern() as u8).hash(hasher);
+                    corner_radius.to_bits().hash(hasher);
+                    shadow.enabled.hash(hasher);
+                    shadow.offset_x.to_bits().hash(hasher);
+                    shadow.offset_y.to_bits().hash(hasher);
+                    shadow.blur.to_bits().hash(hasher);
+                    shadow.color.hash(hasher);
+                    crop.left.to_bits().hash(hasher);
+                    crop.right.to_bits().hash(hasher);
+                    crop.top.to_bits().hash(hasher);
+                    crop.bottom.to_bits().hash(hasher);
+                    color_mode.hash(hasher);
+                    flip_h.hash(hasher);
+                    flip_v.hash(hasher);
+                }
+                ElementPayload::Table { rows, cols, cells, col_widths, row_heights, cell_padding_pt, border_color, border_width, header_fill, alt_row_fill } => {
+                    4u8.hash(hasher);
+                    rows.hash(hasher);
+                    cols.hash(hasher);
+                    cells.hash(hasher);
+                    for cw in col_widths { cw.to_bits().hash(hasher); }
+                    for rh in row_heights { rh.to_bits().hash(hasher); }
+                    cell_padding_pt.to_bits().hash(hasher);
+                    border_color.hash(hasher);
+                    border_width.to_bits().hash(hasher);
+                    header_fill.hash(hasher);
+                    alt_row_fill.hash(hasher);
+                }
+            }
+        };
+        // Master elements are always printed/rendered (view toggle is UI-only).
+        self.doc.master_page.id.hash(&mut h);
+        for elem in self.doc.master_page.elements.values() {
+            hash_elem(elem, &mut h);
+        }
+        if let Some(pg) = self.doc.pages.get(page_idx) {
+            pg.id.hash(&mut h);
+            for elem in pg.elements.values() {
+                hash_elem(elem, &mut h);
+            }
+        }
+        h.finish()
+    }
+
+    pub fn run_preflight_if_dirty(&mut self) {
+        if self.preflight_dirty {
+            self.preflight_issues = PreflightEngine::audit(&self.doc);
+            self.preflight_dirty = false;
+        }
+    }
+
+    pub fn snapshot_for_undo(&mut self) {
+        if self.undo_stack.len() >= 40 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(self.doc.clone());
+        self.redo_stack.clear();
+        self.eyedropper_page_buffer = None;
+        self.print_preview_tex = None;
+        self.preflight_dirty = true;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(prev) = self.undo_stack.pop() {
+            // Safety guard: ensure undo never corrupts or leaves the document with 0 pages
+            if prev.pages.is_empty() {
+                return;
+            }
+            // Keep the user's current page/master/guide/unit view; undo restores
+            // content only (the snapshot's view fields may be stale).
+            let view = capture_view_state(&self.doc);
+            self.redo_stack.push(self.doc.clone());
+            self.doc = prev;
+            apply_view_state(&mut self.doc, view);
+            self.selected_page_indices.clear();
+            self.selected_page_indices.insert(self.doc.active_page_idx);
+            self.page_selection_anchor = Some(self.doc.active_page_idx);
+            self.scroll_to_page_idx = None;
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.clear_transient_modes();
+            // Ensure selected_id exists in restored document
+            if let Some(id) = self.selected_id {
+                let elements = if self.doc.editing_master_page {
+                    &self.doc.master_page.elements
+                } else if let Some(pg) = self.doc.pages.get(self.doc.active_page_idx) {
+                    &pg.elements
+                } else {
+                    &self.doc.master_page.elements
+                };
+                if !elements.contains_key(&id) {
+                    self.selected_id = None;
+                }
+                self.selected_ids.retain(|eid| elements.contains_key(eid));
+            } else {
+                self.selected_ids.clear();
+            }
+            if let Ok(mut failed) = self.failed_image_loads.lock() {
+                failed.clear();
+            }
+            self.print_preview_tex = None;
+            self.eyedropper_page_buffer = None;
+            self.preflight_issues = PreflightEngine::audit(&self.doc);
+            self.notify("Undo (Ctrl+Z)");
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(next) = self.redo_stack.pop() {
+            if next.pages.is_empty() {
+                return;
+            }
+            let view = capture_view_state(&self.doc);
+            self.undo_stack.push(self.doc.clone());
+            self.doc = next;
+            apply_view_state(&mut self.doc, view);
+            self.selected_page_indices.clear();
+            self.selected_page_indices.insert(self.doc.active_page_idx);
+            self.page_selection_anchor = Some(self.doc.active_page_idx);
+            self.scroll_to_page_idx = None;
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.clear_transient_modes();
+            if let Some(id) = self.selected_id {
+                let elements = if self.doc.editing_master_page {
+                    &self.doc.master_page.elements
+                } else if let Some(pg) = self.doc.pages.get(self.doc.active_page_idx) {
+                    &pg.elements
+                } else {
+                    &self.doc.master_page.elements
+                };
+                if !elements.contains_key(&id) {
+                    self.selected_id = None;
+                }
+                self.selected_ids.retain(|eid| elements.contains_key(eid));
+            } else {
+                self.selected_ids.clear();
+            }
+            if let Ok(mut failed) = self.failed_image_loads.lock() {
+                failed.clear();
+            }
+            self.print_preview_tex = None;
+            self.eyedropper_page_buffer = None;
+            self.preflight_issues = PreflightEngine::audit(&self.doc);
+            self.notify("Redo (Ctrl+Y)");
+        }
+    }
+
+    pub fn set_selected_text_align(&mut self, align: HorizontalAlign) {
+        if let Some(id) = self.selected_id {
+            self.snapshot_for_undo();
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                if let ElementPayload::TextFrame { style, .. } = &mut elem.payload {
+                    style.align = align;
+                }
+            }
+            self.editing_text_id = None;
+            self.notify(format!("Text Align: {:?}", align));
+        }
+    }
+
+    pub fn set_selected_text_valign(&mut self, valign: VerticalAlign) {
+        if let Some(id) = self.selected_id {
+            self.snapshot_for_undo();
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                if let ElementPayload::TextFrame { vertical_align, .. } = &mut elem.payload {
+                    *vertical_align = valign;
+                }
+            }
+            self.editing_text_id = None;
+            self.notify(format!("Vertical Align: {:?}", valign));
+        }
+    }
+
+    pub fn set_selected_text_columns(&mut self, cols: usize) {
+        if let Some(id) = self.selected_id {
+            self.snapshot_for_undo();
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                if let ElementPayload::TextFrame { columns, .. } = &mut elem.payload {
+                    *columns = cols;
+                }
+            }
+            self.editing_text_id = None;
+            self.notify(format!("Columns: {}", cols));
+        }
+    }
+
+    pub fn palette(&self) -> StudioPalette {
+        if self.dark_mode { PALETTE_DARK } else { PALETTE_LIGHT }
+    }
+
+    pub fn fit_page_to_window(&mut self, canvas_rect: egui::Rect) {
+        let page_dim = self.doc.format.dimensions_pt();
+        let margin = 50.0_f32;
+        let avail_w = (canvas_rect.width() - margin * 2.0_f32).max(100.0_f32);
+        let avail_h = (canvas_rect.height() - margin * 2.0_f32).max(100.0_f32);
+        let zoom = (avail_w / page_dim.x).min(avail_h / page_dim.y).clamp(0.15_f32, 4.0_f32);
+        self.viewport.zoom = zoom;
+        self.viewport.pan.x = (canvas_rect.width() - page_dim.x * zoom) * 0.5_f32;
+        self.viewport.pan.y = (canvas_rect.height() - page_dim.y * zoom) * 0.5_f32;
+        self.notify(format!("Fit Page ({:.0}%)", zoom * 100.0_f32));
+    }
+
+    pub fn duplicate_selected(&mut self) {
+        let mut src_ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !src_ids.contains(&id) { src_ids.push(id); }
+        }
+        if src_ids.is_empty() { return; }
+
+        // Keep only current-page, visible, unlocked source elements.
+        let mut found: Vec<(ElementId, LayoutElement)> = Vec::new();
+        let mut skipped_locked = 0usize;
+        {
+            let page = if self.doc.editing_master_page {
+                &self.doc.master_page
+            } else {
+                match self.doc.pages.get(self.doc.active_page_idx) {
+                    Some(page) => page,
+                    None => return,
+                }
+            };
+            for sid in &src_ids {
+                if let Some(elem) = page.elements.get(sid) {
+                    if self.element_is_locked_for_edit(elem) {
+                        skipped_locked += 1;
+                    } else if elem.visible {
+                        found.push((*sid, elem.clone()));
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            if skipped_locked > 0 {
+                self.notify("Cannot duplicate locked object(s); unlock them first");
+            }
+            return;
+        }
+
+        let src_id_list: Vec<ElementId> = found.iter().map(|(id, _)| *id).collect();
+        let was_grouped = if src_id_list.len() > 1 {
+            // Require every duplicated source to belong to the *same* group.
+            let mut gids = src_id_list
+                .iter()
+                .filter_map(|id| self.doc.element_groups.get(id).copied());
+            match gids.next() {
+                Some(gid) => gids.all(|g| g == gid),
+                None => false,
+            }
+        } else {
+            false
+        };
+        let new_gid = if was_grouped { Some(self.next_group_id()) } else { None };
+
+        self.snapshot_for_undo();
+        let new_ids: Vec<ElementId> = (0..found.len()).map(|_| self.allocate_next_id()).collect();
+        let mut created_ids: Vec<ElementId> = Vec::with_capacity(new_ids.len());
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            for ((_, mut dup), new_id) in found.into_iter().zip(new_ids) {
+                dup.id = new_id;
+                dup.name = format!("{} (Copy)", dup.name);
+                dup.x += 18.0_f32;
+                dup.y += 18.0_f32;
+                page.elements.insert(new_id, dup);
+                created_ids.push(new_id);
+            }
+        }
+
+        if !created_ids.is_empty() {
+            if let Some(gid) = new_gid {
+                for &nid in &created_ids {
+                    self.doc.element_groups.insert(nid, gid);
+                }
+            }
+            self.selected_id = created_ids.last().copied();
+            self.selected_ids = created_ids.iter().copied().collect();
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.clear_transient_modes();
+            self.print_preview_tex = None;
+            self.preflight_issues = PreflightEngine::audit(&self.doc);
+            let count = created_ids.len();
+            let mut msg = if count == 1 {
+                "Duplicated Element".to_string()
+            } else {
+                format!("Duplicated {} Elements", count)
+            };
+            if skipped_locked > 0 {
+                msg.push_str(&format!(" (skipped {} locked)", skipped_locked));
+            }
+            self.notify(msg);
+        }
+    }
+
+    pub fn delete_selected(&mut self) {
+        let mut candidates: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !candidates.contains(&id) { candidates.push(id); }
+        }
+        if candidates.is_empty() { return; }
+
+        let mut to_delete: Vec<ElementId> = Vec::new();
+        let mut skipped_locked = 0usize;
+        {
+            let page = if self.doc.editing_master_page {
+                &self.doc.master_page
+            } else {
+                match self.doc.pages.get(self.doc.active_page_idx) {
+                    Some(page) => page,
+                    None => return,
+                }
+            };
+            for id in candidates {
+                if let Some(elem) = page.elements.get(&id) {
+                    if self.element_is_locked_for_edit(elem) {
+                        skipped_locked += 1;
+                    } else {
+                        to_delete.push(id);
+                    }
+                }
+            }
+        }
+        if to_delete.is_empty() {
+            if skipped_locked > 0 {
+                self.notify("Cannot delete locked object(s); unlock them first");
+            }
+            return;
+        }
+
+        self.snapshot_for_undo();
+        let count = to_delete.len();
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            for id in &to_delete {
+                page.elements.remove(id);
+                self.doc.element_groups.remove(id);
+            }
+        }
+        self.selected_id = None;
+        self.selected_ids.clear();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.print_preview_tex = None;
+        self.preflight_issues = PreflightEngine::audit(&self.doc);
+        self.optimize_memory();
+        let mut msg = if count == 1 {
+            "Deleted Element".to_string()
+        } else {
+            format!("Deleted {} Elements", count)
+        };
+        if skipped_locked > 0 {
+            msg.push_str(&format!(" (skipped {} locked)", skipped_locked));
+        }
+        self.notify(msg);
+    }
+
+    pub fn copy_selected(&mut self, ctx: Option<&egui::Context>) {
+        self.last_copied_clipboard_seq = None;
+        let mut src_ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !src_ids.contains(&id) { src_ids.push(id); }
+        }
+        if src_ids.is_empty() { return; }
+
+        if src_ids.len() > 1 {
+            let was_grouped = self.is_selection_single_group();
+            let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+            let copied: Vec<LayoutElement> = src_ids.iter().filter_map(|id| page.elements.get(id).cloned()).collect();
+            if copied.is_empty() { return; }
+            self.clipboard = copied.last().cloned();
+            self.clipboard_multi = copied.clone();
+            self.clipboard_multi_grouped = was_grouped;
+            if let Some(c) = ctx {
+                if let Ok(json_str) = serde_json::to_string(&copied) {
+                    c.output_mut(|o| o.copied_text = json_str);
+                }
+            }
+            let count = copied.len();
+            self.notify(if was_grouped {
+                format!("Copied Group ({} elements)", count)
+            } else {
+                format!("Copied {} elements", count)
+            });
+            return;
+        }
+
+        self.clipboard_multi.clear();
+        self.clipboard_multi_grouped = false;
+        if let Some(&id) = src_ids.first() {
+            let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+            if let Some(elem) = page.elements.get(&id) {
+                self.clipboard = Some(elem.clone());
+                let mut text_to_clipboard = None;
+
+                match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        text_to_clipboard = Some(text.clone());
+                        let preview = if text.chars().count() > 20 {
+                            format!("{}...", text.chars().take(20).collect::<String>())
+                        } else {
+                            text.clone()
+                        };
+                        self.notify(format!("Copied Text ({})", preview));
+                    }
+                    ElementPayload::Table { rows, cells, .. } => {
+                        let mut tsv = String::new();
+                        for r in 0..*rows {
+                            if let Some(row) = cells.get(r) {
+                                tsv.push_str(&row.join("\t"));
+                                tsv.push('\n');
+                            }
+                        }
+                        text_to_clipboard = Some(tsv);
+                        self.notify("Copied Table (Shareable with Excel / Word)");
+                    }
+                    ElementPayload::PictureFrame { image_path, .. } => {
+                        let mut copied_bmp = false;
+                        if let Some(ref p) = image_path {
+                            #[cfg(target_os = "windows")]
+                            {
+                                copied_bmp = copy_image_to_windows_clipboard(p);
+                            }
+                        }
+                        if copied_bmp {
+                            #[cfg(target_os = "windows")]
+                            {
+                                self.last_copied_clipboard_seq = Some(get_windows_clipboard_seq());
+                            }
+                            if let Some(c) = ctx {
+                                c.output_mut(|o| o.copied_text.clear());
+                            }
+                            self.notify("Copied Image Frame & Bitmap to Clipboard");
+                        } else {
+                            if let Ok(json_str) = serde_json::to_string(elem) {
+                                text_to_clipboard = Some(json_str);
+                            }
+                            self.notify(format!("Copied '{}'", elem.name));
+                        }
+                    }
+                    _ => {
+                        if let Ok(json_str) = serde_json::to_string(elem) {
+                            text_to_clipboard = Some(json_str);
+                        }
+                        self.notify(format!("Copied '{}'", elem.name));
+                    }
+                }
+
+                if let (Some(c), Some(t)) = (ctx, text_to_clipboard) {
+                    c.output_mut(|o| o.copied_text = t);
+                }
+            }
+        }
+    }
+
+    pub fn cut_selected(&mut self, ctx: Option<&egui::Context>) {
+        self.copy_selected(ctx);
+        self.delete_selected();
+    }
+
+    pub fn paste_clipboard_content(&mut self, raw_text_opt: Option<String>) {
+        let has_text = raw_text_opt.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+        #[cfg(target_os = "windows")]
+        if !has_text {
+            let is_own_image_copy = self.last_copied_clipboard_seq == Some(get_windows_clipboard_seq())
+                && matches!(
+                    self.clipboard.as_ref().map(|e| &e.payload),
+                    Some(ElementPayload::PictureFrame { .. })
+                );
+            if !is_own_image_copy {
+                if let Some(img_path) = paste_image_from_windows_clipboard() {
+                    self.editing_text_id = None;
+                    self.editing_table_cell = None;
+                    self.clear_transient_modes();
+                    // Only fill a selected PictureFrame if it is an empty placeholder;
+                    // otherwise deselect so Ctrl+V inserts a new image instead of overwriting.
+                    let selected_is_populated_pic = self.selected_id.map(|id| {
+                        let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                        matches!(
+                            page.elements.get(&id).map(|e| &e.payload),
+                            Some(ElementPayload::PictureFrame { image_path: Some(_), .. })
+                        )
+                    }).unwrap_or(false);
+                    if selected_is_populated_pic {
+                        self.select_single(None);
+                    }
+                    self.handle_dropped_image(&img_path);
+                    return;
+                }
+            }
+        }
+        if !has_text
+            && self.clipboard.is_none()
+            && self.clipboard_multi.is_empty()
+        {
+            return;
+        }
+        if let Some(ref raw) = raw_text_opt {
+            let trimmed = raw.trim();
+            let path = std::path::Path::new(trimmed);
+            if path.exists() && path.is_file() {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tiff" | "webp" | "svg" | "heic" | "heif") {
+                    self.editing_text_id = None;
+                    self.editing_table_cell = None;
+                    self.clear_transient_modes();
+                    self.handle_dropped_image(trimmed);
+                    return;
+                }
+            }
+        }
+        self.snapshot_for_undo();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+
+        if let Some(raw) = raw_text_opt {
+            let trimmed = raw.trim();
+
+            // 0. If OS clipboard text matches our internal copied TextFrame or Table, preserve full formatting!
+            if let Some(ref clip_elem) = self.clipboard {
+                let matches_internal = match &clip_elem.payload {
+                    ElementPayload::TextFrame { text, .. } => text == &raw,
+                    ElementPayload::Table { rows, cells, .. } => {
+                        let mut tsv = String::new();
+                        for r in 0..*rows {
+                            if let Some(row) = cells.get(r) {
+                                tsv.push_str(&row.join("\t"));
+                                tsv.push('\n');
+                            }
+                        }
+                        tsv.trim() == trimmed
+                    }
+                    _ => false,
+                };
+                if matches_internal {
+                    let mut elem = clip_elem.clone();
+                    elem.id = new_id;
+                    elem.name = format!("{} (Pasted)", elem.name);
+                    elem.x += 16.0_f32;
+                    elem.y += 16.0_f32;
+                    let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                    page.elements.insert(new_id, elem);
+                    self.select_single(Some(new_id));
+                    self.preflight_issues = PreflightEngine::audit(&self.doc);
+                    self.notify("Pasted Element (Preserved Formatting)");
+                    return;
+                }
+            }
+
+            // 1a. Try internal Oxide JSON Vec<LayoutElement> (multi-select / group copy)
+            if let Ok(elems) = serde_json::from_str::<Vec<LayoutElement>>(trimmed) {
+                if !elems.is_empty() {
+                    let new_gid = if self.clipboard_multi_grouped && elems.len() > 1 {
+                        Some(self.next_group_id())
+                    } else {
+                        None
+                    };
+                    let mut new_ids = Vec::with_capacity(elems.len());
+                    new_ids.push(new_id);
+                    for _ in 1..elems.len() {
+                        new_ids.push(self.allocate_next_id());
+                    }
+                    {
+                        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                        for (mut elem, nid) in elems.into_iter().zip(new_ids.iter().copied()) {
+                            elem.id = nid;
+                            elem.name = format!("{} (Pasted)", elem.name);
+                            elem.x += 16.0_f32;
+                            elem.y += 16.0_f32;
+                            page.elements.insert(nid, elem);
+                        }
+                    }
+                    if let Some(gid) = new_gid {
+                        for &nid in &new_ids {
+                            self.doc.element_groups.insert(nid, gid);
+                        }
+                    }
+                    self.selected_id = new_ids.last().copied();
+                    self.selected_ids = new_ids.iter().copied().collect();
+                    self.preflight_issues = PreflightEngine::audit(&self.doc);
+                    self.notify(format!("Pasted {} Elements", new_ids.len()));
+                    return;
+                }
+            }
+
+            // 1. Try internal Oxide JSON LayoutElement
+            if let Ok(mut elem) = serde_json::from_str::<LayoutElement>(trimmed) {
+                elem.id = new_id;
+                elem.name = format!("{} (Pasted)", elem.name);
+                elem.x += 16.0_f32;
+                elem.y += 16.0_f32;
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                page.elements.insert(new_id, elem);
+                self.select_single(Some(new_id));
+                self.preflight_issues = PreflightEngine::audit(&self.doc);
+                self.notify("Pasted Element");
+                return;
+            }
+
+            // 2. Try Tab-Separated Table data (from Excel, Word, Google Sheets, web tables)
+            if raw.contains('\t') && raw.contains('\n') {
+                let lines: Vec<&str> = raw.lines().filter(|l| !l.is_empty()).collect();
+                if !lines.is_empty() {
+                    let mut cells = Vec::new();
+                    let mut max_cols = 1;
+                    for l in &lines {
+                        let row: Vec<String> = l.split('\t').map(|s| s.trim().to_string()).collect();
+                        max_cols = max_cols.max(row.len());
+                        cells.push(row);
+                    }
+                    let num_rows = cells.len();
+                    if num_rows > 512 || max_cols > 512 {
+                        self.notify("Pasted table exceeds the 512 × 512 cell limit");
+                        return;
+                    }
+                    for r in &mut cells {
+                        while r.len() < max_cols { r.push(String::new()); }
+                    }
+                    let col_w = 80.0_f32;
+                    let row_h = 24.0_f32;
+                    let total_w = (col_w * max_cols as f32).min(page_dim.x - 40.0);
+                    let total_h = (row_h * num_rows as f32).min(page_dim.y - 40.0);
+                    let actual_cw = total_w / max_cols as f32;
+                    let actual_rh = total_h / num_rows as f32;
+
+                    let elem = LayoutElement {
+                        id: new_id,
+                        name: format!("Pasted Table #{}", new_id),
+                        x: (page_dim.x - total_w).max(20.0) * 0.5,
+                        y: (page_dim.y - total_h).max(20.0) * 0.5,
+                        width: total_w,
+                        height: total_h,
+                        rotation_deg: 0.0,
+                        opacity: 1.0,
+                        locked: false,
+                        visible: true,
+                        layer_id: self.doc.active_layer_id,
+                        payload: ElementPayload::Table {
+                            rows: num_rows,
+                            cols: max_cols,
+                            cells,
+                            col_widths: vec![actual_cw; max_cols],
+                            row_heights: vec![actual_rh; num_rows],
+                            cell_padding_pt: 4.0,
+                            border_color: [180, 200, 225, 255],
+                            border_width: 1.0,
+                            header_fill: Some([225, 235, 250, 255]),
+                            alt_row_fill: Some([248, 250, 254, 255]),
+                        },
+                    };
+                    let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                    page.elements.insert(new_id, elem);
+                    self.select_single(Some(new_id));
+                    self.preflight_issues = PreflightEngine::audit(&self.doc);
+                    self.notify(format!("Pasted Table ({} × {}) from External App", num_rows, max_cols));
+                    return;
+                }
+            }
+
+            // 4. Plain text from external app
+            if !trimmed.is_empty() {
+                let w = 280.0_f32;
+                let est_lines = (raw.len() / 35).max(raw.lines().count()).max(1);
+                let h = (est_lines as f32 * 20.0_f32).clamp(40.0_f32, 400.0_f32);
+                let elem = LayoutElement {
+                    id: new_id,
+                    name: format!("Pasted Text #{}", new_id),
+                    x: (page_dim.x - w) * 0.5,
+                    y: (page_dim.y - h) * 0.5,
+                    width: w,
+                    height: h,
+                    rotation_deg: 0.0,
+                    opacity: 1.0,
+                    locked: false,
+                    visible: true,
+                    layer_id: self.doc.active_layer_id,
+                    payload: ElementPayload::TextFrame {
+                        text: raw,
+                        style: TextStyle::default(),
+                        columns: 1,
+                        column_gutter_pt: 0.0,
+                        padding_pt: [4.0; 4],
+                        vertical_align: VerticalAlign::Top,
+                        is_overset: false,
+                    },
+                };
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                page.elements.insert(new_id, elem);
+                self.select_single(Some(new_id));
+                self.preflight_issues = PreflightEngine::audit(&self.doc);
+                self.notify("Pasted Text from External App");
+                return;
+            }
+        }
+
+        // 5a. Fallback: paste internal multi-element / group clipboard
+        if !self.clipboard_multi.is_empty() {
+            let elems = self.clipboard_multi.clone();
+            let new_gid = if self.clipboard_multi_grouped && elems.len() > 1 {
+                Some(self.next_group_id())
+            } else {
+                None
+            };
+            let mut new_ids = Vec::with_capacity(elems.len());
+            new_ids.push(new_id);
+            for _ in 1..elems.len() {
+                new_ids.push(self.allocate_next_id());
+            }
+            {
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                for (mut elem, nid) in elems.into_iter().zip(new_ids.iter().copied()) {
+                    elem.id = nid;
+                    elem.name = format!("{} (Pasted)", elem.name);
+                    elem.x += 16.0_f32;
+                    elem.y += 16.0_f32;
+                    page.elements.insert(nid, elem);
+                }
+            }
+            if let Some(gid) = new_gid {
+                for &nid in &new_ids {
+                    self.doc.element_groups.insert(nid, gid);
+                }
+            }
+            self.selected_id = new_ids.last().copied();
+            self.selected_ids = new_ids.iter().copied().collect();
+            self.preflight_issues = PreflightEngine::audit(&self.doc);
+            self.notify(format!("Pasted {} Elements", new_ids.len()));
+            return;
+        }
+
+        // 5. Fallback: paste internal clipboard
+        if let Some(mut elem) = self.clipboard.clone() {
+            elem.id = new_id;
+            elem.name = format!("{} (Pasted)", elem.name);
+            elem.x += 16.0_f32;
+            elem.y += 16.0_f32;
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            page.elements.insert(new_id, elem);
+            self.select_single(Some(new_id));
+            self.preflight_issues = PreflightEngine::audit(&self.doc);
+            self.notify("Pasted Element");
+        }
+    }
+
+    pub fn paste_clipboard(&mut self) {
+        self.paste_clipboard_content(None);
+    }
+
+    pub fn bring_to_front(&mut self) {
+        let mut target_ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !target_ids.contains(&id) { target_ids.push(id); }
+        }
+        if target_ids.is_empty() { return; }
+        target_ids.sort_unstable();
+
+        let old_page_ids: Vec<ElementId> = self
+            .current_page_map()
+            .map(|page| page.keys().copied().collect())
+            .unwrap_or_default();
+        if old_page_ids.is_empty() { return; }
+        let target_ids: Vec<ElementId> = target_ids
+            .into_iter()
+            .filter(|id| old_page_ids.contains(id))
+            .collect();
+        if target_ids.is_empty() { return; }
+
+        let primary_old = self.selected_id;
+        let mut old_selected: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = primary_old {
+            if !old_selected.contains(&id) { old_selected.push(id); }
+        }
+
+        // Desired stacking order: unselected elements in original BTreeMap
+        // order first, then the selected elements (sorted) on top.
+        let target_set: HashSet<ElementId> = target_ids.iter().copied().collect();
+        let mut desired: Vec<ElementId> = old_page_ids
+            .iter()
+            .copied()
+            .filter(|id| !target_set.contains(id))
+            .collect();
+        desired.extend(target_ids.iter().copied());
+
+        self.snapshot_for_undo();
+        let remap = self.reassign_page_element_ids(&desired);
+        if remap.is_empty() { return; }
+
+        self.selected_ids.clear();
+        for old_id in &old_selected {
+            if let Some(&new_id) = remap.get(old_id) {
+                self.selected_ids.insert(new_id);
+            }
+        }
+        self.selected_id = primary_old
+            .and_then(|p| remap.get(&p).copied())
+            .or_else(|| target_ids.iter().rev().find_map(|id| remap.get(id).copied()))
+            .or_else(|| self.selected_ids.iter().next().copied());
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.preflight_dirty = true;
+        self.notify(if target_ids.len() == 1 { "Brought to Front".to_string() } else { format!("Brought {} Elements to Front", target_ids.len()) });
+    }
+
+    pub fn send_to_back(&mut self) {
+        let mut target_ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !target_ids.contains(&id) { target_ids.push(id); }
+        }
+        if target_ids.is_empty() { return; }
+        target_ids.sort_unstable();
+
+        let old_page_ids: Vec<ElementId> = self
+            .current_page_map()
+            .map(|page| page.keys().copied().collect())
+            .unwrap_or_default();
+        if old_page_ids.is_empty() { return; }
+        let target_ids: Vec<ElementId> = target_ids
+            .into_iter()
+            .filter(|id| old_page_ids.contains(id))
+            .collect();
+        if target_ids.is_empty() { return; }
+
+        let primary_old = self.selected_id;
+        let mut old_selected: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = primary_old {
+            if !old_selected.contains(&id) { old_selected.push(id); }
+        }
+
+        // Every element on the page gets a fresh globally unique ID. Selected
+        // elements come first in BTreeMap order (bottom of the z-order), then
+        // the remaining elements in their original order. This never reuses
+        // low IDs from another page or the master page.
+        self.snapshot_for_undo();
+        let remap = self.reassign_page_element_ids(&target_ids);
+        if remap.is_empty() { return; }
+
+        self.selected_ids.clear();
+        for old_id in &old_selected {
+            if let Some(&new_id) = remap.get(old_id) {
+                self.selected_ids.insert(new_id);
+            }
+        }
+        self.selected_id = primary_old
+            .and_then(|p| remap.get(&p).copied())
+            .or_else(|| self.selected_ids.iter().next().copied());
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.preflight_dirty = true;
+        self.notify(if target_ids.len() == 1 { "Sent to Back".to_string() } else { format!("Sent {} Elements to Back", target_ids.len()) });
+    }
+
+    pub fn insert_page_number_box(&mut self, align: egui::Align2) {
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+        let m = self.doc.margins;
+        let w = 80.0_f32;
+        let h = 24.0_f32;
+        let (x, y) = match align {
+            egui::Align2::LEFT_TOP => (m.inside_left, m.top),
+            egui::Align2::CENTER_TOP => ((page_dim.x - w) * 0.5_f32, m.top),
+            egui::Align2::RIGHT_TOP => (page_dim.x - m.outside_right - w, m.top),
+            egui::Align2::LEFT_BOTTOM => (m.inside_left, page_dim.y - m.bottom - h),
+            egui::Align2::CENTER_BOTTOM => ((page_dim.x - w) * 0.5_f32, page_dim.y - m.bottom - h),
+            egui::Align2::RIGHT_BOTTOM => (page_dim.x - m.outside_right - w, page_dim.y - m.bottom - h),
+            _ => ((page_dim.x - w) * 0.5_f32, page_dim.y - m.bottom - h),
+        };
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Page Number #{}", new_id),
+            x,
+            y,
+            width: w,
+            height: h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::TextFrame {
+                text: "{#page}".to_string(),
+                style: TextStyle {
+                    font_family: "Segoe UI".to_string(),
+                    font_size: 11.0_f32,
+                    align: match align {
+                        egui::Align2::LEFT_TOP | egui::Align2::LEFT_BOTTOM => HorizontalAlign::Left,
+                        egui::Align2::RIGHT_TOP | egui::Align2::RIGHT_BOTTOM => HorizontalAlign::Right,
+                        _ => HorizontalAlign::Center,
+                    },
+                    color: [60, 70, 85, 255],
+                    ..Default::default()
+                },
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [2.0_f32; 4],
+                vertical_align: VerticalAlign::Center,
+                is_overset: false,
+            },
+        };
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.notify("Inserted Page Number Box ({#page})");
+    }
+
+    pub fn insert_serial_decal_box(&mut self) {
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+        let w = 180.0_f32;
+        let h = 48.0_f32;
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Serial Decal Box #{}", new_id),
+            x: (page_dim.x - w) * 0.5_f32,
+            y: (page_dim.y - h) * 0.5_f32,
+            width: w,
+            height: h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::TextFrame {
+                text: "{#serial}".to_string(),
+                style: TextStyle {
+                    font_family: "Consolas".to_string(),
+                    font_size: 32.0_f32,
+                    bold: true,
+                    align: HorizontalAlign::Center,
+                    color: [180, 20, 20, 255],
+                    ..Default::default()
+                },
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [2.0_f32; 4],
+                vertical_align: VerticalAlign::Center,
+                is_overset: false,
+            },
+        };
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.notify("Inserted Serial Number Decal ({#serial})");
+    }
+
+    pub fn insert_heading(&mut self) {
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+        let w = 400.0_f32;
+        let h = 50.0_f32;
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Heading #{}", new_id),
+            x: (page_dim.x - w) * 0.5_f32,
+            y: page_dim.y * 0.25_f32,
+            width: w,
+            height: h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::TextFrame {
+                text: String::new(),
+                style: TextStyle {
+                    font_family: "Segoe UI".to_string(),
+                    font_size: 32.0_f32,
+                    bold: true,
+                    align: HorizontalAlign::Center,
+                    color: [20, 25, 35, 255],
+                    ..Default::default()
+                },
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [2.0_f32; 4],
+                vertical_align: VerticalAlign::Center,
+                is_overset: false,
+            },
+        };
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.editing_text_id = Some(new_id);
+        self.just_started_text_edit = true;
+        self.notify("Added Heading");
+    }
+
+    pub fn insert_body_text(&mut self) {
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+        let w = 320.0_f32;
+        let h = 72.0_f32;
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Body Text #{}", new_id),
+            x: (page_dim.x - w) * 0.5_f32,
+            y: page_dim.y * 0.44_f32,
+            width: w,
+            height: h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::TextFrame {
+                text: String::new(),
+                style: TextStyle {
+                    font_family: "Segoe UI".to_string(),
+                    font_size: 13.0_f32,
+                    bold: false,
+                    align: HorizontalAlign::Left,
+                    color: [40, 45, 55, 255],
+                    ..Default::default()
+                },
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [2.0_f32; 4],
+                vertical_align: VerticalAlign::Top,
+                is_overset: false,
+            },
+        };
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.editing_text_id = Some(new_id);
+        self.just_started_text_edit = true;
+        self.notify("Added Body Text");
+    }
+
+    // ========================================================================
+    // MICROSOFT PUBLISHER ALIGNMENT & DISTRIBUTION SUITE
+    // ========================================================================
+
+
+    // ========================================================================
+    // MICROSOFT PUBLISHER PAGE NAVIGATION & MANAGEMENT SUITE
+    // ========================================================================
+
+    pub fn page_add_batch(&mut self, count: usize, position_mode: usize, target_idx: usize) {
+        if count == 0 { return; }
+        self.snapshot_for_undo();
+        let total = self.doc.pages.len();
+        let mut insert_pos = match position_mode {
+            1 => target_idx.min(total), // Before target
+            2 => total,                 // At End
+            _ => (target_idx + 1).min(total), // After target (default)
+        };
+
+        for _i in 0..count {
+            let next_id = self.allocate_page_id();
+            let label = format!("Page {}", insert_pos + 1);
+            self.doc.pages.insert(insert_pos, DocumentPage::new(next_id, label));
+            insert_pos += 1;
+        }
+
+        self.doc.active_page_idx = (insert_pos - 1).min(self.doc.pages.len().saturating_sub(1));
+        self.selected_page_indices.clear();
+        self.selected_page_indices.insert(self.doc.active_page_idx);
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+        self.doc.editing_master_page = false;
+        self.select_single(None);
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.notify(format!("Added {} new pages (total: {})", count, self.doc.pages.len()));
+    }
+
+    pub fn page_duplicate_batch(&mut self, count: usize, position_mode: usize, source_idx: usize) {
+        if count == 0 || source_idx >= self.doc.pages.len() { return; }
+        self.snapshot_for_undo();
+        let src_page = self.doc.pages[source_idx].clone();
+        let total = self.doc.pages.len();
+        let mut insert_pos = match position_mode {
+            1 => source_idx.min(total), // Before source
+            2 => total,                 // At End
+            _ => (source_idx + 1).min(total), // After source (default)
+        };
+
+        for _ in 0..count {
+            let next_id = self.allocate_page_id();
+            let mut dup = src_page.clone();
+            dup.id = next_id;
+            dup.label = format!("Page {}", insert_pos + 1);
+            let mut new_elements = std::collections::BTreeMap::new();
+            let mut group_remap: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+            for (old_id, mut elem) in dup.elements {
+                let new_id = self.allocate_next_id();
+                elem.id = new_id;
+                if let Some(&old_gid) = self.doc.element_groups.get(&old_id) {
+                    let new_gid = *group_remap.entry(old_gid).or_insert_with(|| {
+                        self.next_group_id()
+                    });
+                    self.doc.element_groups.insert(new_id, new_gid);
+                }
+                new_elements.insert(new_id, elem);
+            }
+            dup.elements = new_elements;
+            self.doc.pages.insert(insert_pos, dup);
+            insert_pos += 1;
+        }
+
+        self.doc.active_page_idx = (insert_pos - 1).min(self.doc.pages.len().saturating_sub(1));
+        self.selected_page_indices.clear();
+        self.selected_page_indices.insert(self.doc.active_page_idx);
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+        self.doc.editing_master_page = false;
+        self.select_single(None);
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.notify(format!("Created {} duplicate(s) of Page {}", count, source_idx + 1));
+    }
+
+    pub fn page_add_blank(&mut self, after_idx: Option<usize>) {
+        self.snapshot_for_undo();
+        let next_id = self.allocate_page_id();
+        let insert_pos = match after_idx {
+            Some(idx) => (idx + 1).min(self.doc.pages.len()),
+            None => self.doc.pages.len(),
+        };
+        self.doc.pages.insert(insert_pos, DocumentPage::new(next_id, format!("Page {}", insert_pos + 1)));
+        self.doc.active_page_idx = insert_pos;
+        self.selected_page_indices.clear();
+        self.selected_page_indices.insert(self.doc.active_page_idx);
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+        self.doc.editing_master_page = false;
+        self.select_single(None);
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.notify(format!("Added Page {}", insert_pos + 1));
+    }
+
+    pub fn page_duplicate(&mut self, p_idx: usize) {
+        if p_idx < self.doc.pages.len() {
+            self.snapshot_for_undo();
+            let cur = self.doc.pages[p_idx].clone();
+            let next_id = self.allocate_page_id();
+            let mut dup = cur;
+            dup.id = next_id;
+            dup.label = format!("Page {}", p_idx + 2);
+            // Re-key elements to ensure unique IDs and clone group memberships
+            let mut new_elements = std::collections::BTreeMap::new();
+            let mut group_remap: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+            for (old_id, mut elem) in dup.elements {
+                let new_id = self.allocate_next_id();
+                elem.id = new_id;
+                if let Some(&old_gid) = self.doc.element_groups.get(&old_id) {
+                    let new_gid = *group_remap.entry(old_gid).or_insert_with(|| {
+                        self.next_group_id()
+                    });
+                    self.doc.element_groups.insert(new_id, new_gid);
+                }
+                new_elements.insert(new_id, elem);
+            }
+            dup.elements = new_elements;
+            let insert_pos = p_idx + 1;
+            self.doc.pages.insert(insert_pos, dup);
+            self.doc.active_page_idx = insert_pos;
+            self.selected_page_indices.clear();
+            self.selected_page_indices.insert(self.doc.active_page_idx);
+            self.page_selection_anchor = Some(self.doc.active_page_idx);
+            self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+            self.doc.editing_master_page = false;
+            self.select_single(None);
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.clear_transient_modes();
+            self.notify(format!("Duplicated Page {} to Page {}", p_idx + 1, insert_pos + 1));
+        }
+    }
+
+    pub fn select_page_with_modifiers(&mut self, p_idx: usize, ctrl: bool, shift: bool) {
+        let total = self.doc.pages.len();
+        if p_idx >= total { return; }
+        self.selected_page_indices.retain(|&i| i < total);
+
+        if shift {
+            let anchor = if self.selected_page_indices.is_empty() {
+                self.doc.active_page_idx.min(total - 1)
+            } else {
+                self.page_selection_anchor
+                    .filter(|&a| a < total)
+                    .unwrap_or_else(|| self.doc.active_page_idx.min(total - 1))
+            };
+            if !ctrl { self.selected_page_indices.clear(); }
+            let (lo, hi) = if anchor <= p_idx { (anchor, p_idx) } else { (p_idx, anchor) };
+            for i in lo..=hi { self.selected_page_indices.insert(i); }
+            self.page_selection_anchor = Some(anchor);
+            self.doc.active_page_idx = p_idx;
+        } else if ctrl {
+            if self.selected_page_indices.is_empty() && self.doc.active_page_idx < total {
+                self.selected_page_indices.insert(self.doc.active_page_idx);
+            }
+            if self.selected_page_indices.contains(&p_idx) {
+                if self.selected_page_indices.len() > 1 {
+                    self.selected_page_indices.remove(&p_idx);
+                    if self.doc.active_page_idx == p_idx {
+                        if let Some(&fb) = self.selected_page_indices.iter().next_back() {
+                            self.doc.active_page_idx = fb;
+                        }
+                    }
+                }
+            } else {
+                self.selected_page_indices.insert(p_idx);
+                self.doc.active_page_idx = p_idx;
+            }
+            self.page_selection_anchor = Some(p_idx);
+        } else {
+            self.selected_page_indices.clear();
+            self.selected_page_indices.insert(p_idx);
+            self.page_selection_anchor = Some(p_idx);
+            self.doc.active_page_idx = p_idx;
+        }
+
+        self.eyedropper_page_buffer = None;
+        self.doc.editing_master_page = false;
+        self.select_single(None);
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+
+        let n = self.selected_page_indices.len();
+        if n > 1 {
+            self.notify(format!("Selected {} pages (Right-click to delete)", n));
+        } else {
+            self.notify(format!("Switched to Page {}", self.doc.active_page_idx + 1));
+        }
+    }
+
+    pub fn page_delete(&mut self, p_idx: usize) {
+        if self.doc.pages.len() > 1 && p_idx < self.doc.pages.len() {
+            let old_active_idx = self.doc.active_page_idx.min(self.doc.pages.len() - 1);
+            let old_active_id = self.doc.pages.get(old_active_idx).map(|p| p.id);
+            self.snapshot_for_undo();
+            let removed = self.doc.pages.remove(p_idx);
+            let removed_id = removed.id;
+            for eid in removed.elements.keys() {
+                self.doc.element_groups.remove(eid);
+            }
+            // Keep viewing the same page when an earlier page was removed; when
+            // the viewed page itself was deleted, show the page now at its
+            // index (or the previous page if it was last).
+            let new_len = self.doc.pages.len();
+            let fallback = if p_idx < old_active_idx {
+                old_active_idx.saturating_sub(1)
+            } else {
+                old_active_idx
+            }
+            .min(new_len.saturating_sub(1));
+            let new_active = if old_active_id == Some(removed_id) {
+                p_idx.min(new_len.saturating_sub(1))
+            } else if let Some(id) = old_active_id {
+                self.doc
+                    .pages
+                    .iter()
+                    .position(|p| p.id == id)
+                    .unwrap_or(fallback)
+            } else {
+                fallback
+            };
+            self.doc.active_page_idx = new_active.min(new_len.saturating_sub(1));
+            self.selected_page_indices.clear();
+            self.selected_page_indices.insert(self.doc.active_page_idx);
+            self.page_selection_anchor = Some(self.doc.active_page_idx);
+            self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+            self.select_single(None);
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.print_preview_tex = None;
+            self.eyedropper_page_buffer = None;
+            self.clear_transient_modes();
+            self.optimize_memory();
+            self.notify(format!("Deleted Page {}", p_idx + 1));
+        } else if self.doc.pages.len() <= 1 {
+            self.notify("Cannot delete the only page in document");
+        }
+    }
+
+    pub fn page_delete_multiple(&mut self, indices: &[usize]) {
+        let total = self.doc.pages.len();
+        if total <= 1 {
+            self.notify("Cannot delete the only page in document");
+            return;
+        }
+        let mut to_remove: Vec<usize> = indices.iter().copied().filter(|&i| i < total).collect();
+        to_remove.sort_unstable();
+        to_remove.dedup();
+        if to_remove.is_empty() { return; }
+        let mut kept_one = false;
+        if to_remove.len() >= total {
+            to_remove.remove(0);
+            kept_one = true;
+        }
+        if to_remove.is_empty() {
+            self.notify("Cannot delete the only page in document");
+            return;
+        }
+        let old_active_idx = self.doc.active_page_idx.min(total - 1);
+        let removed_below_active = to_remove.iter().filter(|&&i| i < old_active_idx).count();
+        self.snapshot_for_undo();
+        let removed_count = to_remove.len();
+        for &p_idx in to_remove.iter().rev() {
+            let removed = self.doc.pages.remove(p_idx);
+            for eid in removed.elements.keys() {
+                self.doc.element_groups.remove(eid);
+            }
+        }
+        // The page at the old active slot (after earlier removals) becomes
+        // active; if the active page itself was removed this is the following
+        // page (or the previous one when the active page was last).
+        self.doc.active_page_idx = old_active_idx
+            .saturating_sub(removed_below_active)
+            .min(self.doc.pages.len().saturating_sub(1));
+        self.selected_page_indices.clear();
+        self.selected_page_indices.insert(self.doc.active_page_idx);
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+        self.select_single(None);
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.print_preview_tex = None;
+        self.eyedropper_page_buffer = None;
+        self.clear_transient_modes();
+        self.optimize_memory();
+        if kept_one {
+            self.notify(format!("Deleted {} page(s) (kept 1 remaining page)", removed_count));
+        } else {
+            self.notify(format!("Deleted {} selected page(s)", removed_count));
+        }
+    }
+
+    pub fn page_move_up(&mut self, p_idx: usize) {
+        if p_idx > 0 && p_idx < self.doc.pages.len() {
+            self.snapshot_for_undo();
+            self.doc.pages.swap(p_idx, p_idx - 1);
+            self.doc.active_page_idx = p_idx - 1;
+            self.selected_page_indices.clear();
+            self.selected_page_indices.insert(self.doc.active_page_idx);
+            self.page_selection_anchor = Some(self.doc.active_page_idx);
+            self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+            self.select_single(None);
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.print_preview_tex = None;
+            self.clear_transient_modes();
+            self.notify(format!("Moved Page to Position {}", p_idx));
+        }
+    }
+
+    pub fn page_move_down(&mut self, p_idx: usize) {
+        if p_idx + 1 < self.doc.pages.len() {
+            self.snapshot_for_undo();
+            self.doc.pages.swap(p_idx, p_idx + 1);
+            self.doc.active_page_idx = p_idx + 1;
+            self.selected_page_indices.clear();
+            self.selected_page_indices.insert(self.doc.active_page_idx);
+            self.page_selection_anchor = Some(self.doc.active_page_idx);
+            self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+            self.select_single(None);
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.print_preview_tex = None;
+            self.clear_transient_modes();
+            self.notify(format!("Moved Page to Position {}", p_idx + 2));
+        }
+    }
+
+    pub fn page_rename(&mut self, p_idx: usize, new_label: String) {
+        if p_idx < self.doc.pages.len() && !new_label.trim().is_empty() {
+            self.snapshot_for_undo();
+            self.doc.pages[p_idx].label = new_label.trim().to_string();
+            self.notify(format!("Renamed Page {}", p_idx + 1));
+        }
+    }
+
+    // ========================================================================
+    // MEMORY & CACHE OPTIMIZER (SCRIBUS / GIMP / LIBREOFFICE ARCHITECTURE)
+    // ========================================================================
+
+    pub fn optimize_memory(&mut self) {
+        // 1. Collect all image keys currently referenced across all pages & master page
+        let mut referenced_keys: std::collections::HashSet<(String, ImageColorMode)> = std::collections::HashSet::new();
+        for page in &self.doc.pages {
+            for elem in page.elements.values() {
+                if let ElementPayload::PictureFrame { image_path: Some(ref p), color_mode, .. } = elem.payload {
+                    referenced_keys.insert((p.clone(), color_mode));
+                }
+            }
+        }
+        for elem in self.doc.master_page.elements.values() {
+            if let ElementPayload::PictureFrame { image_path: Some(ref p), color_mode, .. } = elem.payload {
+                referenced_keys.insert((p.clone(), color_mode));
+            }
+        }
+        for (ti, tab) in self.tabs.iter().enumerate() {
+            if ti == self.active_tab_idx {
+                continue;
+            }
+            for page in &tab.doc.pages {
+                for elem in page.elements.values() {
+                    if let ElementPayload::PictureFrame { image_path: Some(ref p), color_mode, .. } = elem.payload {
+                        referenced_keys.insert((p.clone(), color_mode));
+                    }
+                }
+            }
+            for elem in tab.doc.master_page.elements.values() {
+                if let ElementPayload::PictureFrame { image_path: Some(ref p), color_mode, .. } = elem.payload {
+                    referenced_keys.insert((p.clone(), color_mode));
+                }
+            }
+        }
+        {
+            let mut collect_doc = |d: &PublisherDocument| {
+                for page in &d.pages {
+                    for elem in page.elements.values() {
+                        if let ElementPayload::PictureFrame { image_path: Some(ref p), color_mode, .. } = elem.payload {
+                            referenced_keys.insert((p.clone(), color_mode));
+                        }
+                    }
+                }
+                for elem in d.master_page.elements.values() {
+                    if let ElementPayload::PictureFrame { image_path: Some(ref p), color_mode, .. } = elem.payload {
+                        referenced_keys.insert((p.clone(), color_mode));
+                    }
+                }
+            };
+            for snap in &self.undo_stack { collect_doc(snap); }
+            for snap in &self.redo_stack { collect_doc(snap); }
+            for (ti, tab) in self.tabs.iter().enumerate() {
+                if ti == self.active_tab_idx { continue; }
+                for snap in &tab.undo_stack { collect_doc(snap); }
+                for snap in &tab.redo_stack { collect_doc(snap); }
+            }
+        }
+        if let Some(ref elem) = self.clipboard {
+            if let ElementPayload::PictureFrame { image_path: Some(ref p), color_mode, .. } = elem.payload {
+                referenced_keys.insert((p.clone(), color_mode));
+            }
+        }
+        for elem in &self.clipboard_multi {
+            if let ElementPayload::PictureFrame { image_path: Some(ref p), color_mode, .. } = elem.payload {
+                referenced_keys.insert((p.clone(), color_mode));
+            }
+        }
+
+        // 2. Evict any texture handle not present in the document
+        let before_count = self.image_texture_cache.len();
+        self.image_texture_cache.retain(|k, _| referenced_keys.contains(k));
+        let freed_textures = before_count.saturating_sub(self.image_texture_cache.len());
+        let active_page_ids: std::collections::HashSet<u64> = self.doc.pages.iter().map(|p| p.id).collect();
+        self.page_thumbnail_cache.retain(|pid, _| active_page_ids.contains(pid));
+
+        // 3. Bound the undo stack to 40 deep states (consistent with snapshot_for_undo)
+        let before_undo = self.undo_stack.len();
+        if self.undo_stack.len() > 40 {
+            let drain_count = self.undo_stack.len() - 40;
+            self.undo_stack.drain(0..drain_count);
+        }
+        let freed_undo = before_undo.saturating_sub(self.undo_stack.len());
+
+        // 4. Retain failure entries only for still-referenced assets to prevent re-queue loops
+        if let Ok(mut failed) = self.failed_image_loads.lock() {
+            failed.retain(|k| referenced_keys.contains(k));
+        }
+
+        if freed_textures > 0 || freed_undo > 0 {
+            self.notify(format!(
+                "Memory Optimized: Freed {} stale GPU textures, pruned {} undo states",
+                freed_textures, freed_undo
+            ));
+        }
+    }
+
+    pub fn is_selection_single_group(&self) -> bool {
+        if self.selected_ids.len() < 2 {
+            return false;
+        }
+        let mut iter = self.selected_ids.iter();
+        let Some(first) = iter.next() else { return false; };
+        let Some(&gid) = self.doc.element_groups.get(first) else { return false; };
+        iter.all(|id| self.doc.element_groups.get(id) == Some(&gid))
+    }
+
+    pub fn selection_has_any_group(&self) -> bool {
+        if let Some(id) = self.selected_id {
+            if self.doc.element_groups.contains_key(&id) { return true; }
+        }
+        self.selected_ids.iter().any(|id| self.doc.element_groups.contains_key(id))
+    }
+
+    fn active_selected_unlocked_ids(&self) -> Vec<ElementId> {
+        let mut ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !ids.contains(&id) { ids.push(id); }
+        }
+        let Some(page) = self.current_page_map() else {
+            return Vec::new();
+        };
+        ids.into_iter()
+            .filter(|id| {
+                page.get(id)
+                    .map(|e| self.element_is_selectable(e))
+                    .unwrap_or(false)
+            })
+            .collect()
+    }
+
+    fn selected_bounds(&self, ids: &[ElementId]) -> Option<egui::Rect> {
+        let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for id in ids {
+            if let Some(e) = page.elements.get(id) {
+                min_x = min_x.min(e.x);
+                min_y = min_y.min(e.y);
+                max_x = max_x.max(e.x + e.width);
+                max_y = max_y.max(e.y + e.height);
+            }
+        }
+        if min_x.is_finite() {
+            Some(egui::Rect::from_min_max(egui::pos2(min_x, min_y), egui::pos2(max_x, max_y)))
+        } else {
+            None
+        }
+    }
+
+    pub fn align_selected_left(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        let Some(bounds) = self.selected_bounds(&ids) else { return; };
+        self.snapshot_for_undo();
+        let align_to_each_other = self.align_mode == AlignTargetMode::RelativeToObjects && ids.len() > 1 && !self.is_selection_single_group();
+        if align_to_each_other {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) { elem.x = bounds.min.x; }
+            }
+            self.notify("Aligned Selected Objects Left");
+            return;
+        }
+        let target_x = match self.align_mode {
+            AlignTargetMode::RelativeToMargins => self.doc.margins.inside_left,
+            AlignTargetMode::RelativeToObjects => {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                let other_min_x = page.elements.iter()
+                    .filter(|(&eid, _)| !ids.contains(&eid))
+                    .map(|(_, e)| e.x)
+                    .fold(f32::INFINITY, f32::min);
+                if other_min_x.is_finite() { other_min_x } else { self.doc.margins.inside_left }
+            }
+        };
+        let dx = target_x - bounds.min.x;
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        for id in &ids {
+            if let Some(elem) = page.elements.get_mut(id) { elem.x += dx; }
+        }
+        let mode_str = if self.align_mode == AlignTargetMode::RelativeToMargins { "To Margin" } else { "To Objects" };
+        self.notify(format!("Aligned Left ({})", mode_str));
+    }
+
+    pub fn align_selected_h_center(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        let Some(bounds) = self.selected_bounds(&ids) else { return; };
+        self.snapshot_for_undo();
+        let align_to_each_other = self.align_mode == AlignTargetMode::RelativeToObjects && ids.len() > 1 && !self.is_selection_single_group();
+        if align_to_each_other {
+            let cx = bounds.center().x;
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) { elem.x = cx - elem.width * 0.5_f32; }
+            }
+            self.notify("Aligned Selected Objects Center H");
+            return;
+        }
+        let page_w = self.doc.format.dimensions_pt().x;
+        let target_center_x = match self.align_mode {
+            AlignTargetMode::RelativeToMargins => {
+                let m = self.doc.margins;
+                (m.inside_left + (page_w - m.outside_right)) * 0.5_f32
+            }
+            AlignTargetMode::RelativeToObjects => {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                let mut sum_center = 0.0_f32;
+                let mut count = 0;
+                for (&eid, e) in &page.elements {
+                    if !ids.contains(&eid) {
+                        sum_center += e.x + e.width * 0.5_f32;
+                        count += 1;
+                    }
+                }
+                if count > 0 { sum_center / count as f32 } else { page_w * 0.5_f32 }
+            }
+        };
+        let dx = target_center_x - bounds.center().x;
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        for id in &ids {
+            if let Some(elem) = page.elements.get_mut(id) { elem.x += dx; }
+        }
+        let mode_str = if self.align_mode == AlignTargetMode::RelativeToMargins { "To Margin" } else { "To Objects" };
+        self.notify(format!("Aligned Center Horizontal ({})", mode_str));
+    }
+
+    pub fn align_selected_right(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        let Some(bounds) = self.selected_bounds(&ids) else { return; };
+        self.snapshot_for_undo();
+        let align_to_each_other = self.align_mode == AlignTargetMode::RelativeToObjects && ids.len() > 1 && !self.is_selection_single_group();
+        if align_to_each_other {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) { elem.x = bounds.max.x - elem.width; }
+            }
+            self.notify("Aligned Selected Objects Right");
+            return;
+        }
+        let page_w = self.doc.format.dimensions_pt().x;
+        let target_right = match self.align_mode {
+            AlignTargetMode::RelativeToMargins => page_w - self.doc.margins.outside_right,
+            AlignTargetMode::RelativeToObjects => {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                let other_max_right = page.elements.iter()
+                    .filter(|(&eid, _)| !ids.contains(&eid))
+                    .map(|(_, e)| e.x + e.width)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                if other_max_right.is_finite() { other_max_right } else { page_w - self.doc.margins.outside_right }
+            }
+        };
+        let dx = target_right - bounds.max.x;
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        for id in &ids {
+            if let Some(elem) = page.elements.get_mut(id) { elem.x += dx; }
+        }
+        let mode_str = if self.align_mode == AlignTargetMode::RelativeToMargins { "To Margin" } else { "To Objects" };
+        self.notify(format!("Aligned Right ({})", mode_str));
+    }
+
+    pub fn align_selected_top(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        let Some(bounds) = self.selected_bounds(&ids) else { return; };
+        self.snapshot_for_undo();
+        let align_to_each_other = self.align_mode == AlignTargetMode::RelativeToObjects && ids.len() > 1 && !self.is_selection_single_group();
+        if align_to_each_other {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) { elem.y = bounds.min.y; }
+            }
+            self.notify("Aligned Selected Objects Top");
+            return;
+        }
+        let target_y = match self.align_mode {
+            AlignTargetMode::RelativeToMargins => self.doc.margins.top,
+            AlignTargetMode::RelativeToObjects => {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                let other_min_y = page.elements.iter()
+                    .filter(|(&eid, _)| !ids.contains(&eid))
+                    .map(|(_, e)| e.y)
+                    .fold(f32::INFINITY, f32::min);
+                if other_min_y.is_finite() { other_min_y } else { self.doc.margins.top }
+            }
+        };
+        let dy = target_y - bounds.min.y;
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        for id in &ids {
+            if let Some(elem) = page.elements.get_mut(id) { elem.y += dy; }
+        }
+        let mode_str = if self.align_mode == AlignTargetMode::RelativeToMargins { "To Margin" } else { "To Objects" };
+        self.notify(format!("Aligned Top ({})", mode_str));
+    }
+
+    pub fn align_selected_v_center(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        let Some(bounds) = self.selected_bounds(&ids) else { return; };
+        self.snapshot_for_undo();
+        let align_to_each_other = self.align_mode == AlignTargetMode::RelativeToObjects && ids.len() > 1 && !self.is_selection_single_group();
+        if align_to_each_other {
+            let cy = bounds.center().y;
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) { elem.y = cy - elem.height * 0.5_f32; }
+            }
+            self.notify("Aligned Selected Objects Middle");
+            return;
+        }
+        let page_h = self.doc.format.dimensions_pt().y;
+        let target_middle_y = match self.align_mode {
+            AlignTargetMode::RelativeToMargins => {
+                let m = self.doc.margins;
+                (m.top + (page_h - m.bottom)) * 0.5_f32
+            }
+            AlignTargetMode::RelativeToObjects => {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                let mut sum_center = 0.0_f32;
+                let mut count = 0;
+                for (&eid, e) in &page.elements {
+                    if !ids.contains(&eid) {
+                        sum_center += e.y + e.height * 0.5_f32;
+                        count += 1;
+                    }
+                }
+                if count > 0 { sum_center / count as f32 } else { page_h * 0.5_f32 }
+            }
+        };
+        let dy = target_middle_y - bounds.center().y;
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        for id in &ids {
+            if let Some(elem) = page.elements.get_mut(id) { elem.y += dy; }
+        }
+        let mode_str = if self.align_mode == AlignTargetMode::RelativeToMargins { "To Margin" } else { "To Objects" };
+        self.notify(format!("Aligned Middle ({})", mode_str));
+    }
+
+    pub fn align_selected_bottom(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        let Some(bounds) = self.selected_bounds(&ids) else { return; };
+        self.snapshot_for_undo();
+        let align_to_each_other = self.align_mode == AlignTargetMode::RelativeToObjects && ids.len() > 1 && !self.is_selection_single_group();
+        if align_to_each_other {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) { elem.y = bounds.max.y - elem.height; }
+            }
+            self.notify("Aligned Selected Objects Bottom");
+            return;
+        }
+        let page_h = self.doc.format.dimensions_pt().y;
+        let target_bottom = match self.align_mode {
+            AlignTargetMode::RelativeToMargins => page_h - self.doc.margins.bottom,
+            AlignTargetMode::RelativeToObjects => {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                let other_max_bottom = page.elements.iter()
+                    .filter(|(&eid, _)| !ids.contains(&eid))
+                    .map(|(_, e)| e.y + e.height)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                if other_max_bottom.is_finite() { other_max_bottom } else { page_h - self.doc.margins.bottom }
+            }
+        };
+        let dy = target_bottom - bounds.max.y;
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        for id in &ids {
+            if let Some(elem) = page.elements.get_mut(id) { elem.y += dy; }
+        }
+        let mode_str = if self.align_mode == AlignTargetMode::RelativeToMargins { "To Margin" } else { "To Objects" };
+        self.notify(format!("Aligned Bottom ({})", mode_str));
+    }
+
+    pub fn distribute_elements_horizontal(&mut self) {
+        // Distribute only the currently selected unlocked/visible elements,
+        // never every element on the page.
+        let selected = self.active_selected_unlocked_ids();
+        let mut ids: Vec<(ElementId, f32)> = {
+            let Some(page) = self.current_page_map() else {
+                return;
+            };
+            selected
+                .iter()
+                .filter_map(|id| page.get(id).map(|e| (*id, e.x)))
+                .collect()
+        };
+        if ids.len() >= 3 {
+            self.snapshot_for_undo();
+            ids.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            let first_x = ids[0].1;
+            let last_x = ids[ids.len() - 1].1;
+            let step = (last_x - first_x) / (ids.len() - 1) as f32;
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for (i, (id, _)) in ids.iter().enumerate() {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    elem.x = first_x + i as f32 * step;
+                }
+            }
+            self.print_preview_tex = None;
+            self.notify("Distributed Objects Horizontally");
+        } else {
+            self.notify("Select 3+ unlocked visible objects to distribute horizontally");
+        }
+    }
+
+    pub fn distribute_elements_vertical(&mut self) {
+        let selected = self.active_selected_unlocked_ids();
+        let mut ids: Vec<(ElementId, f32)> = {
+            let Some(page) = self.current_page_map() else {
+                return;
+            };
+            selected
+                .iter()
+                .filter_map(|id| page.get(id).map(|e| (*id, e.y)))
+                .collect()
+        };
+        if ids.len() >= 3 {
+            self.snapshot_for_undo();
+            ids.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            let first_y = ids[0].1;
+            let last_y = ids[ids.len() - 1].1;
+            let step = (last_y - first_y) / (ids.len() - 1) as f32;
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for (i, (id, _)) in ids.iter().enumerate() {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    elem.y = first_y + i as f32 * step;
+                }
+            }
+            self.print_preview_tex = None;
+            self.notify("Distributed Objects Vertically");
+        } else {
+            self.notify("Select 3+ unlocked visible objects to distribute vertically");
+        }
+    }
+
+    // ========================================================================
+    // NATIVE PDF EXPORT & PRINT ENGINE
+    // ========================================================================
+
+    pub fn save_project(&mut self) {
+        // Never mutate `doc.print_setup` (or the tab title/path) before the
+        // write succeeds: Save As may be cancelled and the write may fail.
+        if let Some(path) = self.current_project_path.clone() {
+            let _ = self.write_project_to_file(&path);
+        } else {
+            self.save_project_as();
+        }
+    }
+
+    pub fn save_project_as(&mut self) {
+        let def_name = if self.doc.title.ends_with(".oxpub") {
+            self.doc.title.clone()
+        } else {
+            format!("{}.oxpub", self.doc.title)
+        };
+        if let Some(path) = save_project_file_dialog(&def_name) {
+            let fname = std::path::Path::new(&path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&def_name)
+                .to_string();
+            // Commit path/title/baseline only after the atomic write succeeds.
+            if self.write_document_with_title(&path, Some(&fname)) {
+                self.current_project_path = Some(path);
+            }
+        }
+    }
+
+    /// Build the document that should be serialized: content plus the live
+    /// print settings (which are not synced into `doc` until a save) and an
+    /// optional new title (for Save As).
+    fn build_save_document(&self, title_override: Option<&str>) -> PublisherDocument {
+        let mut doc = self.doc.clone();
+        doc.print_setup = Some(self.print_setup_settings.clone());
+        if let Some(title) = title_override {
+            doc.title = title.to_string();
+        }
+        doc
+    }
+
+    /// Validate, serialize and atomically write the project. Updates the live
+    /// document's `print_setup`/title, the dirty baseline and Recent Files only
+    /// after the write (and rename) succeeded.
+    fn write_document_with_title(&mut self, path: &str, title_override: Option<&str>) -> bool {
+        let doc_for_write = self.build_save_document(title_override);
+        if let Err(err) = doc_for_write.validate_for_save() {
+            self.notify(format!("Save Failed: {}", err));
+            return false;
+        }
+        let json_str = match serde_json::to_string_pretty(&doc_for_write) {
+            Ok(s) => s,
+            Err(err) => {
+                self.notify(format!("Serialization Failed: {}", err));
+                return false;
+            }
+        };
+        if let Err(err) = atomic_write_file(path, json_str.as_bytes()) {
+            self.notify(format!("Save Failed: {}", err));
+            return false;
+        }
+        // Commit in-memory state only after the destination holds the new file.
+        self.doc.print_setup = Some(self.print_setup_settings.clone());
+        if let Some(title) = title_override {
+            self.doc.title = title.to_string();
+        }
+        self.last_saved_state_json = self.doc.content_json(&self.print_setup_settings);
+        self.studio_settings.push_recent(path);
+        // Once every open tab is clean there is no recovery work left; remove
+        // stale autosave session/legacy files so the next launch offers
+        // nothing misleading.
+        if !self.has_any_unsaved_changes() {
+            self.clear_autosave();
+        }
+        let fname = std::path::Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project.oxpub")
+            .to_string();
+        self.notify(format!("Saved Project: {}", fname));
+        true
+    }
+
+
+    pub fn select_single(&mut self, id: Option<ElementId>) {
+        let mut new_selected_id: Option<ElementId> = None;
+        let mut new_selected_ids: std::collections::BTreeSet<ElementId> =
+            std::collections::BTreeSet::new();
+        if let Some(eid) = id {
+            let page_has_eid = self
+                .current_page_map()
+                .map(|page| page.contains_key(&eid))
+                .unwrap_or(false);
+            if page_has_eid {
+                new_selected_id = Some(eid);
+                // Group expansion is restricted to existing, visible,
+                // unlocked members on the current page so cross-page IDs,
+                // stale IDs, locked members and hidden layers are not pulled
+                // into the selection.
+                if let Some(&gid) = self.doc.element_groups.get(&eid) {
+                    new_selected_ids.extend(self.group_member_ids_current_page(gid));
+                }
+                new_selected_ids.insert(eid);
+            }
+        }
+        self.selected_id = new_selected_id;
+        self.selected_ids = new_selected_ids;
+    }
+
+    pub fn toggle_select_multi(&mut self, eid: ElementId) {
+        let selectable = self
+            .current_page_map()
+            .and_then(|page| page.get(&eid))
+            .map(|elem| self.element_is_selectable(elem))
+            .unwrap_or(false);
+        if !selectable {
+            // Removing a stale selected id is still allowed; adding a new
+            // element requires it to exist, be visible and be unlocked.
+            if self.selected_ids.contains(&eid) {
+                self.selected_ids.remove(&eid);
+                if self.selected_id == Some(eid) {
+                    self.selected_id = self.selected_ids.iter().next().copied();
+                }
+            }
+            return;
+        }
+        if self.selected_ids.contains(&eid) {
+            self.selected_ids.remove(&eid);
+            if self.selected_id == Some(eid) {
+                self.selected_id = self.selected_ids.iter().next().copied();
+            }
+            if let Some(cur) = self.selected_id {
+                if !self.selected_ids.contains(&cur) {
+                    self.selected_id = self.selected_ids.iter().next().copied();
+                }
+            }
+        } else {
+            if let Some(cur) = self.selected_id {
+                let cur_exists = self
+                    .current_page_map()
+                    .map(|page| page.contains_key(&cur))
+                    .unwrap_or(false);
+                if cur_exists {
+                    self.selected_ids.insert(cur);
+                }
+            }
+            if let Some(&gid) = self.doc.element_groups.get(&eid) {
+                let members = self.group_member_ids_current_page(gid);
+                self.selected_ids.extend(members);
+            }
+            self.selected_ids.insert(eid);
+            self.selected_id = Some(eid);
+        }
+    }
+
+    pub fn group_selected(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        if ids.len() < 2 {
+            self.notify("Select 2+ unlocked objects (Shift+Click) to group");
+            return;
+        }
+        self.snapshot_for_undo();
+        let new_gid = self.next_group_id();
+        let count = ids.len();
+        for &id in &ids {
+            self.doc.element_groups.insert(id, new_gid);
+        }
+        self.selected_ids = ids.iter().copied().collect();
+        if self.selected_id.map(|id| !ids.contains(&id)).unwrap_or(true) {
+            self.selected_id = ids.last().copied();
+        }
+        self.preflight_dirty = true;
+        self.notify(format!("Grouped {} objects (Ctrl+G)", count));
+    }
+
+    pub fn ungroup_selected(&mut self) {
+        let mut target_gids = std::collections::HashSet::new();
+        if let Some(id) = self.selected_id {
+            if let Some(&g) = self.doc.element_groups.get(&id) { target_gids.insert(g); }
+        }
+        for &id in &self.selected_ids {
+            if let Some(&g) = self.doc.element_groups.get(&id) { target_gids.insert(g); }
+        }
+        if target_gids.is_empty() {
+            self.notify("Selected object is not in a group");
+            return;
+        }
+        self.snapshot_for_undo();
+        self.doc.element_groups.retain(|_, g| !target_gids.contains(g));
+        self.notify("Ungrouped objects (Ctrl+Shift+G)");
+    }
+
+    pub fn export_page_proof_image(&mut self) {
+        let raw_title = self.doc.title.trim_end_matches(".oxpub").trim_end_matches(".pdf");
+        let def_name = format!("{}_p{}_proof.png", raw_title, self.doc.active_page_idx + 1);
+        if let Some(export_path) = save_image_proof_dialog(&def_name) {
+            #[cfg(target_os = "windows")]
+            {
+                if let Some((w, h, rgb)) = NativePageRasterizer::render_page_layout_to_rgb(&self.doc, self.doc.active_page_idx, 300.0_f32) {
+                    if let Some(img) = image::RgbImage::from_raw(w, h, rgb) {
+                        match img.save(&export_path) {
+                            Ok(_) => {
+                                let opened = open_path_in_default_app(&export_path);
+                                self.notify(format!(
+                                    "Exported 300 DPI Proof: {} ({}×{} px){}",
+                                    export_path,
+                                    w,
+                                    h,
+                                    if opened { "" } else { " (could not open file)" }
+                                ));
+                            }
+                            Err(e) => self.notify(format!("Proof Export Failed: {}", e)),
+                        }
+                    }
+                } else {
+                    self.notify("Failed to rasterize page proof");
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = export_path;
+                self.notify("300 DPI GDI+ proof export is available on Windows");
+            }
+        }
+    }
+
+    pub fn package_project_with_images(&mut self) {
+        // Packaging is an export: it writes a self-contained copy without
+        // changing the live document's print setup, path or dirty baseline.
+        let def_name = if self.doc.title.ends_with(".oxpub") {
+            self.doc.title.clone()
+        } else {
+            format!("{}.oxpub", self.doc.title)
+        };
+        if let Some(dest_path) = save_project_file_dialog(&def_name) {
+            let dest_p = std::path::Path::new(&dest_path);
+            let stem = dest_p.file_stem().and_then(|s| s.to_str()).unwrap_or("project");
+            let assets_folder_name = format!("{}_assets", stem);
+            let assets_dir = dest_p
+                .parent()
+                .map(|p| p.join(&assets_folder_name))
+                .unwrap_or_else(|| std::path::PathBuf::from(&assets_folder_name));
+
+            let mut portable_doc = self.doc.clone();
+            portable_doc.print_setup = Some(self.print_setup_settings.clone());
+            let package_title = dest_p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&def_name)
+                .to_string();
+            portable_doc.title = package_title;
+            if let Err(err) = portable_doc.validate_for_save() {
+                self.notify(format!("Package Failed: {}", err));
+                return;
+            }
+
+            // Map each unique source image path to a unique asset filename so
+            // two images with the same basename never overwrite each other.
+            let mut asset_map: HashMap<String, String> = HashMap::new();
+            let mut used_names: HashSet<String> = HashSet::new();
+            let mut created_dir = false;
+            let (relocate_result, copied_assets): (Result<(), String>, usize) = {
+                let mut relocate = |elem: &mut LayoutElement| -> Result<(), String> {
+                    let ElementPayload::PictureFrame { image_path: Some(ref mut path_str), .. } =
+                        elem.payload
+                    else {
+                        return Ok(());
+                    };
+                    let src = std::path::Path::new(path_str.as_str());
+                    if path_str.trim().is_empty() || !src.is_file() {
+                        return Err(format!(
+                            "Missing image for '{}': {}",
+                            elem.name,
+                            if path_str.is_empty() { "(empty path)" } else { path_str.as_str() }
+                        ));
+                    }
+                    let source_key = path_str.clone();
+                    let asset_name = if let Some(existing) = asset_map.get(&source_key) {
+                        existing.clone()
+                    } else {
+                        let file_name = src
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|n| !n.is_empty())
+                            .ok_or_else(|| format!("Invalid image file name: {}", path_str))?;
+                        let file_stem = src
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("image");
+                        let extension = src
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .filter(|e| !e.is_empty());
+                        let mut candidate = file_name.to_string();
+                        let mut suffix = 2usize;
+                        while used_names.contains(&candidate.to_ascii_lowercase()) {
+                            candidate = match extension {
+                                Some(ext) => format!("{}_{}.{}", file_stem, suffix, ext),
+                                None => format!("{}_{}", file_stem, suffix),
+                            };
+                            suffix += 1;
+                        }
+                        used_names.insert(candidate.to_ascii_lowercase());
+                        asset_map.insert(source_key.clone(), candidate.clone());
+                        candidate
+                    };
+                    if !created_dir {
+                        std::fs::create_dir_all(&assets_dir).map_err(|e| {
+                            format!(
+                                "Could not create image folder '{}': {}",
+                                assets_dir.display(),
+                                e
+                            )
+                        })?;
+                        created_dir = true;
+                    }
+                    let dst = assets_dir.join(&asset_name);
+                    let same_file = src == dst
+                        || (dst.exists()
+                            && std::fs::canonicalize(src).ok() == std::fs::canonicalize(&dst).ok());
+                    if !same_file {
+                        std::fs::copy(src, &dst).map_err(|e| {
+                            format!(
+                                "Could not copy image '{}' to '{}': {}",
+                                src.display(),
+                                dst.display(),
+                                e
+                            )
+                        })?;
+                    }
+                    *path_str = format!("{}/{}", assets_folder_name, asset_name);
+                    Ok(())
+                };
+                let mut result = Ok(());
+                for elem in portable_doc.master_page.elements.values_mut() {
+                    if let Err(err) = relocate(elem) {
+                        result = Err(err);
+                        break;
+                    }
+                }
+                if result.is_ok() {
+                    'pages: for pg in &mut portable_doc.pages {
+                        for elem in pg.elements.values_mut() {
+                            if let Err(err) = relocate(elem) {
+                                result = Err(err);
+                                break 'pages;
+                            }
+                        }
+                    }
+                }
+                drop(relocate);
+                let count = asset_map.len();
+                (result, count)
+            };
+            if let Err(err) = relocate_result {
+                self.notify(format!("Package Failed: {}", err));
+                return;
+            }
+
+            let json_str = match serde_json::to_string_pretty(&portable_doc) {
+                Ok(s) => s,
+                Err(err) => {
+                    self.notify(format!("Package Failed: {}", err));
+                    return;
+                }
+            };
+            match atomic_write_file(&dest_path, json_str.as_bytes()) {
+                Ok(_) => {
+                    self.studio_settings.push_recent(&dest_path);
+                    self.notify(format!(
+                        "Packaged Portable Project ({} image(s) bundled in {})",
+                        copied_assets, assets_folder_name
+                    ));
+                }
+                Err(e) => self.notify(format!("Package Save Failed: {}", e)),
+            }
+        }
+    }
+
+    pub fn load_csv_data_merge(&mut self) {
+        if let Some(path) = open_csv_file_dialog() {
+            match std::fs::read_to_string(&path) {
+                Ok(content) => {
+                    let (headers, rows) = parse_csv_content(&content);
+                    if headers.is_empty() || rows.is_empty() {
+                        self.notify("CSV file has no data rows");
+                        return;
+                    }
+                    self.snapshot_for_undo();
+                    let preview_tokens: Vec<String> = headers.iter().take(4).map(|h| format!("{{#{}}}", h)).collect();
+                    let row_count = rows.len();
+                    self.doc.csv_headers = headers;
+                    self.doc.csv_rows = rows;
+                    self.print_preview_tex = None;
+                    self.notify(format!("CSV Loaded ({} rows) — Use tokens: {}", row_count, preview_tokens.join(", ")));
+                }
+                Err(e) => self.notify(format!("CSV Read Error: {}", e)),
+            }
+        }
+    }
+
+    pub fn open_project_from_path(&mut self, path: &str) {
+        // If already open in a tab, switch directly to it
+        if self.current_project_path.as_deref().map(|p| p.eq_ignore_ascii_case(path)).unwrap_or(false) {
+            self.notify("Project is already open in the current tab");
+            return;
+        }
+        if let Some(existing_idx) = self.tabs.iter().enumerate().find_map(|(i, t)| {
+            if i != self.active_tab_idx && t.current_project_path.as_deref().map(|p| p.eq_ignore_ascii_case(path)).unwrap_or(false) {
+                Some(i)
+            } else {
+                None
+            }
+        }) {
+            self.switch_to_tab(existing_idx);
+            self.notify("Switched to already-open project tab");
+            return;
+        }
+        match std::fs::read_to_string(path) {
+            Ok(content) => {
+                match serde_json::from_str::<PublisherDocument>(&content) {
+                    Ok(mut loaded_doc) => {
+                        // Repair/validate untrusted model data before it reaches
+                        // any UI or exporter. On failure keep the current state.
+                        if let Err(err) = loaded_doc.repair_loaded_document() {
+                            self.notify(format!("Project Repair Error: {}", err));
+                            return;
+                        }
+                        // Resolve relative image paths against project folder for portable .oxpub projects
+                        if let Some(base_dir) = std::path::Path::new(path).parent() {
+                            let resolve_rel = |elem: &mut LayoutElement| {
+                                if let ElementPayload::PictureFrame { image_path: Some(ref mut p_str), .. } = elem.payload {
+                                    let p = std::path::Path::new(p_str.as_str());
+                                    if p.is_relative() {
+                                        let joined = base_dir.join(p);
+                                        if joined.exists() {
+                                            *p_str = joined.to_string_lossy().to_string();
+                                        }
+                                    }
+                                }
+                            };
+                            for elem in loaded_doc.master_page.elements.values_mut() { resolve_rel(elem); }
+                            for pg in &mut loaded_doc.pages {
+                                for elem in pg.elements.values_mut() { resolve_rel(elem); }
+                            }
+                        }
+
+                        let cur_is_pristine_blank = self.current_project_path.is_none()
+                            && !self.has_unsaved_changes()
+                            && self.doc.pages.len() == 1
+                            && self.doc.pages[0].elements.is_empty()
+                            && self.doc.master_page.elements.is_empty();
+                        if !cur_is_pristine_blank {
+                            self.swap_active_with_slot(self.active_tab_idx);
+                            self.tabs.push(DocumentTab::placeholder());
+                            self.active_tab_idx = self.tabs.len() - 1;
+                        }
+                        // Opening a project always starts with a fresh undo/redo
+                        // history: never leave a pre-open blank snapshot that
+                        // Undo could restore and Save could write over the file.
+                        self.undo_stack.clear();
+                        self.redo_stack.clear();
+                        for (idx, pg) in loaded_doc.pages.iter_mut().enumerate() {
+                            let cleaned = strip_copy_parentheticals(&pg.label);
+                            pg.label = if cleaned.is_empty() { format!("Page {}", idx + 1) } else { cleaned };
+                        }
+                        if let Some(ref a) = loaded_doc.author { self.author_name = a.clone(); }
+                        self.doc = loaded_doc;
+                        if self.doc.pages.is_empty() {
+                            self.doc.pages.push(DocumentPage::new(1, "Page 1".to_string()));
+                        }
+                        if self.doc.active_page_idx >= self.doc.pages.len() {
+                            self.doc.active_page_idx = self.doc.pages.len().saturating_sub(1);
+                        }
+                        self.selected_page_indices.clear();
+                        self.page_selection_anchor = Some(self.doc.active_page_idx);
+                        self.scroll_to_page_idx = None;
+                        self.print_setup_settings = self.doc.print_setup.clone().unwrap_or_default();
+                        self.adapt_print_setup_for_document();
+                        self.current_project_path = Some(path.to_string());
+                        self.last_saved_state_json = self.doc.content_json(&self.print_setup_settings);
+                        self.studio_settings.push_recent(path);
+                        self.selected_id = None;
+                        self.selected_ids.clear();
+                        self.editing_text_id = None;
+                        self.editing_table_cell = None;
+                        self.print_preview_tex = None;
+                        self.print_preview_sheet_idx = 0;
+                        self.page_thumbnail_cache.clear();
+                        self.clear_transient_modes();
+                        self.first_frame_fit = true;
+                        self.preflight_issues = PreflightEngine::audit(&self.doc);
+                        self.optimize_memory();
+                        let fname = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("project.oxpub").to_string();
+                        self.notify(format!("Opened Project: {}", fname));
+                    }
+                    Err(e) => self.notify(format!("Project Parse Error: {}", e)),
+                }
+            }
+            Err(e) => self.notify(format!("File Read Error: {}", e)),
+        }
+    }
+
+    pub fn open_project(&mut self) {
+        if let Some(path) = open_project_file_dialog() {
+            self.open_project_from_path(&path);
+        }
+    }
+
+    /// Atomically write the project. Returns `true` only when validation,
+    /// serialization, the temp-file sync and the final rename all succeeded.
+    pub fn write_project_to_file(&mut self, path: &str) -> bool {
+        self.write_document_with_title(path, None)
+    }
+
+    // ------------------------------------------------------------------
+    // Multi-tab autosave session
+    // ------------------------------------------------------------------
+
+    fn build_autosave_session(&self) -> AutosaveSession {
+        let count = self.tabs.len().max(1);
+        let mut tabs = Vec::with_capacity(count);
+        for idx in 0..count {
+            if idx == self.active_tab_idx {
+                tabs.push(AutosaveSessionTab {
+                    doc: self.doc.clone(),
+                    current_project_path: self.current_project_path.clone(),
+                    print_setup_settings: self.print_setup_settings.clone(),
+                    last_saved_state_json: self.last_saved_state_json.clone(),
+                });
+            } else if let Some(tab) = self.tabs.get(idx) {
+                tabs.push(AutosaveSessionTab {
+                    doc: tab.doc.clone(),
+                    current_project_path: tab.current_project_path.clone(),
+                    print_setup_settings: tab.print_setup_settings.clone(),
+                    last_saved_state_json: tab.last_saved_state_json.clone(),
+                });
+            }
+        }
+        AutosaveSession {
+            version: 1,
+            active_idx: self.active_tab_idx.min(tabs.len().saturating_sub(1)),
+            tabs,
+        }
+    }
+
+    /// Atomically write all open tabs plus their paths/print setups/dirty
+    /// baselines and the active-tab index.
+    pub fn autosave_now(&self) -> bool {
+        let session = self.build_autosave_session();
+        // Refuse to overwrite a good recovery session with a document that
+        // cannot be saved/repaired (non-finite values, newer schema, broken
+        // table/ID invariants), otherwise recovery itself would fail.
+        for tab in &session.tabs {
+            let mut doc = tab.doc.clone();
+            doc.print_setup = Some(tab.print_setup_settings.clone());
+            if doc.validate_for_save().is_err() {
+                return false;
+            }
+        }
+        let json = match serde_json::to_string(&session) {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        atomic_write_file(app_data_path(AUTOSAVE_SESSION_FILE), json.as_bytes()).is_ok()
+    }
+
+    pub fn autosave_available(&self) -> bool {
+        app_data_path(AUTOSAVE_SESSION_FILE).is_file()
+            || app_data_path(AUTOSAVE_FILE).is_file()
+            || std::path::Path::new(AUTOSAVE_FILE).is_file()
+    }
+
+    /// Remove both the multi-tab session and any legacy single-document
+    /// autosave files. Called after successful recovery and by the UI after a
+    /// successful explicit save/clean exit.
+    pub fn clear_autosave(&mut self) {
+        let _ = std::fs::remove_file(app_data_path(AUTOSAVE_SESSION_FILE));
+        let _ = std::fs::remove_file(app_data_path(AUTOSAVE_FILE));
+        let _ = std::fs::remove_file(AUTOSAVE_FILE);
+        self.last_autosave = Instant::now();
+    }
+
+    /// Replace the workspace with recovered tabs. Active tab fields mirror the
+    /// active recovered entry; inactive tabs are stored in `self.tabs`.
+    /// `force_dirty` is used for legacy recovery so the untitled document must
+    /// be explicitly saved (never silently overwritten at the autosave path).
+    fn install_recovered_tabs(
+        &mut self,
+        mut recovered: Vec<AutosaveSessionTab>,
+        active_idx: usize,
+        force_dirty: bool,
+    ) {
+        if recovered.is_empty() {
+            return;
+        }
+        let active_idx = active_idx.min(recovered.len() - 1);
+        let mut slots: Vec<DocumentTab> = Vec::with_capacity(recovered.len());
+        let mut active_tab: Option<AutosaveSessionTab> = None;
+        for (idx, mut tab) in recovered.drain(..).enumerate() {
+            // Never associate a recovered tab with the autosave file itself.
+            if tab
+                .current_project_path
+                .as_deref()
+                .map(is_autosave_path)
+                .unwrap_or(false)
+            {
+                tab.current_project_path = None;
+            }
+            if idx == active_idx {
+                active_tab = Some(tab);
+                slots.push(DocumentTab::placeholder());
+                continue;
+            }
+            let is_dirty = force_dirty
+                || tab.doc.content_json(&tab.print_setup_settings) != tab.last_saved_state_json;
+            slots.push(DocumentTab {
+                doc: tab.doc,
+                undo_stack: Vec::new(),
+                redo_stack: Vec::new(),
+                viewport: CanvasViewport {
+                    pan: egui::Vec2::ZERO,
+                    zoom: 1.0_f32,
+                    canvas_origin: egui::Pos2::ZERO,
+                },
+                current_project_path: tab.current_project_path,
+                last_saved_state_json: tab.last_saved_state_json,
+                print_setup_settings: tab.print_setup_settings,
+                first_frame_fit: true,
+                is_dirty,
+            });
+        }
+        let Some(active_tab) = active_tab else {
+            return;
+        };
+        self.tabs = slots;
+        self.active_tab_idx = active_idx;
+        self.doc = active_tab.doc;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.viewport = CanvasViewport {
+            pan: egui::Vec2::ZERO,
+            zoom: 1.0_f32,
+            canvas_origin: egui::Pos2::ZERO,
+        };
+        self.current_project_path = active_tab.current_project_path;
+        self.print_setup_settings = active_tab.print_setup_settings;
+        self.last_saved_state_json = active_tab.last_saved_state_json;
+        self.first_frame_fit = true;
+        if force_dirty {
+            // Untitled recovered document: baseline empty => has_unsaved true.
+            self.last_saved_state_json = String::new();
+            if self.doc.print_setup.is_none() {
+                self.adapt_print_setup_for_document();
+            }
+        }
+        self.print_setup_settings.source_page_idx = self
+            .print_setup_settings
+            .source_page_idx
+            .min(self.doc.pages.len().saturating_sub(1));
+        if let Some(ref author) = self.doc.author {
+            self.author_name = author.clone();
+        }
+        self.selected_page_indices.clear();
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = None;
+        self.selected_id = None;
+        self.selected_ids.clear();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.print_preview_tex = None;
+        self.print_preview_sheet_idx = 0;
+        self.page_thumbnail_cache.clear();
+        self.eyedropper_page_buffer = None;
+        self.clear_transient_modes();
+        self.preflight_issues = PreflightEngine::audit(&self.doc);
+        self.pending_close_tab_idx = None;
+        self.optimize_memory();
+        self.last_autosave = Instant::now();
+    }
+
+    /// Recover the last autosave session (or, if no session file exists, the
+    /// legacy single-document autosave). Refuses to overwrite a workspace that
+    /// currently has unsaved changes. On success the autosave files are cleared.
+    pub fn recover_autosave(&mut self) -> bool {
+        if self.has_any_unsaved_changes() {
+            self.notify("Save or close unsaved changes before recovering an auto-save");
+            return false;
+        }
+        let session_path = app_data_path(AUTOSAVE_SESSION_FILE);
+        if session_path.is_file() {
+            let content = match std::fs::read_to_string(&session_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.notify(format!("Auto-save read error: {}", e));
+                    return false;
+                }
+            };
+            let session: AutosaveSession = match serde_json::from_str(&content) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.notify(format!("Auto-save parse error: {}", e));
+                    return false;
+                }
+            };
+            if session.version != 1 {
+                self.notify(format!(
+                    "Auto-save session version {} is not supported",
+                    session.version
+                ));
+                return false;
+            }
+            if session.tabs.is_empty() {
+                self.notify("Auto-save session contains no tabs");
+                return false;
+            }
+            let mut repaired: Vec<AutosaveSessionTab> = Vec::with_capacity(session.tabs.len());
+            for (idx, mut tab) in session.tabs.into_iter().enumerate() {
+                if let Err(err) = tab.doc.repair_loaded_document() {
+                    self.notify(format!(
+                        "Auto-save recovery failed for tab {}: {}",
+                        idx + 1,
+                        err
+                    ));
+                    return false;
+                }
+                repaired.push(tab);
+            }
+            let count = repaired.len();
+            let active_idx = session.active_idx.min(count.saturating_sub(1));
+            self.install_recovered_tabs(repaired, active_idx, false);
+            self.clear_autosave();
+            self.notify(format!(
+                "Recovered {} tab(s) from auto-save (review and Save As)",
+                count
+            ));
+            return true;
+        }
+
+        // Legacy single-document fallback: open as an untitled dirty document
+        // with NO project path, so Save cannot overwrite the autosave file.
+        let legacy_path = [app_data_path(AUTOSAVE_FILE), std::path::PathBuf::from(AUTOSAVE_FILE)]
+            .into_iter()
+            .find(|p| p.is_file());
+        let Some(legacy_path) = legacy_path else {
+            self.notify("No auto-save found");
+            return false;
+        };
+        let content = match std::fs::read_to_string(&legacy_path) {
+            Ok(c) => c,
+            Err(e) => {
+                self.notify(format!("Auto-save read error: {}", e));
+                return false;
+            }
+        };
+        let mut doc = match serde_json::from_str::<PublisherDocument>(&content) {
+            Ok(d) => d,
+            Err(e) => {
+                self.notify(format!("Auto-save parse error: {}", e));
+                return false;
+            }
+        };
+        if let Err(err) = doc.repair_loaded_document() {
+            self.notify(format!("Auto-save recovery failed: {}", err));
+            return false;
+        }
+        for (idx, pg) in doc.pages.iter_mut().enumerate() {
+            let cleaned = strip_copy_parentheticals(&pg.label);
+            pg.label = if cleaned.is_empty() {
+                format!("Page {}", idx + 1)
+            } else {
+                cleaned
+            };
+        }
+        let print_setup_settings = doc.print_setup.clone().unwrap_or_default();
+        let tab = AutosaveSessionTab {
+            doc,
+            current_project_path: None,
+            print_setup_settings,
+            last_saved_state_json: String::new(),
+        };
+        self.install_recovered_tabs(vec![tab], 0, true);
+        self.clear_autosave();
+        self.notify("Recovered legacy auto-saved document as untitled (use Save As)");
+        true
+    }
+
+    pub fn table_add_row(&mut self) {
+        const MAX_TABLE_DIM: usize = 512;
+        let Some(id) = self.selected_id else { return; };
+        let at_limit = {
+            let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+            page.elements
+                .get(&id)
+                .map(|e| {
+                    matches!(
+                        &e.payload,
+                        ElementPayload::Table { rows, cols, .. }
+                            if *rows >= MAX_TABLE_DIM || *cols == 0 || *cols > MAX_TABLE_DIM
+                    )
+                })
+                .unwrap_or(false)
+        };
+        if at_limit {
+            self.notify("Table row limit reached (max 512 rows / 512 columns)");
+            return;
+        }
+        self.snapshot_for_undo();
+        let did_add = {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                if let ElementPayload::Table { rows, cols, cells, row_heights, .. } = &mut elem.payload {
+                    let c = *cols;
+                    let r = *rows;
+                    if r == 0 || c == 0 || r >= MAX_TABLE_DIM || c > MAX_TABLE_DIM {
+                        false
+                    } else {
+                        while cells.len() < r { cells.push(vec![String::new(); c]); }
+                        cells.truncate(r);
+                        for row in cells.iter_mut() {
+                            while row.len() < c { row.push(String::new()); }
+                            row.truncate(c);
+                        }
+                        row_heights.resize(r, 26.0_f32);
+                        *rows = r + 1;
+                        cells.push(vec![String::new(); c]);
+                        row_heights.push(26.0_f32);
+                        elem.height += 26.0_f32;
+                        true
+                    }
+                } else { false }
+            } else { false }
+        };
+        if did_add {
+            self.notify("Added Table Row");
+        }
+    }
+
+    pub fn table_remove_row(&mut self) {
+        if let Some(id) = self.selected_id {
+            self.snapshot_for_undo();
+            let did_remove = {
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                if let Some(elem) = page.elements.get_mut(&id) {
+                    if let ElementPayload::Table { rows, cells, row_heights, .. } = &mut elem.payload {
+                        if *rows > 1 {
+                            *rows -= 1;
+                            cells.pop();
+                            if let Some(h) = row_heights.pop() {
+                                elem.height = (elem.height - h).max(20.0);
+                            }
+                            true
+                        } else { false }
+                    } else { false }
+                } else { false }
+            };
+            if did_remove {
+                if let Some((tid, cr, _)) = self.editing_table_cell {
+                    if tid == id {
+                        let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                        if let Some(elem) = page.elements.get(&id) {
+                            if let ElementPayload::Table { rows, .. } = &elem.payload {
+                                if cr >= *rows {
+                                    self.editing_table_cell = None;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.notify("Removed Table Row");
+            }
+        }
+    }
+
+    pub fn table_add_col(&mut self) {
+        const MAX_TABLE_DIM: usize = 512;
+        let Some(id) = self.selected_id else { return; };
+        let at_limit = {
+            let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+            page.elements
+                .get(&id)
+                .map(|e| {
+                    matches!(
+                        &e.payload,
+                        ElementPayload::Table { rows, cols, .. }
+                            if *cols >= MAX_TABLE_DIM || *rows == 0 || *rows > MAX_TABLE_DIM
+                    )
+                })
+                .unwrap_or(false)
+        };
+        if at_limit {
+            self.notify("Table column limit reached (max 512 rows / 512 columns)");
+            return;
+        }
+        self.snapshot_for_undo();
+        let did_add = {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                if let ElementPayload::Table { rows, cols, cells, col_widths, row_heights, .. } = &mut elem.payload {
+                    let r = *rows;
+                    let c = *cols;
+                    if r == 0 || c == 0 || r > MAX_TABLE_DIM || c >= MAX_TABLE_DIM {
+                        false
+                    } else {
+                        cells.resize_with(r, || vec![String::new(); c]);
+                        for row in cells.iter_mut() {
+                            row.truncate(c);
+                            row.resize(c, String::new());
+                        }
+                        col_widths.truncate(c);
+                        col_widths.resize(c, 80.0_f32);
+                        row_heights.truncate(r);
+                        row_heights.resize(r, 26.0_f32);
+                        *cols = c + 1;
+                        for row in cells.iter_mut() { row.push(String::new()); }
+                        col_widths.push(80.0_f32);
+                        elem.width += 80.0_f32;
+                        true
+                    }
+                } else { false }
+            } else { false }
+        };
+        if did_add {
+            self.notify("Added Table Column");
+        }
+    }
+
+    pub fn table_remove_col(&mut self) {
+        if let Some(id) = self.selected_id {
+            self.snapshot_for_undo();
+            let did_remove = {
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                if let Some(elem) = page.elements.get_mut(&id) {
+                    if let ElementPayload::Table { cols, cells, col_widths, .. } = &mut elem.payload {
+                        if *cols > 1 {
+                            *cols -= 1;
+                            for r in cells.iter_mut() { r.pop(); }
+                            if let Some(w) = col_widths.pop() { elem.width = (elem.width - w).max(40.0); }
+                            true
+                        } else { false }
+                    } else { false }
+                } else { false }
+            };
+            if did_remove {
+                if let Some((tid, _, cc)) = self.editing_table_cell {
+                    if tid == id {
+                        let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                        if let Some(elem) = page.elements.get(&id) {
+                            if let ElementPayload::Table { cols, .. } = &elem.payload {
+                                if cc >= *cols {
+                                    self.editing_table_cell = None;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.notify("Removed Table Column");
+            }
+        }
+    }
+
+    pub fn toggle_crop_mode(&mut self) {
+        self.is_crop_mode = !self.is_crop_mode;
+        self.notify(if self.is_crop_mode { "Crop Mode Active (Adjust Margins / Trimming)" } else { "Crop Mode Closed" });
+    }
+
+    pub fn toggle_selected_lock_aspect(&mut self) {
+        if let Some(id) = self.selected_id {
+            self.snapshot_for_undo();
+            let status = {
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                if let Some(elem) = page.elements.get_mut(&id) {
+                    if let ElementPayload::PictureFrame { lock_aspect_ratio, .. } = &mut elem.payload {
+                        *lock_aspect_ratio = !*lock_aspect_ratio;
+                        Some(*lock_aspect_ratio)
+                    } else { None }
+                } else { None }
+            };
+            if let Some(locked) = status {
+                self.notify(if locked { "Locked Aspect Ratio" } else { "Unlocked Aspect Ratio (Free Scale)" });
+            }
+        }
+    }
+
+    pub fn reset_selected_crop(&mut self) {
+        if let Some(id) = self.selected_id {
+            self.snapshot_for_undo();
+            let did_reset = {
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                if let Some(elem) = page.elements.get_mut(&id) {
+                    let base_rect = elem.rect();
+                    if let ElementPayload::PictureFrame { image_path, crop, effective_dpi, flip_h, flip_v, .. } = &mut elem.payload {
+                        // Crop offsets are stored relative to the unflipped image;
+                        // use the same full-rect calculation as the crop UI so
+                        // Reset Cropping also works for flipped pictures.
+                        let full_rect = crate::ui_canvas::picture_full_rect(base_rect, crop, *flip_h, *flip_v);
+                        elem.x = full_rect.min.x;
+                        elem.y = full_rect.min.y;
+                        elem.width = full_rect.width();
+                        elem.height = full_rect.height();
+                        *crop = ImageCrop::default();
+                        if let Some(ref p) = image_path {
+                            if let Some((ow, oh)) = Self::fast_image_dimensions(p) {
+                                *effective_dpi = calculate_effective_dpi(ow, oh, elem.width, elem.height, crop);
+                            }
+                        }
+                        true
+                    } else { false }
+                } else { false }
+            };
+            if did_reset {
+                self.preflight_issues = PreflightEngine::audit(&self.doc);
+                self.notify("Reset Image Cropping to Full Dimensions");
+            }
+        }
+    }
+
+    pub fn export_pdf_to_file(&mut self, open_after: bool) {
+        let is_tiled = self.print_setup_settings.layout_mode != PrintLayoutMode::OnePagePerSheet;
+        if is_tiled {
+            if !self.ensure_print_job_fits_document() {
+                return;
+            }
+            let grid = self.print_setup_settings.calculate_grid(&self.doc);
+            match self.print_setup_settings.validate_page_range(grid.total_sheets) {
+                Ok(sheets) if !sheets.is_empty() => {}
+                Ok(_) => {
+                    self.notify("No sheets selected in the page range");
+                    return;
+                }
+                Err(err) => {
+                    self.notify(format!("Invalid sheet range: {}", err));
+                    return;
+                }
+            }
+        }
+        let raw_title = self.doc.title.trim_end_matches(".oxpub").trim_end_matches(".pdf");
+        let def_name = if is_tiled {
+            format!("{}_tiled.pdf", raw_title)
+        } else {
+            format!("{}.pdf", raw_title)
+        };
+        if let Some(export_path) = save_pdf_file_dialog(&def_name) {
+            let dpi = self.print_setup_settings.print_dpi.clamp(150.0_f32, 600.0_f32);
+            let pdf_bytes = if is_tiled {
+                NativePdfExport::build_nup_pdf_stream(&self.doc, &self.print_setup_settings)
+            } else {
+                NativePdfExport::build_pdf_stream(&self.doc, self.export_crop_marks, dpi)
+            };
+            let pdf_bytes = match pdf_bytes {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    self.notify(format!("PDF Export Failed: {}", err));
+                    return;
+                }
+            };
+            if let Err(err) = atomic_write_file(&export_path, &pdf_bytes) {
+                self.notify(format!("Failed to save PDF: {}", err));
+                return;
+            }
+            let sz_kb = pdf_bytes.len() as f32 / 1024.0_f32;
+            let msg = if is_tiled {
+                format!(
+                    "Saved Imposed PDF ({} DPI): {} ({:.1} KB)",
+                    dpi.round(),
+                    export_path,
+                    sz_kb
+                )
+            } else {
+                format!(
+                    "Saved PDF ({} DPI): {} ({:.1} KB)",
+                    dpi.round(),
+                    export_path,
+                    sz_kb
+                )
+            };
+            self.notify(msg);
+            if open_after && !open_path_in_default_app(&export_path) {
+                self.notify(format!(
+                    "PDF saved, but it could not be opened automatically: {}",
+                    export_path
+                ));
+            }
+        }
+    }
+
+    pub fn open_print_setup_dialog(&mut self) {
+        self.print_preview_sheet_idx = 0;
+        self.print_preview_tex = None;
+        let total_pages = self.doc.pages.len().max(1);
+        self.print_setup_settings.source_page_idx =
+            self.doc.active_page_idx.min(total_pages.saturating_sub(1));
+
+        // Print Setup is adapted once when a document with no saved setup is
+        // created/opened (see `adapt_print_setup_for_document`). Opening the
+        // dialog must not reset the user's session choices.
+        let grid = self.print_setup_settings.calculate_grid(&self.doc);
+        if self.print_setup_settings.copies_count == 0 {
+            self.print_setup_settings.copies_count = grid.tiles_per_sheet.max(1);
+        }
+        if !self.print_setup_settings.print_all_pages
+            && self.print_setup_settings.page_range_text.trim().is_empty()
+        {
+            self.print_setup_settings.page_range_text = format!("1-{}", grid.total_sheets.max(1));
+        }
+        self.print_preview_sheet_idx = self
+            .print_preview_sheet_idx
+            .min(grid.total_sheets.saturating_sub(1));
+        self.show_print_setup_dialog = true;
+    }
+
+    pub fn export_nup_pdf_to_file(&mut self) {
+        if !self.ensure_print_job_fits_document() {
+            return;
+        }
+        let grid = self.print_setup_settings.calculate_grid(&self.doc);
+        let target_sheets = match self.print_setup_settings.validate_page_range(grid.total_sheets) {
+            Ok(sheets) if !sheets.is_empty() => sheets,
+            Ok(_) => {
+                self.notify("No sheets selected in the page range");
+                return;
+            }
+            Err(err) => {
+                self.notify(format!("Invalid sheet range: {}", err));
+                return;
+            }
+        };
+        let raw_title = self.doc.title.trim_end_matches(".oxpub").trim_end_matches(".pdf");
+        let def_name = format!("{}_tiled.pdf", raw_title);
+        if let Some(export_path) = save_pdf_file_dialog(&def_name) {
+            let pdf_bytes = match NativePdfExport::build_nup_pdf_stream(&self.doc, &self.print_setup_settings) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    self.notify(format!("PDF Export Failed: {}", err));
+                    return;
+                }
+            };
+            if let Err(err) = atomic_write_file(&export_path, &pdf_bytes) {
+                self.notify(format!("Error saving PDF: {}", err));
+                return;
+            }
+            let sz_kb = pdf_bytes.len() as f32 / 1024.0_f32;
+            let dpi = self.print_setup_settings.print_dpi.clamp(150.0_f32, 600.0_f32);
+            self.notify(format!(
+                "Exported {} sheet(s) to PDF ({} DPI): {} ({:.1} KB)",
+                target_sheets.len(),
+                dpi.round(),
+                export_path,
+                sz_kb
+            ));
+            if !open_path_in_default_app(&export_path) {
+                self.notify(format!(
+                    "PDF exported, but it could not be opened automatically: {}",
+                    export_path
+                ));
+            }
+        }
+    }
+
+    pub fn print_nup_document(&mut self) {
+        if !self.ensure_print_job_fits_document() {
+            return;
+        }
+        let grid = self.print_setup_settings.calculate_grid(&self.doc);
+        let target_sheets = match self.print_setup_settings.validate_page_range(grid.total_sheets) {
+            Ok(sheets) if !sheets.is_empty() => sheets,
+            Ok(_) => {
+                self.notify("No sheets selected in the page range");
+                return;
+            }
+            Err(err) => {
+                self.notify(format!("Invalid sheet range: {}", err));
+                return;
+            }
+        };
+        let job_copies = self.print_setup_settings.print_job_copies.clamp(1, 999);
+
+        #[cfg(target_os = "windows")]
+        {
+            let owner_hwnd = active_window_hwnd();
+            let mut pd: PRINTDLGW = unsafe { std::mem::zeroed() };
+            pd.lStructSize = std::mem::size_of::<PRINTDLGW>() as u32;
+            pd.hwndOwner = owner_hwnd as *mut std::ffi::c_void;
+            pd.Flags = 0x00000400 /* PD_RETURNDEFAULT */;
+            let _ = unsafe { PrintDlgW(&mut pd) };
+
+            let mut paper_substituted = false;
+            // Patch driver-native DEVMODEW (dmOrientation + dmPaperSize / custom dimensions + dmCopies)
+            if !pd.hDevMode.is_null() {
+                let target_fmt = self.print_setup_settings.target_paper.normalize_standard();
+                let sheet_dim = target_fmt.dimensions_pt();
+                let is_landscape = sheet_dim.x > sheet_dim.y;
+                let short_mm10 = ((sheet_dim.x.min(sheet_dim.y) / POINTS_PER_MM) * 10.0_f32).round() as i32;
+                let long_mm10 = ((sheet_dim.x.max(sheet_dim.y) / POINTS_PER_MM) * 10.0_f32).round() as i32;
+
+                let driver_lookup = unsafe { find_printer_paper_id_for_size(pd.hDevNames, short_mm10, long_mm10) };
+                let fallback_paper: i16 = match target_fmt {
+                    PageFormat::LetterPortrait | PageFormat::LetterLandscape => 1, // DMPAPER_LETTER
+                    PageFormat::Tabloid => 3,                                      // DMPAPER_TABLOID
+                    PageFormat::LegalPortrait | PageFormat::LegalLandscape => 5,   // DMPAPER_LEGAL (8.5 x 14 in)
+                    PageFormat::A3Portrait | PageFormat::A3Landscape => 8,         // DMPAPER_A3
+                    PageFormat::A4Portrait | PageFormat::A4Landscape => 9,         // DMPAPER_A4
+                    PageFormat::FolioPortrait | PageFormat::FolioLandscape => 14,  // DMPAPER_FOLIO (8.5 x 13 in)
+                    _ => 256,                                                      // DMPAPER_USER
+                };
+
+                let dm_ptr = unsafe { GlobalLock(pd.hDevMode) as *mut u8 };
+                if !dm_ptr.is_null() {
+                    let dm_orient: i16 = if is_landscape { 2 /* DMORIENT_LANDSCAPE */ } else { 1 /* DMORIENT_PORTRAIT */ };
+                    let dm_copies: i16 = self.print_setup_settings.print_job_copies.clamp(1, 999) as i16;
+                    unsafe {
+                        // Clear stale DM_FORMNAME (0x10000), DM_PAPERLENGTH (0x4), DM_PAPERWIDTH (0x8)
+                        let base_fields = std::ptr::read_unaligned(dm_ptr.add(72) as *const u32)
+                            & !(0x0001_0000 | 0x0000_0004 | 0x0000_0008);
+
+                        match driver_lookup {
+                            PrinterPaperLookup::Matched(driver_paper_id) => {
+                                std::ptr::write_unaligned(
+                                    dm_ptr.add(72) as *mut u32,
+                                    base_fields | 0x0000_0001 | 0x0000_0002 | 0x0000_0100, // DM_ORIENTATION | DM_PAPERSIZE | DM_COPIES
+                                );
+                                std::ptr::write_unaligned(dm_ptr.add(76) as *mut i16, dm_orient);
+                                std::ptr::write_unaligned(dm_ptr.add(78) as *mut i16, driver_paper_id);
+                                std::ptr::write_unaligned(dm_ptr.add(86) as *mut i16, dm_copies);
+                            }
+                            PrinterPaperLookup::NotInDriverTable => {
+                                // Driver has no native form matching this size: request user-defined dimensions in 0.1 mm
+                                std::ptr::write_unaligned(
+                                    dm_ptr.add(72) as *mut u32,
+                                    base_fields | 0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0x0000_0008 | 0x0000_0100,
+                                );
+                                std::ptr::write_unaligned(dm_ptr.add(76) as *mut i16, dm_orient);
+                                std::ptr::write_unaligned(dm_ptr.add(78) as *mut i16, 256i16); // DMPAPER_USER
+                                std::ptr::write_unaligned(dm_ptr.add(80) as *mut i16, long_mm10.clamp(500, 32767) as i16);  // dmPaperLength
+                                std::ptr::write_unaligned(dm_ptr.add(82) as *mut i16, short_mm10.clamp(500, 32767) as i16); // dmPaperWidth
+                                std::ptr::write_unaligned(dm_ptr.add(86) as *mut i16, dm_copies);
+                            }
+                            PrinterPaperLookup::QueryFailed => {
+                                paper_substituted = true;
+                                let use_custom_dims = matches!(
+                                    target_fmt,
+                                    PageFormat::FolioPortrait | PageFormat::FolioLandscape | PageFormat::Custom { .. }
+                                );
+                                let mut fields = base_fields | 0x0000_0001 | 0x0000_0002 | 0x0000_0100;
+                                if use_custom_dims {
+                                    fields |= 0x0000_0004 | 0x0000_0008;
+                                    std::ptr::write_unaligned(dm_ptr.add(80) as *mut i16, long_mm10.clamp(500, 32767) as i16);
+                                    std::ptr::write_unaligned(dm_ptr.add(82) as *mut i16, short_mm10.clamp(500, 32767) as i16);
+                                }
+                                std::ptr::write_unaligned(dm_ptr.add(72) as *mut u32, fields);
+                                std::ptr::write_unaligned(dm_ptr.add(76) as *mut i16, dm_orient);
+                                std::ptr::write_unaligned(dm_ptr.add(78) as *mut i16, fallback_paper);
+                                std::ptr::write_unaligned(dm_ptr.add(86) as *mut i16, dm_copies);
+                            }
+                        }
+                        GlobalUnlock(pd.hDevMode);
+                    }
+                }
+            }
+
+            pd.Flags = 0x00000100 /* PD_RETURNDC */
+                | 0x00040000 /* PD_USEDEVMODECOPIESANDCOLLATE */
+                | 0x00000004 /* PD_NOSELECTION */
+                | 0x00080000 /* PD_DISABLEPRINTTOFILE */;
+            let max_page_u16 = grid.total_sheets.max(1).min(u16::MAX as usize) as u16;
+            pd.nMinPage = 1;
+            pd.nMaxPage = max_page_u16;
+            pd.nFromPage = 1;
+            pd.nToPage = max_page_u16;
+            pd.nCopies = job_copies as u16;
+
+            let ret = unsafe { PrintDlgW(&mut pd) };
+            if ret == 0 {
+                // User clicked Cancel in Windows Print Dialog — free driver handles
+                unsafe {
+                    if !pd.hDevMode.is_null() { GlobalFree(pd.hDevMode); }
+                    if !pd.hDevNames.is_null() { GlobalFree(pd.hDevNames); }
+                }
+                return;
+            }
+
+            if pd.hDC.is_null() {
+                unsafe {
+                    if !pd.hDevMode.is_null() { GlobalFree(pd.hDevMode); }
+                    if !pd.hDevNames.is_null() { GlobalFree(pd.hDevNames); }
+                }
+                self.notify("Print Error: Failed to obtain printer device context");
+                return;
+            }
+
+            let hdc = pd.hDC;
+
+            // The user may have changed the copy count in the native Print
+            // dialog; read the final DM_COPIES for an accurate notification.
+            let mut reported_copies = job_copies;
+            if !pd.hDevMode.is_null() {
+                unsafe {
+                    let dm_ptr = GlobalLock(pd.hDevMode) as *const u8;
+                    if !dm_ptr.is_null() {
+                        let dm_copies = std::ptr::read_unaligned(dm_ptr.add(86) as *const i16);
+                        if dm_copies >= 1 {
+                            reported_copies = dm_copies as usize;
+                        }
+                        GlobalUnlock(pd.hDevMode);
+                    }
+                }
+            }
+
+            // Check if user selected custom page range in the native Windows Print Dialog
+            let sheets_to_print: Vec<usize> = if (pd.Flags & 0x00000002 /* PD_PAGENUMS */) != 0 {
+                let from = (pd.nFromPage as usize).saturating_sub(1);
+                let to = (pd.nToPage as usize).min(grid.total_sheets);
+                if from < to {
+                    (from..to).collect()
+                } else {
+                    target_sheets.clone()
+                }
+            } else {
+                target_sheets.clone()
+            };
+
+            // Copies are owned by the printer driver: PD_USEDEVMODECOPIESANDCOLLATE
+            // + DM_COPIES (patched above) make the spooler duplicate each sheet.
+            // We therefore spool each physical sheet exactly once.
+
+            let doc_title = if self.doc.title.is_empty() { "Oxide Studio Publisher" } else { &self.doc.title };
+            let doc_name_wide: Vec<u16> = format!("{}\0", doc_title).encode_utf16().collect();
+            let doc_info = DOCINFOW {
+                cbSize: std::mem::size_of::<DOCINFOW>() as i32,
+                lpszDocName: doc_name_wide.as_ptr(),
+                lpszOutput: std::ptr::null(),
+                lpszDatatype: std::ptr::null(),
+                fwType: 0,
+            };
+
+            let start_doc_res = unsafe { StartDocW(hdc, &doc_info) };
+            if start_doc_res <= 0 {
+                unsafe {
+                    DeleteDC(hdc);
+                    if !pd.hDevMode.is_null() { GlobalFree(pd.hDevMode); }
+                    if !pd.hDevNames.is_null() { GlobalFree(pd.hDevNames); }
+                }
+                self.notify("Print Error: Could not initialize print job in Windows Spooler");
+                return;
+            }
+
+            // Derive the real printable area from the printer DC. The DC origin
+            // is the top-left of the printable area, so fit/center the sheet
+            // inside HORZRES x VERTRES instead of assuming the full physical
+            // page is drawable (which caused clipping on many drivers).
+            let horz_res = unsafe { GetDeviceCaps(hdc, 8 /* HORZRES */) };
+            let vert_res = unsafe { GetDeviceCaps(hdc, 10 /* VERTRES */) };
+            let dpi_x = unsafe { GetDeviceCaps(hdc, 88 /* LOGPIXELSX */) };
+            let dpi_y = unsafe { GetDeviceCaps(hdc, 90 /* LOGPIXELSY */) };
+            // PHYSICALOFFSETX/Y describe the unprintable margins; the DC origin
+            // already starts at the printable area, so they are informational.
+            let _physical_offset = (
+                unsafe { GetDeviceCaps(hdc, 112 /* PHYSICALOFFSETX */) },
+                unsafe { GetDeviceCaps(hdc, 113 /* PHYSICALOFFSETY */) },
+            );
+            let usable_w = if horz_res > 0 {
+                horz_res
+            } else {
+                (grid.sheet_dim.x / POINTS_PER_INCH * 96.0_f32).round().max(1.0_f32) as i32
+            };
+            let usable_h = if vert_res > 0 {
+                vert_res
+            } else {
+                (grid.sheet_dim.y / POINTS_PER_INCH * 96.0_f32).round().max(1.0_f32) as i32
+            };
+            let (exact_w, exact_h) = if dpi_x > 0 && dpi_y > 0 {
+                (
+                    (grid.sheet_dim.x / POINTS_PER_INCH * dpi_x as f32).round().max(1.0_f32) as i32,
+                    (grid.sheet_dim.y / POINTS_PER_INCH * dpi_y as f32).round().max(1.0_f32) as i32,
+                )
+            } else {
+                (usable_w, usable_h)
+            };
+            let fit_scale = (usable_w as f32 / exact_w as f32)
+                .min(usable_h as f32 / exact_h as f32)
+                .min(1.0_f32);
+            let fitted_to_printable = fit_scale < 0.999_f32;
+            let dest_w = ((exact_w as f32 * fit_scale).round().max(1.0_f32)) as i32;
+            let dest_h = ((exact_h as f32 * fit_scale).round().max(1.0_f32)) as i32;
+            let dest_x = ((usable_w - dest_w) / 2).max(0);
+            let dest_y = ((usable_h - dest_h) / 2).max(0);
+
+            let dpi = self.print_setup_settings.print_dpi.clamp(150.0_f32, 600.0_f32);
+            self.notify(format!(
+                "Spooling {} sheet(s) × {} {} to printer (driver-managed copies)...",
+                sheets_to_print.len(),
+                reported_copies,
+                if reported_copies == 1 { "copy" } else { "copies" }
+            ));
+
+            let mut spooled_ok = 0usize;
+            let mut spooled_err = 0usize;
+            for &s_idx in &sheets_to_print {
+                if unsafe { StartPage(hdc) } <= 0 {
+                    spooled_err += 1;
+                    continue;
+                }
+                let mut sheet_ok = false;
+                if let Some((w_px, h_px, rgb_bytes)) =
+                    NativePageRasterizer::render_sheet_layout_to_rgb(&self.doc, &self.print_setup_settings, s_idx, dpi)
+                {
+                    let expected_len = (w_px as usize)
+                        .saturating_mul(h_px as usize)
+                        .saturating_mul(3);
+                    if w_px > 0 && h_px > 0 && rgb_bytes.len() >= expected_len {
+                        let row_stride = (w_px as usize * 3).div_ceil(4) * 4;
+                        let mut bgr_data = vec![0u8; row_stride.saturating_mul(h_px as usize)];
+                        for y in 0..h_px as usize {
+                            let src_y = h_px as usize - 1 - y; // bottom-up
+                            let src_row = src_y * (w_px as usize) * 3;
+                            let dst_row = y * row_stride;
+                            for x in 0..w_px as usize {
+                                let s_i = src_row + x * 3;
+                                let d_i = dst_row + x * 3;
+                                bgr_data[d_i] = rgb_bytes[s_i + 2];     // B
+                                bgr_data[d_i + 1] = rgb_bytes[s_i + 1]; // G
+                                bgr_data[d_i + 2] = rgb_bytes[s_i];     // R
+                            }
+                        }
+
+                        let bmi = BITMAPINFO {
+                            bmiHeader: BITMAPINFOHEADER {
+                                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                                biWidth: w_px as i32,
+                                biHeight: h_px as i32, // Positive = bottom-up DIB (universally supported by all Windows drivers)
+                                biPlanes: 1,
+                                biBitCount: 24,
+                                biCompression: 0, // BI_RGB
+                                biSizeImage: (row_stride * h_px as usize) as u32,
+                                biXPelsPerMeter: 0,
+                                biYPelsPerMeter: 0,
+                                biClrUsed: 0,
+                                biClrImportant: 0,
+                            },
+                            bmiColors: [0],
+                        };
+
+                        let dib_res = unsafe {
+                            StretchDIBits(
+                                hdc,
+                                dest_x,
+                                dest_y,
+                                dest_w,
+                                dest_h,
+                                0,
+                                0,
+                                w_px as i32,
+                                h_px as i32,
+                                bgr_data.as_ptr() as *const std::ffi::c_void,
+                                &bmi,
+                                0, // DIB_RGB_COLORS
+                                0x00CC0020, // SRCCOPY
+                            )
+                        };
+                        sheet_ok = dib_res > 0;
+                    }
+                }
+                let ep_res = unsafe { EndPage(hdc) };
+                if sheet_ok && ep_res > 0 {
+                    spooled_ok += 1;
+                } else {
+                    spooled_err += 1;
+                }
+            }
+
+            let end_doc_res = unsafe { EndDoc(hdc) };
+            unsafe {
+                DeleteDC(hdc);
+                if !pd.hDevMode.is_null() { GlobalFree(pd.hDevMode); }
+                if !pd.hDevNames.is_null() { GlobalFree(pd.hDevNames); }
+            }
+
+            let mut msg = if spooled_err == 0 && end_doc_res > 0 {
+                format!(
+                    "Sent {} sheet(s) × {} {} to printer (driver-managed copies)",
+                    spooled_ok,
+                    reported_copies,
+                    if reported_copies == 1 { "copy" } else { "copies" }
+                )
+            } else {
+                format!(
+                    "Printer Spooler Warning: {} sheet(s) succeeded, {} failed{}",
+                    spooled_ok,
+                    spooled_err,
+                    if end_doc_res <= 0 { " (EndDoc failed)" } else { "" }
+                )
+            };
+            if fitted_to_printable {
+                msg.push_str(" [scaled to fit printable area]");
+            }
+            if paper_substituted {
+                msg.push_str(" [printer driver paper substitution]");
+            }
+            self.notify(msg);
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let pdf_bytes = match NativePdfExport::build_nup_pdf_stream(&self.doc, &self.print_setup_settings) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    self.notify(format!("Print Failed: {}", err));
+                    return;
+                }
+            };
+            let raw_title = self.doc.title.trim_end_matches(".oxpub").trim_end_matches(".pdf").replace(|c: char| !c.is_alphanumeric() && c != '_' && c != '-', "_");
+            let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+            let print_path = std::env::temp_dir().join(format!("oxide_tiled_print_{}_{}.pdf", raw_title, timestamp));
+            if let Err(err) = atomic_write_file(&print_path, &pdf_bytes) {
+                self.notify(format!("Print Failed: {}", err));
+                return;
+            }
+            let path_str = print_path.to_string_lossy().to_string();
+            match std::process::Command::new("lp").arg(&path_str).spawn() {
+                Ok(_) => self.notify(format!(
+                    "Sent {} sheet(s) to CUPS lp ({} copy/copies requested by print settings)",
+                    target_sheets.len(),
+                    job_copies
+                )),
+                Err(err) => self.notify(format!("Print Failed: could not run lp: {}", err)),
+            }
+        }
+    }
+
+    pub fn print_document(&mut self) {
+        self.open_print_setup_dialog();
+    }
+
+    // ========================================================================
+    // NATIVE IMAGE LOADER, PICKER & TEXTURE CACHE
+    // ========================================================================
+
+
+    pub fn apply_sheet_imposition(&mut self) {
+        let Some(id) = self.selected_id else {
+            self.notify("Select a Picture Frame first to impose onto a sheet");
+            return;
+        };
+        let src_info = {
+            let page = if self.doc.editing_master_page {
+                &self.doc.master_page
+            } else {
+                &self.doc.pages[self.doc.active_page_idx]
+            };
+            match page.elements.get(&id) {
+                Some(elem) => match &elem.payload {
+                    ElementPayload::PictureFrame { image_path: Some(p), .. } => {
+                        Some((p.clone(), elem.clone()))
+                    }
+                    _ => None,
+                },
+                None => None,
+            }
+        };
+        let Some((mut img_path, template_elem)) = src_info else {
+            self.notify("Selected element must be a Picture Frame with an image");
+            return;
+        };
+
+        if let SheetBackdropChoice::Backdrop(bg) = self.sheet_imposition_cfg.backdrop {
+            match remove_background_onnx(&img_path, bg) {
+                Ok(processed) => img_path = processed,
+                Err(err) => {
+                    self.notify(err);
+                    return;
+                }
+            }
+        }
+
+        let cfg = &self.sheet_imposition_cfg;
+        let sheet_w_pt = cfg.unit.to_pt(cfg.sheet_w).max(36.0_f64) as f32;
+        let sheet_h_pt = cfg.unit.to_pt(cfg.sheet_h).max(36.0_f64) as f32;
+        let item_w_pt = cfg.unit.to_pt(cfg.item_w).max(9.0_f64) as f32;
+        let item_h_pt = cfg.unit.to_pt(cfg.item_h).max(9.0_f64) as f32;
+        let margin_pt = cfg.unit.to_pt(cfg.margin).max(0.0_f64) as f32;
+        let gap_x_pt = cfg.unit.to_pt(cfg.gap_x).max(0.0_f64) as f32;
+        let gap_y_pt = cfg.unit.to_pt(cfg.gap_y).max(0.0_f64) as f32;
+        let rows = cfg.rows.max(1);
+        let cols = cfg.cols.max(1);
+
+        let mut sheet_doc = PublisherDocument::create_blank_document(PageFormat::Custom {
+            width_pt: sheet_w_pt,
+            height_pt: sheet_h_pt,
+        });
+        sheet_doc.unit_system = match cfg.unit {
+            SheetUnit::Points => UnitSystem::Points,
+            SheetUnit::Inches => UnitSystem::Inches,
+            SheetUnit::Millimeters => UnitSystem::Millimeters,
+        };
+        sheet_doc.margins = PageMargins {
+            top: margin_pt,
+            bottom: margin_pt,
+            inside_left: margin_pt,
+            outside_right: margin_pt,
+            bleed: 0.0_f32,
+        };
+        sheet_doc.title = format!("Imposed Sheet ({}x{})", cols, rows);
+        // The imposed sheet is already the final print sheet: print/export it
+        // 1:1 at its custom size instead of adapting it as a small sticker
+        // (which would tile the sheet multiple times).
+        sheet_doc.print_setup = Some(PrintSetupSettings {
+            target_paper: PageFormat::Custom {
+                width_pt: sheet_w_pt,
+                height_pt: sheet_h_pt,
+            },
+            layout_mode: PrintLayoutMode::OnePagePerSheet,
+            copies_count: 1,
+            source_page_idx: 0,
+            ..Default::default()
+        });
+        let printable_layer_ids: HashSet<u8> = sheet_doc
+            .layers
+            .iter()
+            .filter(|l| l.visible && l.printable)
+            .map(|l| l.id)
+            .collect();
+        if let Some(page) = sheet_doc.pages.get_mut(0) {
+            let mut next_id = 1u64;
+            let mut placed_count = 0usize;
+            for r in 0..rows {
+                for c in 0..cols {
+                    let x_pt = margin_pt + (c as f32) * (item_w_pt + gap_x_pt);
+                    let y_pt = margin_pt + (r as f32) * (item_h_pt + gap_y_pt);
+                    if x_pt + item_w_pt > sheet_w_pt + 0.01_f32 || y_pt + item_h_pt > sheet_h_pt + 0.01_f32 {
+                        continue;
+                    }
+                    let mut clone_elem = template_elem.clone();
+                    clone_elem.id = next_id;
+                    next_id += 1;
+                    clone_elem.x = x_pt;
+                    clone_elem.y = y_pt;
+                    clone_elem.width = item_w_pt;
+                    clone_elem.height = item_h_pt;
+                    clone_elem.locked = false;
+                    clone_elem.visible = true;
+                    // The sheet document starts with the default layers; map
+                    // the cloned item onto a visible, printable layer so it is
+                    // not silently dropped from print/PDF (e.g. layer 3).
+                    if !printable_layer_ids.contains(&clone_elem.layer_id) {
+                        clone_elem.layer_id = 1;
+                    }
+                    if let ElementPayload::PictureFrame { asset_name, image_path, .. } = &mut clone_elem.payload {
+                        *asset_name = std::path::Path::new(&img_path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("imposed_photo.png")
+                            .to_string();
+                        *image_path = Some(img_path.clone());
+                    }
+                    page.elements.insert(clone_elem.id, clone_elem);
+                    placed_count += 1;
+
+                    if cfg.draw_cut_marks {
+                        // Cut marks live on a printable layer and are drawn
+                        // outward from each corner, limited to the available
+                        // gap/margin so they never overprint neighbouring tiles.
+                        let cut_stroke = StrokeStyle {
+                            color: [90, 100, 115, 255],
+                            width: 0.5_f32,
+                            dashed: false,
+                            dotted: false,
+                            dash_pattern: DashPattern::Solid,
+                        };
+                        const DESIRED_MARK_LEN: f32 = 5.0_f32;
+                        const MIN_MARK_LEN: f32 = 2.0_f32;
+                        let gap_half_x = (gap_x_pt * 0.5_f32).max(0.0_f32);
+                        let gap_half_y = (gap_y_pt * 0.5_f32).max(0.0_f32);
+                        let edge_right = (sheet_w_pt - (x_pt + item_w_pt)).max(0.0_f32);
+                        let edge_bottom = (sheet_h_pt - (y_pt + item_h_pt)).max(0.0_f32);
+                        let corners = [
+                            (x_pt, y_pt, -1.0_f32, -1.0_f32),
+                            (x_pt + item_w_pt, y_pt, 1.0_f32, -1.0_f32),
+                            (x_pt, y_pt + item_h_pt, -1.0_f32, 1.0_f32),
+                            (x_pt + item_w_pt, y_pt + item_h_pt, 1.0_f32, 1.0_f32),
+                        ];
+                        for (cx, cy, dx, dy) in corners {
+                            let h_avail = if dx < 0.0_f32 {
+                                if c == 0 { margin_pt } else { gap_half_x }
+                            } else if c + 1 >= cols {
+                                edge_right
+                            } else {
+                                gap_half_x
+                            };
+                            let v_avail = if dy < 0.0_f32 {
+                                if r == 0 { margin_pt } else { gap_half_y }
+                            } else if r + 1 >= rows {
+                                edge_bottom
+                            } else {
+                                gap_half_y
+                            };
+                            let mut push_mark = |lx: f32, ly: f32, lw: f32, lh: f32| {
+                                let m_id = next_id;
+                                next_id += 1;
+                                page.elements.insert(
+                                    m_id,
+                                    LayoutElement {
+                                        id: m_id,
+                                        name: "Cut Mark".to_string(),
+                                        x: lx,
+                                        y: ly,
+                                        width: lw,
+                                        height: lh,
+                                        rotation_deg: 0.0_f32,
+                                        opacity: 0.75_f32,
+                                        locked: true,
+                                        visible: true,
+                                        layer_id: 1,
+                                        payload: ElementPayload::Shape {
+                                            kind: ShapeKind::Line,
+                                            fill: FillStyle::None,
+                                            stroke: cut_stroke,
+                                            shadow: ShadowEffect::default(),
+                                        },
+                                    },
+                                );
+                            };
+                            let h_len = DESIRED_MARK_LEN.min(h_avail);
+                            if h_len >= MIN_MARK_LEN {
+                                let lx = if dx < 0.0_f32 { cx - h_len } else { cx };
+                                push_mark(lx, cy, h_len, 0.0_f32);
+                            }
+                            let v_len = DESIRED_MARK_LEN.min(v_avail);
+                            if v_len >= MIN_MARK_LEN {
+                                let ly = if dy < 0.0_f32 { cy - v_len } else { cy };
+                                push_mark(cx, ly, 0.0_f32, v_len);
+                            }
+                        }
+                    }
+                }
+            }
+            sheet_doc.next_element_id = next_id;
+            self.new_document_tab(
+                sheet_doc,
+                format!("Created {}x{} Imposed Sheet ({} items)", cols, rows, placed_count),
+            );
+            return;
+        }
+
+        self.new_document_tab(sheet_doc, format!("Created {}x{} Imposed Sheet", cols, rows));
+    }
+
+    pub fn remove_bg_for_selected(&mut self, backdrop: IdBackdrop) {
+        let Some(id) = self.selected_id else { return; };
+        let img_path = {
+            let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+            match page.elements.get(&id).map(|e| &e.payload) {
+                Some(ElementPayload::PictureFrame { image_path: Some(p), .. }) => Some(p.clone()),
+                _ => None,
+            }
+        };
+        let Some(src_path) = img_path else {
+            self.notify("Select a Picture Frame with an image first");
+            return;
+        };
+
+        match remove_background_onnx(&src_path, backdrop) {
+            Ok(out_path) => {
+                self.snapshot_for_undo();
+                let fname = std::path::Path::new(&out_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("id_matte.png")
+                    .to_string();
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                if let Some(elem) = page.elements.get_mut(&id) {
+                    if let ElementPayload::PictureFrame { asset_name, image_path, .. } = &mut elem.payload {
+                        *asset_name = fname;
+                        *image_path = Some(out_path);
+                    }
+                }
+                self.print_preview_tex = None;
+                self.eyedropper_page_buffer = None;
+                self.preflight_issues = PreflightEngine::audit(&self.doc);
+                self.notify(format!("AI Background Removed ({})", backdrop.label()));
+            }
+            Err(err) => {
+                self.notify(err);
+            }
+        }
+    }
+
+    pub fn choose_image_for_selected(&mut self) {
+        let Some(id) = self.selected_id else { return; };
+        let Some(path) = open_image_file_dialog() else { return; };
+        let fname = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image.png")
+            .to_string();
+        if Self::fast_image_dimensions(&path).is_none() {
+            self.notify(format!("Unsupported or unreadable image: {}", fname));
+            return;
+        }
+        let is_pic = self
+            .current_page_map()
+            .and_then(|page| page.get(&id))
+            .map(|e| matches!(e.payload, ElementPayload::PictureFrame { .. }) && !self.element_is_locked_for_edit(e))
+            .unwrap_or(false);
+        if !is_pic {
+            self.notify("Select an unlocked Picture Frame before choosing an image");
+            return;
+        }
+        self.snapshot_for_undo();
+        self.apply_loaded_image_to_element(id, &path);
+    }
+
+    fn fast_image_dimensions(path: &str) -> Option<(usize, usize)> {
+        if let Some((w, h)) = probe_image_dimensions(path) {
+            if w > 0 && h > 0 {
+                return Some((w, h));
+            }
+        }
+        if let Ok((w, h)) = image::image_dimensions(path) {
+            if w > 0 && h > 0 {
+                return Some((w as usize, h as usize));
+            }
+        }
+        load_image_bytes(path)
+            .map(|(w, h, _)| (w, h))
+            .filter(|(w, h)| *w > 0 && *h > 0)
+    }
+
+    pub fn apply_loaded_image_to_element(&mut self, elem_id: ElementId, path: &str) {
+        self.replace_picture_frame_keeping_attrs(elem_id, path, true);
+    }
+
+    pub fn replace_picture_frame_keeping_attrs(&mut self, elem_id: ElementId, path: &str, update_name: bool) {
+        let fname = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("image.png").to_string();
+        // Never replace an element with an image that cannot be decoded.
+        let Some((orig_w, orig_h)) = Self::fast_image_dimensions(path) else {
+            self.notify(format!("Unsupported or unreadable image: {}", fname));
+            return;
+        };
+
+        let mut updated_info: Option<(u32, f32, f32)> = None;
+        {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            if let Some(elem) = page.elements.get_mut(&elem_id) {
+                if update_name {
+                    elem.name = format!("Picture: {}", fname);
+                }
+                if let ElementPayload::PictureFrame { asset_name, image_path, crop, effective_dpi, .. } = &mut elem.payload {
+                    *asset_name = fname.clone();
+                    *image_path = Some(path.to_string());
+                    let new_dpi = calculate_effective_dpi(orig_w, orig_h, elem.width, elem.height, crop);
+                    *effective_dpi = new_dpi;
+                    updated_info = Some((new_dpi, elem.width, elem.height));
+                }
+            }
+        }
+
+        if let Some((real_dpi, w, h)) = updated_info {
+            self.preflight_dirty = true;
+            self.print_preview_tex = None;
+            self.notify(format!("Replaced Image: {} ({} DPI, {:.0} × {:.0} pt)", fname, real_dpi, w, h));
+        }
+    }
+
+    pub fn handle_dropped_image(&mut self, path: &str) {
+        let fname = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("dropped_image.png").to_string();
+        // Validate before taking an undo snapshot / changing the document.
+        let Some((orig_w, orig_h)) = Self::fast_image_dimensions(path) else {
+            self.notify(format!("Unsupported or unreadable image: {}", fname));
+            return;
+        };
+        self.snapshot_for_undo();
+        if let Some(id) = self.selected_id {
+            let selected_pic_state = {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                page.elements.get(&id).map(|e| {
+                    (
+                        matches!(e.payload, ElementPayload::PictureFrame { .. }),
+                        self.element_is_locked_for_edit(e),
+                    )
+                })
+            };
+            if let Some((true, locked)) = selected_pic_state {
+                if locked {
+                    self.notify("Selected Picture Frame is locked; unlock it before replacing its image");
+                    return;
+                }
+                self.replace_picture_frame_keeping_attrs(id, path, false);
+                return;
+            }
+        }
+
+        // Otherwise insert new picture frame at center with image's natural dimensions and aspect ratio!
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+        let m = self.doc.margins;
+        let usable_w = (page_dim.x - m.inside_left - m.outside_right).max(100.0_f32);
+        let usable_h = (page_dim.y - m.top - m.bottom).max(100.0_f32);
+
+        let (target_w, target_h, real_dpi) = {
+            let nat_w = (orig_w as f32 * 0.75_f32).max(24.0_f32);
+            let nat_h = (orig_h as f32 * 0.75_f32).max(24.0_f32);
+            let (tw, th) = if nat_w > usable_w || nat_h > usable_h {
+                let scale = ((usable_w * 0.9_f32) / nat_w).min((usable_h * 0.9_f32) / nat_h);
+                ((nat_w * scale).round(), (nat_h * scale).round())
+            } else {
+                (nat_w.round(), nat_h.round())
+            };
+            let dpi = calculate_effective_dpi(orig_w, orig_h, tw, th, &ImageCrop::default());
+            (tw, th, dpi)
+        };
+
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Picture: {}", fname),
+            x: (page_dim.x - target_w) * 0.5_f32,
+            y: (page_dim.y - target_h) * 0.5_f32,
+            width: target_w,
+            height: target_h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::PictureFrame {
+                asset_name: fname.clone(),
+                image_path: Some(path.to_string()),
+                effective_dpi: real_dpi,
+                caption: fname.clone(),
+                stroke: StrokeStyle { color: [175, 185, 200, 255], width: 0.0_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                fill: FillStyle::Solid([255, 255, 255, 255]),
+                corner_radius: 0.0_f32,
+                shadow: ShadowEffect::default(),
+                crop: ImageCrop::default(),
+                color_mode: ImageColorMode::Original,
+                flip_h: false,
+                flip_v: false,
+                lock_aspect_ratio: true,
+            },
+        };
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.preflight_issues = PreflightEngine::audit(&self.doc);
+        self.notify(format!("Inserted Image: {} ({:.0} × {:.0} pt)", fname, target_w, target_h));
+    }
+
+    pub fn is_supported_image_path(path: &std::path::Path) -> bool {
+        if !path.is_file() {
+            return false;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tiff" | "tif" | "webp" | "svg" | "ico" | "heic" | "heif"
+        ) {
+            return true;
+        }
+        ext.is_empty() && image::image_dimensions(path).is_ok()
+    }
+
+    pub fn handle_dropped_files(&mut self, paths: Vec<std::path::PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+
+        let mut image_paths: Vec<std::path::PathBuf> = Vec::new();
+        for p in paths {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if ext == "oxpub" {
+                self.open_project_from_path(&p.to_string_lossy());
+            } else if Self::is_supported_image_path(&p) {
+                image_paths.push(p);
+            }
+        }
+
+        if image_paths.is_empty() {
+            return;
+        }
+
+        // Validate all images before mutating the document / taking undo.
+        let mut valid_paths: Vec<std::path::PathBuf> = Vec::with_capacity(image_paths.len());
+        for p in image_paths {
+            let p_str = p.to_string_lossy().to_string();
+            if Self::fast_image_dimensions(&p_str).is_some() {
+                valid_paths.push(p);
+            } else {
+                self.notify(format!(
+                    "Skipped unsupported or unreadable image: {}",
+                    p.file_name().and_then(|n| n.to_str()).unwrap_or("image")
+                ));
+            }
+        }
+        let image_paths = valid_paths;
+        if image_paths.is_empty() {
+            return;
+        }
+
+        if image_paths.len() == 1 {
+            self.handle_dropped_image(&image_paths[0].to_string_lossy());
+            return;
+        }
+
+        self.snapshot_for_undo();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+
+        // If 2+ PictureFrames are explicitly selected, populate them in reading order (top-to-bottom, left-to-right)
+        let mut target_pic_ids: Vec<ElementId> = Vec::new();
+        if self.selected_ids.len() > 1 {
+            let page = if self.doc.editing_master_page {
+                &self.doc.master_page
+            } else {
+                &self.doc.pages[self.doc.active_page_idx]
+            };
+            let mut candidates: Vec<(ElementId, f32, f32)> = self
+                .selected_ids
+                .iter()
+                .filter_map(|&eid| {
+                    page.elements.get(&eid).and_then(|e| {
+                        if !self.element_is_locked_for_edit(e)
+                            && e.visible
+                            && matches!(e.payload, ElementPayload::PictureFrame { .. })
+                        {
+                            Some((eid, e.y, e.x))
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .collect();
+            candidates.sort_by(|a, b| {
+                a.1.partial_cmp(&b.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            target_pic_ids = candidates.into_iter().map(|(id, _, _)| id).collect();
+        }
+
+        let replace_count = target_pic_ids.len().min(image_paths.len());
+        let mut affected_ids: Vec<ElementId> = Vec::with_capacity(image_paths.len());
+
+        for i in 0..replace_count {
+            let pic_id = target_pic_ids[i];
+            let p_str = image_paths[i].to_string_lossy().to_string();
+            self.replace_picture_frame_keeping_attrs(pic_id, &p_str, false);
+            affected_ids.push(pic_id);
+        }
+
+        let page_dim = self.doc.format.dimensions_pt();
+        let m = self.doc.margins;
+        let usable_w = (page_dim.x - m.inside_left - m.outside_right).max(100.0_f32);
+        let usable_h = (page_dim.y - m.top - m.bottom).max(100.0_f32);
+        let stagger_step = 18.0_f32;
+
+        for (insert_idx, img_path) in image_paths.into_iter().skip(replace_count).enumerate() {
+            let path_str = img_path.to_string_lossy().to_string();
+            let fname = img_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("dropped_image.png")
+                .to_string();
+
+            let (target_w, target_h, real_dpi) = if let Some((orig_w, orig_h)) = Self::fast_image_dimensions(&path_str) {
+                let nat_w = (orig_w as f32 * 0.75_f32).max(24.0_f32);
+                let nat_h = (orig_h as f32 * 0.75_f32).max(24.0_f32);
+                let (tw, th) = if nat_w > usable_w || nat_h > usable_h {
+                    let scale = ((usable_w * 0.85_f32) / nat_w).min((usable_h * 0.85_f32) / nat_h);
+                    ((nat_w * scale).round(), (nat_h * scale).round())
+                } else {
+                    (nat_w.round(), nat_h.round())
+                };
+                let dpi = calculate_effective_dpi(orig_w, orig_h, tw, th, &ImageCrop::default());
+                (tw, th, dpi)
+            } else {
+                (240.0_f32, 180.0_f32, 300)
+            };
+
+            let base_x = ((page_dim.x - target_w) * 0.5_f32).max(m.inside_left);
+            let base_y = ((page_dim.y - target_h) * 0.5_f32).max(m.top);
+            let max_shift_x = (page_dim.x - m.outside_right - target_w - base_x).max(0.0_f32);
+            let max_shift_y = (page_dim.y - m.bottom - target_h - base_y).max(0.0_f32);
+            let raw_shift = (insert_idx as f32) * stagger_step;
+            let shift_x = if max_shift_x > 1.0_f32 { raw_shift % max_shift_x } else { 0.0_f32 };
+            let shift_y = if max_shift_y > 1.0_f32 { raw_shift % max_shift_y } else { 0.0_f32 };
+
+            let new_id = self.allocate_next_id();
+            let elem = LayoutElement {
+                id: new_id,
+                name: format!("Picture: {}", fname),
+                x: base_x + shift_x,
+                y: base_y + shift_y,
+                width: target_w,
+                height: target_h,
+                rotation_deg: 0.0_f32,
+                opacity: 1.0_f32,
+                locked: false,
+                visible: true,
+                layer_id: self.doc.active_layer_id,
+                payload: ElementPayload::PictureFrame {
+                    asset_name: fname.clone(),
+                    image_path: Some(path_str),
+                    effective_dpi: real_dpi,
+                    caption: fname,
+                    stroke: StrokeStyle {
+                        color: [175, 185, 200, 255],
+                        width: 0.0_f32,
+                        dashed: false,
+                        dotted: false,
+                        dash_pattern: DashPattern::Solid,
+                    },
+                    fill: FillStyle::Solid([255, 255, 255, 255]),
+                    corner_radius: 0.0_f32,
+                    shadow: ShadowEffect::default(),
+                    crop: ImageCrop::default(),
+                    color_mode: ImageColorMode::Original,
+                    flip_h: false,
+                    flip_v: false,
+                    lock_aspect_ratio: true,
+                },
+            };
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            page.elements.insert(new_id, elem);
+            affected_ids.push(new_id);
+        }
+
+        if !affected_ids.is_empty() {
+            self.selected_ids.clear();
+            for &eid in &affected_ids {
+                self.selected_ids.insert(eid);
+            }
+            self.selected_id = affected_ids.last().copied();
+            self.preflight_dirty = true;
+            self.notify(format!("Dropped {} images (Ctrl+G to Group)", affected_ids.len()));
+        }
+    }
+
+    pub fn insert_image_watermark(&mut self) {
+        let Some(path) = open_image_file_dialog() else { return; };
+        let fname = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("watermark.png").to_string();
+        let Some((orig_w, orig_h)) = Self::fast_image_dimensions(&path) else {
+            self.notify(format!("Unsupported or unreadable image: {}", fname));
+            return;
+        };
+        self.snapshot_for_undo();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+
+        let page_dim = self.doc.format.dimensions_pt();
+        let m = self.doc.margins;
+        let max_w = (page_dim.x - m.inside_left - m.outside_right).max(100.0_f32) * 0.72_f32;
+        let max_h = (page_dim.y - m.top - m.bottom).max(100.0_f32) * 0.72_f32;
+
+        let (target_w, target_h, real_dpi) = {
+            let aspect = (orig_w as f32 / orig_h.max(1) as f32).max(0.05_f32);
+            let (tw, th) = if max_w / aspect <= max_h {
+                (max_w.round(), (max_w / aspect).round())
+            } else {
+                ((max_h * aspect).round(), max_h.round())
+            };
+            let dpi = calculate_effective_dpi(orig_w, orig_h, tw, th, &ImageCrop::default());
+            (tw.max(24.0_f32), th.max(24.0_f32), dpi)
+        };
+
+        let new_id = self.allocate_next_id();
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Watermark: {}", fname),
+            x: (page_dim.x - target_w) * 0.5_f32,
+            y: (page_dim.y - target_h) * 0.5_f32,
+            width: target_w,
+            height: target_h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::PictureFrame {
+                asset_name: fname.clone(),
+                image_path: Some(path),
+                effective_dpi: real_dpi,
+                caption: fname.clone(),
+                stroke: StrokeStyle { color: [175, 185, 200, 255], width: 0.0_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                fill: FillStyle::None,
+                corner_radius: 0.0_f32,
+                shadow: ShadowEffect::default(),
+                crop: ImageCrop::default(),
+                color_mode: ImageColorMode::WashoutWatermark,
+                flip_h: false,
+                flip_v: false,
+                lock_aspect_ratio: true,
+            },
+        };
+        let has_existing = {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            let had_any = !page.elements.is_empty();
+            page.elements.insert(new_id, elem);
+            had_any
+        };
+        self.select_single(Some(new_id));
+        if has_existing {
+            // Move watermark behind existing artwork while keeping a single undo step
+            self.send_to_back();
+            self.undo_stack.pop();
+        }
+        self.preflight_issues = PreflightEngine::audit(&self.doc);
+        self.notify(format!("Inserted Watermark: {} (Washout Mode)", fname));
+    }
+
+    pub fn insert_image_polaroid(&mut self) {
+        let Some(path) = open_image_file_dialog() else { return; };
+        let p = std::path::Path::new(&path);
+        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("photo.png").to_string();
+        let caption_default = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Memories").replace('_', " ");
+        let Some((orig_w, orig_h)) = Self::fast_image_dimensions(&path) else {
+            self.notify(format!("Unsupported or unreadable image: {}", fname));
+            return;
+        };
+        self.snapshot_for_undo();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+
+        let page_dim = self.doc.format.dimensions_pt();
+        let max_photo_w = (page_dim.x * 0.45_f32).clamp(140.0_f32, 230.0_f32);
+        let max_photo_h = (page_dim.y * 0.40_f32).clamp(140.0_f32, 240.0_f32);
+
+        let (photo_w, photo_h, real_dpi) = {
+            let aspect = (orig_w as f32 / orig_h.max(1) as f32).max(0.2_f32);
+            let (pw, ph) = if max_photo_w / aspect <= max_photo_h {
+                (max_photo_w.round(), (max_photo_w / aspect).round())
+            } else {
+                ((max_photo_h * aspect).round(), max_photo_h.round())
+            };
+            let dpi = calculate_effective_dpi(orig_w, orig_h, pw, ph, &ImageCrop::default());
+            (pw.max(60.0_f32), ph.max(60.0_f32), dpi)
+        };
+
+        let pad_side = 14.0_f32;
+        let pad_top = 14.0_f32;
+        let pad_bottom = 48.0_f32;
+        let card_w = photo_w + pad_side * 2.0_f32;
+        let card_h = photo_h + pad_top + pad_bottom;
+        let card_x = (page_dim.x - card_w) * 0.5_f32;
+        let card_y = (page_dim.y - card_h) * 0.5_f32;
+
+        let card_id = self.allocate_next_id();
+        let photo_id = self.allocate_next_id();
+        let cap_id = self.allocate_next_id();
+
+        let card_elem = LayoutElement {
+            id: card_id,
+            name: format!("Polaroid Card: {}", fname),
+            x: card_x,
+            y: card_y,
+            width: card_w,
+            height: card_h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::Shape {
+                kind: ShapeKind::Rectangle { corner_radius: 2.0_f32 },
+                fill: FillStyle::Solid([252, 252, 250, 255]),
+                stroke: StrokeStyle { color: [215, 220, 228, 255], width: 0.75_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                shadow: ShadowEffect { enabled: true, offset_x: 4.0_f32, offset_y: 6.0_f32, blur: 10.0_f32, color: [0, 0, 0, 65] },
+            },
+        };
+
+        let photo_elem = LayoutElement {
+            id: photo_id,
+            name: format!("Polaroid Photo: {}", fname),
+            x: card_x + pad_side,
+            y: card_y + pad_top,
+            width: photo_w,
+            height: photo_h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::PictureFrame {
+                asset_name: fname.clone(),
+                image_path: Some(path),
+                effective_dpi: real_dpi,
+                caption: caption_default.clone(),
+                stroke: StrokeStyle { color: [200, 205, 212, 255], width: 0.5_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                fill: FillStyle::Solid([255, 255, 255, 255]),
+                corner_radius: 0.0_f32,
+                shadow: ShadowEffect::default(),
+                crop: ImageCrop::default(),
+                color_mode: ImageColorMode::Original,
+                flip_h: false,
+                flip_v: false,
+                lock_aspect_ratio: true,
+            },
+        };
+
+        let cap_elem = LayoutElement {
+            id: cap_id,
+            name: format!("Polaroid Caption: {}", fname),
+            x: card_x + pad_side,
+            y: card_y + pad_top + photo_h + 8.0_f32,
+            width: photo_w,
+            height: pad_bottom - 14.0_f32,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::TextFrame {
+                text: caption_default,
+                style: TextStyle {
+                    font_family: "Segoe Print".to_string(),
+                    font_size: 13.0_f32,
+                    italic: false,
+                    align: HorizontalAlign::Center,
+                    color: [45, 50, 60, 255],
+                    ..Default::default()
+                },
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [2.0_f32; 4],
+                vertical_align: VerticalAlign::Center,
+                is_overset: false,
+            },
+        };
+
+        {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            page.elements.insert(card_id, card_elem);
+            page.elements.insert(photo_id, photo_elem);
+            page.elements.insert(cap_id, cap_elem);
+        }
+
+        let new_gid = self.next_group_id();
+        self.doc.element_groups.insert(card_id, new_gid);
+        self.doc.element_groups.insert(photo_id, new_gid);
+        self.doc.element_groups.insert(cap_id, new_gid);
+        self.select_single(Some(photo_id));
+        self.preflight_issues = PreflightEngine::audit(&self.doc);
+        self.notify(format!("Inserted Polaroid: {} (Grouped — double-click caption to edit)", fname));
+    }
+
+    pub fn reset_image_aspect_ratio(&mut self) {
+        if let Some(id) = self.selected_id {
+            self.snapshot_for_undo();
+            let mut did_reset = false;
+            {
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                if let Some(elem) = page.elements.get_mut(&id) {
+                    if let ElementPayload::PictureFrame { image_path: Some(ref p), ref crop, ref mut effective_dpi, .. } = elem.payload {
+                        if let Some((orig_w, orig_h)) = Self::fast_image_dimensions(p) {
+                            let vis_w = (orig_w as f32 * (1.0 - crop.left - crop.right).max(0.05)).max(1.0);
+                            let vis_h = (orig_h as f32 * (1.0 - crop.top - crop.bottom).max(0.05)).max(1.0);
+                            let aspect = vis_w / vis_h;
+                            elem.height = (elem.width / aspect).round().max(10.0);
+                            *effective_dpi = calculate_effective_dpi(orig_w, orig_h, elem.width, elem.height, crop);
+                            did_reset = true;
+                        }
+                    }
+                }
+            }
+            if did_reset {
+                self.preflight_issues = PreflightEngine::audit(&self.doc);
+                self.notify("Reset Image Aspect Ratio");
+            }
+        }
+    }
+
+    pub fn reset_image_to_original_size(&mut self) {
+        if let Some(id) = self.selected_id {
+            self.snapshot_for_undo();
+            let mut did_reset = false;
+            {
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                if let Some(elem) = page.elements.get_mut(&id) {
+                    if let ElementPayload::PictureFrame { image_path: Some(ref p), ref crop, ref mut effective_dpi, .. } = elem.payload {
+                        if let Some((orig_w, orig_h)) = Self::fast_image_dimensions(p) {
+                            elem.width = (orig_w as f32 * 0.75_f32).round();
+                            elem.height = (orig_h as f32 * 0.75_f32).round();
+                            *effective_dpi = calculate_effective_dpi(orig_w, orig_h, elem.width, elem.height, crop);
+                            did_reset = true;
+                        }
+                    }
+                }
+            }
+            if did_reset {
+                self.preflight_issues = PreflightEngine::audit(&self.doc);
+                self.notify("Restored Original 1:1 Size");
+            }
+        }
+    }
+
+    pub fn get_or_load_image_texture(cache: &mut std::collections::HashMap<(String, ImageColorMode), egui::TextureHandle>, ctx: &egui::Context, path: &str, mode: ImageColorMode) -> Option<egui::TextureHandle> {
+        let cache_key = (path.to_string(), mode);
+        if let Some(tex) = cache.get(&cache_key) {
+            return Some(tex.clone());
+        }
+        if let Some((w, h, mut rgba)) = load_image_bytes(path) {
+            apply_color_mode_to_pixels(&mut rgba, mode);
+            let (dw, dh, drgba) = downsample_rgba_if_needed(w, h, rgba, 1280);
+            let color_img = egui::ColorImage::from_rgba_unmultiplied([dw, dh], &drgba);
+            let tex_name = format!("{}::{:?}", path, mode);
+            let tex = ctx.load_texture(&tex_name, color_img, egui::TextureOptions::LINEAR);
+            cache.insert(cache_key, tex.clone());
+            return Some(tex);
+        }
+        None
+    }
+
+    pub fn toggle_lock_selected(&mut self) {
+        let mut ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !ids.contains(&id) { ids.push(id); }
+        }
+        if ids.is_empty() { return; }
+        self.snapshot_for_undo();
+        let target_lock = {
+            let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+            let primary = self.selected_id.unwrap_or(ids[0]);
+            !page.elements.get(&primary).map(|e| e.locked).unwrap_or(false)
+        };
+        {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    elem.locked = target_lock;
+                }
+            }
+        }
+        if target_lock {
+            self.editing_text_id = None;
+            self.editing_table_cell = None;
+            self.clear_transient_modes();
+        }
+        let n = ids.len();
+        self.notify(if target_lock {
+            if n == 1 { "Locked Object (Cannot be moved)".to_string() } else { format!("Locked {} Objects", n) }
+        } else {
+            if n == 1 { "Unlocked Object".to_string() } else { format!("Unlocked {} Objects", n) }
+        });
+    }
+
+    pub fn rotate_selected_180(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        if ids.is_empty() { return; }
+        self.snapshot_for_undo();
+        let mut last_rot = 0.0_f32;
+        {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    elem.rotation_deg = (elem.rotation_deg + 180.0_f32) % 360.0_f32;
+                    last_rot = elem.rotation_deg;
+                }
+            }
+        }
+        self.notify(if ids.len() == 1 { format!("Inverted 180° ({:.0}°)", last_rot) } else { format!("Inverted {} Objects 180°", ids.len()) });
+    }
+
+    pub fn rotate_selected_90_ccw(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        if ids.is_empty() { return; }
+        self.snapshot_for_undo();
+        let mut last_rot = 0.0_f32;
+        {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    elem.rotation_deg = (elem.rotation_deg + 270.0_f32) % 360.0_f32;
+                    last_rot = elem.rotation_deg;
+                }
+            }
+        }
+        self.notify(if ids.len() == 1 { format!("Rotated 90° CCW ({:.0}°)", last_rot) } else { format!("Rotated {} Objects 90° CCW", ids.len()) });
+    }
+
+    pub fn flip_selected_horizontal(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        if ids.is_empty() { return; }
+        // A true mirror is only representable for pictures (flip flag) and
+        // arrows (mirrorable shape kind). Rotating text/tables/other shapes
+        // would silently produce the wrong geometry, so skip and report them.
+        let mut supported: Vec<ElementId> = Vec::new();
+        let mut skipped = 0usize;
+        {
+            let Some(page) = self.current_page_map() else { return; };
+            for id in &ids {
+                match page.get(id).map(|e| &e.payload) {
+                    Some(ElementPayload::PictureFrame { .. }) => supported.push(*id),
+                    Some(ElementPayload::Shape {
+                        kind: ShapeKind::Arrow | ShapeKind::ArrowLeft | ShapeKind::DoubleArrow,
+                        ..
+                    }) => supported.push(*id),
+                    Some(_) => skipped += 1,
+                    None => {}
+                }
+            }
+        }
+        if supported.is_empty() {
+            self.notify("Flip horizontally supports unlocked pictures and arrows only");
+            return;
+        }
+        self.snapshot_for_undo();
+        {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &supported {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    match &mut elem.payload {
+                        ElementPayload::PictureFrame { flip_h, .. } => { *flip_h = !*flip_h; }
+                        ElementPayload::Shape { kind, .. } => match kind {
+                            ShapeKind::Arrow => *kind = ShapeKind::ArrowLeft,
+                            ShapeKind::ArrowLeft => *kind = ShapeKind::Arrow,
+                            ShapeKind::DoubleArrow => {}
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.print_preview_tex = None;
+        self.preflight_dirty = true;
+        let mut msg = if supported.len() == 1 {
+            "Flipped Horizontally (Shift+H)".to_string()
+        } else {
+            format!("Flipped {} Objects Horizontally (Shift+H)", supported.len())
+        };
+        if skipped > 0 {
+            msg.push_str(&format!(" — skipped {} unsupported object(s)", skipped));
+        }
+        self.notify(msg);
+    }
+
+    pub fn flip_selected_vertical(&mut self) {
+        let ids = self.active_selected_unlocked_ids();
+        if ids.is_empty() { return; }
+        let mut supported: Vec<ElementId> = Vec::new();
+        let mut skipped = 0usize;
+        {
+            let Some(page) = self.current_page_map() else { return; };
+            for id in &ids {
+                match page.get(id).map(|e| &e.payload) {
+                    Some(ElementPayload::PictureFrame { .. }) => supported.push(*id),
+                    // Arrows are horizontally symmetric, so a vertical flip is
+                    // already their mirror image (supported no-op).
+                    Some(ElementPayload::Shape {
+                        kind: ShapeKind::Arrow | ShapeKind::ArrowLeft | ShapeKind::DoubleArrow,
+                        ..
+                    }) => supported.push(*id),
+                    Some(_) => skipped += 1,
+                    None => {}
+                }
+            }
+        }
+        if supported.is_empty() {
+            self.notify("Flip vertically supports unlocked pictures and arrows only");
+            return;
+        }
+        self.snapshot_for_undo();
+        {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &supported {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    if let ElementPayload::PictureFrame { flip_v, .. } = &mut elem.payload {
+                        *flip_v = !*flip_v;
+                    }
+                }
+            }
+        }
+        self.print_preview_tex = None;
+        self.preflight_dirty = true;
+        let mut msg = if supported.len() == 1 {
+            "Flipped Vertically (Shift+V)".to_string()
+        } else {
+            format!("Flipped {} Objects Vertically (Shift+V)", supported.len())
+        };
+        if skipped > 0 {
+            msg.push_str(&format!(" — skipped {} unsupported object(s)", skipped));
+        }
+        self.notify(msg);
+    }
+
+    pub fn adjust_selected_font_size(&mut self, delta: f32) {
+        let ids = self.active_selected_unlocked_ids();
+        let has_text = {
+            let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+            ids.iter().any(|id| page.elements.get(id).map(|e| matches!(e.payload, ElementPayload::TextFrame { .. })).unwrap_or(false))
+        };
+        if !has_text { return; }
+        self.snapshot_for_undo();
+        let mut last_sz = 0.0_f32;
+        {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    if let ElementPayload::TextFrame { style, .. } = &mut elem.payload {
+                        style.font_size = (style.font_size + delta).clamp(4.0_f32, 288.0_f32);
+                        last_sz = style.font_size;
+                    }
+                }
+            }
+        }
+        self.notify(format!("Font Size: {:.1} pt (Ctrl+[/])", last_sz));
+    }
+
+    pub fn sample_color_at_doc_pt(&mut self, doc_pt: egui::Pos2) -> ([u8; 4], String) {
+        let page_dim = self.doc.format.dimensions_pt();
+
+        // 1. High-Performance Raster Eyedropper: Sample exact RGB pixel from rendered page buffer!
+        // This guarantees that text outlines, gradients, image pixels, and shadows are 100% accurate!
+        if !self.doc.editing_master_page && self.eyedropper_page_buffer.is_none() {
+            #[cfg(target_os = "windows")]
+            {
+                self.eyedropper_page_buffer = NativePageRasterizer::render_page_layout_to_rgb(&self.doc, self.doc.active_page_idx, 150.0_f32);
+            }
+        }
+
+        if let (false, &Some((w_px, h_px, ref rgb))) = (self.doc.editing_master_page, &self.eyedropper_page_buffer) {
+            if doc_pt.x >= 0.0 && doc_pt.x <= page_dim.x && doc_pt.y >= 0.0 && doc_pt.y <= page_dim.y {
+                let px_x = ((doc_pt.x / page_dim.x.max(1.0)) * w_px as f32).round() as usize;
+                let px_y = ((doc_pt.y / page_dim.y.max(1.0)) * h_px as f32).round() as usize;
+                let px_x = px_x.min(w_px.saturating_sub(1) as usize);
+                let px_y = px_y.min(h_px.saturating_sub(1) as usize);
+                let idx = (px_y * (w_px as usize) + px_x) * 3;
+                if idx + 2 < rgb.len() {
+                    let c = [rgb[idx], rgb[idx + 1], rgb[idx + 2], 255];
+                    let elements = if self.doc.editing_master_page { &self.doc.master_page.elements } else { &self.doc.pages[self.doc.active_page_idx].elements };
+                    let elem_name = elements.values().rev().find(|e| e.visible && e.contains_doc_pt(doc_pt)).map(|e| e.name.clone()).unwrap_or_else(|| "Canvas Page".into());
+                    return (c, format!("{}: Pixel ({}, {})", elem_name, px_x, px_y));
+                }
+            }
+        }
+
+        // 2. Mathematical Vector Fallback
+        let elements = if self.doc.editing_master_page {
+            &self.doc.master_page.elements
+        } else {
+            &self.doc.pages[self.doc.active_page_idx].elements
+        };
+
+        for (_id, elem) in elements.iter().rev() {
+            let is_layer_visible = self.doc.layers.iter().find(|l| l.id == elem.layer_id).map(|l| l.visible).unwrap_or(true);
+            if elem.visible && is_layer_visible && elem.contains_doc_pt(doc_pt) {
+                if let Some(res) = self.extract_elem_color(elem, doc_pt) {
+                    return res;
+                }
+            }
+        }
+
+        if !self.doc.editing_master_page && self.doc.show_master_items {
+            for (_id, elem) in self.doc.master_page.elements.iter().rev() {
+                let is_layer_visible = self.doc.layers.iter().find(|l| l.id == elem.layer_id).map(|l| l.visible).unwrap_or(true);
+                if elem.visible && is_layer_visible && elem.contains_doc_pt(doc_pt) {
+                    if let Some(res) = self.extract_elem_color(elem, doc_pt) {
+                        return res;
+                    }
+                }
+            }
+        }
+
+        ([255, 255, 255, 255], "Canvas Background (White)".to_string())
+    }
+
+    fn extract_elem_color(&self, elem: &LayoutElement, doc_pt: egui::Pos2) -> Option<([u8; 4], String)> {
+        let r = elem.rect();
+        let local_pt = if elem.rotation_deg == 0.0_f32 {
+            doc_pt
+        } else {
+            let center = r.center();
+            let rad = -elem.rotation_deg.to_radians();
+            let dx = doc_pt.x - center.x;
+            let dy = doc_pt.y - center.y;
+            egui::pos2(center.x + dx * rad.cos() - dy * rad.sin(), center.y + dx * rad.sin() + dy * rad.cos())
+        };
+
+        match &elem.payload {
+            ElementPayload::Shape { fill, stroke, .. } => {
+                let sw = stroke.width.max(1.0);
+                let near_border = sw > 0.0 && (
+                    (local_pt.x - r.min.x).abs() <= sw * 1.5 || (r.max.x - local_pt.x).abs() <= sw * 1.5 ||
+                    (local_pt.y - r.min.y).abs() <= sw * 1.5 || (r.max.y - local_pt.y).abs() <= sw * 1.5
+                );
+                if near_border && stroke.color[3] > 0 {
+                    return Some((stroke.color, format!("{}: Border", elem.name)));
+                }
+                match fill {
+                    FillStyle::Solid(fc) => Some((*fc, format!("{}: Fill", elem.name))),
+                    FillStyle::LinearGradient { start_color, end_color, .. } => {
+                        let t = ((local_pt.x - r.min.x) / r.width().max(1.0)).clamp(0.0, 1.0);
+                        let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+                        let c = [lerp(start_color[0], end_color[0]), lerp(start_color[1], end_color[1]), lerp(start_color[2], end_color[2]), 255];
+                        Some((c, format!("{}: Gradient", elem.name)))
+                    }
+                    FillStyle::None => {
+                        if stroke.width > 0.0 {
+                            Some((stroke.color, format!("{}: Stroke", elem.name)))
+                        } else {
+                            None // Transparent fill passes through
+                        }
+                    }
+                }
+            }
+            ElementPayload::TextFrame { text, style, padding_pt, .. } => {
+                let pad_l = padding_pt[3];
+                let pad_t = padding_pt[0];
+                let pad_r = padding_pt[1];
+                let pad_b = padding_pt[2];
+                let text_w = estimate_pdf_text_width(text.trim(), style.font_size, style.bold);
+                let text_h = style.font_size * style.line_height_factor.clamp(0.8, 3.0);
+                let usable_w = (r.width() - pad_l - pad_r).max(10.0);
+                let usable_h = (r.height() - pad_t - pad_b).max(10.0);
+
+                let x0 = match style.align {
+                    HorizontalAlign::Left | HorizontalAlign::Justified => r.min.x + pad_l,
+                    HorizontalAlign::Center => r.min.x + pad_l + (usable_w - text_w).max(0.0) * 0.5,
+                    HorizontalAlign::Right => r.max.x - pad_r - text_w,
+                };
+                let y0 = r.min.y + pad_t + (usable_h - text_h).max(0.0) * 0.5;
+                let text_box = egui::Rect::from_min_size(egui::pos2(x0 - 4.0, y0 - 4.0), egui::vec2(text_w + 8.0, text_h + 8.0));
+
+                if text_box.contains(local_pt) || text.trim().is_empty() {
+                    let has_outline = style.outline_width > 0.0 && style.outline_color[3] > 0;
+                    if has_outline {
+                        Some((style.color, format!("Text: {} (Outline: #{:02X}{:02X}{:02X})", elem.name, style.outline_color[0], style.outline_color[1], style.outline_color[2])))
+                    } else {
+                        Some((style.color, format!("Text: {}", elem.name)))
+                    }
+                } else {
+                    None // Pass-through to shape or banner underneath!
+                }
+            }
+            ElementPayload::PictureFrame { image_path, asset_name, fill, stroke, crop, flip_h, flip_v, .. } => {
+                let path_to_try = image_path.as_deref().or(Some(asset_name.as_str()));
+                if let Some(path) = path_to_try {
+                    if let Some((w, h, rgba)) = load_image_bytes(path) {
+                        let mut u = ((local_pt.x - r.min.x) / r.width().max(1.0)).clamp(0.0, 1.0);
+                        let mut v = ((local_pt.y - r.min.y) / r.height().max(1.0)).clamp(0.0, 1.0);
+                        if *flip_h { u = 1.0 - u; }
+                        if *flip_v { v = 1.0 - v; }
+                        let eff_l = crop.left.clamp(0.0, 0.90);
+                        let eff_r = crop.right.clamp(0.0, (0.95 - eff_l).max(0.0));
+                        let eff_t = crop.top.clamp(0.0, 0.90);
+                        let eff_b = crop.bottom.clamp(0.0, (0.95 - eff_t).max(0.0));
+                        let img_u = eff_l + u * (1.0 - eff_l - eff_r);
+                        let img_v = eff_t + v * (1.0 - eff_t - eff_b);
+                        let px_x = ((img_u * (w as f32)).round() as usize).min(w.saturating_sub(1));
+                        let px_y = ((img_v * (h as f32)).round() as usize).min(h.saturating_sub(1));
+                        let idx = (px_y * w + px_x) * 4;
+                        if idx + 3 < rgba.len() {
+                            let a = rgba[idx + 3];
+                            if a > 30 {
+                                return Some(([rgba[idx], rgba[idx+1], rgba[idx+2], 255], format!("Image Pixel ({}, {})", px_x, px_y)));
+                            }
+                        }
+                    }
+                }
+                if let FillStyle::Solid(fc) = fill {
+                    Some((*fc, format!("{}: Frame Fill", elem.name)))
+                } else if stroke.width > 0.0 {
+                    Some((stroke.color, format!("{}: Frame Border", elem.name)))
+                } else {
+                    None
+                }
+            }
+            ElementPayload::Table { border_color, header_fill, alt_row_fill, rows, row_heights, .. } => {
+                let rel_y = local_pt.y - r.min.y;
+                let eff_row_h = if row_heights.len() == *rows { row_heights.clone() } else { vec![r.height() / (*rows as f32).max(1.0); *rows] };
+                let mut accum = 0.0;
+                let mut hit_r = 0;
+                for (ri, &rh) in eff_row_h.iter().enumerate() {
+                    accum += rh;
+                    if rel_y <= accum {
+                        hit_r = ri;
+                        break;
+                    }
+                }
+                if hit_r == 0 {
+                    if let Some(hf) = header_fill {
+                        return Some((*hf, format!("{}: Header Cell", elem.name)));
+                    }
+                } else if hit_r % 2 == 1 {
+                    if let Some(af) = alt_row_fill {
+                        return Some((*af, format!("{}: Alt Cell", elem.name)));
+                    }
+                }
+                Some((*border_color, format!("{}: Table Border", elem.name)))
+            }
+        }
+    }
+
+    pub fn apply_eyedropper_color(&mut self, rgba: [u8; 4], is_outline: bool) {
+        let hex = format!("#{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2]);
+        let target = self.eyedropper_target.take();
+        let editable_targets = !self.active_selected_unlocked_ids().is_empty();
+        let has_any_selection = self.selected_id.is_some() || !self.selected_ids.is_empty();
+        // Only create an undo step when a document element will really change.
+        if editable_targets {
+            self.snapshot_for_undo();
+        }
+
+        // Always update active working colors and recent swatches (GIMP standard)
+        if !is_outline {
+            self.active_fill_color = rgba;
+        } else {
+            self.active_stroke_color = rgba;
+        }
+        if !self.recent_colors.contains(&rgba) {
+            self.recent_colors.insert(0, rgba);
+            if self.recent_colors.len() > 16 {
+                self.recent_colors.pop();
+            }
+        }
+
+        // Targeted pick from Inspector buttons (Text Color, Text Outline, Fill, Border)
+        if let Some(target) = target {
+            match target {
+                EyedropperTarget::TextColor => {
+                    self.set_selected_color(rgba, false);
+                    self.notify(format!("Eyedropper: Set Text Color to {}", hex));
+                }
+                EyedropperTarget::TextOutline => {
+                    self.set_selected_color(rgba, true);
+                    self.notify(format!("Eyedropper: Set Text Outline to {}", hex));
+                }
+                EyedropperTarget::Fill => {
+                    self.set_selected_color(rgba, false);
+                    self.notify(format!("Eyedropper: Set Fill Color to {}", hex));
+                }
+                EyedropperTarget::Outline => {
+                    self.set_selected_color(rgba, true);
+                    self.notify(format!("Eyedropper: Set Border Color to {}", hex));
+                }
+            }
+            self.active_tool = ToolKind::Pointer;
+            self.eyedropper_page_buffer = None;
+            return;
+        }
+
+        // Intelligent Eyedropper: apply directly to editable selected elements.
+        if editable_targets {
+            self.set_selected_color(rgba, is_outline);
+            if !is_outline {
+                self.notify(format!("💧 Sampled {} into Fill", hex));
+            } else {
+                self.notify(format!("💧 Sampled {} into Outline", hex));
+            }
+        } else if has_any_selection {
+            self.notify(format!(
+                "Selection is locked; {} only updated the active color",
+                hex
+            ));
+        } else {
+            if !is_outline {
+                self.notify(format!("💧 Sampled {} into Active Fill", hex));
+            } else {
+                self.notify(format!("💧 Sampled {} into Active Outline", hex));
+            }
+        }
+    }
+
+    pub fn set_selected_color(&mut self, rgba: [u8; 4], is_stroke: bool) {
+        let target_ids = self.active_selected_unlocked_ids();
+        if target_ids.is_empty() {
+            return;
+        }
+        let mut notify_msg: Option<&'static str> = None;
+        if self.doc.editing_master_page {
+            for id in &target_ids {
+                if let Some(elem) = self.doc.master_page.elements.get_mut(id) {
+                    apply_color_to_payload(&mut elem.payload, rgba, is_stroke, &mut notify_msg);
+                }
+            }
+        } else if let Some(page) = self.doc.pages.get_mut(self.doc.active_page_idx) {
+            for id in &target_ids {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    apply_color_to_payload(&mut elem.payload, rgba, is_stroke, &mut notify_msg);
+                }
+            }
+        }
+        if let Some(msg) = notify_msg {
+            self.print_preview_tex = None;
+            self.eyedropper_page_buffer = None;
+            self.preflight_dirty = true;
+            self.notify(msg);
+        }
+    }
+
+    pub fn set_selected_fill(&mut self, new_fill: FillStyle) {
+        let target_ids = self.active_selected_unlocked_ids();
+        if target_ids.is_empty() {
+            return;
+        }
+        let has_shape = self
+            .current_page_map()
+            .map(|page| {
+                target_ids.iter().any(|id| {
+                    page.get(id)
+                        .map(|e| matches!(e.payload, ElementPayload::Shape { .. }))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if !has_shape {
+            return;
+        }
+        self.snapshot_for_undo();
+        let mut did_update = false;
+        if self.doc.editing_master_page {
+            for id in &target_ids {
+                if let Some(elem) = self.doc.master_page.elements.get_mut(id) {
+                    if let ElementPayload::Shape { fill, .. } = &mut elem.payload {
+                        *fill = new_fill;
+                        did_update = true;
+                    }
+                }
+            }
+        } else if let Some(page) = self.doc.pages.get_mut(self.doc.active_page_idx) {
+            for id in &target_ids {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    if let ElementPayload::Shape { fill, .. } = &mut elem.payload {
+                        *fill = new_fill;
+                        did_update = true;
+                    }
+                }
+            }
+        }
+        if did_update {
+            self.print_preview_tex = None;
+            self.preflight_dirty = true;
+            self.notify("Removed Fill (Transparent)");
+        }
+    }
+
+    pub fn set_selected_stroke_width(&mut self, w: f32) {
+        let target_ids = self.active_selected_unlocked_ids();
+        if target_ids.is_empty() {
+            return;
+        }
+        self.snapshot_for_undo();
+        let mut notify_msg: Option<&'static str> = None;
+        if self.doc.editing_master_page {
+            for id in &target_ids {
+                if let Some(elem) = self.doc.master_page.elements.get_mut(id) {
+                    match &mut elem.payload {
+                        ElementPayload::Shape { stroke, .. } => { stroke.width = w; notify_msg = Some("Removed Border"); }
+                        ElementPayload::PictureFrame { stroke, .. } => { stroke.width = w; notify_msg = Some("Removed Border"); }
+                        ElementPayload::Table { border_width, .. } => { *border_width = w; notify_msg = Some("Removed Border"); }
+                        ElementPayload::TextFrame { style, .. } => { style.outline_width = w; notify_msg = Some(if w == 0.0 { "Removed Text Outline" } else { "Changed Text Outline Width" }); }
+                    }
+                }
+            }
+        } else if let Some(page) = self.doc.pages.get_mut(self.doc.active_page_idx) {
+            for id in &target_ids {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    match &mut elem.payload {
+                        ElementPayload::Shape { stroke, .. } => { stroke.width = w; notify_msg = Some("Removed Border"); }
+                        ElementPayload::PictureFrame { stroke, .. } => { stroke.width = w; notify_msg = Some("Removed Border"); }
+                        ElementPayload::Table { border_width, .. } => { *border_width = w; notify_msg = Some("Removed Border"); }
+                        ElementPayload::TextFrame { style, .. } => { style.outline_width = w; notify_msg = Some(if w == 0.0 { "Removed Text Outline" } else { "Changed Text Outline Width" }); }
+                    }
+                }
+            }
+        }
+        if let Some(msg) = notify_msg {
+            self.print_preview_tex = None;
+            self.preflight_dirty = true;
+            self.notify(msg);
+        }
+    }
+
+    pub fn insert_table_direct(&mut self, rows: usize, cols: usize) {
+        if rows == 0 || cols == 0 || rows > 512 || cols > 512 {
+            self.notify("Table dimensions must be between 1 and 512 rows/columns");
+            return;
+        }
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+        let w = 240.0_f32;
+        let h = (rows as f32) * 26.0_f32;
+        let col_w = w / (cols as f32).max(1.0);
+        let row_h = 26.0_f32;
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Table #{}", new_id),
+            x: (page_dim.x - w) * 0.5_f32,
+            y: (page_dim.y - h) * 0.5_f32,
+            width: w,
+            height: h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::Table {
+                rows,
+                cols,
+                cells: vec![vec![String::new(); cols]; rows],
+                col_widths: vec![col_w; cols],
+                row_heights: vec![row_h; rows],
+                cell_padding_pt: 4.0_f32,
+                border_color: [180, 200, 225, 255],
+                border_width: 1.0_f32,
+                header_fill: Some([225, 235, 250, 255]),
+                alt_row_fill: Some([248, 250, 254, 255]),
+            },
+        };
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.editing_table_cell = Some((new_id, 0, 0));
+        self.just_started_table_edit = true;
+        self.notify("Inserted Table (Type text directly in cells)");
+    }
+
+    pub fn insert_shape_direct(&mut self, kind: ShapeKind, name: &str) {
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+        let w = if matches!(kind, ShapeKind::Line | ShapeKind::Arrow | ShapeKind::DimensionLine) { 150.0_f32 } else { 100.0_f32 };
+        let h = if matches!(kind, ShapeKind::Line | ShapeKind::Arrow | ShapeKind::DimensionLine) { 2.0_f32 } else { 100.0_f32 };
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("{} #{}", name, new_id),
+            x: (page_dim.x - w) * 0.5_f32,
+            y: (page_dim.y - h) * 0.5_f32,
+            width: w,
+            height: h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            payload: ElementPayload::Shape {
+                kind,
+                fill: if matches!(kind, ShapeKind::Line | ShapeKind::Arrow | ShapeKind::DimensionLine) { FillStyle::None } else { FillStyle::Solid([230, 240, 255, 255]) },
+                stroke: StrokeStyle { color: [40, 110, 220, 255], width: 1.5_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                shadow: ShadowEffect::default(),
+            },
+        };
+        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.active_tool = ToolKind::Pointer;
+        self.notify(format!("Inserted {}", name));
+    }
+
+    pub fn rotate_selected_90(&mut self, clockwise: bool) {
+        let ids = self.active_selected_unlocked_ids();
+        if ids.is_empty() { return; }
+        self.snapshot_for_undo();
+        let mut last_rot = 0.0_f32;
+        {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    elem.rotation_deg = if clockwise { (elem.rotation_deg + 90.0_f32) % 360.0_f32 } else { (elem.rotation_deg + 270.0_f32) % 360.0_f32 };
+                    last_rot = elem.rotation_deg;
+                }
+            }
+        }
+        self.notify(if ids.len() == 1 { format!("Rotated to {:.0}°", last_rot) } else { format!("Rotated {} Objects", ids.len()) });
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    fn temp_test_dir(tag: &str) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "oxide_app_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            nonce
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    #[test]
+    fn atomic_write_replaces_target_and_leaves_no_temp_file() {
+        let dir = temp_test_dir("atomic_ok");
+        let target = dir.join("project.oxpub");
+        std::fs::write(&target, b"old-content").unwrap();
+
+        atomic_write_file(&target, b"new-content").expect("atomic write should succeed");
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-content");
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(entries.len(), 1, "temporary file leaked: {:?}", entries);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_failure_preserves_target_and_cleans_temp() {
+        let dir = temp_test_dir("atomic_fail");
+        let target_dir = dir.join("target_dir");
+        std::fs::create_dir(&target_dir).unwrap();
+
+        // Renaming a file over a directory fails; the helper must clean up its
+        // temp file and leave the original target untouched.
+        let result = atomic_write_file(&target_dir, b"data");
+        assert!(result.is_err());
+        assert!(target_dir.is_dir());
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(entries.len(), 1, "temporary file leaked after error: {:?}", entries);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_baseline_ignores_view_state_and_tracks_print_setup() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.active_page_idx = 1;
+        let ps = PrintSetupSettings::default();
+        let baseline = doc.content_json(&ps);
+
+        // View/session-only fields must not change the dirty baseline.
+        doc.active_page_idx = 0;
+        doc.editing_master_page = true;
+        doc.show_master_items = true;
+        doc.guides.show_columns = true;
+        doc.unit_system = UnitSystem::Millimeters;
+        doc.active_layer_id = 2;
+        assert_eq!(doc.content_json(&ps), baseline);
+
+        // A print-setup change must dirty the document.
+        let mut ps_changed = ps.clone();
+        ps_changed.target_paper = PageFormat::LetterLandscape;
+        assert_ne!(doc.content_json(&ps_changed), baseline);
+
+        // A content change must dirty the document.
+        doc.title = "Renamed Document.oxpub".to_string();
+        assert_ne!(doc.content_json(&ps), baseline);
+    }
+
+    #[test]
+    fn autosave_session_roundtrips_all_tabs_and_recognizes_paths() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.title = "Tab A.oxpub".to_string();
+        let ps = PrintSetupSettings::default();
+        let baseline = doc.content_json(&ps);
+        let session = AutosaveSession {
+            version: 1,
+            active_idx: 1,
+            tabs: vec![
+                AutosaveSessionTab {
+                    doc: doc.clone(),
+                    current_project_path: Some("C:/projects/A.oxpub".to_string()),
+                    print_setup_settings: ps.clone(),
+                    last_saved_state_json: baseline.clone(),
+                },
+                AutosaveSessionTab {
+                    doc,
+                    current_project_path: None,
+                    print_setup_settings: ps,
+                    last_saved_state_json: String::new(),
+                },
+            ],
+        };
+        let json = serde_json::to_string(&session).unwrap();
+        let restored: AutosaveSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.version, 1);
+        assert_eq!(restored.active_idx, 1);
+        assert_eq!(restored.tabs.len(), 2);
+        assert_eq!(
+            restored.tabs[0].current_project_path.as_deref(),
+            Some("C:/projects/A.oxpub")
+        );
+        assert_eq!(restored.tabs[0].last_saved_state_json, baseline);
+        assert!(restored.tabs[1].current_project_path.is_none());
+        assert!(is_autosave_path("C:/app/oxide_autosave.oxpub"));
+        assert!(is_autosave_path("oxide_autosave_session.json"));
+        assert!(!is_autosave_path("C:/projects/A.oxpub"));
+    }
+
+    #[test]
+    fn undo_view_state_is_preserved_when_content_changes() {
+        // Current view: page 2 (id 2), master mode, custom guides/units/layer.
+        let mut current = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        current.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        current.active_page_idx = 1;
+        current.editing_master_page = true;
+        current.show_master_items = true;
+        current.guides.show_columns = true;
+        current.guides.columns_count = 3;
+        current.unit_system = UnitSystem::Millimeters;
+        current.active_layer_id = 2;
+        let view = capture_view_state(&current);
+
+        // Restored snapshot has the pages in the opposite order and stale view state.
+        let mut restored = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        restored.pages = vec![
+            DocumentPage::new(2, "Page 2".to_string()),
+            DocumentPage::new(1, "Page 1".to_string()),
+        ];
+        restored.active_page_idx = 0;
+        restored.editing_master_page = false;
+        restored.guides.show_columns = false;
+        restored.unit_system = UnitSystem::Inches;
+        restored.active_layer_id = 0;
+
+        apply_view_state(&mut restored, view);
+        // The same active page id follows its new position instead of the old index.
+        assert_eq!(restored.active_page_idx, 0);
+        assert_eq!(restored.pages[restored.active_page_idx].id, 2);
+        assert!(restored.editing_master_page);
+        assert!(restored.show_master_items);
+        assert!(restored.guides.show_columns);
+        assert_eq!(restored.guides.columns_count, 3);
+        assert_eq!(restored.unit_system, UnitSystem::Millimeters);
+        assert_eq!(restored.active_layer_id, 2);
+    }
+
+    #[test]
+    fn max_existing_element_id_includes_master_page_elements() {
+        // The brochure template has a master footer with id 999; the helper
+        // must see master elements when computing the next free ID.
+        let brochure = PublisherDocument::create_brochure_template();
+        assert!(max_existing_element_id(&brochure) >= 999);
+        assert!(brochure.next_element_id > max_existing_element_id(&brochure));
+
+        let decal = PublisherDocument::create_decal_template();
+        let decal_max = max_existing_element_id(&decal);
+        assert!(decal_max > 0);
+        assert!(decal.next_element_id > decal_max);
+    }
+}
+
+
+// ============================================================================

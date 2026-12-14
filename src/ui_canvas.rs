@@ -1,0 +1,5278 @@
+use crate::*;
+use eframe::egui;
+use std::collections::BTreeMap;
+
+impl OxidePublisherApp {
+    pub(crate) fn render_pasteboard(&mut self, ui: &mut egui::Ui) {
+        let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+        let canvas_rect = response.rect;
+        let pal = self.palette();
+
+        let ruler_thickness = 20.0_f32;
+        // Use the press origin while a button is held so a drag that started in a ruler keeps
+        // being treated as a ruler interaction after the pointer crosses onto the page.
+        let ruler_probe_pos = ui.input(|i| {
+            if i.pointer.any_down() {
+                i.pointer.press_origin().or_else(|| i.pointer.hover_pos())
+            } else {
+                i.pointer.hover_pos()
+            }
+        });
+        let in_ruler_zone = if self.show_rulers {
+            if let Some(pos) = ruler_probe_pos {
+                pos.x < canvas_rect.min.x + ruler_thickness || pos.y < canvas_rect.min.y + ruler_thickness
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        self.active_snap_lines_x.clear();
+        self.active_snap_lines_y.clear();
+
+        // ANCHOR VIEWPORT ORIGIN TO VISIBLE CANVAS RECT
+        self.viewport.canvas_origin = canvas_rect.min;
+
+        // Keep modal canvas state consistent (stale editors, crop mode, guide selection).
+        self.reconcile_canvas_state();
+
+        // Auto-fit page to center once viewport layout has settled (skip unsettled frame-0 probe).
+        // Only request the initial settle repaint (bounded); if the canvas never reaches the
+        // minimum size, leave the flag set so a later natural repaint (e.g. window resize)
+        // still fits the page, instead of spinning at 100% CPU forever.
+        if self.first_frame_fit {
+            let valid_rect = canvas_rect.width().is_finite()
+                && canvas_rect.height().is_finite()
+                && canvas_rect.width() >= 200.0_f32
+                && canvas_rect.width() < 8000.0_f32
+                && canvas_rect.height() >= 200.0_f32
+                && canvas_rect.height() < 8000.0_f32;
+            if valid_rect && ui.ctx().frame_nr() >= 1 {
+                self.fit_page_to_window(canvas_rect);
+                self.first_frame_fit = false;
+            } else if ui.ctx().frame_nr() < 2 {
+                ui.ctx().request_repaint();
+            }
+        }
+
+        // 1. Mouse Wheel Zoom & Viewport Pan
+        let zoom_delta = ui.input(|i| i.zoom_delta());
+        if zoom_delta != 1.0_f32 && response.hovered() {
+            if let Some(mouse) = ui.input(|i| i.pointer.hover_pos()) {
+                let doc_before = self.viewport.screen_to_doc(mouse);
+                self.viewport.zoom = (self.viewport.zoom * zoom_delta).clamp(0.15_f32, 6.0_f32);
+                let doc_after = self.viewport.screen_to_doc(mouse);
+                self.viewport.pan += (doc_after - doc_before) * self.viewport.zoom;
+            }
+        }
+
+        let scroll_delta = ui.input(|i| i.raw_scroll_delta);
+        if (scroll_delta.x != 0.0 || scroll_delta.y != 0.0) && response.hovered() {
+            if ui.input(|i| i.modifiers.shift) {
+                // egui-winit converts Shift+wheel into a horizontal Scroll(x + y, 0); accept both
+                // components so horizontal pan works on every platform/wheel driver.
+                self.viewport.pan.x += scroll_delta.x + scroll_delta.y;
+            } else {
+                // Ctrl+wheel / pinch arrives as Event::Zoom and is handled by `zoom_delta` above.
+                self.viewport.pan += scroll_delta;
+            }
+        }
+
+        // Rock-Solid Panning: Spacebar drag, Middle-click drag, or Hand tool!
+        // (Removed unconditioned pointer drag so dragging elements NEVER causes canvas flicker or jumps!)
+        let is_space_drag = response.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.key_down(egui::Key::Space));
+        let is_middle_drag = response.dragged_by(egui::PointerButton::Middle);
+        let is_hand_tool = self.active_tool == ToolKind::Hand && response.dragged_by(egui::PointerButton::Primary);
+
+        if is_space_drag || is_middle_drag || is_hand_tool {
+            self.viewport.pan += response.drag_delta();
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+
+        let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()));
+        if let Some(pos) = pointer_pos {
+            self.mouse_doc_pos = self.viewport.screen_to_doc(pos);
+        }
+
+        // Fill Pasteboard Background
+        painter.rect_filled(canvas_rect, 0.0_f32, pal.canvas_bg);
+
+        // Printable Paper Geometry
+        let page_dim = self.doc.format.dimensions_pt();
+        let page_doc_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, page_dim);
+        let page_screen_rect = self.viewport.doc_rect_to_screen(page_doc_rect);
+
+        // Paper Drop Shadow
+        let shadow_rect = page_screen_rect.translate(egui::vec2(5.0_f32, 6.0_f32));
+        painter.rect_filled(shadow_rect, 0.0_f32, egui::Color32::from_black_alpha(45));
+
+        // White Paper Sheet
+        painter.rect_filled(page_screen_rect, 0.0_f32, pal.paper_fill);
+        painter.rect_stroke(page_screen_rect, 0.0_f32, egui::Stroke::new(1.0_f32, pal.paper_border));
+
+        // Alignment Grid (High-Visibility Engineering & DTP Grid Drawn ON Paper & Pasteboard)
+        // Low-end optimization: culls grid lines strictly to the visible canvas_rect intersection!
+        if self.show_grid {
+            let (step_pt, major_mult) = match self.doc.unit_system {
+                UnitSystem::Inches => (18.0_f32, 4), // 0.25 in minor, 1.0 in major (72 pt)
+                UnitSystem::Millimeters => (5.0_f32 * POINTS_PER_MM, 2), // 5 mm minor, 10 mm major (~28.35 pt)
+                UnitSystem::Points => (18.0_f32, 4),
+            };
+
+            let step_screen = step_pt * self.viewport.zoom;
+            let draw_minor = step_screen >= 7.0_f32;
+            let effective_step = if draw_minor { step_pt } else { step_pt * major_mult as f32 };
+
+            let minor_color = if self.dark_mode { egui::Color32::from_rgb(38, 44, 58) } else { egui::Color32::from_rgb(234, 240, 248) };
+            let major_color = if self.dark_mode { egui::Color32::from_rgb(52, 62, 82) } else { egui::Color32::from_rgb(205, 218, 235) };
+
+            // Cull to visible document region
+            let vis_doc_min = self.viewport.screen_to_doc(canvas_rect.min);
+            let vis_doc_max = self.viewport.screen_to_doc(canvas_rect.max);
+            let start_gx = (vis_doc_min.x.max(0.0_f32) / effective_step).floor() * effective_step;
+            let end_gx = (vis_doc_max.x.min(page_dim.x) / effective_step).ceil() * effective_step;
+
+            let mut gx = start_gx;
+            while gx <= end_gx + 0.1_f32 {
+                let is_major = ((gx / step_pt).round() as usize).is_multiple_of(major_mult);
+                let sx = page_screen_rect.left() + gx * self.viewport.zoom;
+                let stroke_w = if is_major { 1.0_f32 } else { 0.5_f32 };
+                let stroke_c = if is_major { major_color } else { minor_color };
+                painter.line_segment([egui::pos2(sx, page_screen_rect.top()), egui::pos2(sx, page_screen_rect.bottom())], egui::Stroke::new(stroke_w, stroke_c));
+                gx += effective_step;
+            }
+
+            let start_gy = (vis_doc_min.y.max(0.0_f32) / effective_step).floor() * effective_step;
+            let end_gy = (vis_doc_max.y.min(page_dim.y) / effective_step).ceil() * effective_step;
+
+            let mut gy = start_gy;
+            while gy <= end_gy + 0.1_f32 {
+                let is_major = ((gy / step_pt).round() as usize).is_multiple_of(major_mult);
+                let sy = page_screen_rect.top() + gy * self.viewport.zoom;
+                let stroke_w = if is_major { 1.0_f32 } else { 0.5_f32 };
+                let stroke_c = if is_major { major_color } else { minor_color };
+                painter.line_segment([egui::pos2(page_screen_rect.left(), sy), egui::pos2(page_screen_rect.right(), sy)], egui::Stroke::new(stroke_w, stroke_c));
+                gy += effective_step;
+            }
+
+            // Subtle pasteboard grid dots outside paper (culled to visible canvas)
+            let pb_step = 72.0_f32; // 1 in pasteboard dots
+            let start_px = (vis_doc_min.x / pb_step).floor() * pb_step;
+            let end_px = (vis_doc_max.x / pb_step).ceil() * pb_step;
+            let start_py = (vis_doc_min.y / pb_step).floor() * pb_step;
+            let end_py = (vis_doc_max.y / pb_step).ceil() * pb_step;
+
+            let mut px = start_px;
+            while px <= end_px {
+                let mut py = start_py;
+                while py <= end_py {
+                    let in_paper = px >= 0.0 && px <= page_dim.x && py >= 0.0 && py <= page_dim.y;
+                    if !in_paper {
+                        let s = self.viewport.doc_to_screen(egui::pos2(px, py));
+                        painter.circle_filled(s, 1.0_f32, egui::Color32::from_black_alpha(35));
+                    }
+                    py += pb_step;
+                }
+                px += pb_step;
+            }
+        }
+
+        // Margin Safe Zone Guides
+        if self.doc.guides.show_margins {
+            let m = self.doc.margins;
+            let margin_doc = egui::Rect::from_min_max(
+                egui::pos2(m.inside_left, m.top),
+                egui::pos2(page_dim.x - m.outside_right, page_dim.y - m.bottom),
+            );
+            painter.rect_stroke(self.viewport.doc_rect_to_screen(margin_doc), 0.0_f32, egui::Stroke::new(1.0_f32, pal.margin_guide));
+        }
+
+        // Commercial Bleed Boundary Guide
+        if self.doc.guides.show_bleed && self.doc.margins.bleed > 0.0_f32 {
+            let b = self.doc.margins.bleed;
+            let bleed_doc = egui::Rect::from_min_max(
+                egui::pos2(-b, -b),
+                egui::pos2(page_dim.x + b, page_dim.y + b),
+            );
+            painter.rect_stroke(self.viewport.doc_rect_to_screen(bleed_doc), 0.0_f32, egui::Stroke::new(1.0_f32, pal.bleed_guide));
+        }
+
+        // Typographic Baseline Alignment Grid
+        if self.doc.guides.show_baseline_guides {
+            let spacing = self.doc.guides.baseline_spacing_pt.max(4.0_f32);
+            let m = self.doc.margins;
+            let x0 = self.viewport.doc_to_screen(egui::pos2(m.inside_left, 0.0)).x;
+            let x1 = self.viewport.doc_to_screen(egui::pos2(page_dim.x - m.outside_right, 0.0)).x;
+            let mut y = m.top;
+            while y <= page_dim.y - m.bottom {
+                let sy = self.viewport.doc_to_screen(egui::pos2(0.0, y)).y;
+                if sy >= canvas_rect.top() && sy <= canvas_rect.bottom() {
+                    painter.line_segment([egui::pos2(x0, sy), egui::pos2(x1, sy)], egui::Stroke::new(0.6_f32, pal.baseline_guide));
+                }
+                y += spacing;
+            }
+        }
+
+        // Layout Grid Guides (Columns & Rows with Gutters following Publisher settings)
+        if self.doc.guides.show_columns {
+            let m = self.doc.margins;
+            let usable_w = (page_dim.x - m.inside_left - m.outside_right).max(10.0);
+            let usable_h = (page_dim.y - m.top - m.bottom).max(10.0);
+            let guide_stroke = egui::Stroke::new(1.0_f32, pal.column_guide);
+
+            // Columns Guide Lines
+            let cols = (self.doc.guides.columns_count as f32).max(1.0);
+            let col_gut = self.doc.guides.column_gutter_pt;
+            let col_w = if cols > 1.0 { ((usable_w - col_gut * (cols - 1.0)) / cols).max(1.0) } else { usable_w };
+            let top_y = m.top;
+            let bot_y = page_dim.y - m.bottom;
+
+            for c in 0..self.doc.guides.columns_count {
+                let lx = m.inside_left + c as f32 * (col_w + col_gut);
+                let rx = lx + col_w;
+
+                // Column boundary guide lines from top margin to bottom margin
+                let p0_l = self.viewport.doc_to_screen(egui::pos2(lx, top_y));
+                let p1_l = self.viewport.doc_to_screen(egui::pos2(lx, bot_y));
+                painter.line_segment([p0_l, p1_l], guide_stroke);
+
+                let p0_r = self.viewport.doc_to_screen(egui::pos2(rx, top_y));
+                let p1_r = self.viewport.doc_to_screen(egui::pos2(rx, bot_y));
+                painter.line_segment([p0_r, p1_r], guide_stroke);
+
+                if self.doc.guides.show_center_guides || self.doc.guides.show_row_center_guides {
+                    let cx = lx + col_w * 0.5;
+                    let p0 = self.viewport.doc_to_screen(egui::pos2(cx, top_y));
+                    let p1 = self.viewport.doc_to_screen(egui::pos2(cx, bot_y));
+                    painter.line_segment([p0, p1], egui::Stroke::new(1.0_f32, pal.center_guide));
+                }
+            }
+
+            // Rows Guide Lines
+            let rows = (self.doc.guides.row_guides_count as f32).max(1.0);
+            let row_gut = self.doc.guides.row_gutter_pt;
+            let row_h = if rows > 1.0 { ((usable_h - row_gut * (rows - 1.0)) / rows).max(1.0) } else { usable_h };
+            let left_x = m.inside_left;
+            let right_x = page_dim.x - m.outside_right;
+
+            for r in 0..self.doc.guides.row_guides_count {
+                let ty = m.top + r as f32 * (row_h + row_gut);
+                let by = ty + row_h;
+
+                let p0_t = self.viewport.doc_to_screen(egui::pos2(left_x, ty));
+                let p1_t = self.viewport.doc_to_screen(egui::pos2(right_x, ty));
+                painter.line_segment([p0_t, p1_t], guide_stroke);
+
+                let p0_b = self.viewport.doc_to_screen(egui::pos2(left_x, by));
+                let p1_b = self.viewport.doc_to_screen(egui::pos2(right_x, by));
+                painter.line_segment([p0_b, p1_b], guide_stroke);
+
+                if self.doc.guides.show_center_guides || self.doc.guides.show_row_center_guides {
+                    let cy = ty + row_h * 0.5;
+                    let p0 = self.viewport.doc_to_screen(egui::pos2(left_x, cy));
+                    let p1 = self.viewport.doc_to_screen(egui::pos2(right_x, cy));
+                    painter.line_segment([p0, p1], egui::Stroke::new(1.0_f32, pal.center_guide));
+                }
+            }
+        }
+
+        // Render User Guidelines (Optional, Selectable, and Draggable)
+        if self.doc.guides.show_user_guides {
+            for (g_idx, ug) in self.doc.user_guides.iter().enumerate() {
+                let is_sel = self.selected_user_guide == Some(g_idx);
+                let g_col = if is_sel { egui::Color32::from_rgb(255, 140, 0) } else { pal.user_guide };
+                let g_width = if is_sel { 1.8_f32 } else { 1.0_f32 };
+                let stroke = egui::Stroke::new(g_width, g_col);
+
+                match ug.orientation {
+                    GuideOrientation::Horizontal => {
+                        let s_y = self.viewport.doc_to_screen(egui::pos2(0.0_f32, ug.position_pt)).y;
+                        painter.line_segment([egui::pos2(canvas_rect.left(), s_y), egui::pos2(canvas_rect.right(), s_y)], stroke);
+                        if is_sel {
+                            painter.circle_filled(egui::pos2(page_screen_rect.left(), s_y), 3.5_f32, g_col);
+                            painter.circle_filled(egui::pos2(page_screen_rect.right(), s_y), 3.5_f32, g_col);
+                        }
+                    }
+                    GuideOrientation::Vertical => {
+                        let s_x = self.viewport.doc_to_screen(egui::pos2(ug.position_pt, 0.0_f32)).x;
+                        painter.line_segment([egui::pos2(s_x, canvas_rect.top()), egui::pos2(s_x, canvas_rect.bottom())], stroke);
+                        if is_sel {
+                            painter.circle_filled(egui::pos2(s_x, page_screen_rect.top()), 3.5_f32, g_col);
+                            painter.circle_filled(egui::pos2(s_x, page_screen_rect.bottom()), 3.5_f32, g_col);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Render Master Page Elements (dimmed background, rotation-aware, frustum culled)
+        if self.doc.show_master_items && !self.doc.editing_master_page {
+            for elem in self.doc.master_page.elements.values() {
+                let is_layer_visible = self.doc.layers.iter().find(|l| l.id == elem.layer_id).map(|l| l.visible).unwrap_or(true);
+                if !elem.visible || !is_layer_visible { continue; }
+                let r_screen = self.viewport.doc_rect_to_screen(elem.rect());
+                // Low-end optimization: cull off-screen master page elements (rotation slack included)!
+                let cull_expand = (r_screen.width().max(r_screen.height())) * 0.6_f32;
+                if !canvas_rect.intersects(r_screen.expand(cull_expand)) {
+                    continue;
+                }
+                let center = r_screen.center();
+                let rad = elem.rotation_deg.to_radians();
+                let rot_pt = |p: egui::Pos2| -> egui::Pos2 {
+                    let dx = p.x - center.x;
+                    let dy = p.y - center.y;
+                    egui::pos2(center.x + dx * rad.cos() - dy * rad.sin(), center.y + dx * rad.sin() + dy * rad.cos())
+                };
+                let rot_rect_pts = |r: egui::Rect| -> Vec<egui::Pos2> {
+                    vec![
+                        rot_pt(r.left_top()),
+                        rot_pt(r.right_top()),
+                        rot_pt(r.right_bottom()),
+                        rot_pt(r.left_bottom()),
+                    ]
+                };
+                match &elem.payload {
+                    ElementPayload::TextFrame { text, style, .. } => {
+                        let display_text = self.doc.format_text_for_page(text, self.doc.active_page_idx);
+                        let tc = egui::Color32::from_rgba_unmultiplied(style.color[0], style.color[1], style.color[2], 120);
+                        let font_id = egui::FontId::proportional(style.font_size * self.viewport.zoom);
+                        let (align2, anchor) = match style.align {
+                            HorizontalAlign::Center => (egui::Align2::CENTER_TOP, egui::pos2(r_screen.center().x, r_screen.top() + 4.0_f32)),
+                            HorizontalAlign::Right => (egui::Align2::RIGHT_TOP, egui::pos2(r_screen.right() - 4.0_f32, r_screen.top() + 4.0_f32)),
+                            HorizontalAlign::Left | HorizontalAlign::Justified => (egui::Align2::LEFT_TOP, r_screen.min + egui::vec2(4.0_f32, 4.0_f32)),
+                        };
+                        if rad == 0.0_f32 {
+                            painter.text(anchor, align2, &display_text, font_id, tc);
+                        } else {
+                            // Rotate the text block about the element centre, keeping the same
+                            // alignment anchor as the unrotated path (Painter::text lays the galley
+                            // out at its top-left; TextShape rotates around its position).
+                            let galley = painter.layout_no_wrap(display_text, font_id, tc);
+                            let gsize = galley.size();
+                            let offset = match align2 {
+                                egui::Align2::CENTER_TOP => egui::vec2(-gsize.x * 0.5_f32, 0.0_f32),
+                                egui::Align2::RIGHT_TOP => egui::vec2(-gsize.x, 0.0_f32),
+                                _ => egui::vec2(0.0_f32, 0.0_f32),
+                            };
+                            let local_anchor = (anchor - center) + offset;
+                            let world_anchor = center
+                                + egui::vec2(
+                                    local_anchor.x * rad.cos() - local_anchor.y * rad.sin(),
+                                    local_anchor.x * rad.sin() + local_anchor.y * rad.cos(),
+                                );
+                            let mut ts = egui::epaint::TextShape::new(world_anchor, galley, tc);
+                            ts.override_text_color = Some(tc);
+                            ts.angle = rad;
+                            painter.add(egui::Shape::Text(ts));
+                        }
+                    }
+                    ElementPayload::Shape { fill, stroke, .. } => {
+                        let dim = |c: [u8; 4]| egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (c[3] as f32 * 0.45_f32) as u8);
+                        let pts = rot_rect_pts(r_screen);
+                        match fill {
+                            FillStyle::Solid(fc) => { painter.add(egui::Shape::convex_polygon(pts.clone(), dim(*fc), egui::Stroke::NONE)); }
+                            FillStyle::LinearGradient { start_color, .. } => { painter.add(egui::Shape::convex_polygon(pts.clone(), dim(*start_color), egui::Stroke::NONE)); }
+                            FillStyle::None => {}
+                        }
+                        if stroke.width > 0.0_f32 {
+                            painter.add(egui::Shape::closed_line(pts, egui::Stroke::new(stroke.width * self.viewport.zoom, dim(stroke.color))));
+                        }
+                    }
+                    ElementPayload::PictureFrame { image_path, color_mode, .. } => {
+                        let mut drew_img = false;
+                        if let Some(path) = image_path {
+                            let key = (path.clone(), *color_mode);
+                            if let Some(tex) = self.image_texture_cache.get(&key) {
+                                let tint = egui::Color32::from_rgba_unmultiplied(255, 255, 255, 130);
+                                let mut mesh = egui::Mesh::with_texture(tex.id());
+                                mesh.vertices.push(egui::epaint::Vertex { pos: rot_pt(r_screen.left_top()), uv: egui::pos2(0.0, 0.0), color: tint });
+                                mesh.vertices.push(egui::epaint::Vertex { pos: rot_pt(r_screen.right_top()), uv: egui::pos2(1.0, 0.0), color: tint });
+                                mesh.vertices.push(egui::epaint::Vertex { pos: rot_pt(r_screen.right_bottom()), uv: egui::pos2(1.0, 1.0), color: tint });
+                                mesh.vertices.push(egui::epaint::Vertex { pos: rot_pt(r_screen.left_bottom()), uv: egui::pos2(0.0, 1.0), color: tint });
+                                mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                                painter.add(egui::Shape::mesh(mesh));
+                                drew_img = true;
+                            }
+                        }
+                        if !drew_img {
+                            painter.add(egui::Shape::closed_line(rot_rect_pts(r_screen), egui::Stroke::new(1.0_f32, egui::Color32::from_black_alpha(50))));
+                        }
+                    }
+                    ElementPayload::Table { border_color, .. } => {
+                        let bc = egui::Color32::from_rgba_unmultiplied(border_color[0], border_color[1], border_color[2], 100);
+                        painter.add(egui::Shape::closed_line(rot_rect_pts(r_screen), egui::Stroke::new(1.0_f32, bc)));
+                    }
+                }
+            }
+        }
+
+        // Multi-threaded background image loading: dispatch pending images to worker threads
+        // Zero-allocation iterator poll: avoids allocating heap vectors and cloning strings every frame on low-end CPUs!
+        {
+            let empty_map = BTreeMap::new();
+            let (primary_elems, master_elems) = if self.doc.editing_master_page {
+                (&self.doc.master_page.elements, &empty_map)
+            } else if self.doc.show_master_items {
+                (&self.doc.pages[self.doc.active_page_idx].elements, &self.doc.master_page.elements)
+            } else {
+                (&self.doc.pages[self.doc.active_page_idx].elements, &empty_map)
+            };
+
+            for e in primary_elems.values().chain(master_elems.values()) {
+                if let ElementPayload::PictureFrame { image_path: Some(ref p), color_mode, .. } = e.payload {
+                    let cache_key = (p.clone(), color_mode);
+                    let already_failed = self.failed_image_loads.lock().map(|f| f.contains(&cache_key)).unwrap_or(false);
+                    if !self.image_texture_cache.contains_key(&cache_key) && !already_failed {
+                        if let Ok(mut pending) = self.pending_image_loads.lock() {
+                            if !pending.contains(&cache_key) {
+                                pending.insert(cache_key.clone());
+                                let tx = self.image_loader_tx.clone();
+                                let ctx_clone = ui.ctx().clone();
+                                let pending_clone = std::sync::Arc::clone(&self.pending_image_loads);
+                                let failed_clone = std::sync::Arc::clone(&self.failed_image_loads);
+                                let path_str = p.clone();
+                                let mode = color_mode;
+                                std::thread::Builder::new()
+                                    .name("oxide-img-decode".into())
+                                    .spawn(move || {
+                                        let key_tuple = (path_str.clone(), mode);
+                                        if let Some((w, h, mut rgba)) = load_image_bytes(&path_str) {
+                                            apply_color_mode_to_pixels(&mut rgba, mode);
+                                            let (dw, dh, drgba) = downsample_rgba_if_needed(w, h, rgba, 1280);
+                                            let _ = tx.send(DecodedImageResult {
+                                                cache_key: key_tuple,
+                                                width: dw,
+                                                height: dh,
+                                                rgba: drgba,
+                                            });
+                                        } else {
+                                            if let Ok(mut lock) = pending_clone.lock() {
+                                                lock.remove(&key_tuple);
+                                            }
+                                            if let Ok(mut lock) = failed_clone.lock() {
+                                                lock.insert(key_tuple);
+                                            }
+                                        }
+                                        ctx_clone.request_repaint();
+                                    })
+                                    .ok();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Render Active Page Elements (Rotated around center with opacity support!)
+        let elements_map = if self.doc.editing_master_page { &self.doc.master_page.elements } else { &self.doc.pages[self.doc.active_page_idx].elements };
+        for (&id, elem) in elements_map {
+            let is_layer_visible = self.doc.layers.iter().find(|l| l.id == elem.layer_id).map(|l| l.visible).unwrap_or(true);
+            let is_layer_locked = self.doc.layers.iter().find(|l| l.id == elem.layer_id).map(|l| l.locked).unwrap_or(false);
+            if !elem.visible || !is_layer_visible {
+                continue;
+            }
+            let r_screen = self.viewport.doc_rect_to_screen(elem.rect());
+            // Acceleration / Frustum Culling: skip element processing if outside canvas view
+            let cull_expand = (r_screen.width().max(r_screen.height())) * 0.6_f32;
+            if !canvas_rect.intersects(r_screen.expand(cull_expand)) {
+                continue;
+            }
+            let center = r_screen.center();
+            let rad = elem.rotation_deg.to_radians();
+            let rot_pt = |p: egui::Pos2| -> egui::Pos2 {
+                let dx = p.x - center.x;
+                let dy = p.y - center.y;
+                egui::pos2(center.x + dx * rad.cos() - dy * rad.sin(), center.y + dx * rad.sin() + dy * rad.cos())
+            };
+
+            let op = elem.opacity.clamp(0.0_f32, 1.0_f32);
+            let apply_op = |c: [u8; 4]| -> egui::Color32 {
+                let a = ((c[3] as f32) * op).round() as u8;
+                egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
+            };
+
+            match &elem.payload {
+                ElementPayload::Shape { kind, fill, stroke, shadow } => {
+                    let fill_c = match fill {
+                        FillStyle::Solid(c) => apply_op(*c),
+                        FillStyle::LinearGradient { start_color, .. } => apply_op(*start_color),
+                        FillStyle::None => egui::Color32::TRANSPARENT,
+                    };
+                    let stroke_c = apply_op(stroke.color);
+                    let stroke_obj = egui::Stroke::new(stroke.width * self.viewport.zoom, stroke_c);
+                    let dash_pat = stroke.effective_dash_pattern();
+
+                    // Draw Drop Shadow
+                    if shadow.enabled {
+                        let offset = egui::vec2(shadow.offset_x * self.viewport.zoom, shadow.offset_y * self.viewport.zoom);
+                        let s_color = apply_op(shadow.color);
+                        match kind {
+                            ShapeKind::Rectangle { corner_radius } | ShapeKind::RoundedRect { corner_radius } => {
+                                let max_r = (r_screen.width() * 0.5_f32).min(r_screen.height() * 0.5_f32);
+                                let effective_r = (*corner_radius * self.viewport.zoom).min(max_r).max(0.0_f32);
+                                if effective_r > 0.5_f32 {
+                                    let s_pts = rounded_rect_points(r_screen.translate(offset), effective_r, &rot_pt);
+                                    painter.add(egui::Shape::convex_polygon(s_pts, s_color, egui::Stroke::NONE));
+                                } else {
+                                    let p_pts = vec![
+                                        rot_pt(r_screen.left_top() + offset),
+                                        rot_pt(r_screen.right_top() + offset),
+                                        rot_pt(r_screen.right_bottom() + offset),
+                                        rot_pt(r_screen.left_bottom() + offset),
+                                    ];
+                                    painter.add(egui::Shape::convex_polygon(p_pts, s_color, egui::Stroke::NONE));
+                                }
+                            }
+                            ShapeKind::Ellipse | ShapeKind::Circle => {
+                                let rx = r_screen.width() * 0.5_f32;
+                                let ry = r_screen.height() * 0.5_f32;
+                                let mut s_pts = Vec::with_capacity(32);
+                                for i in 0..32 {
+                                    let angle = (i as f32) * (std::f32::consts::TAU / 32.0_f32);
+                                    let p = egui::pos2(center.x + angle.cos() * rx, center.y + angle.sin() * ry) + offset;
+                                    s_pts.push(rot_pt(p));
+                                }
+                                painter.add(egui::Shape::convex_polygon(s_pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::Triangle => {
+                                let pts = vec![rot_pt(egui::pos2(r_screen.center().x, r_screen.top()) + offset), rot_pt(r_screen.right_bottom() + offset), rot_pt(r_screen.left_bottom() + offset)];
+                                painter.add(egui::Shape::convex_polygon(pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::RightTriangle => {
+                                let pts = vec![rot_pt(r_screen.left_top() + offset), rot_pt(r_screen.right_bottom() + offset), rot_pt(r_screen.left_bottom() + offset)];
+                                painter.add(egui::Shape::convex_polygon(pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::Diamond => {
+                                let pts = vec![
+                                    rot_pt(egui::pos2(r_screen.center().x, r_screen.top()) + offset),
+                                    rot_pt(egui::pos2(r_screen.right(), r_screen.center().y) + offset),
+                                    rot_pt(egui::pos2(r_screen.center().x, r_screen.bottom()) + offset),
+                                    rot_pt(egui::pos2(r_screen.left(), r_screen.center().y) + offset),
+                                ];
+                                painter.add(egui::Shape::convex_polygon(pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::Hexagon => {
+                                let (rx, ry) = (r_screen.width() * 0.5_f32, r_screen.height() * 0.5_f32);
+                                let pts: Vec<egui::Pos2> = (0..6).map(|i| {
+                                    let a = std::f32::consts::PI / 3.0_f32 * i as f32;
+                                    rot_pt(egui::pos2(center.x + a.cos() * rx, center.y + a.sin() * ry) + offset)
+                                }).collect();
+                                painter.add(egui::Shape::convex_polygon(pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::Octagon => {
+                                let (w, h, k) = (r_screen.width(), r_screen.height(), 0.29289_f32);
+                                let pts = vec![
+                                    rot_pt(egui::pos2(r_screen.left() + w * k, r_screen.top()) + offset),
+                                    rot_pt(egui::pos2(r_screen.right() - w * k, r_screen.top()) + offset),
+                                    rot_pt(egui::pos2(r_screen.right(), r_screen.top() + h * k) + offset),
+                                    rot_pt(egui::pos2(r_screen.right(), r_screen.bottom() - h * k) + offset),
+                                    rot_pt(egui::pos2(r_screen.right() - w * k, r_screen.bottom()) + offset),
+                                    rot_pt(egui::pos2(r_screen.left() + w * k, r_screen.bottom()) + offset),
+                                    rot_pt(egui::pos2(r_screen.left(), r_screen.bottom() - h * k) + offset),
+                                    rot_pt(egui::pos2(r_screen.left(), r_screen.top() + h * k) + offset),
+                                ];
+                                painter.add(egui::Shape::convex_polygon(pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::Star4 | ShapeKind::Star5 | ShapeKind::Star6 => {
+                                let points = match kind { ShapeKind::Star4 => 4, ShapeKind::Star5 => 5, _ => 6 };
+                                let inner = match points { 4 => 0.38_f32, 5 => 0.381966_f32, _ => 0.55_f32 };
+                                let (rx, ry) = (r_screen.width() * 0.5_f32, r_screen.height() * 0.5_f32);
+                                let total = points * 2;
+                                let sc = rot_pt(center + offset);
+                                let pts: Vec<egui::Pos2> = (0..total).map(|i| {
+                                    let a = (i as f32) * (std::f32::consts::TAU / total as f32) - std::f32::consts::FRAC_PI_2;
+                                    let m = if i % 2 == 0 { 1.0_f32 } else { inner };
+                                    rot_pt(egui::pos2(center.x + a.cos() * rx * m, center.y + a.sin() * ry * m) + offset)
+                                }).collect();
+                                for i in 0..total {
+                                    painter.add(egui::Shape::convex_polygon(vec![sc, pts[i], pts[(i + 1) % total]], s_color, egui::Stroke::NONE));
+                                }
+                            }
+                            ShapeKind::Heart => {
+                                let sc = rot_pt(center + offset);
+                                let pts: Vec<egui::Pos2> = (0..36).map(|i| {
+                                    let t = (i as f32) * (std::f32::consts::TAU / 36.0_f32);
+                                    let rx = 16.0_f32 * t.sin().powi(3);
+                                    let ry = -(13.0_f32 * t.cos() - 5.0_f32 * (2.0_f32 * t).cos() - 2.0_f32 * (3.0_f32 * t).cos() - (4.0_f32 * t).cos());
+                                    rot_pt(egui::pos2(r_screen.left() + ((rx + 16.0_f32) / 32.0_f32) * r_screen.width(), r_screen.top() + ((ry + 17.0_f32) / 29.0_f32) * r_screen.height()) + offset)
+                                }).collect();
+                                for i in 0..36 {
+                                    painter.add(egui::Shape::convex_polygon(vec![sc, pts[i], pts[(i + 1) % 36]], s_color, egui::Stroke::NONE));
+                                }
+                            }
+                            ShapeKind::Cloud => {
+                                let (x, y, w, h) = (r_screen.left(), r_screen.top(), r_screen.width(), r_screen.height());
+                                let beziers: &[CubicBezier] = &[
+                                    ((0.18, 0.82), (0.35, 0.88), (0.65, 0.88), (0.82, 0.82)),
+                                    ((0.82, 0.82), (1.00, 0.82), (1.00, 0.52), (0.86, 0.44)),
+                                    ((0.86, 0.44), (0.92, 0.22), (0.70, 0.16), (0.60, 0.24)),
+                                    ((0.60, 0.24), (0.58, 0.04), (0.32, 0.04), (0.30, 0.25)),
+                                    ((0.30, 0.25), (0.18, 0.16), (0.06, 0.32), (0.12, 0.48)),
+                                    ((0.12, 0.48), (-0.02, 0.54), (-0.02, 0.78), (0.18, 0.82)),
+                                ];
+                                let sc = rot_pt(center + offset);
+                                let mut pts = Vec::with_capacity(36);
+                                for &(p0, p1, p2, p3) in beziers {
+                                    for s in 0..6 {
+                                        let t = s as f32 / 6.0_f32;
+                                        let omt = 1.0_f32 - t;
+                                        let bx = omt*omt*omt * p0.0 + 3.0*omt*omt*t * p1.0 + 3.0*omt*t*t * p2.0 + t*t*t * p3.0;
+                                        let by = omt*omt*omt * p0.1 + 3.0*omt*omt*t * p1.1 + 3.0*omt*t*t * p2.1 + t*t*t * p3.1;
+                                        pts.push(rot_pt(egui::pos2(x + bx * w, y + by * h) + offset));
+                                    }
+                                }
+                                for i in 0..pts.len() {
+                                    painter.add(egui::Shape::convex_polygon(vec![sc, pts[i], pts[(i + 1) % pts.len()]], s_color, egui::Stroke::NONE));
+                                }
+                            }
+                            ShapeKind::Callout => {
+                                let by = r_screen.top() + r_screen.height() * 0.78_f32;
+                                let cr = (8.0_f32 * self.viewport.zoom).min(r_screen.height() * 0.15_f32);
+                                let cb = rot_pt(egui::pos2(r_screen.center().x, (r_screen.top() + by) * 0.5_f32) + offset);
+                                let pts = vec![
+                                    rot_pt(egui::pos2(r_screen.left() + cr, r_screen.top()) + offset),
+                                    rot_pt(egui::pos2(r_screen.right() - cr, r_screen.top()) + offset),
+                                    rot_pt(egui::pos2(r_screen.right(), r_screen.top() + cr) + offset),
+                                    rot_pt(egui::pos2(r_screen.right(), by - cr) + offset),
+                                    rot_pt(egui::pos2(r_screen.right() - cr, by) + offset),
+                                    rot_pt(egui::pos2(r_screen.left() + r_screen.width() * 0.45_f32, by) + offset),
+                                    rot_pt(egui::pos2(r_screen.left() + r_screen.width() * 0.18_f32, r_screen.bottom()) + offset),
+                                    rot_pt(egui::pos2(r_screen.left() + r_screen.width() * 0.28_f32, by) + offset),
+                                    rot_pt(egui::pos2(r_screen.left() + cr, by) + offset),
+                                    rot_pt(egui::pos2(r_screen.left(), by - cr) + offset),
+                                    rot_pt(egui::pos2(r_screen.left(), r_screen.top() + cr) + offset),
+                                ];
+                                for (i, j) in [(0,1),(1,2),(2,3),(3,4),(4,5),(5,7),(7,8),(8,9),(9,10),(10,0)] {
+                                    painter.add(egui::Shape::convex_polygon(vec![cb, pts[i], pts[j]], s_color, egui::Stroke::NONE));
+                                }
+                                painter.add(egui::Shape::convex_polygon(vec![pts[6], pts[7], pts[5]], s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::RibbonBanner => {
+                                let (w, h) = (r_screen.width(), r_screen.height());
+                                let sc = rot_pt(center + offset);
+                                let pts = [
+                                    rot_pt(r_screen.left_top() + offset), rot_pt(r_screen.right_top() + offset),
+                                    rot_pt(egui::pos2(r_screen.right() - w * 0.08_f32, r_screen.top() + h * 0.5_f32) + offset),
+                                    rot_pt(r_screen.right_bottom() + offset), rot_pt(r_screen.left_bottom() + offset),
+                                    rot_pt(egui::pos2(r_screen.left() + w * 0.08_f32, r_screen.top() + h * 0.5_f32) + offset),
+                                ];
+                                for i in 0..pts.len() {
+                                    painter.add(egui::Shape::convex_polygon(vec![sc, pts[i], pts[(i + 1) % pts.len()]], s_color, egui::Stroke::NONE));
+                                }
+                            }
+                            ShapeKind::Trapezoid => {
+                                let w = r_screen.width();
+                                let pts = vec![
+                                    rot_pt(egui::pos2(r_screen.left() + w * 0.2_f32, r_screen.top()) + offset),
+                                    rot_pt(egui::pos2(r_screen.right() - w * 0.2_f32, r_screen.top()) + offset),
+                                    rot_pt(r_screen.right_bottom() + offset), rot_pt(r_screen.left_bottom() + offset),
+                                ];
+                                painter.add(egui::Shape::convex_polygon(pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::Parallelogram => {
+                                let w = r_screen.width();
+                                let pts = vec![
+                                    rot_pt(egui::pos2(r_screen.left() + w * 0.25_f32, r_screen.top()) + offset),
+                                    rot_pt(r_screen.right_top() + offset),
+                                    rot_pt(egui::pos2(r_screen.right() - w * 0.25_f32, r_screen.bottom()) + offset),
+                                    rot_pt(r_screen.left_bottom() + offset),
+                                ];
+                                painter.add(egui::Shape::convex_polygon(pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::Cross => {
+                                let (w3, h3) = (r_screen.width() / 3.0_f32, r_screen.height() / 3.0_f32);
+                                let v_pts = vec![
+                                    rot_pt(egui::pos2(r_screen.left() + w3, r_screen.top()) + offset),
+                                    rot_pt(egui::pos2(r_screen.right() - w3, r_screen.top()) + offset),
+                                    rot_pt(egui::pos2(r_screen.right() - w3, r_screen.bottom()) + offset),
+                                    rot_pt(egui::pos2(r_screen.left() + w3, r_screen.bottom()) + offset),
+                                ];
+                                let h_pts = vec![
+                                    rot_pt(egui::pos2(r_screen.left(), r_screen.top() + h3) + offset),
+                                    rot_pt(egui::pos2(r_screen.right(), r_screen.top() + h3) + offset),
+                                    rot_pt(egui::pos2(r_screen.right(), r_screen.bottom() - h3) + offset),
+                                    rot_pt(egui::pos2(r_screen.left(), r_screen.bottom() - h3) + offset),
+                                ];
+                                painter.add(egui::Shape::convex_polygon(v_pts, s_color, egui::Stroke::NONE));
+                                painter.add(egui::Shape::convex_polygon(h_pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::Cylinder => {
+                                let (w, h) = (r_screen.width(), r_screen.height());
+                                let rx = w * 0.5_f32;
+                                let ry = (h * 0.18_f32).min(w * 0.35_f32).max(2.0_f32);
+                                let (cy_top, cy_bot) = (r_screen.top() + ry, r_screen.bottom() - ry);
+                                let mut pts = Vec::with_capacity(36);
+                                pts.push(rot_pt(egui::pos2(r_screen.left(), cy_top) + offset));
+                                pts.push(rot_pt(egui::pos2(r_screen.left(), cy_bot) + offset));
+                                for i in 1..=15 {
+                                    let a = (i as f32) * (std::f32::consts::PI / 16.0_f32);
+                                    pts.push(rot_pt(egui::pos2(center.x - a.cos() * rx, cy_bot + a.sin() * ry) + offset));
+                                }
+                                pts.push(rot_pt(egui::pos2(r_screen.right(), cy_bot) + offset));
+                                pts.push(rot_pt(egui::pos2(r_screen.right(), cy_top) + offset));
+                                for i in 1..=15 {
+                                    let a = (i as f32) * (std::f32::consts::PI / 16.0_f32);
+                                    pts.push(rot_pt(egui::pos2(center.x + a.cos() * rx, cy_top - a.sin() * ry) + offset));
+                                }
+                                painter.add(egui::Shape::convex_polygon(pts, s_color, egui::Stroke::NONE));
+                            }
+                            ShapeKind::Line | ShapeKind::Arrow | ShapeKind::ArrowLeft | ShapeKind::DoubleArrow | ShapeKind::DimensionLine | ShapeKind::OrthogonalConnector => {
+                                let s_stroke = egui::Stroke::new((stroke.width * self.viewport.zoom).max(1.0_f32), s_color);
+                                if matches!(kind, ShapeKind::OrthogonalConnector) {
+                                    let mid_x = r_screen.center().x;
+                                    painter.add(egui::Shape::line(vec![
+                                        rot_pt(r_screen.left_top() + offset),
+                                        rot_pt(egui::pos2(mid_x, r_screen.top()) + offset),
+                                        rot_pt(egui::pos2(mid_x, r_screen.bottom()) + offset),
+                                        rot_pt(r_screen.right_bottom() + offset),
+                                    ], s_stroke));
+                                } else if matches!(kind, ShapeKind::DimensionLine) {
+                                    painter.line_segment([
+                                        rot_pt(egui::pos2(r_screen.left(), r_screen.center().y) + offset),
+                                        rot_pt(egui::pos2(r_screen.right(), r_screen.center().y) + offset),
+                                    ], s_stroke);
+                                } else {
+                                    painter.line_segment([rot_pt(r_screen.left_top() + offset), rot_pt(r_screen.right_bottom() + offset)], s_stroke);
+                                }
+                            }
+                        }
+                    }
+
+                    match kind {
+                        ShapeKind::Rectangle { corner_radius } | ShapeKind::RoundedRect { corner_radius } => {
+                            let max_r = (r_screen.width() * 0.5_f32).min(r_screen.height() * 0.5_f32);
+                            let effective_r = (*corner_radius * self.viewport.zoom).min(max_r).max(0.0_f32);
+                            if effective_r <= 0.5_f32 {
+                                let pts = vec![
+                                    rot_pt(r_screen.left_top()),
+                                    rot_pt(r_screen.right_top()),
+                                    rot_pt(r_screen.right_bottom()),
+                                    rot_pt(r_screen.left_bottom()),
+                                ];
+                                if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                    let ang = angle_deg.to_radians();
+                                    let (dx, dy) = (ang.cos(), ang.sin());
+                                    let norm_corners = [(-0.5_f32, -0.5_f32), (0.5_f32, -0.5_f32), (0.5_f32, 0.5_f32), (-0.5_f32, 0.5_f32)];
+                                    let lerp_c = |t: f32| -> egui::Color32 {
+                                        let u = t.clamp(0.0_f32, 1.0_f32);
+                                        let r = (start_color[0] as f32 + (end_color[0] as f32 - start_color[0] as f32) * u).round() as u8;
+                                        let g = (start_color[1] as f32 + (end_color[1] as f32 - start_color[1] as f32) * u).round() as u8;
+                                        let b = (start_color[2] as f32 + (end_color[2] as f32 - start_color[2] as f32) * u).round() as u8;
+                                        let a = (start_color[3] as f32 + (end_color[3] as f32 - start_color[3] as f32) * u).round() as u8;
+                                        apply_op([r, g, b, a])
+                                    };
+                                    let mut mesh = egui::Mesh::default();
+                                    for (i, &(nx, ny)) in norm_corners.iter().enumerate() {
+                                        let t = (nx * dx + ny * dy) + 0.5_f32;
+                                        mesh.vertices.push(egui::epaint::Vertex {
+                                            pos: pts[i],
+                                            uv: egui::epaint::WHITE_UV,
+                                            color: lerp_c(t),
+                                        });
+                                    }
+                                    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                                    painter.add(egui::Shape::mesh(mesh));
+                                    paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                                } else {
+                                    paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                                }
+                            } else if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                let pts = rounded_rect_points(r_screen, effective_r, &rot_pt);
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                                paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                            } else if rad == 0.0_f32 {
+                                if fill_c != egui::Color32::TRANSPARENT {
+                                    painter.rect_filled(r_screen, effective_r, fill_c);
+                                }
+                                if stroke_obj.width > 0.0_f32 && stroke_obj.color != egui::Color32::TRANSPARENT {
+                                    if dash_pat == DashPattern::Solid {
+                                        painter.rect_stroke(r_screen, effective_r, stroke_obj);
+                                    } else {
+                                        let pts = rounded_rect_points(r_screen, effective_r, &rot_pt);
+                                        paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                                    }
+                                }
+                            } else {
+                                let pts = rounded_rect_points(r_screen, effective_r, &rot_pt);
+                                paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                            }
+                        }
+                        ShapeKind::Ellipse | ShapeKind::Circle => {
+                            let rx = r_screen.width() * 0.5_f32;
+                            let ry = r_screen.height() * 0.5_f32;
+                            let mut pts = Vec::with_capacity(32);
+                            for i in 0..32 {
+                                let angle = (i as f32) * (std::f32::consts::TAU / 32.0_f32);
+                                let p = egui::pos2(center.x + angle.cos() * rx, center.y + angle.sin() * ry);
+                                pts.push(rot_pt(p));
+                            }
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                                paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                            } else {
+                                paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                            }
+                        }
+                        ShapeKind::Triangle => {
+                            let pts = vec![
+                                rot_pt(egui::pos2(r_screen.center().x, r_screen.top())),
+                                rot_pt(r_screen.right_bottom()),
+                                rot_pt(r_screen.left_bottom()),
+                            ];
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                                paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                            } else {
+                                paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                            }
+                        }
+                        ShapeKind::RightTriangle => {
+                            let pts = vec![
+                                rot_pt(r_screen.left_top()),
+                                rot_pt(r_screen.right_bottom()),
+                                rot_pt(r_screen.left_bottom()),
+                            ];
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                                paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                            } else {
+                                paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                            }
+                        }
+                        ShapeKind::Diamond => {
+                            let pts = vec![
+                                rot_pt(egui::pos2(r_screen.center().x, r_screen.top())),
+                                rot_pt(egui::pos2(r_screen.right(), r_screen.center().y)),
+                                rot_pt(egui::pos2(r_screen.center().x, r_screen.bottom())),
+                                rot_pt(egui::pos2(r_screen.left(), r_screen.center().y)),
+                            ];
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                                paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                            } else {
+                                paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                            }
+                        }
+                        ShapeKind::Star5 => {
+                            let rx_out = r_screen.width() * 0.5_f32;
+                            let ry_out = r_screen.height() * 0.5_f32;
+                            let inner_ratio = 0.381966_f32;
+                            let rx_in = rx_out * inner_ratio;
+                            let ry_in = ry_out * inner_ratio;
+
+                            let mut pts = Vec::with_capacity(10);
+                            for i in 0..10 {
+                                let angle = (i as f32) * (std::f32::consts::TAU / 10.0_f32) - std::f32::consts::FRAC_PI_2;
+                                let rx = if i % 2 == 0 { rx_out } else { rx_in };
+                                let ry = if i % 2 == 0 { ry_out } else { ry_in };
+                                let unrot_p = egui::pos2(center.x + angle.cos() * rx, center.y + angle.sin() * ry);
+                                pts.push(rot_pt(unrot_p));
+                            }
+
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                            } else if fill_c != egui::Color32::TRANSPARENT {
+                                for i in 0..10 {
+                                    let next = (i + 1) % 10;
+                                    let tri = vec![center, pts[i], pts[next]];
+                                    painter.add(egui::Shape::convex_polygon(tri, fill_c, egui::Stroke::NONE));
+                                }
+                            }
+                            paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                        }
+                        ShapeKind::Hexagon => {
+                            let rx = r_screen.width() * 0.5_f32;
+                            let ry = r_screen.height() * 0.5_f32;
+                            let mut pts = Vec::with_capacity(6);
+                            for i in 0..6 {
+                                let angle = std::f32::consts::PI / 3.0_f32 * i as f32;
+                                pts.push(rot_pt(egui::pos2(center.x + angle.cos() * rx, center.y + angle.sin() * ry)));
+                            }
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                                paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                            } else {
+                                paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                            }
+                        }
+                        ShapeKind::Octagon => {
+                            let w = r_screen.width();
+                            let h = r_screen.height();
+                            let k = 0.29289_f32;
+                            let pts = vec![
+                                rot_pt(egui::pos2(r_screen.left() + w * k, r_screen.top())),
+                                rot_pt(egui::pos2(r_screen.right() - w * k, r_screen.top())),
+                                rot_pt(egui::pos2(r_screen.right(), r_screen.top() + h * k)),
+                                rot_pt(egui::pos2(r_screen.right(), r_screen.bottom() - h * k)),
+                                rot_pt(egui::pos2(r_screen.right() - w * k, r_screen.bottom())),
+                                rot_pt(egui::pos2(r_screen.left() + w * k, r_screen.bottom())),
+                                rot_pt(egui::pos2(r_screen.left(), r_screen.bottom() - h * k)),
+                                rot_pt(egui::pos2(r_screen.left(), r_screen.top() + h * k)),
+                            ];
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                                paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                            } else {
+                                paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                            }
+                        }
+                        ShapeKind::Star4 | ShapeKind::Star6 => {
+                            let points = if matches!(kind, ShapeKind::Star4) { 4 } else { 6 };
+                            let rx_out = r_screen.width() * 0.5_f32;
+                            let ry_out = r_screen.height() * 0.5_f32;
+                            let inner_ratio = if points == 4 { 0.38_f32 } else { 0.55_f32 };
+                            let rx_in = rx_out * inner_ratio;
+                            let ry_in = ry_out * inner_ratio;
+                            let total = points * 2;
+                            let mut pts = Vec::with_capacity(total);
+                            for i in 0..total {
+                                let angle = (i as f32) * (std::f32::consts::TAU / total as f32) - std::f32::consts::FRAC_PI_2;
+                                let rx = if i % 2 == 0 { rx_out } else { rx_in };
+                                let ry = if i % 2 == 0 { ry_out } else { ry_in };
+                                let unrot_p = egui::pos2(center.x + angle.cos() * rx, center.y + angle.sin() * ry);
+                                pts.push(rot_pt(unrot_p));
+                            }
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                            } else if fill_c != egui::Color32::TRANSPARENT {
+                                for i in 0..total {
+                                    let next = (i + 1) % total;
+                                    painter.add(egui::Shape::convex_polygon(vec![center, pts[i], pts[next]], fill_c, egui::Stroke::NONE));
+                                }
+                            }
+                            paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                        }
+                        ShapeKind::Callout => {
+                            let by = r_screen.top() + r_screen.height() * 0.78_f32;
+                            let cr = (8.0_f32 * self.viewport.zoom).min(r_screen.height() * 0.15_f32);
+                            let center_body = rot_pt(egui::pos2(r_screen.center().x, (r_screen.top() + by) * 0.5_f32));
+                            let pts = vec![
+                                rot_pt(egui::pos2(r_screen.left() + cr, r_screen.top())),
+                                rot_pt(egui::pos2(r_screen.right() - cr, r_screen.top())),
+                                rot_pt(egui::pos2(r_screen.right(), r_screen.top() + cr)),
+                                rot_pt(egui::pos2(r_screen.right(), by - cr)),
+                                rot_pt(egui::pos2(r_screen.right() - cr, by)),
+                                rot_pt(egui::pos2(r_screen.left() + r_screen.width() * 0.45_f32, by)),
+                                rot_pt(egui::pos2(r_screen.left() + r_screen.width() * 0.18_f32, r_screen.bottom())),
+                                rot_pt(egui::pos2(r_screen.left() + r_screen.width() * 0.28_f32, by)),
+                                rot_pt(egui::pos2(r_screen.left() + cr, by)),
+                                rot_pt(egui::pos2(r_screen.left(), by - cr)),
+                                rot_pt(egui::pos2(r_screen.left(), r_screen.top() + cr)),
+                            ];
+
+                            if fill_c != egui::Color32::TRANSPARENT {
+                                let body_edges = [
+                                    (0, 1), (1, 2), (2, 3), (3, 4), (4, 5),
+                                    (5, 7), (7, 8), (8, 9), (9, 10), (10, 0),
+                                ];
+                                for (i, j) in body_edges {
+                                    painter.add(egui::Shape::convex_polygon(vec![center_body, pts[i], pts[j]], fill_c, egui::Stroke::NONE));
+                                }
+                                painter.add(egui::Shape::convex_polygon(vec![pts[6], pts[7], pts[5]], fill_c, egui::Stroke::NONE));
+                            }
+                            paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                        }
+                        ShapeKind::Heart => {
+                            let mut pts = Vec::with_capacity(36);
+                            for i in 0..36 {
+                                let t = (i as f32) * (std::f32::consts::TAU / 36.0_f32);
+                                let raw_x = 16.0_f32 * t.sin().powi(3);
+                                let raw_y = -(13.0_f32 * t.cos() - 5.0_f32 * (2.0_f32 * t).cos() - 2.0_f32 * (3.0_f32 * t).cos() - (4.0_f32 * t).cos());
+                                let norm_x = (raw_x + 16.0_f32) / 32.0_f32;
+                                let norm_y = (raw_y + 17.0_f32) / 29.0_f32;
+                                let p = egui::pos2(r_screen.left() + norm_x * r_screen.width(), r_screen.top() + norm_y * r_screen.height());
+                                pts.push(rot_pt(p));
+                            }
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                            } else if fill_c != egui::Color32::TRANSPARENT {
+                                for i in 0..36 {
+                                    let next = (i + 1) % 36;
+                                    painter.add(egui::Shape::convex_polygon(vec![center, pts[i], pts[next]], fill_c, egui::Stroke::NONE));
+                                }
+                            }
+                            paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                        }
+                        ShapeKind::Cloud => {
+                            let x = r_screen.left();
+                            let y = r_screen.top();
+                            let w = r_screen.width();
+                            let h = r_screen.height();
+
+                            let beziers: &[CubicBezier] = &[
+                                ((0.18, 0.82), (0.35, 0.88), (0.65, 0.88), (0.82, 0.82)),
+                                ((0.82, 0.82), (1.00, 0.82), (1.00, 0.52), (0.86, 0.44)),
+                                ((0.86, 0.44), (0.92, 0.22), (0.70, 0.16), (0.60, 0.24)),
+                                ((0.60, 0.24), (0.58, 0.04), (0.32, 0.04), (0.30, 0.25)),
+                                ((0.30, 0.25), (0.18, 0.16), (0.06, 0.32), (0.12, 0.48)),
+                                ((0.12, 0.48), (-0.02, 0.54), (-0.02, 0.78), (0.18, 0.82)),
+                            ];
+
+                            let mut pts = Vec::with_capacity(36);
+                            for &(p0, p1, p2, p3) in beziers {
+                                for s in 0..6 {
+                                    let t = s as f32 / 6.0_f32;
+                                    let omt = 1.0_f32 - t;
+                                    let bx = omt*omt*omt * p0.0 + 3.0*omt*omt*t * p1.0 + 3.0*omt*t*t * p2.0 + t*t*t * p3.0;
+                                    let by = omt*omt*omt * p0.1 + 3.0*omt*omt*t * p1.1 + 3.0*omt*t*t * p2.1 + t*t*t * p3.1;
+                                    pts.push(rot_pt(egui::pos2(x + bx * w, y + by * h)));
+                                }
+                            }
+
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                            } else if fill_c != egui::Color32::TRANSPARENT {
+                                for i in 0..pts.len() {
+                                    let next = (i + 1) % pts.len();
+                                    painter.add(egui::Shape::convex_polygon(vec![center, pts[i], pts[next]], fill_c, egui::Stroke::NONE));
+                                }
+                            }
+                            paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                        }
+                        ShapeKind::RibbonBanner => {
+                            let w = r_screen.width();
+                            let h = r_screen.height();
+                            let pts = vec![
+                                rot_pt(r_screen.left_top()),
+                                rot_pt(r_screen.right_top()),
+                                rot_pt(egui::pos2(r_screen.right() - w * 0.08_f32, r_screen.top() + h * 0.5_f32)),
+                                rot_pt(r_screen.right_bottom()),
+                                rot_pt(r_screen.left_bottom()),
+                                rot_pt(egui::pos2(r_screen.left() + w * 0.08_f32, r_screen.top() + h * 0.5_f32)),
+                            ];
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                            } else if fill_c != egui::Color32::TRANSPARENT {
+                                for i in 0..pts.len() {
+                                    painter.add(egui::Shape::convex_polygon(vec![center, pts[i], pts[(i + 1) % pts.len()]], fill_c, egui::Stroke::NONE));
+                                }
+                            }
+                            paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                        }
+                        ShapeKind::Trapezoid => {
+                            let w = r_screen.width();
+                            let pts = vec![
+                                rot_pt(egui::pos2(r_screen.left() + w * 0.2_f32, r_screen.top())),
+                                rot_pt(egui::pos2(r_screen.right() - w * 0.2_f32, r_screen.top())),
+                                rot_pt(r_screen.right_bottom()),
+                                rot_pt(r_screen.left_bottom()),
+                            ];
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                                paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                            } else {
+                                paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                            }
+                        }
+                        ShapeKind::Parallelogram => {
+                            let w = r_screen.width();
+                            let pts = vec![
+                                rot_pt(egui::pos2(r_screen.left() + w * 0.25_f32, r_screen.top())),
+                                rot_pt(r_screen.right_top()),
+                                rot_pt(egui::pos2(r_screen.right() - w * 0.25_f32, r_screen.bottom())),
+                                rot_pt(r_screen.left_bottom()),
+                            ];
+                            if let FillStyle::LinearGradient { start_color, end_color, angle_deg } = fill {
+                                paint_gradient_polygon(&painter, &pts, center, r_screen, *start_color, *end_color, *angle_deg, rad, op);
+                                paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                            } else {
+                                paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+                            }
+                        }
+                        ShapeKind::ArrowLeft => {
+                            let p0 = rot_pt(r_screen.right_bottom());
+                            let p1 = rot_pt(r_screen.left_top());
+                            paint_styled_polyline(&painter, &[p0, p1], false, stroke_obj, dash_pat);
+                            let dir = (p1 - p0).normalized();
+                            let norm = egui::vec2(-dir.y, dir.x);
+                            let arrow_len = 10.0_f32 * self.viewport.zoom;
+                            let a1 = p1 - dir * arrow_len + norm * (arrow_len * 0.4_f32);
+                            let a2 = p1 - dir * arrow_len - norm * (arrow_len * 0.4_f32);
+                            painter.add(egui::Shape::convex_polygon(vec![p1, a1, a2], stroke_c, egui::Stroke::NONE));
+                        }
+                        ShapeKind::Cross => {
+                            let w3 = r_screen.width() / 3.0_f32;
+                            let h3 = r_screen.height() / 3.0_f32;
+                            if fill_c != egui::Color32::TRANSPARENT {
+                                let v_pts = vec![
+                                    rot_pt(egui::pos2(r_screen.left() + w3, r_screen.top())),
+                                    rot_pt(egui::pos2(r_screen.right() - w3, r_screen.top())),
+                                    rot_pt(egui::pos2(r_screen.right() - w3, r_screen.bottom())),
+                                    rot_pt(egui::pos2(r_screen.left() + w3, r_screen.bottom())),
+                                ];
+                                let h_pts = vec![
+                                    rot_pt(egui::pos2(r_screen.left(), r_screen.top() + h3)),
+                                    rot_pt(egui::pos2(r_screen.right(), r_screen.top() + h3)),
+                                    rot_pt(egui::pos2(r_screen.right(), r_screen.bottom() - h3)),
+                                    rot_pt(egui::pos2(r_screen.left(), r_screen.bottom() - h3)),
+                                ];
+                                painter.add(egui::Shape::convex_polygon(v_pts, fill_c, egui::Stroke::NONE));
+                                painter.add(egui::Shape::convex_polygon(h_pts, fill_c, egui::Stroke::NONE));
+                            }
+                            let outline = vec![
+                                rot_pt(egui::pos2(r_screen.left() + w3, r_screen.top())),
+                                rot_pt(egui::pos2(r_screen.right() - w3, r_screen.top())),
+                                rot_pt(egui::pos2(r_screen.right() - w3, r_screen.top() + h3)),
+                                rot_pt(egui::pos2(r_screen.right(), r_screen.top() + h3)),
+                                rot_pt(egui::pos2(r_screen.right(), r_screen.bottom() - h3)),
+                                rot_pt(egui::pos2(r_screen.right() - w3, r_screen.bottom() - h3)),
+                                rot_pt(egui::pos2(r_screen.right() - w3, r_screen.bottom())),
+                                rot_pt(egui::pos2(r_screen.left() + w3, r_screen.bottom())),
+                                rot_pt(egui::pos2(r_screen.left() + w3, r_screen.bottom() - h3)),
+                                rot_pt(egui::pos2(r_screen.left(), r_screen.bottom() - h3)),
+                                rot_pt(egui::pos2(r_screen.left(), r_screen.top() + h3)),
+                                rot_pt(egui::pos2(r_screen.left() + w3, r_screen.top() + h3)),
+                            ];
+                            paint_styled_polyline(&painter, &outline, true, stroke_obj, dash_pat);
+                        }
+                        ShapeKind::Cylinder => {
+                            let w = r_screen.width();
+                            let h = r_screen.height();
+                            let rx = w * 0.5_f32;
+                            let ry = (h * 0.18_f32).min(w * 0.35_f32).max(2.0_f32);
+                            let cy_top = r_screen.top() + ry;
+                            let cy_bot = r_screen.bottom() - ry;
+                            let cx = center.x;
+
+                            let mut body_pts = Vec::with_capacity(36);
+                            body_pts.push(rot_pt(egui::pos2(r_screen.left(), cy_top)));
+                            body_pts.push(rot_pt(egui::pos2(r_screen.left(), cy_bot)));
+                            for i in 1..=15 {
+                                let a = (i as f32) * (std::f32::consts::PI / 16.0_f32);
+                                let p = egui::pos2(cx - a.cos() * rx, cy_bot + a.sin() * ry);
+                                body_pts.push(rot_pt(p));
+                            }
+                            body_pts.push(rot_pt(egui::pos2(r_screen.right(), cy_bot)));
+                            body_pts.push(rot_pt(egui::pos2(r_screen.right(), cy_top)));
+                            for i in 1..=15 {
+                                let a = (i as f32) * (std::f32::consts::PI / 16.0_f32);
+                                let p = egui::pos2(cx + a.cos() * rx, cy_top - a.sin() * ry);
+                                body_pts.push(rot_pt(p));
+                            }
+
+                            if fill_c != egui::Color32::TRANSPARENT {
+                                painter.add(egui::Shape::convex_polygon(body_pts, fill_c, egui::Stroke::NONE));
+                            }
+
+                            if stroke_obj.width > 0.0_f32 && stroke_obj.color != egui::Color32::TRANSPARENT {
+                                paint_styled_polyline(&painter, &[rot_pt(egui::pos2(r_screen.left(), cy_top)), rot_pt(egui::pos2(r_screen.left(), cy_bot))], false, stroke_obj, dash_pat);
+                                paint_styled_polyline(&painter, &[rot_pt(egui::pos2(r_screen.right(), cy_top)), rot_pt(egui::pos2(r_screen.right(), cy_bot))], false, stroke_obj, dash_pat);
+                                let mut bot_arc = Vec::with_capacity(17);
+                                for i in 0..=16 {
+                                    let a = (i as f32) * (std::f32::consts::PI / 16.0_f32);
+                                    let p = egui::pos2(cx - a.cos() * rx, cy_bot + a.sin() * ry);
+                                    bot_arc.push(rot_pt(p));
+                                }
+                                paint_styled_polyline(&painter, &bot_arc, false, stroke_obj, dash_pat);
+                            }
+
+                            let mut top_cap = Vec::with_capacity(32);
+                            for i in 0..32 {
+                                let a = (i as f32) * (std::f32::consts::TAU / 32.0_f32);
+                                let p = egui::pos2(cx + a.cos() * rx, cy_top + a.sin() * ry);
+                                top_cap.push(rot_pt(p));
+                            }
+                            let top_fill = if fill_c != egui::Color32::TRANSPARENT {
+                                let r = fill_c.r().saturating_add(15);
+                                let g = fill_c.g().saturating_add(15);
+                                let b = fill_c.b().saturating_add(15);
+                                egui::Color32::from_rgba_premultiplied(r, g, b, fill_c.a())
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            paint_styled_polygon(&painter, top_cap, top_fill, stroke_obj, dash_pat);
+                        }
+                        ShapeKind::Line => {
+                            paint_styled_polyline(&painter, &[rot_pt(r_screen.left_top()), rot_pt(r_screen.right_bottom())], false, stroke_obj, dash_pat);
+                        }
+                        ShapeKind::Arrow => {
+                            let p0 = rot_pt(r_screen.left_top());
+                            let p1 = rot_pt(r_screen.right_bottom());
+                            paint_styled_polyline(&painter, &[p0, p1], false, stroke_obj, dash_pat);
+                            let dir = (p1 - p0).normalized();
+                            let norm = egui::vec2(-dir.y, dir.x);
+                            let arrow_len = 10.0_f32 * self.viewport.zoom;
+                            let a1 = p1 - dir * arrow_len + norm * (arrow_len * 0.4_f32);
+                            let a2 = p1 - dir * arrow_len - norm * (arrow_len * 0.4_f32);
+                            painter.add(egui::Shape::convex_polygon(vec![p1, a1, a2], stroke_c, egui::Stroke::NONE));
+                        }
+                        ShapeKind::DoubleArrow => {
+                            let p0 = rot_pt(r_screen.left_top());
+                            let p1 = rot_pt(r_screen.right_bottom());
+                            paint_styled_polyline(&painter, &[p0, p1], false, stroke_obj, dash_pat);
+                            let dir = (p1 - p0).normalized();
+                            let norm = egui::vec2(-dir.y, dir.x);
+                            let arrow_len = 10.0_f32 * self.viewport.zoom;
+                            let a1 = p1 - dir * arrow_len + norm * (arrow_len * 0.4_f32);
+                            let a2 = p1 - dir * arrow_len - norm * (arrow_len * 0.4_f32);
+                            painter.add(egui::Shape::convex_polygon(vec![p1, a1, a2], stroke_c, egui::Stroke::NONE));
+                            let b1 = p0 + dir * arrow_len + norm * (arrow_len * 0.4_f32);
+                            let b2 = p0 + dir * arrow_len - norm * (arrow_len * 0.4_f32);
+                            painter.add(egui::Shape::convex_polygon(vec![p0, b1, b2], stroke_c, egui::Stroke::NONE));
+                        }
+                        ShapeKind::DimensionLine => {
+                            let p0 = rot_pt(egui::pos2(r_screen.left(), r_screen.center().y));
+                            let p1 = rot_pt(egui::pos2(r_screen.right(), r_screen.center().y));
+                            paint_styled_polyline(&painter, &[p0, p1], false, stroke_obj, dash_pat);
+                            let readout = self.doc.unit_system.format(elem.width);
+                            painter.text(rot_pt(r_screen.center() - egui::vec2(0.0_f32, 10.0_f32)), egui::Align2::CENTER_CENTER, readout, egui::FontId::monospace(10.0_f32 * self.viewport.zoom), stroke_c);
+                        }
+                        ShapeKind::OrthogonalConnector => {
+                            let p0 = rot_pt(r_screen.left_top());
+                            let p2 = rot_pt(r_screen.right_bottom());
+                            let mid_x = r_screen.center().x;
+                            let p1a = rot_pt(egui::pos2(mid_x, r_screen.top()));
+                            let p1b = rot_pt(egui::pos2(mid_x, r_screen.bottom()));
+                            paint_styled_polyline(&painter, &[p0, p1a, p1b, p2], false, stroke_obj, dash_pat);
+                        }
+                    }
+                }
+                ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, is_overset } => {
+                    let is_empty = text.trim().is_empty();
+                    let is_being_edited = self.editing_text_id == Some(id);
+                    let display_text = if is_empty {
+                        String::new()
+                    } else {
+                        self.doc.format_text_for_page(text, self.doc.active_page_idx)
+                    };
+                    let tc = if is_empty {
+                        egui::Color32::from_rgba_unmultiplied(160, 175, 195, 140)
+                    } else {
+                        apply_op(style.color)
+                    };
+                    let zoom = self.viewport.zoom;
+                    
+                    let font_family = resolve_safe_font_family(&self.valid_font_families, &style.font_family, style.bold, style.italic);
+
+                    let pad_t = padding_pt[0] * zoom;
+                    let pad_r = padding_pt[1] * zoom;
+                    let pad_b = padding_pt[2] * zoom;
+                    let pad_l = padding_pt[3] * zoom;
+
+                    let usable_w = (r_screen.width() - pad_l - pad_r).max(20.0_f32);
+                    let usable_h = (r_screen.height() - pad_t - pad_b).max(10.0_f32);
+
+                    let col_count = (*columns).clamp(1, 6);
+                    let col_gutter = if col_count > 1 { (*column_gutter_pt * zoom).max(0.0_f32) } else { 0.0_f32 };
+                    let total_gutter = if col_count > 1 { col_gutter * (col_count as f32 - 1.0_f32) } else { 0.0_f32 };
+                    let col_w = if col_count > 1 && usable_w > total_gutter + 20.0_f32 {
+                        ((usable_w - total_gutter) / col_count as f32).max(20.0_f32)
+                    } else {
+                        usable_w
+                    };
+
+                    // Automated Copy-Fitting: if auto_shrink_to_fit is enabled, dynamically find optimal font size
+                    let fitted_font_size = fitted_text_font_size(
+                        &painter,
+                        &display_text,
+                        style,
+                        col_w,
+                        usable_h,
+                        col_count,
+                        zoom,
+                        &font_family,
+                    );
+
+                    let font_id = egui::FontId::new(fitted_font_size * zoom, font_family);
+
+                    let format = egui::TextFormat {
+                        font_id: font_id.clone(),
+                        color: egui::Color32::PLACEHOLDER,
+                        italics: style.italic,
+                        underline: if style.underline { egui::Stroke::new(1.2_f32 * zoom, tc) } else { egui::Stroke::NONE },
+                        line_height: Some(fitted_font_size * zoom * style.line_height_factor.clamp(0.8_f32, 3.0_f32)),
+                        ..Default::default()
+                    };
+
+                    // Allocate text across columns
+                    let mut columns_text = Vec::new();
+                    let mut overset_detected = false;
+
+                    if !display_text.is_empty() {
+                        if col_count == 1 {
+                            columns_text.push(display_text.clone());
+                            let mut test_job = egui::text::LayoutJob::default();
+                            test_job.wrap.max_width = col_w;
+                            test_job.wrap.break_anywhere = false;
+                            test_job.append(&display_text, 0.0, format.clone());
+                            if painter.layout_job(test_job).size().y > usable_h {
+                                overset_detected = true;
+                            }
+                        } else {
+                            let tokens = split_text_into_tokens(&display_text);
+                            let mut curr_tok = 0;
+
+                            for c in 0..col_count {
+                                if curr_tok >= tokens.len() {
+                                    break;
+                                }
+                                if c == col_count - 1 {
+                                    // Last column gets all remaining tokens
+                                    let chunk = tokens[curr_tok..].concat();
+                                    let mut test_job = egui::text::LayoutJob::default();
+                                    test_job.wrap.max_width = col_w;
+                                    test_job.wrap.break_anywhere = false;
+                                    test_job.append(&chunk, 0.0, format.clone());
+                                    if painter.layout_job(test_job).size().y > usable_h {
+                                        overset_detected = true;
+                                    }
+                                    columns_text.push(chunk);
+                                    curr_tok = tokens.len();
+                                } else {
+                                    // Binary search for tokens that fit into this column
+                                    let mut low = curr_tok + 1;
+                                    let mut high = tokens.len();
+                                    let mut best = curr_tok + 1;
+                                    while low <= high {
+                                        let mid = (low + high) / 2;
+                                        let candidate = tokens[curr_tok..mid].concat();
+                                        let mut test_job = egui::text::LayoutJob::default();
+                                        test_job.wrap.max_width = col_w;
+                                        test_job.wrap.break_anywhere = false;
+                                        test_job.append(&candidate, 0.0, format.clone());
+                                        let h = painter.layout_job(test_job).size().y;
+                                        if h <= usable_h {
+                                            best = mid;
+                                            low = mid + 1;
+                                        } else {
+                                            if mid == 0 { break; }
+                                            high = mid - 1;
+                                        }
+                                    }
+                                    let chunk = tokens[curr_tok..best].concat();
+                                    columns_text.push(chunk);
+                                    curr_tok = best;
+                                }
+                            }
+                            if curr_tok < tokens.len() {
+                                overset_detected = true;
+                            }
+                        }
+                    }
+
+                    let show_overset = *is_overset || overset_detected;
+
+                    // Render columns if not currently in inline text edit mode
+                    if !is_being_edited {
+                        if text.trim().is_empty() {
+                            let hint_tc = if self.dark_mode { egui::Color32::from_rgb(100, 110, 130) } else { egui::Color32::from_rgb(170, 180, 195) };
+                            let mut hint_job = egui::text::LayoutJob::default();
+                            hint_job.wrap.max_width = col_w;
+                            let hint_fmt = egui::TextFormat {
+                                font_id: font_id.clone(),
+                                color: hint_tc,
+                                italics: true,
+                                ..Default::default()
+                            };
+                            hint_job.append("Type your text content here...", 0.0, hint_fmt);
+                            let hint_galley = painter.layout_job(hint_job);
+                            let ts = egui::epaint::TextShape::new(egui::pos2(r_screen.left() + pad_l, r_screen.top() + pad_t), hint_galley, hint_tc);
+                            painter.add(egui::Shape::Text(ts));
+                        } else {
+                            for (c, col_text) in columns_text.iter().enumerate() {
+                                let mut job = egui::text::LayoutJob::default();
+                                job.wrap.max_width = col_w;
+                                job.wrap.break_anywhere = false;
+                                job.halign = match style.align {
+                                    HorizontalAlign::Left => egui::Align::LEFT,
+                                    HorizontalAlign::Center => egui::Align::Center,
+                                    HorizontalAlign::Right => egui::Align::RIGHT,
+                                    HorizontalAlign::Justified => egui::Align::LEFT,
+                                };
+                                job.justify = style.align == HorizontalAlign::Justified;
+                                job.append(col_text, 0.0, format.clone());
+                                let galley = painter.layout_job(job);
+                                let g_size = galley.size();
+
+                                let v_offset = match *vertical_align {
+                                    VerticalAlign::Top => pad_t,
+                                    VerticalAlign::Center => pad_t + (usable_h - g_size.y).max(0.0_f32) * 0.5_f32,
+                                    VerticalAlign::Bottom => (r_screen.height() - pad_b - g_size.y).max(pad_t),
+                                };
+
+                                let col_left = r_screen.left() + pad_l + c as f32 * (col_w + col_gutter);
+                                let col_clip = egui::Rect::from_min_size(
+                                    egui::pos2(col_left - 1.0_f32, r_screen.top() + pad_t),
+                                    egui::vec2(col_w + 2.0_f32, usable_h)
+                                );
+                                let col_painter = if rad == 0.0_f32 {
+                                    painter.with_clip_rect(col_clip.intersect(r_screen.expand(1.0_f32)))
+                                } else {
+                                    painter.clone()
+                                };
+
+                                if rad == 0.0_f32 {
+                                    let pos_x = match style.align {
+                                        HorizontalAlign::Left | HorizontalAlign::Justified => col_left,
+                                        HorizontalAlign::Center => col_left + col_w * 0.5_f32,
+                                        HorizontalAlign::Right => col_left + col_w,
+                                    };
+                                    let text_pos = egui::pos2(pos_x, r_screen.top() + v_offset);
+
+                                    // 1. Text Drop Shadow
+                                    if style.shadow.enabled {
+                                        let s_off = egui::vec2(style.shadow.offset_x * zoom, style.shadow.offset_y * zoom);
+                                        let s_col = apply_op(style.shadow.color);
+                                        let mut ts_shadow = egui::epaint::TextShape::new(text_pos + s_off, galley.clone(), s_col);
+                                        ts_shadow.override_text_color = Some(s_col);
+                                        col_painter.add(egui::Shape::Text(ts_shadow));
+                                    }
+
+                                    // 2. Text Outline / Stroke (8-direction radial passes)
+                                    if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+                                        let ow = (style.outline_width * zoom).max(0.5_f32);
+                                        let out_c = apply_op(style.outline_color);
+                                        let d = ow * std::f32::consts::FRAC_1_SQRT_2;
+                                        let offsets = [
+                                            egui::vec2(-ow, 0.0_f32), egui::vec2(ow, 0.0_f32),
+                                            egui::vec2(0.0_f32, -ow), egui::vec2(0.0_f32, ow),
+                                            egui::vec2(-d, -d), egui::vec2(d, -d),
+                                            egui::vec2(-d, d), egui::vec2(d, d),
+                                        ];
+                                        for off in offsets {
+                                            let mut ts_out = egui::epaint::TextShape::new(text_pos + off, galley.clone(), out_c);
+                                            ts_out.override_text_color = Some(out_c);
+                                            col_painter.add(egui::Shape::Text(ts_out));
+                                        }
+                                    }
+
+                                    // 3. Main Text
+                                    let mut ts = egui::epaint::TextShape::new(text_pos, galley.clone(), tc);
+                                    ts.override_text_color = Some(tc);
+                                    col_painter.add(egui::Shape::Text(ts));
+                                    if style.bold && !self.valid_font_families.contains(&format!("{}-Bold", style.font_family)) {
+                                        let bold_offset = egui::vec2(0.6_f32 * zoom, 0.0_f32);
+                                        let mut ts_b = egui::epaint::TextShape::new(text_pos + bold_offset, galley.clone(), tc);
+                                        ts_b.override_text_color = Some(tc);
+                                        col_painter.add(egui::Shape::Text(ts_b));
+                                    }
+
+                                    // 4. Strikethrough
+                                    if style.strikethrough {
+                                        let st_stroke = egui::Stroke::new((style.font_size * 0.08_f32 * zoom).max(1.2_f32), tc);
+                                        for row in &galley.rows {
+                                            let y = r_screen.top() + v_offset + row.rect.center().y;
+                                            let x0 = pos_x + row.rect.min.x;
+                                            let x1 = pos_x + row.rect.max.x;
+                                            col_painter.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], st_stroke);
+                                        }
+                                    }
+                                } else {
+                                    let local_col_left = -r_screen.width() * 0.5_f32 + pad_l + c as f32 * (col_w + col_gutter);
+                                    let local_x = match style.align {
+                                        HorizontalAlign::Left | HorizontalAlign::Justified => local_col_left,
+                                        HorizontalAlign::Center => local_col_left + col_w * 0.5_f32,
+                                        HorizontalAlign::Right => local_col_left + col_w,
+                                    };
+                                    let local_y = -r_screen.height() * 0.5_f32 + v_offset;
+                                    let rot_anchor = center + egui::vec2(
+                                        local_x * rad.cos() - local_y * rad.sin(),
+                                        local_x * rad.sin() + local_y * rad.cos(),
+                                    );
+
+                                    // 1. Rotated Text Shadow
+                                    if style.shadow.enabled {
+                                        let s_off = egui::vec2(
+                                            (style.shadow.offset_x * rad.cos() - style.shadow.offset_y * rad.sin()) * zoom,
+                                            (style.shadow.offset_x * rad.sin() + style.shadow.offset_y * rad.cos()) * zoom,
+                                        );
+                                        let s_col = apply_op(style.shadow.color);
+                                        let mut ts_shadow = egui::epaint::TextShape::new(rot_anchor + s_off, galley.clone(), s_col);
+                                        ts_shadow.angle = rad;
+                                        ts_shadow.override_text_color = Some(s_col);
+                                        col_painter.add(egui::Shape::Text(ts_shadow));
+                                    }
+
+                                    // 2. Rotated Text Outline
+                                    if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+                                        let ow = (style.outline_width * zoom).max(0.5_f32);
+                                        let out_c = apply_op(style.outline_color);
+                                        let d = ow * std::f32::consts::FRAC_1_SQRT_2;
+                                        let offsets = [
+                                            (-ow, 0.0_f32), (ow, 0.0_f32), (0.0_f32, -ow), (0.0_f32, ow),
+                                            (-d, -d), (d, -d), (-d, d), (d, d),
+                                        ];
+                                        for (dx, dy) in offsets {
+                                            let off = egui::vec2(
+                                                dx * rad.cos() - dy * rad.sin(),
+                                                dx * rad.sin() + dy * rad.cos(),
+                                            );
+                                            let mut ts_out = egui::epaint::TextShape::new(rot_anchor + off, galley.clone(), out_c);
+                                            ts_out.angle = rad;
+                                            ts_out.override_text_color = Some(out_c);
+                                            col_painter.add(egui::Shape::Text(ts_out));
+                                        }
+                                    }
+
+                                    // 3. Rotated Main Text
+                                    let mut ts = egui::epaint::TextShape::new(rot_anchor, galley.clone(), tc);
+                                    ts.angle = rad;
+                                    ts.override_text_color = Some(tc);
+                                    col_painter.add(egui::Shape::Text(ts));
+                                    if style.bold && !self.valid_font_families.contains(&format!("{}-Bold", style.font_family)) {
+                                        let bold_offset = egui::vec2(0.6_f32 * zoom * rad.cos(), 0.6_f32 * zoom * rad.sin());
+                                        let mut ts_b = egui::epaint::TextShape::new(rot_anchor + bold_offset, galley.clone(), tc);
+                                        ts_b.angle = rad;
+                                        ts_b.override_text_color = Some(tc);
+                                        col_painter.add(egui::Shape::Text(ts_b));
+                                    }
+
+                                    // 4. Rotated Strikethrough
+                                    if style.strikethrough {
+                                        let st_stroke = egui::Stroke::new((style.font_size * 0.08_f32 * zoom).max(1.2_f32), tc);
+                                        for row in &galley.rows {
+                                            let ry = row.rect.center().y;
+                                            let p0 = rot_anchor + egui::vec2(
+                                                row.rect.min.x * rad.cos() - ry * rad.sin(),
+                                                row.rect.min.x * rad.sin() + ry * rad.cos(),
+                                            );
+                                            let p1 = rot_anchor + egui::vec2(
+                                                row.rect.max.x * rad.cos() - ry * rad.sin(),
+                                                row.rect.max.x * rad.sin() + ry * rad.cos(),
+                                            );
+                                            col_painter.line_segment([p0, p1], st_stroke);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Faint column division guidelines when frame is selected
+                    if self.selected_id == Some(id) && col_count > 1 {
+                        let col_div_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(0, 160, 240, 100));
+                        for c in 0..col_count - 1 {
+                            let gx1 = r_screen.left() + pad_l + c as f32 * (col_w + col_gutter) + col_w;
+                            let gx2 = gx1 + col_gutter;
+                            painter.line_segment([rot_pt(egui::pos2(gx1, r_screen.top() + pad_t)), rot_pt(egui::pos2(gx1, r_screen.bottom() - pad_b))], col_div_stroke);
+                            if col_gutter > 2.0_f32 {
+                                painter.line_segment([rot_pt(egui::pos2(gx2, r_screen.top() + pad_t)), rot_pt(egui::pos2(gx2, r_screen.bottom() - pad_b))], col_div_stroke);
+                            }
+                        }
+                    }
+
+                    if show_overset {
+                        let badge_rect = egui::Rect::from_min_size(rot_pt(r_screen.right_bottom()) - egui::vec2(14.0_f32, 14.0_f32), egui::vec2(14.0_f32, 14.0_f32));
+                        painter.rect_filled(badge_rect, 2.0_f32, egui::Color32::RED);
+                        painter.text(badge_rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::monospace(11.0_f32), egui::Color32::WHITE);
+                    }
+                }
+                ElementPayload::Table { rows, cols, cells, col_widths, row_heights, cell_padding_pt, border_color, border_width, header_fill, alt_row_fill, .. } => {
+                    let stroke_c = apply_op(*border_color);
+                    let text_c = apply_op([30, 35, 45, 255]);
+                    let cell_pad = *cell_padding_pt * self.viewport.zoom;
+                    let stroke_obj = egui::Stroke::new(border_width * self.viewport.zoom, stroke_c);
+
+                    let eff_cols = *cols;
+                    let eff_rows = *rows;
+                    let eff_col_w: Vec<f32> = if col_widths.len() == eff_cols {
+                        col_widths.clone()
+                    } else {
+                        vec![r_screen.width() / (eff_cols as f32).max(1.0); eff_cols]
+                    };
+                    let eff_row_h: Vec<f32> = if row_heights.len() == eff_rows {
+                        row_heights.clone()
+                    } else {
+                        vec![r_screen.height() / (eff_rows as f32).max(1.0); eff_rows]
+                    };
+
+                    let total_w_unscaled: f32 = eff_col_w.iter().sum();
+                    let total_h_unscaled: f32 = eff_row_h.iter().sum();
+                    let scale_w = if total_w_unscaled > 0.0 { r_screen.width() / total_w_unscaled } else { 1.0 };
+                    let scale_h = if total_h_unscaled > 0.0 { r_screen.height() / total_h_unscaled } else { 1.0 };
+
+                    let mut cur_y = r_screen.top();
+                    for r in 0..eff_rows {
+                        let cur_h = eff_row_h.get(r).copied().unwrap_or(24.0) * scale_h;
+                        let mut cur_x = r_screen.left();
+                        for c in 0..eff_cols {
+                            let cur_w = eff_col_w.get(c).copied().unwrap_or(80.0) * scale_w;
+                            let cell_rect = egui::Rect::from_min_size(egui::pos2(cur_x, cur_y), egui::vec2(cur_w, cur_h));
+                            let cell_pts = vec![
+                                rot_pt(cell_rect.left_top()),
+                                rot_pt(cell_rect.right_top()),
+                                rot_pt(cell_rect.right_bottom()),
+                                rot_pt(cell_rect.left_bottom()),
+                            ];
+                            let cell_fill = if r == 0 {
+                                header_fill.map(apply_op).unwrap_or(egui::Color32::TRANSPARENT)
+                            } else if r % 2 == 1 {
+                                alt_row_fill.map(apply_op).unwrap_or(egui::Color32::TRANSPARENT)
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            painter.add(egui::Shape::convex_polygon(cell_pts, cell_fill, stroke_obj));
+
+                            let is_editing_this_cell = self.editing_table_cell == Some((id, r, c));
+                            if !is_editing_this_cell {
+                                if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
+                                    if !txt.is_empty() {
+                                        // Rotate cell text with the table (anchor = rotated cell), instead of
+                                        // drawing upright glyphs at a rotated position.
+                                        let font_id = egui::FontId::proportional(11.0_f32 * self.viewport.zoom);
+                                        let local_anchor = cell_rect.min + egui::vec2(cell_pad, cell_pad) - r_screen.center();
+                                        let world_anchor = center
+                                            + egui::vec2(
+                                                local_anchor.x * rad.cos() - local_anchor.y * rad.sin(),
+                                                local_anchor.x * rad.sin() + local_anchor.y * rad.cos(),
+                                            );
+                                        let galley = painter.layout_no_wrap(txt.clone(), font_id, text_c);
+                                        let mut ts = egui::epaint::TextShape::new(world_anchor, galley, text_c);
+                                        ts.override_text_color = Some(text_c);
+                                        if rad != 0.0_f32 {
+                                            ts.angle = rad;
+                                        }
+                                        painter.add(egui::Shape::Text(ts));
+                                    }
+                                }
+                            }
+                            cur_x += cur_w;
+                        }
+                        cur_y += cur_h;
+                    }
+                }
+                ElementPayload::PictureFrame {
+                    asset_name,
+                    image_path,
+                    effective_dpi,
+                    fill,
+                    stroke,
+                    corner_radius,
+                    shadow,
+                    crop,
+                    color_mode,
+                    flip_h,
+                    flip_v,
+                    ..
+                } => {
+                    if shadow.enabled {
+                        let offset = egui::vec2(shadow.offset_x * self.viewport.zoom, shadow.offset_y * self.viewport.zoom);
+                        let s_color = apply_op(shadow.color);
+                        let max_sr = (r_screen.width() * 0.5_f32).min(r_screen.height() * 0.5_f32);
+                        let eff_sr = (*corner_radius * self.viewport.zoom).min(max_sr).max(0.0_f32);
+                        let s_pts = if eff_sr > 0.5_f32 {
+                            rounded_rect_points(r_screen.translate(offset), eff_sr, &rot_pt)
+                        } else {
+                            vec![
+                                rot_pt(r_screen.left_top() + offset),
+                                rot_pt(r_screen.right_top() + offset),
+                                rot_pt(r_screen.right_bottom() + offset),
+                                rot_pt(r_screen.left_bottom() + offset),
+                            ]
+                        };
+                        painter.add(egui::Shape::convex_polygon(s_pts, s_color, egui::Stroke::NONE));
+                    }
+                    let mut rendered_image = false;
+                    if let Some(path) = image_path {
+                        let cache_key = (path.clone(), *color_mode);
+                        if let Some(tex) = self.image_texture_cache.get(&cache_key) {
+                            let tex_sz = tex.size();
+                            let _orig_w = (tex_sz[0] as f32).max(1.0);
+                            let _orig_h = (tex_sz[1] as f32).max(1.0);
+
+                            // Proportional crop: trim percentage of UVs without distorting pixel aspect ratio
+                            let crop_sides = effective_crop_sides(crop);
+                            let crop_l = crop_sides.left;
+                            let crop_r = crop_sides.right;
+                            let crop_t = crop_sides.top;
+                            let crop_b = crop_sides.bottom;
+
+                            let uv_min = egui::pos2(
+                                if *flip_h { 1.0_f32 - crop_r } else { crop_l },
+                                if *flip_v { 1.0_f32 - crop_b } else { crop_t },
+                            );
+                            let uv_max = egui::pos2(
+                                if *flip_h { crop_l } else { 1.0_f32 - crop_r },
+                                if *flip_v { crop_t } else { 1.0_f32 - crop_b },
+                            );
+
+                            let uv_tl = egui::pos2(uv_min.x, uv_min.y);
+                            let uv_tr = egui::pos2(uv_max.x, uv_min.y);
+                            let uv_br = egui::pos2(uv_max.x, uv_max.y);
+                            let uv_bl = egui::pos2(uv_min.x, uv_max.y);
+
+                            // In Crop Mode: Render the full uncropped context picture dimmed behind the
+                            // aperture. Flip-aware: the dim image is flipped exactly like the aperture and
+                            // picture_full_rect() places the aperture at the flipped offset inside it, so the
+                            // dimmed context lines up with the cropped window in both orientations.
+                            if self.is_crop_mode && self.selected_id == Some(id) {
+                                let full_r = picture_full_rect(r_screen, crop, *flip_h, *flip_v);
+                                let dim_tint = egui::Color32::from_rgba_unmultiplied(255, 255, 255, 90);
+                                let (u_l, u_r) = if *flip_h { (1.0_f32, 0.0_f32) } else { (0.0_f32, 1.0_f32) };
+                                let (v_t, v_b) = if *flip_v { (1.0_f32, 0.0_f32) } else { (0.0_f32, 1.0_f32) };
+                                let mut dim_mesh = egui::Mesh::with_texture(tex.id());
+                                let d_idx = dim_mesh.vertices.len() as u32;
+                                dim_mesh.vertices.push(egui::epaint::Vertex { pos: rot_pt(full_r.left_top()), uv: egui::pos2(u_l, v_t), color: dim_tint });
+                                dim_mesh.vertices.push(egui::epaint::Vertex { pos: rot_pt(full_r.right_top()), uv: egui::pos2(u_r, v_t), color: dim_tint });
+                                dim_mesh.vertices.push(egui::epaint::Vertex { pos: rot_pt(full_r.right_bottom()), uv: egui::pos2(u_r, v_b), color: dim_tint });
+                                dim_mesh.vertices.push(egui::epaint::Vertex { pos: rot_pt(full_r.left_bottom()), uv: egui::pos2(u_l, v_b), color: dim_tint });
+                                dim_mesh.indices.extend_from_slice(&[d_idx, d_idx + 1, d_idx + 2, d_idx, d_idx + 2, d_idx + 3]);
+                                painter.add(egui::Shape::mesh(dim_mesh));
+                            }
+
+                            // Publisher aperture standard: frame vertices define visible window, UVs map cropped bounds
+                            let (p_tl, p_tr, p_br, p_bl) = (
+                                rot_pt(r_screen.left_top()),
+                                rot_pt(r_screen.right_top()),
+                                rot_pt(r_screen.right_bottom()),
+                                rot_pt(r_screen.left_bottom()),
+                            );
+
+                            let tint_rgba = match fill {
+                                FillStyle::Solid(c) => *c,
+                                _ => [255, 255, 255, 255],
+                            };
+                            let tint = apply_op(tint_rgba);
+
+                            let max_img_r = (r_screen.width() * 0.5_f32).min(r_screen.height() * 0.5_f32);
+                            let eff_img_r = (*corner_radius * self.viewport.zoom).min(max_img_r).max(0.0_f32);
+                            let mut mesh = egui::Mesh::with_texture(tex.id());
+                            if eff_img_r > 0.5_f32 {
+                                let unrot_pts = rounded_rect_points(r_screen, eff_img_r, &|p| p);
+                                let uv_c = egui::pos2((uv_min.x + uv_max.x) * 0.5_f32, (uv_min.y + uv_max.y) * 0.5_f32);
+                                mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: uv_c, color: tint });
+                                let inv_w = 1.0_f32 / r_screen.width().max(1.0_f32);
+                                let inv_h = 1.0_f32 / r_screen.height().max(1.0_f32);
+                                for &up in &unrot_pts {
+                                    let fx = ((up.x - r_screen.left()) * inv_w).clamp(0.0_f32, 1.0_f32);
+                                    let fy = ((up.y - r_screen.top()) * inv_h).clamp(0.0_f32, 1.0_f32);
+                                    let uv = egui::pos2(
+                                        uv_min.x + (uv_max.x - uv_min.x) * fx,
+                                        uv_min.y + (uv_max.y - uv_min.y) * fy,
+                                    );
+                                    mesh.vertices.push(egui::epaint::Vertex { pos: rot_pt(up), uv, color: tint });
+                                }
+                                let n = unrot_pts.len() as u32;
+                                for i in 0..n {
+                                    let next = (i + 1) % n;
+                                    mesh.indices.extend_from_slice(&[0, 1 + i, 1 + next]);
+                                }
+                            } else {
+                                let idx0 = mesh.vertices.len() as u32;
+                                mesh.vertices.push(egui::epaint::Vertex { pos: p_tl, uv: uv_tl, color: tint });
+                                mesh.vertices.push(egui::epaint::Vertex { pos: p_tr, uv: uv_tr, color: tint });
+                                mesh.vertices.push(egui::epaint::Vertex { pos: p_br, uv: uv_br, color: tint });
+                                mesh.vertices.push(egui::epaint::Vertex { pos: p_bl, uv: uv_bl, color: tint });
+                                mesh.indices.extend_from_slice(&[idx0, idx0 + 1, idx0 + 2, idx0, idx0 + 2, idx0 + 3]);
+                            }
+                            painter.add(egui::Shape::mesh(mesh));
+
+                            if stroke.width > 0.0_f32 {
+                                let stroke_c = apply_op(stroke.color);
+                                let stroke_obj = egui::Stroke::new(stroke.width * self.viewport.zoom, stroke_c);
+                                let dash_pat = stroke.effective_dash_pattern();
+                                let max_r = (r_screen.width() * 0.5_f32).min(r_screen.height() * 0.5_f32);
+                                let effective_r = (*corner_radius * self.viewport.zoom).min(max_r).max(0.0_f32);
+                                if effective_r > 0.5_f32 {
+                                    if dash_pat == DashPattern::Solid && elem.rotation_deg == 0.0_f32 {
+                                        painter.rect_stroke(r_screen, effective_r, stroke_obj);
+                                    } else {
+                                        let pts = rounded_rect_points(r_screen, effective_r, &rot_pt);
+                                        paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                                    }
+                                } else {
+                                    let pts = vec![
+                                        rot_pt(r_screen.left_top()),
+                                        rot_pt(r_screen.right_top()),
+                                        rot_pt(r_screen.right_bottom()),
+                                        rot_pt(r_screen.left_bottom()),
+                                    ];
+                                    paint_styled_polyline(&painter, &pts, true, stroke_obj, dash_pat);
+                                }
+                            }
+                            rendered_image = true;
+                        }
+                    }
+
+                    if !rendered_image {
+                        let fill_c = match fill {
+                            FillStyle::Solid(fc) => apply_op(*fc),
+                            FillStyle::LinearGradient { start_color, .. } => apply_op(*start_color),
+                            FillStyle::None => egui::Color32::from_rgb(245, 246, 250),
+                        };
+                        let stroke_c = apply_op(stroke.color);
+                        let stroke_obj = egui::Stroke::new(stroke.width * self.viewport.zoom, stroke_c);
+                        let dash_pat = stroke.effective_dash_pattern();
+                        let max_r = (r_screen.width() * 0.5_f32).min(r_screen.height() * 0.5_f32);
+                        let effective_r = (*corner_radius * self.viewport.zoom).min(max_r).max(0.0_f32);
+                        let pts = if effective_r > 0.5_f32 {
+                            rounded_rect_points(r_screen, effective_r, &rot_pt)
+                        } else {
+                            vec![
+                                rot_pt(r_screen.left_top()),
+                                rot_pt(r_screen.right_top()),
+                                rot_pt(r_screen.right_bottom()),
+                                rot_pt(r_screen.left_bottom()),
+                            ]
+                        };
+                        paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
+
+                        let is_pending = if let Some(ref p) = image_path {
+                            let key = (p.clone(), *color_mode);
+                            self.pending_image_loads.lock().map(|lock| lock.contains(&key)).unwrap_or(false)
+                        } else { false };
+
+                        if is_pending {
+                            painter.text(rot_pt(r_screen.center()), egui::Align2::CENTER_CENTER, format!("⏳ Loading {}...", asset_name), egui::FontId::proportional(12.0_f32), egui::Color32::from_rgb(45, 120, 225));
+                        } else {
+                            painter.line_segment([rot_pt(r_screen.left_top()), rot_pt(r_screen.right_bottom())], egui::Stroke::new(1.0_f32, egui::Color32::from_black_alpha(40)));
+                            painter.line_segment([rot_pt(r_screen.right_top()), rot_pt(r_screen.left_bottom())], egui::Stroke::new(1.0_f32, egui::Color32::from_black_alpha(40)));
+                            painter.text(rot_pt(r_screen.center()), egui::Align2::CENTER_CENTER, format!("{}\n({} DPI)\n[Double-click to Choose Image]", asset_name, effective_dpi), egui::FontId::proportional(12.0_f32), egui::Color32::DARK_GRAY);
+                        }
+                    }
+                }
+            }
+
+            let elem_editable = !elem.locked && is_layer_visible && !is_layer_locked;
+
+            // Secondary multi-selection outline
+            if self.selected_id != Some(id) && self.selected_ids.contains(&id) {
+                let box_pts = vec![
+                    rot_pt(r_screen.left_top()),
+                    rot_pt(r_screen.right_top()),
+                    rot_pt(r_screen.right_bottom()),
+                    rot_pt(r_screen.left_bottom()),
+                ];
+                let stroke_col = if elem_editable { pal.accent_hover } else { pal.text_muted };
+                painter.add(egui::Shape::closed_line(box_pts, egui::Stroke::new(1.5_f32, stroke_col)));
+            }
+
+            // Selection Bounding Box & 8 Transform Handles / Publisher Crop Brackets & Rotation Stalk
+            if self.selected_id == Some(id) {
+                let box_pts = vec![
+                    rot_pt(r_screen.left_top()),
+                    rot_pt(r_screen.right_top()),
+                    rot_pt(r_screen.right_bottom()),
+                    rot_pt(r_screen.left_bottom()),
+                ];
+                if !elem_editable {
+                    // Locked object / locked or hidden layer: never show live handles or the rotation
+                    // stalk (the canvas also swallows presses inside this area, so nothing falls through
+                    // to marquee/deselect). A muted outline + label explains the state.
+                    painter.add(egui::Shape::closed_line(box_pts, egui::Stroke::new(1.2_f32, pal.text_muted)));
+                    painter.text(
+                        rot_pt(r_screen.left_top()) + egui::vec2(0.0_f32, -5.0_f32),
+                        egui::Align2::LEFT_BOTTOM,
+                        "Locked",
+                        egui::FontId::proportional(9.5_f32),
+                        pal.text_muted,
+                    );
+                } else {
+                    if self.is_crop_mode && matches!(elem.payload, ElementPayload::PictureFrame { .. }) {
+                        // Microsoft Publisher-style heavy black crop brackets & edge T-bars
+                        let b_col = egui::Color32::BLACK;
+                        let b_stroke = egui::Stroke::new(3.5_f32, b_col);
+                        let arm = 14.0_f32;
+
+                        painter.line_segment([rot_pt(r_screen.left_top()), rot_pt(r_screen.left_top() + egui::vec2(arm, 0.0))], b_stroke);
+                        painter.line_segment([rot_pt(r_screen.left_top()), rot_pt(r_screen.left_top() + egui::vec2(0.0, arm))], b_stroke);
+
+                        painter.line_segment([rot_pt(r_screen.right_top()), rot_pt(r_screen.right_top() - egui::vec2(arm, 0.0))], b_stroke);
+                        painter.line_segment([rot_pt(r_screen.right_top()), rot_pt(r_screen.right_top() + egui::vec2(0.0, arm))], b_stroke);
+
+                        painter.line_segment([rot_pt(r_screen.right_bottom()), rot_pt(r_screen.right_bottom() - egui::vec2(arm, 0.0))], b_stroke);
+                        painter.line_segment([rot_pt(r_screen.right_bottom()), rot_pt(r_screen.right_bottom() - egui::vec2(0.0, arm))], b_stroke);
+
+                        painter.line_segment([rot_pt(r_screen.left_bottom()), rot_pt(r_screen.left_bottom() + egui::vec2(arm, 0.0))], b_stroke);
+                        painter.line_segment([rot_pt(r_screen.left_bottom()), rot_pt(r_screen.left_bottom() - egui::vec2(0.0, arm))], b_stroke);
+
+                        painter.line_segment([rot_pt(r_screen.center_top() - egui::vec2(arm * 0.5, 0.0)), rot_pt(r_screen.center_top() + egui::vec2(arm * 0.5, 0.0))], b_stroke);
+                        painter.line_segment([rot_pt(r_screen.center_bottom() - egui::vec2(arm * 0.5, 0.0)), rot_pt(r_screen.center_bottom() + egui::vec2(arm * 0.5, 0.0))], b_stroke);
+                        painter.line_segment([rot_pt(r_screen.left_center() - egui::vec2(0.0, arm * 0.5)), rot_pt(r_screen.left_center() + egui::vec2(0.0, arm * 0.5))], b_stroke);
+                        painter.line_segment([rot_pt(r_screen.right_center() - egui::vec2(0.0, arm * 0.5)), rot_pt(r_screen.right_center() + egui::vec2(0.0, arm * 0.5))], b_stroke);
+                    }
+                    painter.add(egui::Shape::closed_line(box_pts, egui::Stroke::new(1.5_f32, pal.selection_box)));
+
+                    let handle_points = [
+                        (ResizeHandle::TopLeft, rot_pt(r_screen.left_top())),
+                        (ResizeHandle::TopCenter, rot_pt(r_screen.center_top())),
+                        (ResizeHandle::TopRight, rot_pt(r_screen.right_top())),
+                        (ResizeHandle::RightCenter, rot_pt(r_screen.right_center())),
+                        (ResizeHandle::BottomRight, rot_pt(r_screen.right_bottom())),
+                        (ResizeHandle::BottomCenter, rot_pt(r_screen.center_bottom())),
+                        (ResizeHandle::BottomLeft, rot_pt(r_screen.left_bottom())),
+                        (ResizeHandle::LeftCenter, rot_pt(r_screen.left_center())),
+                    ];
+
+                    for (_h_kind, h_pt) in &handle_points {
+                        let h_rect = egui::Rect::from_center_size(*h_pt, egui::vec2(9.0_f32, 9.0_f32));
+                        painter.rect_filled(h_rect, 1.0_f32, egui::Color32::WHITE);
+                        painter.rect_stroke(h_rect, 0.0_f32, egui::Stroke::new(1.4_f32, pal.handle_border));
+                    }
+
+                    // Dedicated Rotation Stalk extending perpendicular to the top edge
+                    let up_vec = egui::vec2(rad.sin(), -rad.cos());
+                    let stalk_base = rot_pt(r_screen.center_top());
+                    let stalk_tip = stalk_base + up_vec * 36.0_f32;
+                    painter.line_segment([stalk_base, stalk_tip], egui::Stroke::new(1.2_f32, pal.selection_box));
+                    painter.circle_filled(stalk_tip, 6.0_f32, egui::Color32::WHITE);
+                    painter.circle_stroke(stalk_tip, 6.0_f32, egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(0, 165, 80)));
+                }
+            }
+        }
+
+        // In-Place Microsoft Publisher-Style Inline Text Box Editing
+        if let Some(edit_id) = self.editing_text_id {
+            let mut finish_editing = false;
+            let mut did_focus = false;
+            let should_focus = self.just_started_text_edit;
+            {
+            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            if let Some(elem) = page.elements.get_mut(&edit_id) {
+                let elem_rect = elem.rect();
+                let r_screen = self.viewport.doc_rect_to_screen(elem_rect);
+                // Rotated frames can't host a rotated egui TextEdit; edit upright in an overlay card
+                // centred on the rotated frame's AABB, using the local wrap width/height so the text
+                // wraps the same way it will when committed.
+                let overlay_center = if elem.rotation_deg.abs() > 0.001_f32 {
+                    Some(self.viewport.doc_rect_to_screen(elem.rotated_aabb()).center())
+                } else {
+                    None
+                };
+                let is_rotated_edit = overlay_center.is_some();
+                if let ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, .. } = &mut elem.payload {
+                    // Instantly clear any placeholder text the moment the user clicks into the text box
+                    if text.contains("Type your text content")
+                        || text.contains("Type type your content")
+                        || text.contains("Add a heading")
+                        || text.contains("Add a little bit of body text")
+                    {
+                        text.clear();
+                    }
+
+                    let font_family = resolve_safe_font_family(&self.valid_font_families, &style.font_family, style.bold, style.italic);
+                    let tc = egui::Color32::from_rgba_unmultiplied(style.color[0], style.color[1], style.color[2], style.color[3]);
+
+                    let pad_t = padding_pt[0] * self.viewport.zoom;
+                    let pad_r = padding_pt[1] * self.viewport.zoom;
+                    let pad_b = padding_pt[2] * self.viewport.zoom;
+                    let pad_l = padding_pt[3] * self.viewport.zoom;
+
+                    let usable_w = (r_screen.width() - pad_l - pad_r).max(20.0_f32);
+                    let usable_h = (r_screen.height() - pad_t - pad_b).max(10.0_f32);
+                    let col_count = (*columns).clamp(1, 6);
+                    let col_gutter = if col_count > 1 { (*column_gutter_pt * self.viewport.zoom).max(0.0_f32) } else { 0.0_f32 };
+                    let total_gutter = if col_count > 1 { col_gutter * (col_count as f32 - 1.0_f32) } else { 0.0_f32 };
+                    let col_w = if col_count > 1 && usable_w > total_gutter + 20.0_f32 {
+                        ((usable_w - total_gutter) / col_count as f32).max(20.0_f32)
+                    } else {
+                        usable_w
+                    };
+
+                    let halign = match style.align {
+                        HorizontalAlign::Center => egui::Align::Center,
+                        HorizontalAlign::Right => egui::Align::RIGHT,
+                        HorizontalAlign::Left | HorizontalAlign::Justified => egui::Align::LEFT,
+                    };
+
+                    // Use the same auto-fit font size the canvas paints so text doesn't reflow on commit.
+                    let fitted_size = fitted_text_font_size(
+                        ui.painter(),
+                        text.as_str(),
+                        style,
+                        col_w,
+                        usable_h,
+                        col_count,
+                        self.viewport.zoom,
+                        &font_family,
+                    );
+                    let font_id = egui::FontId::new(fitted_size * self.viewport.zoom, font_family);
+                    // Compute vertical offset and text height inside frame so inline editing respects v-align immediately
+                    let edit_line_h = Some(fitted_size * self.viewport.zoom * style.line_height_factor.clamp(0.8_f32, 3.0_f32));
+                    let mut measure_job = egui::text::LayoutJob::default();
+                    measure_job.wrap.max_width = col_w;
+                    measure_job.wrap.break_anywhere = false;
+                    measure_job.halign = halign;
+                    measure_job.justify = style.align == HorizontalAlign::Justified;
+                    measure_job.append(text, 0.0, egui::TextFormat { font_id: font_id.clone(), color: egui::Color32::PLACEHOLDER, line_height: edit_line_h, ..Default::default() });
+                    let measure_galley = ui.painter().layout_job(measure_job);
+                    let measure_size = measure_galley.size();
+                    let text_h = measure_size.y;
+                    let _text_w = measure_size.x;
+                    let v_offset = match *vertical_align {
+                        VerticalAlign::Top => pad_t,
+                        VerticalAlign::Center => pad_t + (usable_h - text_h).max(0.0_f32) * 0.5_f32,
+                        VerticalAlign::Bottom => (r_screen.height() - pad_b - text_h).max(pad_t),
+                    };
+
+                    let edit_top = (r_screen.top() + v_offset).max(r_screen.top() + pad_t);
+                    let edit_left = r_screen.left() + pad_l;
+                    let edit_bottom = (r_screen.bottom() - pad_b).max(edit_top + text_h.max(20.0_f32));
+                    let target_wrap_w = if col_count == 1 { usable_w } else { col_w };
+                    let mut edit_rect = egui::Rect::from_min_max(
+                        egui::pos2(edit_left, edit_top),
+                        egui::pos2(edit_left + target_wrap_w, edit_bottom),
+                    );
+                    if let Some(center) = overlay_center {
+                        // Upright edit card centred on the rotated frame; local wrap width & height.
+                        edit_rect = egui::Rect::from_center_size(center, egui::vec2(target_wrap_w, usable_h.max(40.0_f32)));
+                    }
+                    let edit_clip = if is_rotated_edit { canvas_rect } else { r_screen.intersect(canvas_rect) };
+
+                    let is_underline = style.underline;
+                    let is_italic = style.italic;
+                    let is_justified = style.align == HorizontalAlign::Justified;
+                    let zoom = self.viewport.zoom;
+                    let text_color = tc;
+                    let f_id = font_id.clone();
+
+                    let is_strikethrough = style.strikethrough;
+                    let mut layouter = move |ui: &egui::Ui, string: &str, _wrap_width: f32| {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.wrap.max_width = target_wrap_w;
+                        job.wrap.break_anywhere = false;
+                        job.halign = egui::Align::LEFT;
+                        job.justify = is_justified;
+                        let format = egui::TextFormat {
+                            font_id: f_id.clone(),
+                            color: text_color,
+                            italics: is_italic,
+                            underline: if is_underline {
+                                egui::Stroke::new(1.2_f32 * zoom, text_color)
+                            } else {
+                                egui::Stroke::NONE
+                            },
+                            strikethrough: if is_strikethrough {
+                                egui::Stroke::new(1.2_f32 * zoom, text_color)
+                            } else {
+                                egui::Stroke::NONE
+                            },
+                            line_height: edit_line_h,
+                            ..Default::default()
+                        };
+                        job.append(string, 0.0, format);
+                        ui.fonts(|f| f.layout_job(job))
+                    };
+
+                    let text_pos = match style.align {
+                        HorizontalAlign::Left | HorizontalAlign::Justified => egui::pos2(edit_rect.left(), edit_rect.top()),
+                        HorizontalAlign::Center => egui::pos2(edit_rect.center().x, edit_rect.top()),
+                        HorizontalAlign::Right => egui::pos2(edit_rect.right(), edit_rect.top()),
+                    };
+
+                    let elem_op = elem.opacity.clamp(0.0_f32, 1.0_f32);
+                    let apply_op = |c: [u8; 4]| -> egui::Color32 {
+                        let a = ((c[3] as f32) * elem_op).round() as u8;
+                        egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
+                    };
+
+                    if is_rotated_edit {
+                        // Make it obvious this upright card is an editor overlaying the rotated frame,
+                        // and label it so the orientation change while editing isn't misleading.
+                        let card = edit_rect.expand(4.0_f32);
+                        ui.painter().rect_filled(card, 3.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 236));
+                        ui.painter().rect_stroke(card, 3.0_f32, egui::Stroke::new(1.0_f32, pal.accent));
+                        ui.painter().text(
+                            egui::pos2(card.center().x, card.top() - 4.0_f32),
+                            egui::Align2::CENTER_BOTTOM,
+                            "Editing rotated frame (upright)",
+                            egui::FontId::proportional(9.5_f32),
+                            pal.accent,
+                        );
+                    }
+
+                    // Live Text Drop Shadow rendered underneath active text editor
+                    if style.shadow.enabled {
+                        let s_off = egui::vec2(style.shadow.offset_x * zoom, style.shadow.offset_y * zoom);
+                        let s_col = apply_op(style.shadow.color);
+                        let mut ts_shadow = egui::epaint::TextShape::new(text_pos + s_off, measure_galley.clone(), s_col);
+                        ts_shadow.override_text_color = Some(s_col);
+                        ui.painter().with_clip_rect(edit_clip).add(egui::Shape::Text(ts_shadow));
+                    }
+
+                    // Live Text Outline rendered underneath active text editor
+                    if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+                        let ow = (style.outline_width * zoom).max(0.5_f32);
+                        let out_c = apply_op(style.outline_color);
+                        let d = ow * std::f32::consts::FRAC_1_SQRT_2;
+                        let offsets = [
+                            egui::vec2(-ow, 0.0_f32), egui::vec2(ow, 0.0_f32),
+                            egui::vec2(0.0_f32, -ow), egui::vec2(0.0_f32, ow),
+                            egui::vec2(-d, -d), egui::vec2(d, -d),
+                            egui::vec2(-d, d), egui::vec2(d, d),
+                        ];
+                        for off in offsets {
+                            let mut ts_out = egui::epaint::TextShape::new(text_pos + off, measure_galley.clone(), out_c);
+                            ts_out.override_text_color = Some(out_c);
+                            ui.painter().with_clip_rect(edit_clip).add(egui::Shape::Text(ts_out));
+                        }
+                    }
+
+                    let mut child_ui = ui.child_ui(edit_rect, egui::Layout::top_down(egui::Align::LEFT));
+                    child_ui.set_clip_rect(edit_clip);
+                    let resp = child_ui.add(
+                        egui::TextEdit::multiline(text)
+                            .layouter(&mut layouter)
+                            .horizontal_align(halign)
+                            .margin(egui::Vec2::ZERO)
+                            .frame(false)
+                            .desired_width(target_wrap_w)
+                    );
+                    if resp.changed() {
+                        ui.ctx().request_repaint();
+                    }
+                    if should_focus {
+                        resp.request_focus();
+                        did_focus = true;
+                    }
+                    if child_ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        finish_editing = true;
+                    }
+                    // Losing focus (clicking the Inspector, a panel, the ruler, etc.) must end inline
+                    // editing; otherwise a stale editing_text_id silently disables global shortcuts
+                    // (Ctrl+Z, Delete, Ctrl+C/V, ...) until the user clicks the canvas again.
+                    if resp.lost_focus() && !should_focus {
+                        finish_editing = true;
+                    }
+                } else {
+                    finish_editing = true;
+                }
+            } else {
+                finish_editing = true;
+            }
+            }
+            if did_focus {
+                self.just_started_text_edit = false;
+            }
+            if finish_editing {
+                self.editing_text_id = None;
+                self.just_started_text_edit = false;
+                self.eyedropper_page_buffer = None;
+                self.preflight_dirty = true;
+            }
+        }
+
+        // In-Place Inline Table Cell Editing
+        if let Some((table_id, cell_r, cell_c)) = self.editing_table_cell {
+            let mut finish_table_edit = false;
+            {
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                if let Some(elem) = page.elements.get_mut(&table_id) {
+                    let r_screen = self.viewport.doc_rect_to_screen(elem.rect());
+                    let table_rad = elem.rotation_deg.to_radians();
+                    let table_rotated = elem.rotation_deg.abs() > 0.001_f32;
+                    if let ElementPayload::Table { rows, cols, cells, col_widths, row_heights, .. } = &mut elem.payload {
+                        if cell_r < *rows && cell_c < *cols {
+                            let eff_cols = *cols;
+                            let eff_rows = *rows;
+                            let eff_col_w: Vec<f32> = if col_widths.len() == eff_cols { col_widths.clone() } else { vec![elem.width / (eff_cols as f32).max(1.0); eff_cols] };
+                            let eff_row_h: Vec<f32> = if row_heights.len() == eff_rows { row_heights.clone() } else { vec![elem.height / (eff_rows as f32).max(1.0); eff_rows] };
+
+                            let total_w_unscaled: f32 = eff_col_w.iter().sum();
+                            let total_h_unscaled: f32 = eff_row_h.iter().sum();
+                            let scale_w = if total_w_unscaled > 0.0 { elem.width / total_w_unscaled } else { 1.0 };
+                            let scale_h = if total_h_unscaled > 0.0 { elem.height / total_h_unscaled } else { 1.0 };
+
+                            let x_off: f32 = eff_col_w.iter().take(cell_c).sum::<f32>() * scale_w;
+                            let y_off: f32 = eff_row_h.iter().take(cell_r).sum::<f32>() * scale_h;
+                            let c_w = eff_col_w.get(cell_c).copied().unwrap_or(80.0) * scale_w * self.viewport.zoom;
+                            let c_h = eff_row_h.get(cell_r).copied().unwrap_or(24.0) * scale_h * self.viewport.zoom;
+                            let cell_screen_rect = egui::Rect::from_min_size(
+                                r_screen.min + egui::vec2(x_off * self.viewport.zoom, y_off * self.viewport.zoom),
+                                egui::vec2(c_w, c_h),
+                            );
+
+                            if cell_r < cells.len() && cell_c < cells[cell_r].len() {
+                                // Rotated tables: egui cannot rotate a TextEdit, so edit upright in a card
+                                // centred on the rotated cell (unrotated cell size), with a visible hint.
+                                // Hit-testing / cell mapping already goes through the inverse rotation.
+                                let edit_rect = if table_rotated {
+                                    let local_center = cell_screen_rect.center() - r_screen.center();
+                                    let world_center = r_screen.center()
+                                        + egui::vec2(
+                                            local_center.x * table_rad.cos() - local_center.y * table_rad.sin(),
+                                            local_center.x * table_rad.sin() + local_center.y * table_rad.cos(),
+                                        );
+                                    egui::Rect::from_center_size(world_center, egui::vec2(c_w.max(40.0_f32), c_h.max(20.0_f32)))
+                                } else {
+                                    cell_screen_rect
+                                };
+                                if table_rotated {
+                                    let card = edit_rect.expand(2.0_f32);
+                                    ui.painter().rect_filled(card, 2.0_f32, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 236));
+                                    ui.painter().rect_stroke(card, 2.0_f32, egui::Stroke::new(1.0_f32, pal.accent));
+                                    ui.painter().text(
+                                        egui::pos2(card.center().x, card.top() - 3.0_f32),
+                                        egui::Align2::CENTER_BOTTOM,
+                                        "Editing rotated table cell (upright)",
+                                        egui::FontId::proportional(9.0_f32),
+                                        pal.accent,
+                                    );
+                                }
+                                let mut cell_text = cells[cell_r][cell_c].clone();
+                                let should_focus = self.just_started_table_edit;
+                                // Note: no extra clip rect here — child_ui inherits the canvas clip, and
+                                // clipping to the cell would cut off the singleline editor in short rows.
+                                let mut child_ui = ui.child_ui(edit_rect, egui::Layout::top_down(egui::Align::LEFT));
+                                let resp = child_ui.add(
+                                    egui::TextEdit::singleline(&mut cell_text)
+                                        .font(egui::FontId::proportional(11.0_f32 * self.viewport.zoom))
+                                        .frame(true)
+                                        .desired_width(edit_rect.width())
+                                );
+                                if should_focus {
+                                    resp.request_focus();
+                                    self.just_started_table_edit = false;
+                                }
+                                if resp.changed() {
+                                    cells[cell_r][cell_c] = cell_text;
+                                }
+                                // End cell editing when focus is lost (clicked a panel/tab) so global
+                                // shortcuts aren't silently disabled by a stale editing_table_cell.
+                                if resp.lost_focus() && !should_focus {
+                                    finish_table_edit = true;
+                                }
+                                if child_ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
+                                    finish_table_edit = true;
+                                }
+                                if child_ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+                                    // Tab explicitly moves to the next cell; ignore the focus loss it causes.
+                                    finish_table_edit = false;
+                                    if cell_c + 1 < *cols {
+                                        self.editing_table_cell = Some((table_id, cell_r, cell_c + 1));
+                                        self.just_started_table_edit = true;
+                                    } else if cell_r + 1 < *rows {
+                                        self.editing_table_cell = Some((table_id, cell_r + 1, 0));
+                                        self.just_started_table_edit = true;
+                                    } else {
+                                        finish_table_edit = true;
+                                    }
+                                }
+                            } else {
+                                finish_table_edit = true;
+                            }
+                        } else {
+                            finish_table_edit = true;
+                        }
+                    } else {
+                        finish_table_edit = true;
+                    }
+                } else {
+                    finish_table_edit = true;
+                }
+            }
+            if finish_table_edit {
+                self.editing_table_cell = None;
+                self.just_started_table_edit = false;
+            }
+        }
+
+        // Shape / Frame Creation Dragging
+        let is_creating = matches!(
+            self.active_tool,
+            ToolKind::Rectangle | ToolKind::RoundedRect | ToolKind::Ellipse
+            | ToolKind::Triangle | ToolKind::Diamond | ToolKind::Star | ToolKind::Hexagon
+            | ToolKind::Octagon | ToolKind::Callout | ToolKind::Heart | ToolKind::Cloud
+            | ToolKind::Line | ToolKind::Arrow | ToolKind::DimensionLine
+            | ToolKind::TextFrame | ToolKind::Table | ToolKind::PictureFrame
+        );
+
+        if is_creating && !in_ruler_zone {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            let mut spawn_bounds: Option<CreationGeometry> = None;
+            let is_line_tool = matches!(self.active_tool, ToolKind::Line | ToolKind::Arrow | ToolKind::DimensionLine);
+
+            if response.drag_started() {
+                if let Some(pos) = response.hover_pos() {
+                    self.active_draw = Some(ActiveDrawState {
+                        start_doc_pos: self.viewport.screen_to_doc(pos),
+                    });
+                }
+            }
+            if let Some(draw) = &self.active_draw {
+                let cur_doc = self.mouse_doc_pos;
+                let draw_rect = egui::Rect::from_two_pos(draw.start_doc_pos, cur_doc);
+                let draw_screen = self.viewport.doc_rect_to_screen(draw_rect);
+                painter.rect_stroke(draw_screen, 0.0_f32, egui::Stroke::new(1.5_f32, pal.accent));
+            }
+            if response.drag_stopped() {
+                if let Some(draw) = self.active_draw.take() {
+                    let cur_doc = self.mouse_doc_pos;
+                    // Click-vs-drag is decided by pointer travel, not by the two axis spans: a
+                    // 400x8 rectangle strip is a real drag, while a tiny wobble is a click.
+                    let drag_dist = (cur_doc - draw.start_doc_pos).length();
+                    if drag_dist < 3.0_f32 {
+                        // Click or tiny drag: standard 100x100 pt shape centered at click
+                        let w = if is_line_tool { 150.0_f32 } else { 100.0_f32 };
+                        let h = if is_line_tool { 2.0_f32 } else { 100.0_f32 };
+                        spawn_bounds = Some(CreationGeometry {
+                            x: draw.start_doc_pos.x - w * 0.5_f32,
+                            y: draw.start_doc_pos.y - h * 0.5_f32,
+                            width: w,
+                            height: h,
+                            rotation_deg: 0.0_f32,
+                        });
+                    } else {
+                        // Lines/arrows are stored as a thin rotated rect so arrowheads always point
+                        // at the release point; other tools keep the dragged AABB (thin strips stay thin).
+                        spawn_bounds = Some(drag_creation_geometry(self.active_tool, draw.start_doc_pos, cur_doc));
+                    }
+                }
+            } else if response.clicked() && self.active_draw.is_none() {
+                let click_doc = self.mouse_doc_pos;
+                let w = if is_line_tool { 150.0_f32 } else { 100.0_f32 };
+                let h = if is_line_tool { 2.0_f32 } else { 100.0_f32 };
+                spawn_bounds = Some(CreationGeometry {
+                    x: click_doc.x - w * 0.5_f32,
+                    y: click_doc.y - h * 0.5_f32,
+                    width: w,
+                    height: h,
+                    rotation_deg: 0.0_f32,
+                });
+            }
+
+            if let Some(geo) = spawn_bounds {
+                let (min_x, min_y, w, h) = (geo.x, geo.y, geo.width, geo.height);
+                let spawn_rotation = geo.rotation_deg;
+                self.snapshot_for_undo();
+
+                let new_id = self.doc.next_element_id;
+                self.doc.next_element_id += 1;
+
+                        let payload = match self.active_tool {
+                            ToolKind::TextFrame => ElementPayload::TextFrame {
+                                text: String::new(),
+                                style: TextStyle::default(),
+                                columns: 1,
+                                column_gutter_pt: 12.0_f32,
+                                padding_pt: [2.0_f32; 4],
+                                vertical_align: VerticalAlign::Top,
+                                is_overset: false,
+                            },
+                            ToolKind::Table => ElementPayload::Table {
+                                rows: 3,
+                                cols: 3,
+                                cells: vec![
+                                    vec![String::new(), String::new(), String::new()],
+                                    vec![String::new(), String::new(), String::new()],
+                                    vec![String::new(), String::new(), String::new()],
+                                ],
+                                col_widths: vec![w / 3.0, w / 3.0, w / 3.0],
+                                row_heights: vec![h / 3.0, h / 3.0, h / 3.0],
+                                cell_padding_pt: 4.0_f32,
+                                border_color: [180, 200, 225, 255],
+                                border_width: 1.0_f32,
+                                header_fill: Some([225, 235, 250, 255]),
+                                alt_row_fill: Some([248, 250, 254, 255]),
+                            },
+                            ToolKind::Rectangle => ElementPayload::Shape {
+                                kind: ShapeKind::Rectangle { corner_radius: 0.0_f32 },
+                                fill: FillStyle::Solid([240, 245, 255, 255]),
+                                stroke: StrokeStyle::default(),
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::RoundedRect => ElementPayload::Shape {
+                                kind: ShapeKind::RoundedRect { corner_radius: 16.0_f32 },
+                                fill: FillStyle::Solid([240, 245, 255, 255]),
+                                stroke: StrokeStyle::default(),
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Ellipse => ElementPayload::Shape {
+                                kind: ShapeKind::Ellipse,
+                                fill: FillStyle::Solid([255, 245, 240, 255]),
+                                stroke: StrokeStyle { color: [220, 90, 40, 255], ..Default::default() },
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Triangle => ElementPayload::Shape {
+                                kind: ShapeKind::Triangle,
+                                fill: FillStyle::Solid([245, 255, 240, 255]),
+                                stroke: StrokeStyle { color: [40, 160, 60, 255], ..Default::default() },
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Diamond => ElementPayload::Shape {
+                                kind: ShapeKind::Diamond,
+                                fill: FillStyle::Solid([255, 250, 235, 255]),
+                                stroke: StrokeStyle { color: [220, 140, 20, 255], ..Default::default() },
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Star => ElementPayload::Shape {
+                                kind: ShapeKind::Star5,
+                                fill: FillStyle::Solid([255, 250, 200, 255]),
+                                stroke: StrokeStyle { color: [200, 130, 0, 255], ..Default::default() },
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Hexagon => ElementPayload::Shape {
+                                kind: ShapeKind::Hexagon,
+                                fill: FillStyle::Solid([240, 240, 255, 255]),
+                                stroke: StrokeStyle { color: [100, 70, 200, 255], ..Default::default() },
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Callout => ElementPayload::Shape {
+                                kind: ShapeKind::Callout,
+                                fill: FillStyle::Solid([255, 255, 240, 255]),
+                                stroke: StrokeStyle { color: [50, 80, 140, 255], ..Default::default() },
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Heart => ElementPayload::Shape {
+                                kind: ShapeKind::Heart,
+                                fill: FillStyle::Solid([255, 230, 235, 255]),
+                                stroke: StrokeStyle { color: [220, 30, 60, 255], ..Default::default() },
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Cloud => ElementPayload::Shape {
+                                kind: ShapeKind::Cloud,
+                                fill: FillStyle::Solid([240, 248, 255, 255]),
+                                stroke: StrokeStyle { color: [70, 130, 200, 255], ..Default::default() },
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Octagon => ElementPayload::Shape {
+                                kind: ShapeKind::Octagon,
+                                fill: FillStyle::Solid([255, 235, 235, 255]),
+                                stroke: StrokeStyle { color: [200, 30, 30, 255], ..Default::default() },
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Line => ElementPayload::Shape {
+                                kind: ShapeKind::Line,
+                                fill: FillStyle::None,
+                                stroke: StrokeStyle::default(),
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::Arrow => ElementPayload::Shape {
+                                kind: ShapeKind::Arrow,
+                                fill: FillStyle::None,
+                                stroke: StrokeStyle::default(),
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::DimensionLine => ElementPayload::Shape {
+                                kind: ShapeKind::DimensionLine,
+                                fill: FillStyle::None,
+                                stroke: StrokeStyle::default(),
+                                shadow: ShadowEffect::default(),
+                            },
+                            ToolKind::PictureFrame => ElementPayload::PictureFrame {
+                                asset_name: "image_frame.png".to_string(),
+                                image_path: None,
+                                effective_dpi: 300,
+                                caption: "Image Caption".into(),
+                                fill: FillStyle::Solid([245, 246, 250, 255]),
+                                stroke: StrokeStyle { color: [175, 182, 195, 255], width: 1.0_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                                corner_radius: 0.0_f32,
+                                shadow: ShadowEffect::default(),
+                                crop: ImageCrop::default(),
+                                color_mode: ImageColorMode::Original,
+                                flip_h: false,
+                                flip_v: false,
+                                lock_aspect_ratio: true,
+                            },
+                            _ => ElementPayload::Shape {
+                                kind: ShapeKind::Rectangle { corner_radius: 0.0_f32 },
+                                fill: FillStyle::None,
+                                stroke: StrokeStyle::default(),
+                                shadow: ShadowEffect::default(),
+                            },
+                        };
+
+                        let elem = LayoutElement {
+                            id: new_id,
+                            name: format!("{:?} #{}", self.active_tool, new_id),
+                            x: min_x,
+                            y: min_y,
+                            width: w,
+                            height: h,
+                            rotation_deg: spawn_rotation,
+                            opacity: 1.0_f32,
+                            locked: false,
+                            visible: true,
+                            layer_id: self.doc.active_layer_id,
+                            payload,
+                        };
+
+                let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                page.elements.insert(new_id, elem);
+                self.select_single(Some(new_id));
+                self.active_tool = ToolKind::Pointer;
+                self.preflight_issues = PreflightEngine::audit(&self.doc);
+                self.notify("Created Element on Canvas");
+            }
+        }
+
+        // Selection, Handle Hit-Testing & Interactive Transformations
+        if self.active_tool == ToolKind::Pointer && !is_space_drag {
+            // Hover cursor icon logic: handles/stalk first, then guides only over empty canvas.
+            let mut hovered_guide_idx = None;
+            let mut hover_handle_cursor: Option<egui::CursorIcon> = None;
+            if let Some(hover_pos) = response.hover_pos() {
+                let doc_pos = self.viewport.screen_to_doc(hover_pos);
+                // Handles/crop brackets of the selected editable element (crop mode uses the same points).
+                if let Some(h) = self.selected_handle_at(hover_pos, !self.is_crop_mode) {
+                    hover_handle_cursor = Some(handle_cursor_icon(h));
+                }
+                // Guides only get hover feedback when no element is under the cursor at all (and no
+                // handle is being hovered), so guides never preempt objects/handles/crop brackets.
+                if hover_handle_cursor.is_none() && !self.any_visible_element_at(doc_pos) && self.doc.guides.show_user_guides {
+                    for (g_idx, ug) in self.doc.user_guides.iter().enumerate() {
+                        match ug.orientation {
+                            GuideOrientation::Horizontal => {
+                                let s_y = self.viewport.doc_to_screen(egui::pos2(0.0, ug.position_pt)).y;
+                                if (hover_pos.y - s_y).abs() < 5.0 {
+                                    hovered_guide_idx = Some((g_idx, ug.orientation));
+                                    break;
+                                }
+                            }
+                            GuideOrientation::Vertical => {
+                                let s_x = self.viewport.doc_to_screen(egui::pos2(ug.position_pt, 0.0)).x;
+                                if (hover_pos.x - s_x).abs() < 5.0 {
+                                    hovered_guide_idx = Some((g_idx, ug.orientation));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(cursor) = hover_handle_cursor {
+                ui.ctx().set_cursor_icon(cursor);
+            } else if let Some((_, orient)) = hovered_guide_idx {
+                ui.ctx().set_cursor_icon(match orient {
+                    GuideOrientation::Horizontal => egui::CursorIcon::ResizeRow,
+                    GuideOrientation::Vertical => egui::CursorIcon::ResizeColumn,
+                });
+            }
+
+            // Drag started: crop brackets, transform handles and elements take priority over guides;
+            // presses on a locked selected element are swallowed, everything else starts a marquee.
+            if response.drag_started_by(egui::PointerButton::Primary) && !is_middle_drag && !in_ruler_zone {
+                let press_pos = ui.input(|i| i.pointer.press_origin()).or_else(|| response.hover_pos());
+                if let Some(pos) = press_pos {
+                    let mouse_doc = self.viewport.screen_to_doc(pos);
+                    let mut handled_press = false;
+
+                    // 1. Crop brackets (only editable PictureFrames; reconcile_canvas_state guarantees this).
+                    if !handled_press && self.is_crop_mode {
+                        if let Some(h_kind) = self.selected_handle_at(pos, false) {
+                            let info: Option<(ElementId, egui::Rect, f32, egui::Rect)> = {
+                                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                                self.selected_id.and_then(|id| {
+                                    page.elements.get(&id).and_then(|elem| {
+                                        if let ElementPayload::PictureFrame { crop, flip_h, flip_v, .. } = &elem.payload {
+                                            let rect = elem.rect();
+                                            Some((id, rect, elem.rotation_deg, picture_full_rect(rect, crop, *flip_h, *flip_v)))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                })
+                            };
+                            if let Some((id, rect, rot, full_r)) = info {
+                                self.snapshot_for_undo();
+                                self.active_crop_handle = Some(h_kind);
+                                self.crop_initial_full_rect = Some(full_r);
+                                self.active_drag = Some(ActiveDragState {
+                                    initial_mouse_doc: mouse_doc,
+                                    initial_elem_rect: rect,
+                                    initial_rotation: rot,
+                                    handle: Some(h_kind),
+                                    // Sentinel: keeps the crop target ID for the whole drag even if the
+                                    // selection changes mid-drag (transform handle drags leave this empty).
+                                    multi_origins: vec![(id, 0.0_f32, 0.0_f32)],
+                                });
+                                self.selected_id = Some(id);
+                                self.selected_user_guide = None;
+                                self.clear_inline_editors();
+                                handled_press = true;
+                            }
+                        }
+                    }
+
+                    // 2. Transform handles / rotation stalk of the selected editable element.
+                    if !handled_press && !self.is_crop_mode {
+                        if let Some(h_kind) = self.selected_handle_at(pos, true) {
+                            let info: Option<(egui::Rect, f32)> = {
+                                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                                self.selected_id
+                                    .and_then(|id| page.elements.get(&id))
+                                    .filter(|e| self.elem_editable(e))
+                                    .map(|e| (e.rect(), e.rotation_deg))
+                            };
+                            if let Some((e_rect, e_rot)) = info {
+                                self.snapshot_for_undo();
+                                self.active_drag = Some(ActiveDragState {
+                                    initial_mouse_doc: mouse_doc,
+                                    initial_elem_rect: e_rect,
+                                    initial_rotation: e_rot,
+                                    handle: Some(h_kind),
+                                    multi_origins: Vec::new(),
+                                });
+                                self.selected_user_guide = None;
+                                self.clear_inline_editors();
+                                handled_press = true;
+                            }
+                        }
+                    }
+
+                    // 3. Element hit test (objects win over guides).
+                    if !handled_press {
+                        if let Some((id, e_rect, e_rot)) = self.editable_element_at(mouse_doc) {
+                            if self.selected_id != Some(id) {
+                                if self.is_crop_mode {
+                                    self.exit_crop_mode();
+                                    self.notify("Crop applied");
+                                }
+                                self.active_drag = None;
+                            }
+                            self.clear_inline_editors();
+                            self.selected_user_guide = None;
+                            if !self.selected_ids.contains(&id) {
+                                self.select_single(Some(id));
+                            } else {
+                                self.selected_id = Some(id);
+                            }
+                            // Group drags move every editable group member together (locked/layer-locked/
+                            // hidden members are never added by the canvas).
+                            self.expand_selected_group_for_canvas();
+                            let multi_origins: Vec<(ElementId, f32, f32)> = {
+                                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                                self.selected_ids
+                                    .iter()
+                                    .filter_map(|&mid| {
+                                        page.elements.get(&mid).filter(|e| {
+                                            e.visible
+                                                && !e.locked
+                                                && self.layer_visible_by_id(e.layer_id)
+                                                && !self.layer_locked_by_id(e.layer_id)
+                                        }).map(|e| (mid, e.x, e.y))
+                                    })
+                                    .collect()
+                            };
+                            self.snapshot_for_undo();
+                            self.active_drag = Some(ActiveDragState {
+                                initial_mouse_doc: mouse_doc,
+                                initial_elem_rect: e_rect,
+                                initial_rotation: e_rot,
+                                handle: None,
+                                multi_origins,
+                            });
+                            handled_press = true;
+                        }
+                    }
+
+                    // 4. Locked selected element: swallow the press instead of falling through to a
+                    // marquee that would clear the selection. Handles/stalk are not drawn in this state.
+                    if !handled_press && self.press_on_locked_selected(pos, mouse_doc) {
+                        self.selected_user_guide = None;
+                        handled_press = true;
+                    }
+
+                    // 5. User guidelines: only when the press is not on any object (empty canvas).
+                    if !handled_press && self.doc.guides.show_user_guides && !self.any_visible_element_at(mouse_doc) {
+                        for (g_idx, ug) in self.doc.user_guides.iter().enumerate() {
+                            let is_hit = match ug.orientation {
+                                GuideOrientation::Horizontal => {
+                                    let s_y = self.viewport.doc_to_screen(egui::pos2(0.0, ug.position_pt)).y;
+                                    (pos.y - s_y).abs() < 8.0_f32
+                                }
+                                GuideOrientation::Vertical => {
+                                    let s_x = self.viewport.doc_to_screen(egui::pos2(ug.position_pt, 0.0)).x;
+                                    (pos.x - s_x).abs() < 8.0_f32
+                                }
+                            };
+                            if is_hit {
+                                self.snapshot_for_undo();
+                                self.selected_user_guide = Some(g_idx);
+                                self.dragging_user_guide = Some(g_idx);
+                                self.select_single(None);
+                                self.clear_inline_editors();
+                                handled_press = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    // 6. Empty canvas: start marquee rubber-band selection.
+                    if !handled_press {
+                        if !ui.input(|i| i.modifiers.shift) {
+                            self.selected_id = None;
+                            self.selected_ids.clear();
+                        }
+                        self.clear_inline_editors();
+                        self.active_drag = None;
+                        self.active_crop_handle = None;
+                        self.crop_initial_full_rect = None;
+                        self.selected_user_guide = None;
+                        if self.is_crop_mode {
+                            self.exit_crop_mode();
+                            self.notify("Crop applied");
+                        }
+                        self.marquee_start = Some(mouse_doc);
+                    }
+                }
+            } else if response.double_clicked() && !in_ruler_zone {
+                if let Some(pos) = response.hover_pos() {
+                    let doc_pos = self.viewport.screen_to_doc(pos);
+                    // Resolve the target while borrowing the page, then mutate self. Double-clicks go
+                    // through select_single() so a group is never silently reduced to one member (which
+                    // would let the next drag tear the group apart).
+                    let mut hit: Option<(ElementId, DoubleClickTarget)> = None;
+                    if let Some((id, _rect, _rot)) = self.editable_element_at(doc_pos) {
+                        let target = {
+                            let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                            page.elements.get(&id).map(|elem| match &elem.payload {
+                                ElementPayload::TextFrame { .. } => DoubleClickTarget::Text,
+                                ElementPayload::PictureFrame { .. } => DoubleClickTarget::Picture,
+                                ElementPayload::Table { .. } => {
+                                    let (r, c) = table_cell_at_doc_pt(elem, doc_pos).unwrap_or((0, 0));
+                                    DoubleClickTarget::Table(r, c)
+                                }
+                                ElementPayload::Shape { .. } => DoubleClickTarget::Shape,
+                            })
+                        };
+                        if let Some(t) = target {
+                            hit = Some((id, t));
+                        }
+                    }
+                    if let Some((id, target)) = hit {
+                        // A double-click on another element ends crop mode; starting a text/table/shape
+                        // edit must not leave crop mode attached to a non-picture selection.
+                        if self.is_crop_mode && (self.selected_id != Some(id) || !matches!(target, DoubleClickTarget::Picture)) {
+                            self.exit_crop_mode();
+                            self.notify("Crop applied");
+                        }
+                        self.selected_user_guide = None;
+                        self.active_drag = None;
+                        self.active_crop_handle = None;
+                        match target {
+                            DoubleClickTarget::Text => {
+                                self.snapshot_for_undo();
+                                self.select_single(Some(id));
+                                self.editing_table_cell = None;
+                                self.just_started_table_edit = false;
+                                self.editing_text_id = Some(id);
+                                self.just_started_text_edit = true;
+                                self.notify("Editing Text (Esc to finish)");
+                            }
+                            DoubleClickTarget::Picture => {
+                                self.clear_inline_editors();
+                                self.select_single(Some(id));
+                                self.choose_image_for_selected();
+                            }
+                            DoubleClickTarget::Table(r, c) => {
+                                self.snapshot_for_undo();
+                                self.select_single(Some(id));
+                                self.editing_text_id = None;
+                                self.just_started_text_edit = false;
+                                self.editing_table_cell = Some((id, r, c));
+                                self.just_started_table_edit = true;
+                                self.notify("Editing Table Cell (Tab to next, Esc to finish)");
+                            }
+                            DoubleClickTarget::Shape => {
+                                self.clear_inline_editors();
+                                self.select_single(Some(id));
+                                self.active_deck = SidebarDeck::Properties;
+                                let name = {
+                                    let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                                    page.elements.get(&id).map(|e| e.name.clone()).unwrap_or_else(|| "Shape".to_string())
+                                };
+                                self.notify(format!("Selected Shape '{}'", name));
+                            }
+                        }
+                    }
+                }
+            } else if response.clicked() && self.active_drag.is_none() && !in_ruler_zone {
+                if let Some(pos) = response.hover_pos() {
+                    let doc_pos = self.viewport.screen_to_doc(pos);
+
+                    // 1. Clicks on the selected element's transform/crop handles are consumed (no selection change).
+                    let clicked_handle = self.selected_handle_at(pos, !self.is_crop_mode).is_some();
+
+                    if !clicked_handle {
+                        // 2. Objects win over guides: clicking any editable element selects/toggles it.
+                        if let Some((hit_id, _rect, _rot)) = self.editable_element_at(doc_pos) {
+                            self.selected_user_guide = None;
+                            if Some(hit_id) != self.selected_id {
+                                self.clear_inline_editors();
+                                self.active_drag = None;
+                                self.active_crop_handle = None;
+                                self.crop_initial_full_rect = None;
+                                if self.is_crop_mode {
+                                    self.exit_crop_mode();
+                                    self.notify("Crop Applied");
+                                }
+                            }
+                            if ui.input(|i| i.modifiers.shift) {
+                                self.toggle_select_multi(hit_id);
+                                // Keep groups whole: adding adds all editable members, removing removes the group.
+                                self.normalize_group_selection_after_toggle(hit_id);
+                            } else {
+                                self.select_single(Some(hit_id));
+                            }
+                        } else if self.press_on_locked_selected(pos, doc_pos) {
+                            // Locked selected element: keep the selection. Dragging its (hidden) handle area
+                            // must not fall through to marquee/selection clearing either.
+                            self.selected_user_guide = None;
+                        } else {
+                            // 3. Empty canvas: guides can only be picked here (never over objects/handles).
+                            let mut clicked_guide = false;
+                            if self.doc.guides.show_user_guides && !self.any_visible_element_at(doc_pos) {
+                                for (g_idx, ug) in self.doc.user_guides.iter().enumerate() {
+                                    let guide_pos_pt = ug.position_pt;
+                                    let is_hit = match ug.orientation {
+                                        GuideOrientation::Horizontal => {
+                                            let s_y = self.viewport.doc_to_screen(egui::pos2(0.0, guide_pos_pt)).y;
+                                            (pos.y - s_y).abs() < 8.0_f32
+                                        }
+                                        GuideOrientation::Vertical => {
+                                            let s_x = self.viewport.doc_to_screen(egui::pos2(guide_pos_pt, 0.0)).x;
+                                            (pos.x - s_x).abs() < 8.0_f32
+                                        }
+                                    };
+                                    if is_hit {
+                                        self.selected_user_guide = Some(g_idx);
+                                        self.selected_id = None;
+                                        self.selected_ids.clear();
+                                        self.clear_inline_editors();
+                                        self.active_drag = None;
+                                        self.active_crop_handle = None;
+                                        self.crop_initial_full_rect = None;
+                                        if self.is_crop_mode {
+                                            self.exit_crop_mode();
+                                        }
+                                        self.notify(format!("Selected Guideline at {:.2} in", guide_pos_pt / POINTS_PER_INCH));
+                                        clicked_guide = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !clicked_guide {
+                                self.selected_user_guide = None;
+                            }
+                            // Clicking empty canvas ends editing/crop; shift-click keeps element selection.
+                            self.clear_inline_editors();
+                            self.active_drag = None;
+                            self.active_crop_handle = None;
+                            self.crop_initial_full_rect = None;
+                            if self.is_crop_mode {
+                                self.exit_crop_mode();
+                                self.notify("Crop Applied");
+                            }
+                            if !ui.input(|i| i.modifiers.shift) && !clicked_guide {
+                                self.select_single(None);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if response.dragged() {
+                // Dragging guideline
+                if let Some(g_idx) = self.dragging_user_guide {
+                    if g_idx < self.doc.user_guides.len() {
+                        let ug = &mut self.doc.user_guides[g_idx];
+                        match ug.orientation {
+                            GuideOrientation::Horizontal => {
+                                ug.position_pt = self.mouse_doc_pos.y;
+                            }
+                            GuideOrientation::Vertical => {
+                                ug.position_pt = self.mouse_doc_pos.x;
+                            }
+                        }
+                    }
+                }
+
+                // Dragging Publisher crop handles: flip-aware aperture trimming with the full image
+                // pinned in world space (works for rotated pictures too; crop_drag_update never panics).
+                if self.active_crop_handle.is_some() && self.crop_initial_full_rect.is_some() {
+                    // The crop target ID rides along as the sentinel in `multi_origins` (see drag start).
+                    let init_state = self
+                        .active_drag
+                        .as_ref()
+                        .and_then(|d| d.multi_origins.first().map(|&(drag_id, _, _)| (drag_id, d.initial_elem_rect, d.initial_rotation)));
+                    if let (Some((id, init_rect, init_rotation)), Some(h_kind), Some(full_r0)) =
+                        (init_state, self.active_crop_handle, self.crop_initial_full_rect)
+                    {
+                        let raw_m = self.mouse_doc_pos;
+                        {
+                            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                            if let Some(elem) = page.elements.get_mut(&id) {
+                                if let ElementPayload::PictureFrame { crop, flip_h, flip_v, .. } = &mut elem.payload {
+                                    let update = crop_drag_update(
+                                        init_rect,
+                                        init_rotation,
+                                        full_r0,
+                                        *flip_h,
+                                        *flip_v,
+                                        h_kind,
+                                        raw_m,
+                                    );
+                                    elem.x = update.rect.min.x;
+                                    elem.y = update.rect.min.y;
+                                    elem.width = update.rect.width();
+                                    elem.height = update.rect.height();
+                                    *crop = update.crop;
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(drag) = &self.active_drag {
+                    // Crop drags carry a sentinel in `multi_origins` with a handle; if they somehow reach
+                    // this branch (crop mode cancelled mid-drag) they must not be treated as a transform
+                    // handle drag on whatever happens to be selected.
+                    let active_transform_drag = drag.handle.is_none() || drag.multi_origins.is_empty();
+                    if let Some(id) = self.selected_id.filter(|_| active_transform_drag) {
+                        let cur_mouse = self.mouse_doc_pos;
+                        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                        // Snap targets use each object's visual (rotated) AABB and ignore objects on
+                        // hidden/locked layers.
+                        let other_elem_rects: Vec<egui::Rect> = if drag.handle.is_none() && self.magnetic_snapping {
+                            page.elements.iter()
+                                .filter(|(&oid, oe)| {
+                                    oid != id
+                                        && !self.selected_ids.contains(&oid)
+                                        && oe.visible
+                                        && self.doc.layers.iter().find(|l| l.id == oe.layer_id).map(|l| l.visible && !l.locked).unwrap_or(true)
+                                })
+                                .map(|(_, oe)| oe.rotated_aabb())
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        if let Some(elem) = page.elements.get_mut(&id) {
+                            match drag.handle {
+                                Some(ResizeHandle::RotateStalk) => {
+                                    let center_doc = drag.initial_elem_rect.center();
+                                    let snap_to_15 = ui.input(|i| i.modifiers.shift);
+                                    // Preserve the grab offset: rotate by the cursor delta from the press
+                                    // angle instead of snapping to the cursor's absolute angle (no jump).
+                                    let deg = rotation_stalk_result(
+                                        drag.initial_rotation,
+                                        center_doc,
+                                        drag.initial_mouse_doc,
+                                        cur_mouse,
+                                        snap_to_15,
+                                    );
+                                    elem.rotation_deg = deg;
+                                }
+                                Some(h) => {
+                                    let orig = drag.initial_elem_rect;
+                                    let raw_dx = cur_mouse.x - drag.initial_mouse_doc.x;
+                                    let raw_dy = cur_mouse.y - drag.initial_mouse_doc.y;
+                                    let (dx, dy) = if drag.initial_rotation.abs() > 0.001_f32 {
+                                        let r = -drag.initial_rotation.to_radians();
+                                        (raw_dx * r.cos() - raw_dy * r.sin(), raw_dx * r.sin() + raw_dy * r.cos())
+                                    } else {
+                                        (raw_dx, raw_dy)
+                                    };
+                                    let min_sz = 12.0_f32;
+
+                                    let is_locked = match &elem.payload {
+                                        ElementPayload::PictureFrame { lock_aspect_ratio, .. } => *lock_aspect_ratio,
+                                        _ => self.element_aspect_locked,
+                                    };
+                                    let lock_ratio = if ui.input(|i| i.modifiers.shift) { !is_locked } else { is_locked };
+                                    let aspect = (orig.width() / orig.height().max(1.0)).max(0.01);
+
+                                    if lock_ratio {
+                                        match h {
+                                            ResizeHandle::BottomRight => {
+                                                let delta = if dx.abs() > dy.abs() { dx } else { dy * aspect };
+                                                let new_w = (orig.width() + delta).max(min_sz);
+                                                let new_h = (new_w / aspect).max(min_sz);
+                                                elem.width = new_w;
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::TopLeft => {
+                                                let delta = if dx.abs() > dy.abs() { dx } else { dy * aspect };
+                                                let new_w = (orig.width() - delta).max(min_sz);
+                                                let new_h = (new_w / aspect).max(min_sz);
+                                                elem.x = orig.max.x - new_w;
+                                                elem.y = orig.max.y - new_h;
+                                                elem.width = new_w;
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::TopRight => {
+                                                let delta = if dx.abs() > dy.abs() { dx } else { -dy * aspect };
+                                                let new_w = (orig.width() + delta).max(min_sz);
+                                                let new_h = (new_w / aspect).max(min_sz);
+                                                elem.y = orig.max.y - new_h;
+                                                elem.width = new_w;
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::BottomLeft => {
+                                                let delta = if dx.abs() > dy.abs() { -dx } else { dy * aspect };
+                                                let new_w = (orig.width() + delta).max(min_sz);
+                                                let new_h = (new_w / aspect).max(min_sz);
+                                                elem.x = orig.max.x - new_w;
+                                                elem.width = new_w;
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::RightCenter => {
+                                                let new_w = (orig.width() + dx).max(min_sz);
+                                                let new_h = (new_w / aspect).max(min_sz);
+                                                let dh = new_h - orig.height();
+                                                elem.y = orig.min.y - dh * 0.5_f32;
+                                                elem.width = new_w;
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::LeftCenter => {
+                                                let new_w = (orig.width() - dx).max(min_sz);
+                                                let new_h = (new_w / aspect).max(min_sz);
+                                                let dh = new_h - orig.height();
+                                                elem.x = orig.max.x - new_w;
+                                                elem.y = orig.min.y - dh * 0.5_f32;
+                                                elem.width = new_w;
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::BottomCenter => {
+                                                let new_h = (orig.height() + dy).max(min_sz);
+                                                let new_w = (new_h * aspect).max(min_sz);
+                                                let dw = new_w - orig.width();
+                                                elem.x = orig.min.x - dw * 0.5_f32;
+                                                elem.width = new_w;
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::TopCenter => {
+                                                let new_h = (orig.height() - dy).max(min_sz);
+                                                let new_w = (new_h * aspect).max(min_sz);
+                                                let dw = new_w - orig.width();
+                                                elem.x = orig.min.x - dw * 0.5_f32;
+                                                elem.y = orig.max.y - new_h;
+                                                elem.width = new_w;
+                                                elem.height = new_h;
+                                            }
+                                            _ => {}
+                                        }
+                                    } else {
+                                        match h {
+                                            ResizeHandle::BottomRight => {
+                                                elem.width = (orig.width() + dx).max(min_sz);
+                                                elem.height = (orig.height() + dy).max(min_sz);
+                                            }
+                                            ResizeHandle::RightCenter => {
+                                                elem.width = (orig.width() + dx).max(min_sz);
+                                            }
+                                            ResizeHandle::BottomCenter => {
+                                                elem.height = (orig.height() + dy).max(min_sz);
+                                            }
+                                            ResizeHandle::TopLeft => {
+                                                let new_w = (orig.width() - dx).max(min_sz);
+                                                let new_h = (orig.height() - dy).max(min_sz);
+                                                elem.x = orig.max.x - new_w;
+                                                elem.y = orig.max.y - new_h;
+                                                elem.width = new_w;
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::TopCenter => {
+                                                let new_h = (orig.height() - dy).max(min_sz);
+                                                elem.y = orig.max.y - new_h;
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::LeftCenter => {
+                                                let new_w = (orig.width() - dx).max(min_sz);
+                                                elem.x = orig.max.x - new_w;
+                                                elem.width = new_w;
+                                            }
+                                            ResizeHandle::TopRight => {
+                                                let new_h = (orig.height() - dy).max(min_sz);
+                                                elem.y = orig.max.y - new_h;
+                                                elem.width = (orig.width() + dx).max(min_sz);
+                                                elem.height = new_h;
+                                            }
+                                            ResizeHandle::BottomLeft => {
+                                                let new_w = (orig.width() - dx).max(min_sz);
+                                                elem.x = orig.max.x - new_w;
+                                                elem.width = new_w;
+                                                elem.height = (orig.height() + dy).max(min_sz);
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    if drag.initial_rotation.abs() > 0.001_f32 {
+                                        let orig_c = orig.center();
+                                        let lc_dx = (elem.x + elem.width * 0.5_f32) - orig_c.x;
+                                        let lc_dy = (elem.y + elem.height * 0.5_f32) - orig_c.y;
+                                        let r = drag.initial_rotation.to_radians();
+                                        let wc_dx = lc_dx * r.cos() - lc_dy * r.sin();
+                                        let wc_dy = lc_dx * r.sin() + lc_dy * r.cos();
+                                        elem.x = orig_c.x + wc_dx - elem.width * 0.5_f32;
+                                        elem.y = orig_c.y + wc_dy - elem.height * 0.5_f32;
+                                    }
+                                }
+                                None => {
+                                    // Moving element with multi-point magnetic smart guides. Snapping works
+                                    // on the object's visual (rotated) AABB, so rotated objects snap by the
+                                    // edges/centres the user actually sees.
+                                    let mut dx = cur_mouse.x - drag.initial_mouse_doc.x;
+                                    let mut dy = cur_mouse.y - drag.initial_mouse_doc.y;
+
+                                    if self.magnetic_snapping {
+                                        let base_aabb = rotated_rect_aabb(drag.initial_elem_rect, drag.initial_rotation);
+                                        let cand_l = base_aabb.left() + dx;
+                                        let cand_r = base_aabb.right() + dx;
+                                        let cand_t = base_aabb.top() + dy;
+                                        let cand_b = base_aabb.bottom() + dy;
+                                        let snap_thresh = (8.5_f32 / self.viewport.zoom).clamp(4.0_f32, 16.0_f32);
+
+                                        // Comprehensive X targets: Page, Margins, Center, Guides, Grid, and Other Objects
+                                        let mut targets_x: Vec<f32> = vec![
+                                            0.0_f32,
+                                            self.doc.margins.inside_left,
+                                            page_dim.x * 0.5_f32,
+                                            (self.doc.margins.inside_left + page_dim.x - self.doc.margins.outside_right) * 0.5_f32,
+                                            page_dim.x - self.doc.margins.outside_right,
+                                            page_dim.x,
+                                        ];
+                                        if self.doc.guides.show_columns && self.doc.guides.columns_count > 1 {
+                                            let cols = self.doc.guides.columns_count as f32;
+                                            let gutter = self.doc.guides.column_gutter_pt;
+                                            let usable_w = page_dim.x - self.doc.margins.inside_left - self.doc.margins.outside_right;
+                                            let col_w = (usable_w - (gutter * (cols - 1.0_f32))) / cols;
+                                            for c in 0..self.doc.guides.columns_count {
+                                                let lx = self.doc.margins.inside_left + c as f32 * (col_w + gutter);
+                                                targets_x.push(lx);
+                                                targets_x.push(lx + col_w);
+                                                targets_x.push(lx + col_w * 0.5_f32);
+                                            }
+                                        }
+                                        for ug in &self.doc.user_guides {
+                                            if ug.orientation == GuideOrientation::Vertical {
+                                                targets_x.push(ug.position_pt);
+                                            }
+                                        }
+                                        if self.show_grid {
+                                            let step_pt = match self.doc.unit_system {
+                                                UnitSystem::Inches => 18.0_f32,
+                                                UnitSystem::Millimeters => 5.0_f32 * POINTS_PER_MM,
+                                                UnitSystem::Points => 18.0_f32,
+                                            };
+                                            targets_x.push((cand_l / step_pt).round() * step_pt);
+                                            targets_x.push((cand_r / step_pt).round() * step_pt);
+                                        }
+                                        for r in &other_elem_rects {
+                                            targets_x.push(r.min.x);
+                                            targets_x.push(r.center().x);
+                                            targets_x.push(r.max.x);
+                                        }
+
+                                        if let Some((snapped_dx, tx)) = snap_axis_delta(base_aabb, true, dx, &targets_x, snap_thresh) {
+                                            dx = snapped_dx;
+                                            self.active_snap_lines_x.push(tx);
+                                        }
+
+                                        // Comprehensive Y targets: Page, Margins, Middle, Row Guides, Guides, Grid, and Other Objects
+                                        let mut targets_y: Vec<f32> = vec![
+                                            0.0_f32,
+                                            self.doc.margins.top,
+                                            page_dim.y * 0.5_f32,
+                                            (self.doc.margins.top + page_dim.y - self.doc.margins.bottom) * 0.5_f32,
+                                            page_dim.y - self.doc.margins.bottom,
+                                            page_dim.y,
+                                        ];
+                                        if self.doc.guides.show_columns && self.doc.guides.row_guides_count > 1 {
+                                            let rows = self.doc.guides.row_guides_count as f32;
+                                            let gutter = self.doc.guides.row_gutter_pt;
+                                            let usable_h = page_dim.y - self.doc.margins.top - self.doc.margins.bottom;
+                                            let row_h = ((usable_h - (gutter * (rows - 1.0_f32))) / rows).max(10.0);
+                                            for r in 0..self.doc.guides.row_guides_count {
+                                                let ty = self.doc.margins.top + r as f32 * (row_h + gutter);
+                                                let by = ty + row_h;
+                                                targets_y.push(ty);
+                                                targets_y.push(by);
+                                                targets_y.push(ty + row_h * 0.5_f32);
+                                            }
+                                        }
+                                        for ug in &self.doc.user_guides {
+                                            if ug.orientation == GuideOrientation::Horizontal {
+                                                targets_y.push(ug.position_pt);
+                                            }
+                                        }
+                                        if self.show_grid {
+                                            let step_pt = match self.doc.unit_system {
+                                                UnitSystem::Inches => 18.0_f32,
+                                                UnitSystem::Millimeters => 5.0_f32 * POINTS_PER_MM,
+                                                UnitSystem::Points => 18.0_f32,
+                                            };
+                                            targets_y.push((cand_t / step_pt).round() * step_pt);
+                                            targets_y.push((cand_b / step_pt).round() * step_pt);
+                                        }
+                                        for r in &other_elem_rects {
+                                            targets_y.push(r.min.y);
+                                            targets_y.push(r.center().y);
+                                            targets_y.push(r.max.y);
+                                        }
+
+                                        if let Some((snapped_dy, ty)) = snap_axis_delta(base_aabb, false, dy, &targets_y, snap_thresh) {
+                                            dy = snapped_dy;
+                                            self.active_snap_lines_y.push(ty);
+                                        }
+                                    }
+
+                                    elem.x = drag.initial_elem_rect.min.x + dx;
+                                    elem.y = drag.initial_elem_rect.min.y + dy;
+                                    for &(mid, ox, oy) in &drag.multi_origins {
+                                        if mid != id {
+                                            if let Some(me) = page.elements.get_mut(&mid) {
+                                                me.x = ox + dx;
+                                                me.y = oy + dy;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if self.is_crop_mode
+                && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape))
+            {
+                self.exit_crop_mode();
+                // Also drop any in-flight crop drag so the remaining frames don't fall through to
+                // the generic handle/move branch after crop mode was cancelled.
+                self.active_drag = None;
+                self.notify("Crop applied");
+            }
+
+            // Draw live Marquee / Rubber-Band selection rectangle while dragging on empty canvas
+            if let Some(m_start) = self.marquee_start {
+                let m_doc = egui::Rect::from_two_pos(m_start, self.mouse_doc_pos);
+                let m_screen = self.viewport.doc_rect_to_screen(m_doc);
+                painter.rect_filled(m_screen, 1.0_f32, pal.accent.gamma_multiply(0.16_f32));
+                painter.rect_stroke(m_screen, 1.0_f32, egui::Stroke::new(1.25_f32, pal.accent));
+            }
+
+            if response.drag_stopped() {
+                if let Some(m_start) = self.marquee_start.take() {
+                    let m_doc = egui::Rect::from_two_pos(m_start, self.mouse_doc_pos);
+                    if m_doc.width() > 3.0_f32 || m_doc.height() > 3.0_f32 {
+                        let additive = ui.input(|i| i.modifiers.shift);
+                        if !additive {
+                            self.selected_ids.clear();
+                            self.selected_id = None;
+                        }
+                        self.selected_user_guide = None;
+                        let mut hit_ids: Vec<ElementId> = Vec::new();
+                        {
+                            let elements = if self.doc.editing_master_page { &self.doc.master_page.elements } else { &self.doc.pages[self.doc.active_page_idx].elements };
+                            for (&eid, elem) in elements {
+                                let layer_ok = self.doc.layers.iter().find(|l| l.id == elem.layer_id).map(|l| l.visible && !l.locked).unwrap_or(true);
+                                if elem.visible && !elem.locked && layer_ok && m_doc.intersects(elem.rotated_aabb()) {
+                                    hit_ids.push(eid);
+                                }
+                            }
+                        }
+                        // Expand groups, but only add editable members (never locked / layer-locked / hidden).
+                        let mut add_ids: Vec<ElementId> = Vec::new();
+                        {
+                            let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                            let group_members: Vec<(ElementId, u64)> = self.doc.element_groups.iter().map(|(&id, &g)| (id, g)).collect();
+                            for hid in hit_ids {
+                                if let Some(&gid) = self.doc.element_groups.get(&hid) {
+                                    for &(mid, g) in &group_members {
+                                        if g == gid {
+                                            if let Some(me) = page.elements.get(&mid) {
+                                                let layer_ok = self
+                                                    .doc
+                                                    .layers
+                                                    .iter()
+                                                    .find(|l| l.id == me.layer_id)
+                                                    .map(|l| l.visible && !l.locked)
+                                                    .unwrap_or(true);
+                                                if me.visible && !me.locked && layer_ok {
+                                                    add_ids.push(mid);
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    add_ids.push(hid);
+                                }
+                            }
+                        }
+                        for id in add_ids {
+                            self.selected_ids.insert(id);
+                        }
+                        self.selected_id = self.selected_ids.iter().next_back().copied();
+                        if !self.selected_ids.is_empty() {
+                            let n = self.selected_ids.len();
+                            self.notify(if n == 1 { "Selected 1 object".to_string() } else { format!("Selected {} objects (Ctrl+G to Group)", n) });
+                        }
+                    }
+                }
+                let was_transforming = self.active_drag.is_some() || self.active_crop_handle.is_some();
+                self.active_drag = None;
+                self.active_crop_handle = None;
+                self.crop_initial_full_rect = None;
+                if was_transforming {
+                    if let Some(id) = self.selected_id {
+                        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                        if let Some(elem) = page.elements.get_mut(&id) {
+                            if let ElementPayload::PictureFrame { image_path: Some(ref p), ref crop, ref mut effective_dpi, .. } = elem.payload {
+                                if let Ok((ow, oh)) = image::image_dimensions(p) {
+                                    *effective_dpi = calculate_effective_dpi(ow as usize, oh as usize, elem.width, elem.height, crop);
+                                }
+                            } else if let ElementPayload::Table { col_widths, row_heights, .. } = &mut elem.payload {
+                                let sum_w: f32 = col_widths.iter().sum();
+                                if sum_w > 0.0_f32 {
+                                    let sw = elem.width / sum_w;
+                                    for cw in col_widths.iter_mut() { *cw *= sw; }
+                                }
+                                let sum_h: f32 = row_heights.iter().sum();
+                                if sum_h > 0.0_f32 {
+                                    let sh = elem.height / sum_h;
+                                    for rh in row_heights.iter_mut() { *rh *= sh; }
+                                }
+                            }
+                        }
+                        self.preflight_issues = PreflightEngine::audit(&self.doc);
+                    }
+                }
+                if let Some(g_idx) = self.dragging_user_guide.take() {
+                    let ptr_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()));
+                    if let Some(pos) = ptr_pos {
+                        let ruler_thickness = 20.0_f32;
+                        if g_idx < self.doc.user_guides.len() {
+                            let ug = &self.doc.user_guides[g_idx];
+                            let should_remove = match ug.orientation {
+                                GuideOrientation::Horizontal => pos.y < canvas_rect.min.y + ruler_thickness,
+                                GuideOrientation::Vertical => pos.x < canvas_rect.min.x + ruler_thickness,
+                            };
+                            if should_remove {
+                                self.doc.user_guides.remove(g_idx);
+                                self.selected_user_guide = None;
+                                self.notify("Removed Guideline");
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Defensive cleanup for drags whose release never reached `drag_stopped` (window focus
+            // loss, release outside the app, ...): don't leave a marquee/guide/crop drag stuck.
+            // `dragging_new_guide` is intentionally not touched here; the ruler block below commits it.
+            if !ui.input(|i| i.pointer.any_down())
+                && (self.active_drag.is_some() || self.marquee_start.is_some() || self.dragging_user_guide.is_some())
+            {
+                self.active_drag = None;
+                self.active_crop_handle = None;
+                self.crop_initial_full_rect = None;
+                self.marquee_start = None;
+                self.dragging_user_guide = None;
+            }
+        }
+
+        // Dual Drafting Rulers & Ruler Guideline Drag-Out Interaction
+        // Right Click Context Menu Interaction (Active ONLY in Pointer tool mode so Eyedropper can use right-click for outlines)
+        let mut ctx_action: Option<DtpAction> = None;
+        if self.active_tool == ToolKind::Pointer {
+            if response.secondary_clicked() && !in_ruler_zone {
+                if let Some(pos) = response.hover_pos() {
+                    let doc_pos = self.viewport.screen_to_doc(pos);
+                    if let Some((id, _rect, _rot)) = self.editable_element_at(doc_pos) {
+                        self.selected_user_guide = None;
+                        if !self.selected_ids.contains(&id) {
+                            self.select_single(Some(id));
+                        } else {
+                            self.selected_id = Some(id);
+                        }
+                    }
+                }
+            }
+
+            response.context_menu(|ui| {
+            ui.set_min_width(200.0_f32);
+            if let Some(id) = self.selected_id {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                let elem_name = page.elements.get(&id).map(|e| e.name.clone()).unwrap_or_else(|| "Object".into());
+                ui.label(egui::RichText::new(&elem_name).font(semibold_font(11.0_f32)).color(pal.accent));
+                ui.separator();
+                if ui.button("✂ Cut\t\tCtrl+X").clicked() {
+                    ctx_action = Some(DtpAction::Cut);
+                    ui.close_menu();
+                }
+                if ui.button("📋 Copy\t\tCtrl+C").clicked() {
+                    ctx_action = Some(DtpAction::Copy);
+                    ui.close_menu();
+                }
+                if ui.button("📄 Paste\t\tCtrl+V").clicked() {
+                    ctx_action = Some(DtpAction::Paste);
+                    ui.close_menu();
+                }
+                if ui.button("⎘ Duplicate\tCtrl+D").clicked() {
+                    ctx_action = Some(DtpAction::Duplicate);
+                    ui.close_menu();
+                }
+                if ui.button("🗑 Delete\t\tDel").clicked() {
+                    ctx_action = Some(DtpAction::Delete);
+                    ui.close_menu();
+                }
+                ui.separator();
+                let is_locked = page.elements.get(&id).map(|e| e.locked).unwrap_or(false);
+                if ui.button(if is_locked { "🔓 Unlock Object" } else { "🔒 Lock Object" }).clicked() {
+                    ctx_action = Some(DtpAction::ToggleLock);
+                    ui.close_menu();
+                }
+                if ui.button("⤒ Bring to Front\tHome").clicked() {
+                    ctx_action = Some(DtpAction::BringToFront);
+                    ui.close_menu();
+                }
+                if ui.button("⤓ Send to Back\tEnd").clicked() {
+                    ctx_action = Some(DtpAction::SendToBack);
+                    ui.close_menu();
+                }
+                let ctx_has_grp = self.selection_has_any_group();
+                let ctx_all_one_grp = self.is_selection_single_group();
+                if self.selected_ids.len() > 1
+                    && !ctx_all_one_grp
+                    && ui.button("⊞ Group Selected\tCtrl+G").clicked()
+                {
+                    ctx_action = Some(DtpAction::GroupSelected);
+                    ui.close_menu();
+                }
+                if ctx_has_grp && ui.button("⊟ Ungroup\t\tCtrl+Shift+G").clicked() {
+                    ctx_action = Some(DtpAction::UngroupSelected);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("⇄ Flip Horizontal\tShift+H").clicked() {
+                    ctx_action = Some(DtpAction::FlipH);
+                    ui.close_menu();
+                }
+                if ui.button("⇅ Flip Vertical\tShift+V").clicked() {
+                    ctx_action = Some(DtpAction::FlipV);
+                    ui.close_menu();
+                }
+                if ui.button("↶ Rotate 90° CCW").clicked() {
+                    ctx_action = Some(DtpAction::RotCcw);
+                    ui.close_menu();
+                }
+                if ui.button("↷ Rotate 90° CW").clicked() {
+                    ctx_action = Some(DtpAction::RotCw);
+                    ui.close_menu();
+                }
+                if ui.button("🔃 Invert 180°").clicked() {
+                    ctx_action = Some(DtpAction::Rot180);
+                    ui.close_menu();
+                }
+
+                // Element-specific context items
+                if let Some(elem) = page.elements.get(&id) {
+                    match &elem.payload {
+                        ElementPayload::PictureFrame { lock_aspect_ratio, .. } => {
+                            ui.separator();
+                            if ui.button(if self.is_crop_mode { "✂ Done Cropping" } else { "✂ Crop Image" }).clicked() {
+                                ctx_action = Some(DtpAction::ToggleCropMode);
+                                ui.close_menu();
+                            }
+                            if ui.button(if *lock_aspect_ratio { "🔓 Unlock Aspect Ratio" } else { "🔒 Lock Aspect Ratio" }).clicked() {
+                                ctx_action = Some(DtpAction::ToggleLockAspect);
+                                ui.close_menu();
+                            }
+                            if ui.button("⚲ Reset Aspect Ratio").clicked() {
+                                ctx_action = Some(DtpAction::ResetAspect);
+                                ui.close_menu();
+                            }
+                            if ui.button("1:1 Natural Size").clicked() {
+                                ctx_action = Some(DtpAction::ResetOriginalSize);
+                                ui.close_menu();
+                            }
+                            if ui.button("📂 Choose Image...").clicked() {
+                                ctx_action = Some(DtpAction::ChooseImage);
+                                ui.close_menu();
+                            }
+                            if ui.button("↺ Reset All Cropping").clicked() {
+                                ctx_action = Some(DtpAction::ResetCrop);
+                                ui.close_menu();
+                            }
+                            ui.menu_button("✨ Remove BG (AI) ▾", |ui| {
+                                if ui.button("✨ Transparent (PNG)").clicked() { ctx_action = Some(DtpAction::RemoveBg(IdBackdrop::Transparent)); ui.close_menu(); }
+                                if ui.button("⬜ Pure White (ID)").clicked() { ctx_action = Some(DtpAction::RemoveBg(IdBackdrop::White)); ui.close_menu(); }
+                                if ui.button("🟦 Studio Blue (ID)").clicked() { ctx_action = Some(DtpAction::RemoveBg(IdBackdrop::Blue)); ui.close_menu(); }
+                                if ui.button("🟥 ID Red").clicked() { ctx_action = Some(DtpAction::RemoveBg(IdBackdrop::Red)); ui.close_menu(); }
+                            });
+                        }
+                        ElementPayload::TextFrame { .. } => {
+                            ui.separator();
+                            ui.label(egui::RichText::new("Text Alignment:").font(semibold_font(10.5_f32)));
+                            ui.horizontal(|ui| {
+                                if ui.button("⇤").on_hover_text("Align Text Left").clicked() { ctx_action = Some(DtpAction::SetTextAlign(HorizontalAlign::Left)); ui.close_menu(); }
+                                if ui.button("⇥⇤").on_hover_text("Align Text Center").clicked() { ctx_action = Some(DtpAction::SetTextAlign(HorizontalAlign::Center)); ui.close_menu(); }
+                                if ui.button("⇥").on_hover_text("Align Text Right").clicked() { ctx_action = Some(DtpAction::SetTextAlign(HorizontalAlign::Right)); ui.close_menu(); }
+                            });
+                        }
+                        ElementPayload::Table { .. } => {
+                            ui.separator();
+                            if ui.button("➕ Add Row Below").clicked() {
+                                ctx_action = Some(DtpAction::AddTableRow);
+                                ui.close_menu();
+                            }
+                            if ui.button("➖ Delete Row").clicked() {
+                                ctx_action = Some(DtpAction::DelTableRow);
+                                ui.close_menu();
+                            }
+                            if ui.button("➕ Add Column Right").clicked() {
+                                ctx_action = Some(DtpAction::AddTableCol);
+                                ui.close_menu();
+                            }
+                            if ui.button("➖ Delete Column").clicked() {
+                                ctx_action = Some(DtpAction::DelTableCol);
+                                ui.close_menu();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                // Canvas empty context menu
+                if ui.button("📄 Paste\t\tCtrl+V").clicked() {
+                    ctx_action = Some(DtpAction::Paste);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("⛶ Fit Page to Window\tCtrl+0").clicked() {
+                    self.first_frame_fit = true;
+                    ui.close_menu();
+                }
+                if ui.button("1:1 Zoom (100%)\t\tCtrl+1").clicked() {
+                    self.viewport.zoom = 1.0_f32;
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("💾 Save Project\t\tCtrl+S").clicked() {
+                    self.save_project();
+                    ui.close_menu();
+                }
+                if ui.button("📑 Export PDF\t\tCtrl+E").clicked() {
+                    self.export_pdf_to_file(true);
+                    ui.close_menu();
+                }
+            }
+        });
+
+        } // End if self.active_tool == ToolKind::Pointer
+
+        if let Some(action) = ctx_action {
+            match action {
+                DtpAction::ToggleLock => self.toggle_lock_selected(),
+                DtpAction::SetTextAlign(a) => self.set_selected_text_align(a),
+                DtpAction::AlignLeft => self.align_selected_left(),
+                DtpAction::AlignHCenter => self.align_selected_h_center(),
+                DtpAction::AlignRight => self.align_selected_right(),
+                DtpAction::AlignTop => self.align_selected_top(),
+                DtpAction::AlignVCenter => self.align_selected_v_center(),
+                DtpAction::AlignBottom => self.align_selected_bottom(),
+                DtpAction::Copy => self.copy_selected(Some(ui.ctx())),
+                DtpAction::Cut => self.cut_selected(Some(ui.ctx())),
+                // Context-menu Paste must honour OS clipboard text too (right-click has no Event::Paste).
+                DtpAction::Paste => self.paste_with_os_text(),
+                DtpAction::Duplicate => self.duplicate_selected(),
+                DtpAction::Delete => self.delete_selected(),
+                DtpAction::BringToFront => self.bring_to_front(),
+                DtpAction::SendToBack => self.send_to_back(),
+                DtpAction::GroupSelected => self.group_selected(),
+                DtpAction::UngroupSelected => self.ungroup_selected(),
+                DtpAction::FlipH => self.flip_selected_horizontal(),
+                DtpAction::FlipV => self.flip_selected_vertical(),
+                DtpAction::RotCcw => self.rotate_selected_90_ccw(),
+                DtpAction::RotCw => self.rotate_selected_90(true),
+                DtpAction::Rot180 => self.rotate_selected_180(),
+                DtpAction::ToggleLockAspect => self.toggle_selected_lock_aspect(),
+                DtpAction::ResetAspect => self.reset_image_aspect_ratio(),
+                DtpAction::ResetOriginalSize => self.reset_image_to_original_size(),
+                DtpAction::ChooseImage => self.choose_image_for_selected(),
+                DtpAction::ResetCrop => self.reset_selected_crop(),
+                DtpAction::RemoveBg(bg) => self.remove_bg_for_selected(bg),
+                DtpAction::ToggleCropMode => self.toggle_crop_mode(),
+                DtpAction::AddTableRow => self.table_add_row(),
+                DtpAction::DelTableRow => self.table_remove_row(),
+                DtpAction::AddTableCol => self.table_add_col(),
+                DtpAction::DelTableCol => self.table_remove_col(),
+                _ => {}
+            }
+        }
+
+        // Draw Active Smart Guides & Magnetic Snapping Feedback Lines
+        for &sx_doc in &self.active_snap_lines_x {
+            let s_pt = self.viewport.doc_to_screen(egui::pos2(sx_doc, 0.0_f32));
+            painter.line_segment([egui::pos2(s_pt.x, canvas_rect.top()), egui::pos2(s_pt.x, canvas_rect.bottom())], egui::Stroke::new(1.2_f32, pal.snap_line));
+            painter.circle_filled(egui::pos2(s_pt.x, page_screen_rect.top()), 3.0_f32, pal.snap_line);
+            painter.circle_filled(egui::pos2(s_pt.x, page_screen_rect.bottom()), 3.0_f32, pal.snap_line);
+        }
+        for &sy_doc in &self.active_snap_lines_y {
+            let s_pt = self.viewport.doc_to_screen(egui::pos2(0.0_f32, sy_doc));
+            painter.line_segment([egui::pos2(canvas_rect.left(), s_pt.y), egui::pos2(canvas_rect.right(), s_pt.y)], egui::Stroke::new(1.2_f32, pal.snap_line));
+            painter.circle_filled(egui::pos2(page_screen_rect.left(), s_pt.y), 3.0_f32, pal.snap_line);
+            painter.circle_filled(egui::pos2(page_screen_rect.right(), s_pt.y), 3.0_f32, pal.snap_line);
+        }
+
+        if self.show_rulers {
+            let ruler_thickness = 20.0_f32;
+            let corner_rect = egui::Rect::from_min_size(canvas_rect.min, egui::vec2(ruler_thickness, ruler_thickness));
+            let top_ruler_rect = egui::Rect::from_min_max(
+                egui::pos2(canvas_rect.min.x + ruler_thickness, canvas_rect.min.y),
+                egui::pos2(canvas_rect.max.x, canvas_rect.min.y + ruler_thickness),
+            );
+            let left_ruler_rect = egui::Rect::from_min_max(
+                egui::pos2(canvas_rect.min.x, canvas_rect.min.y + ruler_thickness),
+                egui::pos2(canvas_rect.min.x + ruler_thickness, canvas_rect.max.y),
+            );
+
+            // Background fills
+            painter.rect_filled(top_ruler_rect, 0.0_f32, pal.ruler_bg);
+            painter.line_segment([top_ruler_rect.left_bottom(), top_ruler_rect.right_bottom()], egui::Stroke::new(1.0_f32, pal.border));
+
+            painter.rect_filled(left_ruler_rect, 0.0_f32, pal.ruler_bg);
+            painter.line_segment([left_ruler_rect.right_top(), left_ruler_rect.right_bottom()], egui::Stroke::new(1.0_f32, pal.border));
+
+            // Corner junction square with unit indicator
+            painter.rect_filled(corner_rect, 0.0_f32, pal.deck_bg);
+            painter.rect_stroke(corner_rect, 0.0_f32, egui::Stroke::new(1.0_f32, pal.border));
+
+            let unit_label = match self.doc.unit_system {
+                UnitSystem::Inches => "in",
+                UnitSystem::Millimeters => "mm",
+                UnitSystem::Points => "pt",
+            };
+            painter.text(corner_rect.center(), egui::Align2::CENTER_CENTER, unit_label, egui::FontId::monospace(9.5_f32), pal.accent);
+
+            // Clicking corner unit button cycles unit system!
+            if response.clicked() {
+                if let Some(pos) = response.hover_pos() {
+                    if corner_rect.contains(pos) {
+                        self.doc.unit_system = match self.doc.unit_system {
+                            UnitSystem::Inches => UnitSystem::Millimeters,
+                            UnitSystem::Millimeters => UnitSystem::Points,
+                            UnitSystem::Points => UnitSystem::Inches,
+                        };
+                        self.notify(format!("Ruler Unit Switched To: {:?}", self.doc.unit_system));
+                    }
+                }
+            }
+
+            let doc_zero_screen = self.viewport.doc_to_screen(egui::pos2(0.0_f32, 0.0_f32));
+
+            // Determine measuring marks step and subdivisions
+            let (major_step_pt, sub_divisions, unit_factor) = match self.doc.unit_system {
+                UnitSystem::Inches => {
+                    let step = if self.viewport.zoom >= 0.5 { 72.0 }
+                    else if self.viewport.zoom >= 0.25 { 144.0 }
+                    else { 360.0 };
+                    let subs = if self.viewport.zoom >= 1.4 { 8 }
+                    else if self.viewport.zoom >= 0.7 { 4 }
+                    else if self.viewport.zoom >= 0.35 { 2 }
+                    else { 1 };
+                    (step, subs, POINTS_PER_INCH)
+                }
+                UnitSystem::Millimeters => {
+                    let step = if self.viewport.zoom >= 0.6 { 10.0 * POINTS_PER_MM }
+                    else if self.viewport.zoom >= 0.3 { 20.0 * POINTS_PER_MM }
+                    else { 50.0 * POINTS_PER_MM };
+                    let subs = if self.viewport.zoom >= 1.4 { 10 }
+                    else if self.viewport.zoom >= 0.7 { 5 }
+                    else if self.viewport.zoom >= 0.35 { 2 }
+                    else { 1 };
+                    (step, subs, POINTS_PER_MM)
+                }
+                UnitSystem::Points => {
+                    let step = if self.viewport.zoom >= 1.4 { 36.0 }
+                    else if self.viewport.zoom >= 0.6 { 72.0 }
+                    else if self.viewport.zoom >= 0.3 { 144.0 }
+                    else { 288.0 };
+                    let subs = if self.viewport.zoom >= 0.9 { 4 } else { 2 };
+                    (step, subs, 1.0_f32)
+                }
+            };
+
+            // 1. Draw Top Horizontal Ruler Measuring Marks & Numbers
+            let doc_x_min = (top_ruler_rect.left() - doc_zero_screen.x) / self.viewport.zoom;
+            let doc_x_max = (top_ruler_rect.right() - doc_zero_screen.x) / self.viewport.zoom;
+            let start_major_x = (doc_x_min / major_step_pt).floor() * major_step_pt;
+
+            let mut cur_major_x = start_major_x;
+            while cur_major_x <= doc_x_max + major_step_pt {
+                let sx = doc_zero_screen.x + cur_major_x * self.viewport.zoom;
+                if sx >= top_ruler_rect.left() && sx <= top_ruler_rect.right() {
+                    // Major tick
+                    painter.line_segment([egui::pos2(sx, top_ruler_rect.bottom() - 11.0_f32), egui::pos2(sx, top_ruler_rect.bottom())], egui::Stroke::new(1.0_f32, pal.ruler_tick));
+
+                    let val = (cur_major_x / unit_factor).round() as i32;
+                    painter.text(egui::pos2(sx + 2.5_f32, top_ruler_rect.top() + 1.0_f32), egui::Align2::LEFT_TOP, format!("{}", val), egui::FontId::monospace(8.5_f32), pal.text_muted);
+                }
+
+                // Subdivisions
+                if sub_divisions > 1 {
+                    let sub_step = major_step_pt / sub_divisions as f32;
+                    for s in 1..sub_divisions {
+                        let sub_x = cur_major_x + s as f32 * sub_step;
+                        let sub_sx = doc_zero_screen.x + sub_x * self.viewport.zoom;
+                        if sub_sx >= top_ruler_rect.left() && sub_sx <= top_ruler_rect.right() {
+                            let tick_h = if sub_divisions % 2 == 0 && s == sub_divisions / 2 {
+                                7.0_f32
+                            } else if sub_divisions % 4 == 0 && (s == sub_divisions / 4 || s == sub_divisions * 3 / 4) {
+                                4.5_f32
+                            } else {
+                                2.5_f32
+                            };
+                            painter.line_segment([egui::pos2(sub_sx, top_ruler_rect.bottom() - tick_h), egui::pos2(sub_sx, top_ruler_rect.bottom())], egui::Stroke::new(0.5_f32, pal.ruler_tick));
+                        }
+                    }
+                }
+                cur_major_x += major_step_pt;
+            }
+
+            // 2. Draw Left Vertical Ruler Measuring Marks & Numbers
+            let doc_y_min = (left_ruler_rect.top() - doc_zero_screen.y) / self.viewport.zoom;
+            let doc_y_max = (left_ruler_rect.bottom() - doc_zero_screen.y) / self.viewport.zoom;
+            let start_major_y = (doc_y_min / major_step_pt).floor() * major_step_pt;
+
+            let mut cur_major_y = start_major_y;
+            while cur_major_y <= doc_y_max + major_step_pt {
+                let sy = doc_zero_screen.y + cur_major_y * self.viewport.zoom;
+                if sy >= left_ruler_rect.top() && sy <= left_ruler_rect.bottom() {
+                    // Major tick
+                    painter.line_segment([egui::pos2(left_ruler_rect.right() - 11.0_f32, sy), egui::pos2(left_ruler_rect.right(), sy)], egui::Stroke::new(1.0_f32, pal.ruler_tick));
+
+                    let val = (cur_major_y / unit_factor).round() as i32;
+                    painter.text(egui::pos2(left_ruler_rect.left() + 2.0_f32, sy - 1.0_f32), egui::Align2::LEFT_BOTTOM, format!("{}", val), egui::FontId::monospace(8.0_f32), pal.text_muted);
+                }
+
+                // Subdivisions
+                if sub_divisions > 1 {
+                    let sub_step = major_step_pt / sub_divisions as f32;
+                    for s in 1..sub_divisions {
+                        let sub_y = cur_major_y + s as f32 * sub_step;
+                        let sub_sy = doc_zero_screen.y + sub_y * self.viewport.zoom;
+                        if sub_sy >= left_ruler_rect.top() && sub_sy <= left_ruler_rect.bottom() {
+                            let tick_w = if sub_divisions % 2 == 0 && s == sub_divisions / 2 {
+                                7.0_f32
+                            } else if sub_divisions % 4 == 0 && (s == sub_divisions / 4 || s == sub_divisions * 3 / 4) {
+                                4.5_f32
+                            } else {
+                                2.5_f32
+                            };
+                            painter.line_segment([egui::pos2(left_ruler_rect.right() - tick_w, sub_sy), egui::pos2(left_ruler_rect.right(), sub_sy)], egui::Stroke::new(0.5_f32, pal.ruler_tick));
+                        }
+                    }
+                }
+                cur_major_y += major_step_pt;
+            }
+
+            // Real-time cursor tracking indicator marks on rulers
+            if let Some(mouse) = ui.input(|i| i.pointer.hover_pos()) {
+                if canvas_rect.contains(mouse) {
+                    let tx = mouse.x.clamp(top_ruler_rect.left(), top_ruler_rect.right());
+                    let tri_top = vec![
+                        egui::pos2(tx - 3.5_f32, top_ruler_rect.bottom()),
+                        egui::pos2(tx + 3.5_f32, top_ruler_rect.bottom()),
+                        egui::pos2(tx, top_ruler_rect.bottom() - 4.5_f32),
+                    ];
+                    painter.add(egui::Shape::convex_polygon(tri_top, pal.accent, egui::Stroke::NONE));
+                    painter.line_segment([egui::pos2(tx, top_ruler_rect.top()), egui::pos2(tx, top_ruler_rect.bottom())], egui::Stroke::new(1.0_f32, pal.accent));
+
+                    let ty = mouse.y.clamp(left_ruler_rect.top(), left_ruler_rect.bottom());
+                    let tri_left = vec![
+                        egui::pos2(left_ruler_rect.right(), ty - 3.5_f32),
+                        egui::pos2(left_ruler_rect.right(), ty + 3.5_f32),
+                        egui::pos2(left_ruler_rect.right() - 4.5_f32, ty),
+                    ];
+                    painter.add(egui::Shape::convex_polygon(tri_left, pal.accent, egui::Stroke::NONE));
+                    painter.line_segment([egui::pos2(left_ruler_rect.left(), ty), egui::pos2(left_ruler_rect.right(), ty)], egui::Stroke::new(1.0_f32, pal.accent));
+                }
+            }
+
+            // Drag out new guideline from rulers. The PRESS ORIGIN decides whether this is a ruler
+            // drag, so a fast drag that leaves the 20px ruler band before egui reports drag_started
+            // still creates a guide instead of falling through to the canvas selection logic.
+            if response.drag_started() {
+                let ruler_press = ui.input(|i| i.pointer.press_origin()).or_else(|| response.hover_pos());
+                if let Some(pos) = ruler_press {
+                    if top_ruler_rect.contains(pos) {
+                        self.dragging_new_guide = Some(GuideOrientation::Horizontal);
+                    } else if left_ruler_rect.contains(pos) {
+                        self.dragging_new_guide = Some(GuideOrientation::Vertical);
+                    }
+                }
+            }
+        }
+
+        // New guideline preview + commit (kept outside the show_rulers block so toggling rulers
+        // mid-drag cannot leave `dragging_new_guide` stuck).
+        if let Some(orient) = self.dragging_new_guide {
+            match orient {
+                GuideOrientation::Horizontal => {
+                    let mut y = self.mouse_doc_pos.y;
+                    if self.magnetic_snapping {
+                        let snap_thresh = 8.0_f32 / self.viewport.zoom;
+                        for &ty in &[0.0_f32, self.doc.margins.top, page_dim.y * 0.5_f32, page_dim.y - self.doc.margins.bottom, page_dim.y] {
+                            if (y - ty).abs() < snap_thresh {
+                                y = ty;
+                                break;
+                            }
+                        }
+                    }
+                    let s_y = self.viewport.doc_to_screen(egui::pos2(0.0_f32, y)).y;
+                    painter.line_segment([egui::pos2(canvas_rect.left(), s_y), egui::pos2(canvas_rect.right(), s_y)], egui::Stroke::new(1.2_f32, pal.user_guide));
+                }
+                GuideOrientation::Vertical => {
+                    let mut x = self.mouse_doc_pos.x;
+                    if self.magnetic_snapping {
+                        let snap_thresh = 8.0_f32 / self.viewport.zoom;
+                        for &tx in &[0.0_f32, self.doc.margins.inside_left, page_dim.x * 0.5_f32, page_dim.x - self.doc.margins.outside_right, page_dim.x] {
+                            if (x - tx).abs() < snap_thresh {
+                                x = tx;
+                                break;
+                            }
+                        }
+                    }
+                    let s_x = self.viewport.doc_to_screen(egui::pos2(x, 0.0_f32)).x;
+                    painter.line_segment([egui::pos2(s_x, canvas_rect.top()), egui::pos2(s_x, canvas_rect.bottom())], egui::Stroke::new(1.2_f32, pal.user_guide));
+                }
+            }
+
+            if response.drag_stopped() {
+                self.snapshot_for_undo();
+                match orient {
+                    GuideOrientation::Horizontal => {
+                        let mut y = self.mouse_doc_pos.y;
+                        if self.magnetic_snapping {
+                            let snap_thresh = 8.0_f32 / self.viewport.zoom;
+                            for &ty in &[0.0_f32, self.doc.margins.top, page_dim.y * 0.5_f32, page_dim.y - self.doc.margins.bottom, page_dim.y] {
+                                if (y - ty).abs() < snap_thresh { y = ty; break; }
+                            }
+                        }
+                        self.doc.user_guides.push(UserGuideLine { orientation: GuideOrientation::Horizontal, position_pt: y });
+                        self.notify(format!("Added Horizontal Guide at {:.2} in", y / POINTS_PER_INCH));
+                    }
+                    GuideOrientation::Vertical => {
+                        let mut x = self.mouse_doc_pos.x;
+                        if self.magnetic_snapping {
+                            let snap_thresh = 8.0_f32 / self.viewport.zoom;
+                            for &tx in &[0.0_f32, self.doc.margins.inside_left, page_dim.x * 0.5_f32, page_dim.x - self.doc.margins.outside_right, page_dim.x] {
+                                if (x - tx).abs() < snap_thresh { x = tx; break; }
+                            }
+                        }
+                        self.doc.user_guides.push(UserGuideLine { orientation: GuideOrientation::Vertical, position_pt: x });
+                        self.notify(format!("Added Vertical Guide at {:.2} in", x / POINTS_PER_INCH));
+                    }
+                }
+                self.dragging_new_guide = None;
+            }
+        }
+
+        // GIMP-Style Eyedropper / Color Picker Tool Interaction
+        if self.active_tool == ToolKind::Eyedropper {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+
+            let pointer_pos = response.hover_pos();
+            let in_canvas = response.hovered() && pointer_pos.map(|p| canvas_rect.contains(p) && !in_ruler_zone).unwrap_or(false);
+
+            if in_canvas {
+                if let Some(hover) = pointer_pos {
+                    let doc_pt = self.viewport.screen_to_doc(hover);
+                    let (sample_c, sample_name) = self.sample_color_at_doc_pt(doc_pt);
+                    let c_egui = egui::Color32::from_rgba_premultiplied(sample_c[0], sample_c[1], sample_c[2], sample_c[3]);
+                    let hex = format!("#{:02X}{:02X}{:02X}", sample_c[0], sample_c[1], sample_c[2]);
+
+                    // High-visibility precision visual crosshair reticle drawn on canvas directly under cursor
+                    let ch_len = 12.0_f32;
+                    painter.line_segment([egui::pos2(hover.x - ch_len, hover.y), egui::pos2(hover.x + ch_len, hover.y)], egui::Stroke::new(2.0_f32, egui::Color32::BLACK));
+                    painter.line_segment([egui::pos2(hover.x, hover.y - ch_len), egui::pos2(hover.x, hover.y + ch_len)], egui::Stroke::new(2.0_f32, egui::Color32::BLACK));
+                    painter.line_segment([egui::pos2(hover.x - ch_len + 1.0, hover.y), egui::pos2(hover.x + ch_len - 1.0, hover.y)], egui::Stroke::new(1.0_f32, egui::Color32::WHITE));
+                    painter.line_segment([egui::pos2(hover.x, hover.y - ch_len + 1.0), egui::pos2(hover.x, hover.y + ch_len - 1.0)], egui::Stroke::new(1.0_f32, egui::Color32::WHITE));
+                    painter.circle_stroke(hover, 5.0_f32, egui::Stroke::new(1.2_f32, egui::Color32::WHITE));
+                    painter.circle_stroke(hover, 6.0_f32, egui::Stroke::new(0.8_f32, egui::Color32::BLACK));
+
+                    // Floating color preview magnifier badge next to crosshair cursor
+                    let badge_pos = hover + egui::vec2(18.0_f32, 18.0_f32);
+                    let badge_rect = egui::Rect::from_min_size(badge_pos, egui::vec2(220.0_f32, 48.0_f32));
+                    painter.rect_filled(badge_rect, 4.0_f32, egui::Color32::from_black_alpha(240));
+                    painter.rect_stroke(badge_rect, 4.0_f32, egui::Stroke::new(1.0_f32, egui::Color32::WHITE));
+
+                    // Live Color Swatch Square
+                    let swatch_rect = egui::Rect::from_min_size(badge_pos + egui::vec2(8.0, 8.0), egui::vec2(32.0, 32.0));
+                    painter.rect_filled(swatch_rect, 3.0_f32, c_egui);
+                    painter.rect_stroke(swatch_rect, 3.0_f32, egui::Stroke::new(1.5_f32, egui::Color32::WHITE));
+
+                    // Color HEX & Origin / Target label
+                    painter.text(badge_pos + egui::vec2(48.0, 6.0), egui::Align2::LEFT_TOP, hex.clone(), egui::FontId::monospace(13.5_f32), egui::Color32::WHITE);
+                    let tip = match self.eyedropper_target {
+                        Some(EyedropperTarget::TextColor) => "Click: Set Text Color",
+                        Some(EyedropperTarget::TextOutline) => "Click: Set Text Outline",
+                        Some(EyedropperTarget::Fill) => "Click: Set Fill Color",
+                        Some(EyedropperTarget::Outline) => "Click: Set Border Color",
+                        None => {
+                            if sample_name.is_empty() {
+                                "Left: Pick Fill | Right: Pick Outline"
+                            } else {
+                                &sample_name
+                            }
+                        }
+                    };
+                    let short_tip: String = tip.chars().take(24).collect();
+                    painter.text(badge_pos + egui::vec2(48.0, 24.0), egui::Align2::LEFT_TOP, &short_tip, egui::FontId::proportional(10.5_f32), egui::Color32::from_rgb(210, 230, 255));
+
+                    // Click detection: strictly on canvas click, preventing button-click leak from outside
+                    if response.clicked() || response.secondary_clicked() {
+                        let is_outline = response.secondary_clicked() || ui.input(|i| i.modifiers.shift);
+                        self.apply_eyedropper_color(sample_c, is_outline);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 7b. CANVAS STATE HELPERS (lock/group/editor/crop coherence)
+// ============================================================================
+
+impl OxidePublisherApp {
+    fn layer_visible_by_id(&self, layer_id: u8) -> bool {
+        self.doc.layers.iter().find(|l| l.id == layer_id).map(|l| l.visible).unwrap_or(true)
+    }
+
+    fn layer_locked_by_id(&self, layer_id: u8) -> bool {
+        self.doc.layers.iter().find(|l| l.id == layer_id).map(|l| l.locked).unwrap_or(false)
+    }
+
+    /// An element may be selected/dragged/resized/cropped only when it is visible,
+    /// not object-locked, on a visible layer and on an unlocked layer.
+    fn elem_editable(&self, elem: &LayoutElement) -> bool {
+        elem.visible
+            && !elem.locked
+            && self.layer_visible_by_id(elem.layer_id)
+            && !self.layer_locked_by_id(elem.layer_id)
+    }
+
+    fn exit_crop_mode(&mut self) {
+        self.is_crop_mode = false;
+        self.active_crop_handle = None;
+        self.crop_initial_full_rect = None;
+    }
+
+    fn clear_inline_editors(&mut self) {
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.just_started_text_edit = false;
+        self.just_started_table_edit = false;
+    }
+
+    /// Keep modal canvas state coherent before painting/interacting:
+    /// * drop editors whose element vanished or changed type, and never keep two editors alive
+    /// * drop crop mode when the selection is not an editable PictureFrame
+    /// * drop stale guide indices and clear a guide selection once elements are selected
+    fn reconcile_canvas_state(&mut self) {
+        // Inline editors: validate targets against the current page/master.
+        {
+            let (text_ok, table_ok) = {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                let text_ok = self
+                    .editing_text_id
+                    .and_then(|id| page.elements.get(&id))
+                    .map(|e| matches!(e.payload, ElementPayload::TextFrame { .. }))
+                    .unwrap_or(false);
+                let table_ok = self
+                    .editing_table_cell
+                    .map(|(id, r, c)| {
+                        page.elements
+                            .get(&id)
+                            .map(|e| match &e.payload {
+                                ElementPayload::Table { rows, cols, .. } => r < *rows && c < *cols,
+                                _ => false,
+                            })
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                (text_ok, table_ok)
+            };
+            if !text_ok {
+                self.editing_text_id = None;
+                self.just_started_text_edit = false;
+            }
+            if !table_ok {
+                self.editing_table_cell = None;
+                self.just_started_table_edit = false;
+            }
+            if self.editing_text_id.is_some() && self.editing_table_cell.is_some() {
+                let text_matches_selection = self.editing_text_id == self.selected_id;
+                let table_matches_selection = self.editing_table_cell.map(|(t, _, _)| t) == self.selected_id;
+                if table_matches_selection && !text_matches_selection {
+                    self.editing_text_id = None;
+                    self.just_started_text_edit = false;
+                } else {
+                    self.editing_table_cell = None;
+                    self.just_started_table_edit = false;
+                }
+            }
+        }
+
+        // Crop mode only makes sense for an editable PictureFrame selected on the active page.
+        if self.is_crop_mode {
+            let valid = {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                self.selected_id
+                    .and_then(|id| page.elements.get(&id))
+                    .map(|e| {
+                        matches!(e.payload, ElementPayload::PictureFrame { .. })
+                            && e.visible
+                            && !e.locked
+                            && self.layer_visible_by_id(e.layer_id)
+                            && !self.layer_locked_by_id(e.layer_id)
+                    })
+                    .unwrap_or(false)
+            };
+            if !valid {
+                self.exit_crop_mode();
+            }
+        }
+        // Keep an in-flight crop drag consistent even if crop mode itself is toggled off mid-drag;
+        // it is cleared when the drag stops (or via Escape).
+        if self.active_crop_handle.is_some() && !self.is_crop_mode && self.active_drag.is_none() {
+            self.active_crop_handle = None;
+            self.crop_initial_full_rect = None;
+        }
+
+        // Guide state sanity.
+        if let Some(idx) = self.selected_user_guide {
+            if idx >= self.doc.user_guides.len() {
+                self.selected_user_guide = None;
+            }
+        }
+        if let Some(idx) = self.dragging_user_guide {
+            if idx >= self.doc.user_guides.len() {
+                self.dragging_user_guide = None;
+            }
+        }
+        // Element selection and guide selection are mutually exclusive; a guide left selected after
+        // marquee/Ctrl+A/insert/double-click is stale and would steal Delete/Backspace.
+        if (!self.selected_ids.is_empty() || self.selected_id.is_some()) && self.selected_user_guide.is_some() {
+            self.selected_user_guide = None;
+        }
+
+        // A drawing preview only makes sense while a creation tool is active; if the tool changed
+        // mid-drag (keyboard shortcut), drop the stale preview so it can't spawn later.
+        let creating_tool = matches!(
+            self.active_tool,
+            ToolKind::Rectangle
+                | ToolKind::RoundedRect
+                | ToolKind::Ellipse
+                | ToolKind::Triangle
+                | ToolKind::Diamond
+                | ToolKind::Star
+                | ToolKind::Hexagon
+                | ToolKind::Octagon
+                | ToolKind::Callout
+                | ToolKind::Heart
+                | ToolKind::Cloud
+                | ToolKind::Line
+                | ToolKind::Arrow
+                | ToolKind::DimensionLine
+                | ToolKind::TextFrame
+                | ToolKind::Table
+                | ToolKind::PictureFrame
+        );
+        if self.active_draw.is_some() && !creating_tool {
+            self.active_draw = None;
+        }
+    }
+
+    /// Hit test an element in document space. Thin line/arrow elements get a screen-space
+    /// click tolerance so they remain easy to select (they are stored as 2pt-thick rotated rects).
+    fn elem_hit_by_doc_pt(&self, elem: &LayoutElement, doc_pos: egui::Pos2) -> bool {
+        if elem.contains_doc_pt(doc_pos) {
+            return true;
+        }
+        if let ElementPayload::Shape { kind, .. } = &elem.payload {
+            if is_line_like_shape(kind) {
+                let r = elem.rect();
+                let c = r.center();
+                let rot = elem.rotation_deg;
+                let (p0, p1) = if matches!(kind, ShapeKind::DimensionLine) {
+                    (
+                        rotate_point_about(c, egui::pos2(r.left(), c.y), rot),
+                        rotate_point_about(c, egui::pos2(r.right(), c.y), rot),
+                    )
+                } else {
+                    (
+                        rotate_point_about(c, r.left_top(), rot),
+                        rotate_point_about(c, r.right_bottom(), rot),
+                    )
+                };
+                let tol = (9.0_f32 / self.viewport.zoom.max(0.05_f32)).clamp(4.0_f32, 16.0_f32);
+                return distance_point_to_segment(doc_pos, p0, p1) <= tol;
+            }
+        }
+        false
+    }
+
+    /// Topmost editable element under a document point (reverse z-order, same order as painting).
+    fn editable_element_at(&self, doc_pos: egui::Pos2) -> Option<(ElementId, egui::Rect, f32)> {
+        let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+        for (&id, elem) in page.elements.iter().rev() {
+            if self.elem_editable(elem) && self.elem_hit_by_doc_pt(elem, doc_pos) {
+                return Some((id, elem.rect(), elem.rotation_deg));
+            }
+        }
+        None
+    }
+
+    /// Any visible element under a document point (editable or locked). Objects/handles take
+    /// priority over user guidelines; guides are only hovered/clicked/dragged over empty canvas.
+    fn any_visible_element_at(&self, doc_pos: egui::Pos2) -> bool {
+        let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+        page.elements
+            .values()
+            .rev()
+            .any(|elem| elem.visible && self.layer_visible_by_id(elem.layer_id) && self.elem_hit_by_doc_pt(elem, doc_pos))
+    }
+
+    /// Hit-test the transform handles (and optionally the rotation stalk) of the selected editable
+    /// element. In crop mode callers pass `include_stalk = false` because the eight bracket points
+    /// are the crop handles.
+    fn selected_handle_at(&self, screen_pos: egui::Pos2, include_stalk: bool) -> Option<ResizeHandle> {
+        let id = self.selected_id?;
+        let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+        let elem = page.elements.get(&id)?;
+        if !self.elem_editable(elem) {
+            return None;
+        }
+        let r_screen = self.viewport.doc_rect_to_screen(elem.rect());
+        let center = r_screen.center();
+        let rad = elem.rotation_deg.to_radians();
+        let rot_pt = |p: egui::Pos2| -> egui::Pos2 {
+            let dx = p.x - center.x;
+            let dy = p.y - center.y;
+            egui::pos2(center.x + dx * rad.cos() - dy * rad.sin(), center.y + dx * rad.sin() + dy * rad.cos())
+        };
+        if include_stalk {
+            let up_vec = egui::vec2(rad.sin(), -rad.cos());
+            let stalk_tip = rot_pt(r_screen.center_top()) + up_vec * 36.0_f32;
+            if (screen_pos - stalk_tip).length() < 14.0_f32 {
+                return Some(ResizeHandle::RotateStalk);
+            }
+        }
+        let handles: [(ResizeHandle, egui::Pos2); 8] = [
+            (ResizeHandle::TopLeft, rot_pt(r_screen.left_top())),
+            (ResizeHandle::TopCenter, rot_pt(r_screen.center_top())),
+            (ResizeHandle::TopRight, rot_pt(r_screen.right_top())),
+            (ResizeHandle::RightCenter, rot_pt(r_screen.right_center())),
+            (ResizeHandle::BottomRight, rot_pt(r_screen.right_bottom())),
+            (ResizeHandle::BottomCenter, rot_pt(r_screen.center_bottom())),
+            (ResizeHandle::BottomLeft, rot_pt(r_screen.left_bottom())),
+            (ResizeHandle::LeftCenter, rot_pt(r_screen.left_center())),
+        ];
+        for (kind, pt) in handles {
+            if (screen_pos - pt).length() < 14.0_f32 {
+                return Some(kind);
+            }
+        }
+        None
+    }
+
+    /// True when the press point is on the currently selected element (body, transform handle or
+    /// rotation stalk) and that element cannot be edited (locked or on a locked/hidden layer).
+    /// Such presses are swallowed so dragging where a handle "would" be neither starts a marquee
+    /// nor clears the selection.
+    fn press_on_locked_selected(&self, screen_pos: egui::Pos2, doc_pos: egui::Pos2) -> bool {
+        let Some(id) = self.selected_id else { return false; };
+        let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+        let Some(elem) = page.elements.get(&id) else { return false; };
+        if self.elem_editable(elem) {
+            return false;
+        }
+        if self.elem_hit_by_doc_pt(elem, doc_pos) {
+            return true;
+        }
+        let r_screen = self.viewport.doc_rect_to_screen(elem.rect());
+        let center = r_screen.center();
+        let rad = elem.rotation_deg.to_radians();
+        let rot_pt = |p: egui::Pos2| -> egui::Pos2 {
+            let dx = p.x - center.x;
+            let dy = p.y - center.y;
+            egui::pos2(center.x + dx * rad.cos() - dy * rad.sin(), center.y + dx * rad.sin() + dy * rad.cos())
+        };
+        let up_vec = egui::vec2(rad.sin(), -rad.cos());
+        let stalk_tip = rot_pt(r_screen.center_top()) + up_vec * 36.0_f32;
+        if (screen_pos - stalk_tip).length() < 14.0_f32 {
+            return true;
+        }
+        let test_handles = [
+            rot_pt(r_screen.left_top()),
+            rot_pt(r_screen.center_top()),
+            rot_pt(r_screen.right_top()),
+            rot_pt(r_screen.right_center()),
+            rot_pt(r_screen.right_bottom()),
+            rot_pt(r_screen.center_bottom()),
+            rot_pt(r_screen.left_bottom()),
+            rot_pt(r_screen.left_center()),
+        ];
+        test_handles.iter().any(|p| (screen_pos - *p).length() < 14.0_f32)
+    }
+
+    /// Ensure every selected element that belongs to a group drags together with all of the
+    /// group's editable members on the active page (locked / layer-locked / hidden members are
+    /// never added). Also repairs `selected_id` if it is not in the selection.
+    fn expand_selected_group_for_canvas(&mut self) {
+        let gids: Vec<u64> = self
+            .selected_ids
+            .iter()
+            .filter_map(|id| self.doc.element_groups.get(id).copied())
+            .collect();
+        if !gids.is_empty() {
+            let add: Vec<ElementId> = {
+                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
+                self.doc
+                    .element_groups
+                    .iter()
+                    .filter_map(|(&eid, &g)| {
+                        if !gids.contains(&g) {
+                            return None;
+                        }
+                        let e = page.elements.get(&eid)?;
+                        if e.visible
+                            && !e.locked
+                            && self.layer_visible_by_id(e.layer_id)
+                            && !self.layer_locked_by_id(e.layer_id)
+                        {
+                            Some(eid)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            };
+            for id in add {
+                self.selected_ids.insert(id);
+            }
+        }
+        if let Some(sid) = self.selected_id {
+            if !self.selected_ids.contains(&sid) {
+                self.selected_id = self.selected_ids.iter().next_back().copied();
+            }
+        }
+    }
+
+    /// After a Shift-click toggle: adding a group member adds the whole editable group; removing
+    /// a group member removes the whole group, so a group is never left partially selected (which
+    /// would let a subsequent drag tear the group apart).
+    fn normalize_group_selection_after_toggle(&mut self, eid: ElementId) {
+        if let Some(gid) = self.doc.element_groups.get(&eid).copied() {
+            if self.selected_ids.contains(&eid) {
+                self.expand_selected_group_for_canvas();
+            } else {
+                let members: Vec<ElementId> = self
+                    .doc
+                    .element_groups
+                    .iter()
+                    .filter(|(_, &g)| g == gid)
+                    .map(|(&id, _)| id)
+                    .collect();
+                for m in members {
+                    self.selected_ids.remove(&m);
+                }
+            }
+        }
+        if let Some(sid) = self.selected_id {
+            if !self.selected_ids.contains(&sid) {
+                self.selected_id = self.selected_ids.iter().next_back().copied();
+            }
+        } else if !self.selected_ids.is_empty() {
+            self.selected_id = self.selected_ids.iter().next_back().copied();
+        }
+        if self.selected_ids.is_empty() {
+            self.selected_id = None;
+        }
+    }
+}
+
+// ============================================================================
+// 8. PURE CANVAS GEOMETRY / STATE HELPERS
+// (kept free of egui context so they can be unit-tested without a window)
+// ============================================================================
+
+/// Minimum aperture size (in document points) that crop handles try to keep.
+const CROP_MIN_SIZE_PT: f32 = 20.0_f32;
+/// The renderer clamps a single crop side to this fraction, and the combined
+/// crop of an axis to `MAX_TOTAL_CROP`. Crop drags enforce the same limits so
+/// what is stored is exactly what the renderer uses (keeps the "full image
+/// fixed" invariant exact).
+const MAX_SINGLE_CROP: f32 = 0.90_f32;
+const MAX_TOTAL_CROP: f32 = 0.95_f32;
+/// Minimum width/height for freely dragged shapes/frames (thin strips such as
+/// 400x8 stay 400x8; this only prevents degenerate zero-sized elements).
+const MIN_DRAG_DIMENSION_PT: f32 = 4.0_f32;
+/// Thickness of a drag-created line/arrow element.
+const LINE_THICKNESS_PT: f32 = 2.0_f32;
+
+/// Cubic bezier control points `(p0, p1, p2, p3)` used by the cloud shape paths.
+type CubicBezier = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
+
+fn normalize_deg(deg: f32) -> f32 {
+    if !deg.is_finite() {
+        return 0.0_f32;
+    }
+    let mut d = deg % 360.0_f32;
+    if d < 0.0_f32 {
+        d += 360.0_f32;
+    }
+    if d >= 360.0_f32 {
+        d -= 360.0_f32;
+    }
+    d
+}
+
+/// Clamp `v` into `[lo, hi]`, returning `fallback` when the bounds are inverted
+/// or non-finite. `f32::clamp` panics when `min > max`; crop handles used to
+/// call it with `lo = 20.0` and `hi = element_width`, crashing on pictures
+/// smaller than the 20pt floor.
+fn clamp_or_fallback(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if !v.is_finite() || !lo.is_finite() || !hi.is_finite() || lo > hi {
+        fallback
+    } else {
+        v.clamp(lo, hi)
+    }
+}
+
+fn sanitize_crop_side(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0_f32, MAX_SINGLE_CROP)
+    } else {
+        0.0_f32
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CropSides {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+/// Effective crop fractions exactly as the canvas renderer interprets them
+/// (single side <= 90%, combined <= 95%, clamped in the same order).
+fn effective_crop_sides(crop: &ImageCrop) -> CropSides {
+    let left = sanitize_crop_side(crop.left);
+    let right = if crop.right.is_finite() {
+        crop.right.clamp(0.0_f32, (MAX_TOTAL_CROP - left).max(0.0_f32))
+    } else {
+        0.0_f32
+    };
+    let top = sanitize_crop_side(crop.top);
+    let bottom = if crop.bottom.is_finite() {
+        crop.bottom.clamp(0.0_f32, (MAX_TOTAL_CROP - top).max(0.0_f32))
+    } else {
+        0.0_f32
+    };
+    CropSides { left, right, top, bottom }
+}
+
+/// Full (uncropped) picture rectangle in the same coordinate space as
+/// `elem_rect`. `crop.left` / `crop.right` are image-space trims. When
+/// `flip_h` is set, the image's left side is displayed on the right, so the
+/// visible aperture sits at a different offset inside the full image; the
+/// geometric offsets therefore swap left/right (and top/bottom when `flip_v`).
+///
+/// `app.rs` (reset crop, sidebar trims) should use this helper too so the
+/// full-image placement stays flip-aware everywhere.
+pub(crate) fn picture_full_rect(
+    elem_rect: egui::Rect,
+    crop: &ImageCrop,
+    flip_h: bool,
+    flip_v: bool,
+) -> egui::Rect {
+    let c = effective_crop_sides(crop);
+    let full_w = elem_rect.width() / (1.0_f32 - c.left - c.right).max(0.05_f32);
+    let full_h = elem_rect.height() / (1.0_f32 - c.top - c.bottom).max(0.05_f32);
+    let eff_left = if flip_h { c.right } else { c.left };
+    let eff_top = if flip_v { c.bottom } else { c.top };
+    egui::Rect::from_min_size(
+        egui::pos2(elem_rect.left() - eff_left * full_w, elem_rect.top() - eff_top * full_h),
+        egui::vec2(full_w, full_h),
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CropDragUpdate {
+    rect: egui::Rect,
+    crop: ImageCrop,
+}
+
+/// Update a picture frame's aperture rect + crop while dragging one of its crop
+/// brackets.
+///
+/// Properties preserved for any rotation:
+/// * the full image stays fixed in world space (`R_{C'}(full') == R_C(full)`),
+/// * the opposite aperture edge stays fixed in world space,
+/// * the dragged edge tracks the cursor's component perpendicular to the edge,
+/// * `crop.left/right/top/bottom` stay within renderer limits (<=90% each,
+///   <=95% per axis), so the rendered full image matches `picture_full_rect`.
+///
+/// `initial_full_rect` must be computed with `picture_full_rect` for the same
+/// element rect/crop/flip at drag start. The function never panics, even for
+/// pictures smaller than `CROP_MIN_SIZE_PT`.
+#[allow(clippy::too_many_arguments)]
+fn crop_drag_update(
+    initial_rect: egui::Rect,
+    initial_rotation_deg: f32,
+    initial_full_rect: egui::Rect,
+    flip_h: bool,
+    flip_v: bool,
+    handle: ResizeHandle,
+    mouse_doc: egui::Pos2,
+) -> CropDragUpdate {
+    let full_w = initial_full_rect.width().max(0.001_f32);
+    let full_h = initial_full_rect.height().max(0.001_f32);
+    let old_l = ((initial_rect.left() - initial_full_rect.left()) / full_w).clamp(0.0_f32, 1.0_f32);
+    let old_r = ((initial_full_rect.right() - initial_rect.right()) / full_w).clamp(0.0_f32, 1.0_f32);
+    let old_t = ((initial_rect.top() - initial_full_rect.top()) / full_h).clamp(0.0_f32, 1.0_f32);
+    let old_b = ((initial_full_rect.bottom() - initial_rect.bottom()) / full_h).clamp(0.0_f32, 1.0_f32);
+
+    let w0 = initial_rect.width();
+    let h0 = initial_rect.height();
+    let rot = initial_rotation_deg.to_radians();
+    let (sin, cos) = (rot.sin(), rot.cos());
+    let c0 = initial_rect.center();
+
+    // Cursor mapped into the *initial* unrotated local frame. Using the initial
+    // frame (not the moving frame) keeps the drag stable while the aperture shifts.
+    let dx = mouse_doc.x - c0.x;
+    let dy = mouse_doc.y - c0.y;
+    let local_mouse = egui::pos2(c0.x + dx * cos + dy * sin, c0.y - dx * sin + dy * cos);
+
+    let is_left = matches!(handle, ResizeHandle::LeftCenter | ResizeHandle::TopLeft | ResizeHandle::BottomLeft);
+    let is_right = matches!(handle, ResizeHandle::RightCenter | ResizeHandle::TopRight | ResizeHandle::BottomRight);
+    let is_top = matches!(handle, ResizeHandle::TopCenter | ResizeHandle::TopLeft | ResizeHandle::TopRight);
+    let is_bottom = matches!(handle, ResizeHandle::BottomCenter | ResizeHandle::BottomLeft | ResizeHandle::BottomRight);
+
+    let mut sx = 0.0_f32;
+    let mut sy = 0.0_f32;
+    let mut new_l = old_l;
+    let mut new_r = old_r;
+    let mut new_t = old_t;
+    let mut new_b = old_b;
+
+    if is_left || is_right {
+        let (old_this, old_other) = if is_left { (old_l, old_r) } else { (old_r, old_l) };
+        let cursor_s = if is_left {
+            local_mouse.x - initial_rect.left()
+        } else {
+            initial_rect.right() - local_mouse.x
+        };
+        // The changed side can grow up to min(90%, 95% - other side, current + room to keep 20pt).
+        let mut max_eff = MAX_SINGLE_CROP
+            .min(MAX_TOTAL_CROP - old_other)
+            .min(old_this + (w0 - CROP_MIN_SIZE_PT) / full_w);
+        if max_eff < old_this {
+            // Already below the 20pt floor (or legacy out-of-range crop): never force a shrink,
+            // but still allow dragging outward to reveal more of the image. (NaN lands in the
+            // clamp_or_fallback fallback below, keeping the current geometry.)
+            max_eff = old_this;
+        }
+        let target = old_this + cursor_s / full_w;
+        let eff = clamp_or_fallback(target, 0.0_f32, max_eff, old_this);
+        sx = (eff - old_this) * full_w;
+        if is_left {
+            new_l = eff;
+        } else {
+            new_r = eff;
+        }
+    }
+
+    if is_top || is_bottom {
+        let (old_this, old_other) = if is_top { (old_t, old_b) } else { (old_b, old_t) };
+        let cursor_s = if is_top {
+            local_mouse.y - initial_rect.top()
+        } else {
+            initial_rect.bottom() - local_mouse.y
+        };
+        let mut max_eff = MAX_SINGLE_CROP
+            .min(MAX_TOTAL_CROP - old_other)
+            .min(old_this + (h0 - CROP_MIN_SIZE_PT) / full_h);
+        if max_eff < old_this {
+            max_eff = old_this;
+        }
+        let target = old_this + cursor_s / full_h;
+        let eff = clamp_or_fallback(target, 0.0_f32, max_eff, old_this);
+        sy = (eff - old_this) * full_h;
+        if is_top {
+            new_t = eff;
+        } else {
+            new_b = eff;
+        }
+    }
+
+    let new_w = (w0 - sx).max(0.5_f32);
+    let new_h = (h0 - sy).max(0.5_f32);
+
+    // Local centre shift: the opposite edge stays put, the dragged edge moves.
+    let qx = if is_left {
+        sx * 0.5_f32
+    } else if is_right {
+        -sx * 0.5_f32
+    } else {
+        0.0_f32
+    };
+    let qy = if is_top {
+        sy * 0.5_f32
+    } else if is_bottom {
+        -sy * 0.5_f32
+    } else {
+        0.0_f32
+    };
+    let c1 = egui::pos2(c0.x + qx * cos - qy * sin, c0.y + qx * sin + qy * cos);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(c1.x - new_w * 0.5_f32, c1.y - new_h * 0.5_f32),
+        egui::vec2(new_w, new_h),
+    );
+
+    // Geometric effective trims -> stored image-space trims (swap under flip).
+    let crop = ImageCrop {
+        left: if flip_h { new_r } else { new_l },
+        right: if flip_h { new_l } else { new_r },
+        top: if flip_v { new_b } else { new_t },
+        bottom: if flip_v { new_t } else { new_b },
+    };
+
+    CropDragUpdate { rect, crop }
+}
+
+/// Rotation from a rotation-stalk drag, preserving the grab offset: the element
+/// rotates by the delta between the initial press angle and the current cursor
+/// angle instead of snapping the element to the cursor's absolute angle.
+fn rotation_stalk_result(
+    initial_rotation_deg: f32,
+    center_doc: egui::Pos2,
+    press_doc: egui::Pos2,
+    current_doc: egui::Pos2,
+    snap_to_15: bool,
+) -> f32 {
+    let press_angle = (press_doc.y - center_doc.y).atan2(press_doc.x - center_doc.x).to_degrees() + 90.0_f32;
+    let current_angle = (current_doc.y - center_doc.y).atan2(current_doc.x - center_doc.x).to_degrees() + 90.0_f32;
+    let mut deg = initial_rotation_deg + (current_angle - press_angle);
+    if snap_to_15 {
+        deg = (deg / 15.0_f32).round() * 15.0_f32;
+    }
+    normalize_deg(deg)
+}
+
+fn rotate_point_about(center: egui::Pos2, p: egui::Pos2, rotation_deg: f32) -> egui::Pos2 {
+    let rad = rotation_deg.to_radians();
+    let (sin, cos) = (rad.sin(), rad.cos());
+    let dx = p.x - center.x;
+    let dy = p.y - center.y;
+    egui::pos2(center.x + dx * cos - dy * sin, center.y + dx * sin + dy * cos)
+}
+
+/// Axis-aligned bounding box of a rotated rectangle (mirrors
+/// `LayoutElement::rotated_aabb` for a bare rect; used by snapping).
+fn rotated_rect_aabb(rect: egui::Rect, rotation_deg: f32) -> egui::Rect {
+    if rotation_deg.abs() < 0.001_f32 {
+        return rect;
+    }
+    let c = rect.center();
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for corner in [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()] {
+        let p = rotate_point_about(c, corner, rotation_deg);
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    egui::Rect::from_min_max(egui::pos2(min_x, min_y), egui::pos2(max_x, max_y))
+}
+
+/// Return the new drag delta and the snapped guide coordinate when one of the
+/// (rotated) element's AABB edges or centre is within `threshold` of a target.
+/// Mirrors the old min -> centre -> max priority, but works on the visual AABB.
+fn snap_axis_delta(
+    base_aabb: egui::Rect,
+    horizontal: bool,
+    current_delta: f32,
+    targets: &[f32],
+    threshold: f32,
+) -> Option<(f32, f32)> {
+    if !current_delta.is_finite() || !threshold.is_finite() || threshold <= 0.0_f32 {
+        return None;
+    }
+    let (base_min, base_center, base_max) = if horizontal {
+        (base_aabb.left(), base_aabb.center().x, base_aabb.right())
+    } else {
+        (base_aabb.top(), base_aabb.center().y, base_aabb.bottom())
+    };
+    let cand_min = base_min + current_delta;
+    let cand_center = base_center + current_delta;
+    let cand_max = base_max + current_delta;
+    for &target in targets {
+        if !target.is_finite() {
+            continue;
+        }
+        if (cand_min - target).abs() < threshold {
+            return Some((target - base_min, target));
+        }
+        if (cand_center - target).abs() < threshold {
+            return Some((target - base_center, target));
+        }
+        if (cand_max - target).abs() < threshold {
+            return Some((target - base_max, target));
+        }
+    }
+    None
+}
+
+/// Shortest distance from a point to a line segment (used for generous hit testing of
+/// thin line/arrow/dimension-line elements, which are stored as 2pt-thick rotated rects).
+fn distance_point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.x * ab.x + ab.y * ab.y;
+    if len_sq <= 1e-9_f32 {
+        return (p - a).length();
+    }
+    let t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len_sq).clamp(0.0_f32, 1.0_f32);
+    let proj = egui::pos2(a.x + ab.x * t, a.y + ab.y * t);
+    (p - proj).length()
+}
+
+fn is_line_like_shape(kind: &ShapeKind) -> bool {
+    matches!(
+        kind,
+        ShapeKind::Line
+            | ShapeKind::Arrow
+            | ShapeKind::ArrowLeft
+            | ShapeKind::DoubleArrow
+            | ShapeKind::DimensionLine
+            | ShapeKind::OrthogonalConnector
+    )
+}
+
+fn handle_cursor_icon(handle: ResizeHandle) -> egui::CursorIcon {
+    match handle {
+        ResizeHandle::TopLeft | ResizeHandle::BottomRight => egui::CursorIcon::ResizeNwSe,
+        ResizeHandle::TopRight | ResizeHandle::BottomLeft => egui::CursorIcon::ResizeNeSw,
+        ResizeHandle::TopCenter | ResizeHandle::BottomCenter => egui::CursorIcon::ResizeRow,
+        ResizeHandle::LeftCenter | ResizeHandle::RightCenter => egui::CursorIcon::ResizeColumn,
+        ResizeHandle::RotateStalk => egui::CursorIcon::Crosshair,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CreationGeometry {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    rotation_deg: f32,
+}
+
+fn line_shape_kind_for_tool(tool: ToolKind) -> Option<ShapeKind> {
+    match tool {
+        ToolKind::Line => Some(ShapeKind::Line),
+        ToolKind::Arrow => Some(ShapeKind::Arrow),
+        ToolKind::DimensionLine => Some(ShapeKind::DimensionLine),
+        _ => None,
+    }
+}
+
+/// ArrowLeft draws its head at the local top-left corner; rotating the element
+/// by an extra 180 degrees puts that head at the drag end.
+fn line_direction_offset_deg(kind: ShapeKind) -> f32 {
+    match kind {
+        ShapeKind::ArrowLeft => 180.0_f32,
+        _ => 0.0_f32,
+    }
+}
+
+/// Geometry for a shape/frame created by dragging from `start` to `end`.
+/// Lines/arrows are stored as a thin rotated rect (length = drag distance,
+/// rotation = drag direction), so arrowheads render at the release point for
+/// every drag quadrant; non-line tools keep the dragged AABB (thin strips stay
+/// thin). Click-vs-drag defaults are handled by the caller.
+fn drag_creation_geometry_for_kind(
+    line_kind: Option<ShapeKind>,
+    start: egui::Pos2,
+    end: egui::Pos2,
+) -> CreationGeometry {
+    if let Some(kind) = line_kind {
+        let delta = end - start;
+        let length = delta.length().max(1.0_f32);
+        let mid = start + delta * 0.5_f32;
+        let angle = delta.y.atan2(delta.x).to_degrees();
+        CreationGeometry {
+            x: mid.x - length * 0.5_f32,
+            y: mid.y - LINE_THICKNESS_PT * 0.5_f32,
+            width: length,
+            height: LINE_THICKNESS_PT,
+            rotation_deg: normalize_deg(angle + line_direction_offset_deg(kind)),
+        }
+    } else {
+        CreationGeometry {
+            x: start.x.min(end.x),
+            y: start.y.min(end.y),
+            width: (end.x - start.x).abs().max(MIN_DRAG_DIMENSION_PT),
+            height: (end.y - start.y).abs().max(MIN_DRAG_DIMENSION_PT),
+            rotation_deg: 0.0_f32,
+        }
+    }
+}
+
+fn drag_creation_geometry(tool: ToolKind, start: egui::Pos2, end: egui::Pos2) -> CreationGeometry {
+    drag_creation_geometry_for_kind(line_shape_kind_for_tool(tool), start, end)
+}
+
+/// Reproduces the canvas "auto-shrink to fit" search so the inline text editor can
+/// use the same font size the canvas paints (avoids a visible reflow on enter/exit).
+#[allow(clippy::too_many_arguments)]
+fn fitted_text_font_size(
+    painter: &egui::Painter,
+    text: &str,
+    style: &TextStyle,
+    col_w: f32,
+    usable_h: f32,
+    col_count: usize,
+    zoom: f32,
+    font_family: &egui::FontFamily,
+) -> f32 {
+    if !style.auto_shrink_to_fit || text.trim().is_empty() {
+        return style.font_size;
+    }
+    let mut low = 5.0_f32;
+    let mut high = style.font_size.max(5.0_f32);
+    let mut best = style.font_size;
+    for _ in 0..7 {
+        let mid = (low + high) * 0.5_f32;
+        let test_fid = egui::FontId::new(mid * zoom, font_family.clone());
+        let test_fmt = egui::TextFormat {
+            font_id: test_fid,
+            color: egui::Color32::PLACEHOLDER,
+            line_height: Some(mid * zoom * style.line_height_factor.clamp(0.8_f32, 3.0_f32)),
+            ..Default::default()
+        };
+        let mut test_job = egui::text::LayoutJob::default();
+        test_job.wrap.max_width = col_w * (col_count as f32);
+        test_job.wrap.break_anywhere = false;
+        test_job.append(text, 0.0, test_fmt);
+        let h = painter.layout_job(test_job).size().y;
+        if h <= usable_h * (col_count as f32) {
+            best = mid;
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    best
+}
+
+/// Renders a UTC timestamp in ISO-8601 form without pulling in a date crate
+/// (used by the crash telemetry hook).
+fn format_utc_timestamp(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let secs_of_day = unix_secs % 86_400;
+    let (hour, minute, second) = (secs_of_day / 3600, (secs_of_day % 3600) / 60, secs_of_day % 60);
+    // Howard Hinnant's civil-from-days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, month, day, hour, minute, second)
+}
+
+/// Map a document point onto a table cell, honouring element rotation.
+/// Returns `None` if the element is not a table or has no cells. Points on the
+/// right/bottom border and slightly-out floating-point overshoots saturate to
+/// the last row/column instead of falling back to cell (0, 0).
+fn table_cell_at_doc_pt(elem: &LayoutElement, doc_pos: egui::Pos2) -> Option<(usize, usize)> {
+    let ElementPayload::Table { rows, cols, col_widths, row_heights, .. } = &elem.payload else {
+        return None;
+    };
+    let rows = *rows;
+    let cols = *cols;
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let unrot_pos = if elem.rotation_deg.abs() > 0.001_f32 {
+        let c = egui::pos2(elem.x + elem.width * 0.5_f32, elem.y + elem.height * 0.5_f32);
+        let r = -elem.rotation_deg.to_radians();
+        let dx = doc_pos.x - c.x;
+        let dy = doc_pos.y - c.y;
+        egui::pos2(c.x + dx * r.cos() - dy * r.sin(), c.y + dx * r.sin() + dy * r.cos())
+    } else {
+        doc_pos
+    };
+    let local_x = (unrot_pos.x - elem.x).clamp(0.0_f32, elem.width.max(0.0_f32));
+    let local_y = (unrot_pos.y - elem.y).clamp(0.0_f32, elem.height.max(0.0_f32));
+    let eff_col_w: Vec<f32> = if col_widths.len() == cols {
+        col_widths.clone()
+    } else {
+        vec![elem.width / (cols as f32).max(1.0_f32); cols]
+    };
+    let eff_row_h: Vec<f32> = if row_heights.len() == rows {
+        row_heights.clone()
+    } else {
+        vec![elem.height / (rows as f32).max(1.0_f32); rows]
+    };
+    let total_w: f32 = eff_col_w.iter().sum();
+    let total_h: f32 = eff_row_h.iter().sum();
+    let scale_w = if total_w > 0.0_f32 { elem.width / total_w } else { 1.0_f32 };
+    let scale_h = if total_h > 0.0_f32 { elem.height / total_h } else { 1.0_f32 };
+
+    let mut click_c = cols - 1;
+    let mut accum_x = 0.0_f32;
+    for (ci, &cw) in eff_col_w.iter().enumerate() {
+        let sc_w = cw * scale_w;
+        if local_x <= accum_x + sc_w || ci + 1 == cols {
+            click_c = ci;
+            break;
+        }
+        accum_x += sc_w;
+    }
+    let mut click_r = rows - 1;
+    let mut accum_y = 0.0_f32;
+    for (ri, &rh) in eff_row_h.iter().enumerate() {
+        let sc_h = rh * scale_h;
+        if local_y <= accum_y + sc_h || ri + 1 == rows {
+            click_r = ri;
+            break;
+        }
+        accum_y += sc_h;
+    }
+    Some((click_r.min(rows - 1), click_c.min(cols - 1)))
+}
+
+#[derive(Clone, Copy)]
+enum DoubleClickTarget {
+    Text,
+    Picture,
+    Shape,
+    Table(usize, usize),
+}
+
+// ============================================================================
+// 9. APPLICATION ENTRY POINT
+// ============================================================================
+
+static CRASH_HOOK_IN_PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn install_crash_telemetry_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        use std::io::Write;
+        // Re-entrancy guard: if formatting/writing the report itself panics,
+        // don't recurse into the hook forever. One report per process is enough.
+        if CRASH_HOOK_IN_PROGRESS.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "runtime panic".to_string()
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let thread = std::thread::current().name().unwrap_or("unknown").to_string();
+        let report = format!(
+            "OXIDE PUBLISHER RUNTIME PANIC\nTimestamp: {} (unix {})\nVersion: {} {}\nThread: {}\nLocation: {}\nReason: {}\n\n",
+            format_utc_timestamp(now),
+            now,
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+            thread,
+            loc,
+            payload
+        );
+        // Append so a previous crash report is not overwritten; best-effort only.
+        let path = app_data_path("oxide_publisher_crash.log");
+        let mut written = false;
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            written = file.write_all(report.as_bytes()).is_ok();
+        }
+        if !written {
+            let _ = std::fs::write(&path, report.as_bytes());
+        }
+        // `eprintln!` panics if stderr is a broken pipe; write manually and ignore errors.
+        let stderr = std::io::stderr();
+        let mut lock = stderr.lock();
+        let _ = lock.write_all(report.as_bytes());
+        let _ = lock.flush();
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: f32, b: f32, eps: f32) -> bool {
+        (a - b).abs() <= eps
+    }
+
+    fn pos_near(a: egui::Pos2, b: egui::Pos2, eps: f32) -> bool {
+        (a - b).length() <= eps
+    }
+
+    fn geometry_rect(g: &CreationGeometry) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(g.x, g.y), egui::vec2(g.width, g.height))
+    }
+
+    /// World endpoints of the rendered line (left_top -> right_bottom).
+    fn rendered_line_endpoints(g: &CreationGeometry) -> (egui::Pos2, egui::Pos2) {
+        let r = geometry_rect(g);
+        (
+            rotate_point_about(r.center(), r.left_top(), g.rotation_deg),
+            rotate_point_about(r.center(), r.right_bottom(), g.rotation_deg),
+        )
+    }
+
+    #[test]
+    fn clamp_or_fallback_never_panics_on_inverted_or_invalid_bounds() {
+        assert_eq!(clamp_or_fallback(5.0, 20.0, 12.0, 12.0), 12.0);
+        assert_eq!(clamp_or_fallback(50.0, 20.0, 12.0, 12.0), 12.0);
+        assert_eq!(clamp_or_fallback(30.0, 20.0, 40.0, 12.0), 30.0);
+        assert_eq!(clamp_or_fallback(10.0, 20.0, 40.0, 12.0), 20.0);
+        assert_eq!(clamp_or_fallback(f32::NAN, 0.0, 1.0, 0.5), 0.5);
+        assert_eq!(clamp_or_fallback(0.5, f32::NAN, 1.0, 0.7), 0.7);
+    }
+
+    #[test]
+    fn crop_drag_small_picture_never_panics_for_any_handle() {
+        let handles = [
+            ResizeHandle::TopLeft,
+            ResizeHandle::TopCenter,
+            ResizeHandle::TopRight,
+            ResizeHandle::RightCenter,
+            ResizeHandle::BottomRight,
+            ResizeHandle::BottomCenter,
+            ResizeHandle::BottomLeft,
+            ResizeHandle::LeftCenter,
+        ];
+        // 10pt and 12pt pictures are both reachable (Inspector min 10, resize min 12).
+        for dim in [10.0_f32, 12.0_f32] {
+            let rect = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(dim, dim));
+            let full = picture_full_rect(rect, &ImageCrop::default(), false, false);
+            for handle in handles {
+                for mouse in [
+                    egui::pos2(0.0, 0.0),
+                    egui::pos2(100.0, 100.0),
+                    egui::pos2(200.0, 200.0),
+                    egui::pos2(-500.0, 400.0),
+                ] {
+                    let update = crop_drag_update(rect, 0.0, full, false, false, handle, mouse);
+                    assert!(update.rect.width().is_finite() && update.rect.width() >= 1.0);
+                    assert!(update.rect.height().is_finite() && update.rect.height() >= 1.0);
+                    assert!(update.crop.left.is_finite() && update.crop.right.is_finite());
+                    assert!(update.crop.top.is_finite() && update.crop.bottom.is_finite());
+                }
+            }
+            // Dragging a bracket either way on a sub-20pt picture must not change its geometry
+            // (the 20pt floor is unreachable, so there is no room to shrink).
+            let update = crop_drag_update(rect, 0.0, full, false, false, ResizeHandle::RightCenter, egui::pos2(50.0, 100.0));
+            assert!(approx(update.rect.width(), dim, 1e-3));
+            assert!(approx(update.rect.left(), rect.left(), 1e-3));
+        }
+    }
+
+    #[test]
+    fn crop_drag_unrotated_trims_and_keeps_full_image_fixed() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let full = picture_full_rect(rect, &ImageCrop::default(), false, false);
+        // Drag right bracket left by 20pt.
+        let update = crop_drag_update(rect, 0.0, full, false, false, ResizeHandle::RightCenter, egui::pos2(80.0, 50.0));
+        assert!(approx(update.rect.left(), 0.0, 1e-3));
+        assert!(approx(update.rect.width(), 80.0, 1e-3));
+        assert!(approx(update.crop.right, 0.2, 1e-4));
+        assert!(approx(update.crop.left, 0.0, 1e-4));
+        let new_full = picture_full_rect(update.rect, &update.crop, false, false);
+        assert!(approx(new_full.left(), full.left(), 1e-3));
+        assert!(approx(new_full.top(), full.top(), 1e-3));
+        assert!(approx(new_full.width(), full.width(), 1e-3));
+        assert!(approx(new_full.height(), full.height(), 1e-3));
+
+        // Shrinking to the 20pt floor keeps the full image fixed.
+        let update = crop_drag_update(rect, 0.0, full, false, false, ResizeHandle::RightCenter, egui::pos2(5.0, 50.0));
+        assert!(approx(update.rect.width(), 20.0, 1e-3));
+        assert!(approx(update.crop.right, 0.8, 1e-4));
+        let new_full = picture_full_rect(update.rect, &update.crop, false, false);
+        assert!(approx(new_full.left(), 0.0, 1e-3));
+        assert!(approx(new_full.width(), 100.0, 1e-3));
+
+        // Left bracket right by 20pt: opposite (right) edge fixed, full image fixed.
+        let update = crop_drag_update(rect, 0.0, full, false, false, ResizeHandle::LeftCenter, egui::pos2(20.0, 50.0));
+        assert!(approx(update.rect.left(), 20.0, 1e-3));
+        assert!(approx(update.rect.right(), 100.0, 1e-3));
+        assert!(approx(update.crop.left, 0.2, 1e-4));
+        let new_full = picture_full_rect(update.rect, &update.crop, false, false);
+        assert!(approx(new_full.left(), 0.0, 1e-3));
+        assert!(approx(new_full.width(), 100.0, 1e-3));
+    }
+
+    #[test]
+    fn crop_drag_flip_horizontal_maps_displayed_edges() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let crop0 = ImageCrop::default();
+        let full = picture_full_rect(rect, &crop0, true, false);
+        // Flipped: the displayed-right handle drags the image's LEFT trim.
+        let update = crop_drag_update(rect, 0.0, full, true, false, ResizeHandle::RightCenter, egui::pos2(80.0, 50.0));
+        assert!(approx(update.rect.left(), 0.0, 1e-3));
+        assert!(approx(update.rect.width(), 80.0, 1e-3));
+        assert!(approx(update.crop.left, 0.2, 1e-4));
+        assert!(approx(update.crop.right, 0.0, 1e-4));
+        let new_full = picture_full_rect(update.rect, &update.crop, true, false);
+        assert!(approx(new_full.left(), 0.0, 1e-3));
+        assert!(approx(new_full.width(), 100.0, 1e-3));
+
+        // Displayed-left handle drags the image's RIGHT trim.
+        let update = crop_drag_update(rect, 0.0, full, true, false, ResizeHandle::LeftCenter, egui::pos2(20.0, 50.0));
+        assert!(approx(update.rect.left(), 20.0, 1e-3));
+        assert!(approx(update.rect.width(), 80.0, 1e-3));
+        assert!(approx(update.crop.right, 0.2, 1e-4));
+        assert!(approx(update.crop.left, 0.0, 1e-4));
+        let new_full = picture_full_rect(update.rect, &update.crop, true, false);
+        assert!(approx(new_full.left(), 0.0, 1e-3));
+        assert!(approx(new_full.width(), 100.0, 1e-3));
+
+        // Flipped + already cropped: aperture offsets swap in picture_full_rect.
+        let crop = ImageCrop { left: 0.25, ..ImageCrop::default() };
+        let rect_c = egui::Rect::from_min_size(egui::pos2(50.0, 0.0), egui::vec2(75.0, 100.0));
+        let full_c = picture_full_rect(rect_c, &crop, true, false);
+        // flip_h: eff_left = crop.right = 0, eff_right = crop.left = 0.25
+        assert!(approx(full_c.left(), 50.0, 1e-3));
+        assert!(approx(full_c.width(), 100.0, 1e-3));
+    }
+
+    #[test]
+    fn crop_drag_rotated_picture_keeps_full_image_fixed_in_world() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let full = picture_full_rect(rect, &ImageCrop::default(), false, false);
+        let rotation = 90.0_f32;
+        let c0 = rect.center();
+        // LeftCentre bracket of the 90°-rotated frame is at world (50, 0); drag it down 10pt.
+        let update = crop_drag_update(rect, rotation, full, false, false, ResizeHandle::LeftCenter, egui::pos2(50.0, 10.0));
+        // Expected geometry from the derivation: crop left 10%, centre shifts down 5pt.
+        assert!(approx(update.crop.left, 0.1, 1e-4));
+        assert!(approx(update.crop.right, 0.0, 1e-4));
+        assert!(approx(update.rect.width(), 90.0, 1e-3));
+        assert!(approx(update.rect.center().x, 50.0, 1e-3));
+        assert!(approx(update.rect.center().y, 55.0, 1e-3));
+        // Bracket tracks the cursor for a normal-direction drag.
+        let new_left_center = egui::pos2(update.rect.left(), update.rect.center().y);
+        let world_bracket = rotate_point_about(update.rect.center(), new_left_center, rotation);
+        assert!(pos_near(world_bracket, egui::pos2(50.0, 10.0), 1e-3), "bracket at {world_bracket:?}");
+        // Full image is fixed in world space: the rotated corners of the *new* full rect (about the
+        // new centre) must cover exactly the same world region as the rotated corners of the
+        // *original* full rect (about the original centre). Compare as sets: cropping can shift
+        // which local corner maps to which world corner.
+        let new_full = picture_full_rect(update.rect, &update.crop, false, false);
+        assert!(approx(new_full.width(), 100.0, 1e-3));
+        assert!(approx(new_full.height(), 100.0, 1e-3));
+        let c1 = update.rect.center();
+        let initial_world: Vec<egui::Pos2> = [
+            full.left_top(),
+            full.right_top(),
+            full.right_bottom(),
+            full.left_bottom(),
+        ]
+        .into_iter()
+        .map(|p| rotate_point_about(c0, p, rotation))
+        .collect();
+        let moved_world: Vec<egui::Pos2> = [
+            new_full.left_top(),
+            new_full.right_top(),
+            new_full.right_bottom(),
+            new_full.left_bottom(),
+        ]
+        .into_iter()
+        .map(|p| rotate_point_about(c1, p, rotation))
+        .collect();
+        for moved in &moved_world {
+            assert!(
+                initial_world.iter().any(|w| pos_near(*moved, *w, 1e-2)),
+                "world corner {moved:?} not covered by initial world corners {initial_world:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rotation_stalk_grab_offset_does_not_jump() {
+        let center = egui::pos2(0.0, 0.0);
+        let press = egui::pos2(10.0, -36.0); // off-axis grab of the rotation knob
+        // Pressing without moving must leave the element rotation untouched.
+        assert!(approx(rotation_stalk_result(0.0, center, press, press, false), 0.0, 1e-4));
+        assert!(approx(rotation_stalk_result(30.0, center, press, press, false), 30.0, 1e-4));
+        // Moving the cursor by a known world angle adds exactly that delta.
+        let r = 36.0_f32;
+        let press_top = egui::pos2(0.0, -r);
+        let cur_right = egui::pos2(r, 0.0); // +90° around the up-vector
+        assert!(approx(rotation_stalk_result(0.0, center, press_top, cur_right, false), 90.0, 1e-3));
+        assert!(approx(rotation_stalk_result(350.0, center, press_top, cur_right, false), 80.0, 1e-3));
+        // Shift snaps to 15° steps.
+        let cur_slight = egui::pos2(10.0, -36.0);
+        assert!(approx(rotation_stalk_result(0.0, center, press_top, cur_slight, true), 15.0, 1e-3));
+    }
+
+    #[test]
+    fn line_drag_geometry_preserves_direction_and_thin_aspect() {
+        // Thin rectangles must keep their dragged dimensions.
+        let thin = drag_creation_geometry(ToolKind::Rectangle, egui::pos2(100.0, 100.0), egui::pos2(500.0, 108.0));
+        assert_eq!((thin.x, thin.y, thin.width, thin.height, thin.rotation_deg), (100.0, 100.0, 400.0, 8.0, 0.0));
+
+        // Arrow dragged up-left: arrowhead must land at the release point.
+        let start = egui::pos2(300.0, 300.0);
+        let end = egui::pos2(100.0, 100.0);
+        let arrow = drag_creation_geometry(ToolKind::Arrow, start, end);
+        let (a, tip) = rendered_line_endpoints(&arrow);
+        assert!(pos_near(a, start, 2.0), "start {a:?} vs {start:?}");
+        assert!(pos_near(tip, end, 2.0), "tip {tip:?} vs {end:?}");
+
+        // Arrow dragged up-right.
+        let start = egui::pos2(100.0, 300.0);
+        let end = egui::pos2(400.0, 100.0);
+        let arrow = drag_creation_geometry(ToolKind::Arrow, start, end);
+        let (a, tip) = rendered_line_endpoints(&arrow);
+        assert!(pos_near(a, start, 2.0), "start {a:?} vs {start:?}");
+        assert!(pos_near(tip, end, 2.0), "tip {tip:?} vs {end:?}");
+
+        // Plain line likewise points from press to release.
+        let line = drag_creation_geometry(ToolKind::Line, start, end);
+        let (a, b) = rendered_line_endpoints(&line);
+        assert!(pos_near(a, start, 2.0), "start {a:?} vs {start:?}");
+        assert!(pos_near(b, end, 2.0), "end {b:?} vs {end:?}");
+
+        // ArrowLeft draws its head at the local top-left, so the extra 180° puts it at the end.
+        let left_arrow = drag_creation_geometry_for_kind(Some(ShapeKind::ArrowLeft), start, end);
+        let (tip, tail) = rendered_line_endpoints(&left_arrow);
+        assert!(pos_near(tip, end, 2.0), "left-arrow tip {tip:?} vs {end:?}");
+        assert!(pos_near(tail, start, 2.0), "left-arrow tail {tail:?} vs {start:?}");
+
+        // DoubleArrow has heads at both ends.
+        let dbl = drag_creation_geometry_for_kind(Some(ShapeKind::DoubleArrow), start, end);
+        let (a, b) = rendered_line_endpoints(&dbl);
+        assert!(pos_near(a, start, 2.0));
+        assert!(pos_near(b, end, 2.0));
+
+        // DimensionLine is drawn along the local horizontal axis through the rect centre.
+        let dim = drag_creation_geometry(ToolKind::DimensionLine, start, end);
+        let r = geometry_rect(&dim);
+        let p0 = rotate_point_about(r.center(), egui::pos2(r.left(), r.center().y), dim.rotation_deg);
+        let p1 = rotate_point_about(r.center(), egui::pos2(r.right(), r.center().y), dim.rotation_deg);
+        assert!(pos_near(p0, start, 1e-2), "dim start {p0:?} vs {start:?}");
+        assert!(pos_near(p1, end, 1e-2), "dim end {p1:?} vs {end:?}");
+    }
+
+    #[test]
+    fn snap_axis_delta_uses_rotated_aabb() {
+        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(100.0, 100.0));
+        let aabb = rotated_rect_aabb(rect, 45.0);
+        assert!(approx(aabb.width(), 141.421, 0.05));
+        assert!(approx(aabb.center().x, 150.0, 1e-3));
+        // Candidate left edge (aabb.left + delta) snaps to a target 3pt away.
+        let target = aabb.left() + 3.0;
+        let (delta, snapped) = snap_axis_delta(aabb, true, 0.0, &[target], 8.5).expect("should snap");
+        assert!(approx(snapped, target, 1e-4));
+        assert!(approx(aabb.left() + delta, target, 1e-3));
+        // Centre snapping works too.
+        let centre_target = aabb.center().x + 1.0;
+        let (delta, snapped) = snap_axis_delta(aabb, true, 0.0, &[centre_target], 8.5).expect("centre snap");
+        assert!(approx(snapped, centre_target, 1e-4));
+        assert!(approx(aabb.center().x + delta, centre_target, 1e-3));
+        // Outside the threshold nothing snaps.
+        assert!(snap_axis_delta(aabb, true, 0.0, &[aabb.left() + 20.0], 8.5).is_none());
+        // Vertical axis.
+        let top_target = aabb.top() - 2.0;
+        let (delta, snapped) = snap_axis_delta(aabb, false, 0.0, &[top_target], 8.5).expect("vertical snap");
+        assert!(approx(snapped, top_target, 1e-4));
+        assert!(approx(aabb.top() + delta, top_target, 1e-3));
+    }
+
+    #[test]
+    fn point_to_segment_distance_supports_thin_line_hit_tolerance() {
+        let a = egui::pos2(0.0, 0.0);
+        let b = egui::pos2(100.0, 0.0);
+        assert!(approx(distance_point_to_segment(egui::pos2(50.0, 3.0), a, b), 3.0, 1e-4));
+        assert!(approx(distance_point_to_segment(egui::pos2(50.0, 0.0), a, b), 0.0, 1e-4));
+        // Beyond either end, distance is measured to the nearest endpoint.
+        assert!(approx(distance_point_to_segment(egui::pos2(-10.0, 0.0), a, b), 10.0, 1e-4));
+        assert!(approx(distance_point_to_segment(egui::pos2(110.0, 0.0), a, b), 10.0, 1e-4));
+        assert!(approx(distance_point_to_segment(egui::pos2(-3.0, 4.0), a, b), 5.0, 1e-4));
+        // Degenerate segment behaves like a point.
+        assert!(approx(distance_point_to_segment(egui::pos2(3.0, 4.0), a, a), 5.0, 1e-4));
+    }
+
+    #[test]
+    fn table_cell_hit_mapping_handles_rotation_and_borders() {
+        let make_table = |rotation_deg: f32| LayoutElement {
+            id: 1,
+            name: "Table".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+            rotation_deg,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            payload: ElementPayload::Table {
+                rows: 2,
+                cols: 2,
+                cells: vec![vec![String::new(), String::new()], vec![String::new(), String::new()]],
+                col_widths: vec![50.0, 50.0],
+                row_heights: vec![50.0, 50.0],
+                cell_padding_pt: 4.0,
+                border_color: [0, 0, 0, 255],
+                border_width: 1.0,
+                header_fill: None,
+                alt_row_fill: None,
+            },
+        };
+        let table = make_table(0.0);
+        assert_eq!(table_cell_at_doc_pt(&table, egui::pos2(10.0, 10.0)), Some((0, 0)));
+        assert_eq!(table_cell_at_doc_pt(&table, egui::pos2(90.0, 10.0)), Some((0, 1)));
+        assert_eq!(table_cell_at_doc_pt(&table, egui::pos2(90.0, 90.0)), Some((1, 1)));
+        // Border overshoot saturates to the last cell instead of (0, 0).
+        assert_eq!(table_cell_at_doc_pt(&table, egui::pos2(100.0, 100.0)), Some((1, 1)));
+
+        // 90° rotated: local cell (0,0) centre (25,25) maps to world (75,25).
+        let rotated = make_table(90.0);
+        assert_eq!(table_cell_at_doc_pt(&rotated, egui::pos2(75.0, 25.0)), Some((0, 0)));
+        // local cell (1,1) centre (75,75) -> world (25,75).
+        assert_eq!(table_cell_at_doc_pt(&rotated, egui::pos2(25.0, 75.0)), Some((1, 1)));
+
+        // Non-table payload yields None.
+        let text = LayoutElement {
+            id: 2,
+            name: "Text".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            payload: ElementPayload::TextFrame {
+                text: String::new(),
+                style: TextStyle::default(),
+                columns: 1,
+                column_gutter_pt: 0.0,
+                padding_pt: [0.0; 4],
+                vertical_align: VerticalAlign::Top,
+                is_overset: false,
+            },
+        };
+        assert!(table_cell_at_doc_pt(&text, egui::pos2(5.0, 5.0)).is_none());
+    }
+
+    #[test]
+    fn utc_timestamp_formats_epoch_and_known_date() {
+        assert_eq!(format_utc_timestamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_utc_timestamp(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(format_utc_timestamp(951_782_400), "2000-02-29T00:00:00Z");
+    }
+}
+

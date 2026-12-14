@@ -1,0 +1,1535 @@
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+// 2. WINDOWS CLEARTYPE FONTS & HIGH-CONTRAST STUDIO PALETTES
+// ============================================================================
+
+#[derive(Clone, Copy, Debug)]
+pub struct StudioPalette {
+    pub panel_bg: egui::Color32,
+    pub deck_bg: egui::Color32,
+    pub ribbon_bg: egui::Color32,
+    pub ribbon_border: egui::Color32,
+    pub canvas_bg: egui::Color32,
+    pub paper_fill: egui::Color32,
+    pub paper_border: egui::Color32,
+    pub margin_guide: egui::Color32,
+    pub column_guide: egui::Color32,
+    pub center_guide: egui::Color32,
+    pub baseline_guide: egui::Color32,
+    pub bleed_guide: egui::Color32,
+    pub user_guide: egui::Color32,
+    pub ruler_bg: egui::Color32,
+    pub ruler_tick: egui::Color32,
+    pub snap_line: egui::Color32,
+    pub selection_box: egui::Color32,
+    pub handle_border: egui::Color32,
+    pub accent: egui::Color32,
+    pub accent_hover: egui::Color32,
+    pub text_main: egui::Color32,
+    pub text_muted: egui::Color32,
+    pub badge_bg: egui::Color32,
+    pub border: egui::Color32,
+}
+
+pub const PALETTE_LIGHT: StudioPalette = StudioPalette {
+    panel_bg: egui::Color32::from_rgb(248, 250, 252),        // Modern clean slate-50
+    deck_bg: egui::Color32::from_rgb(255, 255, 255),         // Pure white cards & panes
+    ribbon_bg: egui::Color32::from_rgb(255, 255, 255),       // Clean control surfaces
+    ribbon_border: egui::Color32::from_rgb(226, 232, 240),   // Refined slate-200 border
+    canvas_bg: egui::Color32::from_rgb(226, 232, 240),       // Slate-200 pasteboard (high contrast against white page)
+    paper_fill: egui::Color32::WHITE,                        // Pure white paper
+    paper_border: egui::Color32::from_rgb(203, 213, 225),    // Crisp slate-300 outline
+    margin_guide: egui::Color32::from_rgb(8, 145, 178),      // Process Cyan
+    column_guide: egui::Color32::from_rgb(2, 132, 199),      // Soft Blue
+    center_guide: egui::Color32::from_rgb(219, 39, 119),     // Precision Pink
+    baseline_guide: egui::Color32::from_rgb(194, 214, 242),  // Light blue baseline
+    bleed_guide: egui::Color32::from_rgb(220, 38, 38),       // Red Bleed
+    user_guide: egui::Color32::from_rgb(37, 99, 235),        // Royal Blue User Guide
+    ruler_bg: egui::Color32::from_rgb(241, 245, 249),        // Slate-100 ruler
+    ruler_tick: egui::Color32::from_rgb(148, 163, 184),      // Slate-400 tick marks
+    snap_line: egui::Color32::from_rgb(225, 29, 72),         // Rose snap line
+    selection_box: egui::Color32::from_rgb(37, 99, 235),     // Blue
+    handle_border: egui::Color32::from_rgb(29, 78, 216),
+    accent: egui::Color32::from_rgb(37, 99, 235),            // Electric Blue
+    accent_hover: egui::Color32::from_rgb(29, 78, 216),
+    text_main: egui::Color32::from_rgb(15, 23, 42),          // Slate-900 (ultra-crisp legibility)
+    text_muted: egui::Color32::from_rgb(100, 116, 139),      // Slate-500
+    badge_bg: egui::Color32::from_rgb(241, 245, 249),
+    border: egui::Color32::from_rgb(226, 232, 240),          // Slate-200 hairline
+};
+
+pub const PALETTE_DARK: StudioPalette = StudioPalette {
+    panel_bg: egui::Color32::from_rgb(24, 26, 31),           // Sleek charcoal slate (Linear aesthetic)
+    deck_bg: egui::Color32::from_rgb(18, 20, 24),            // Deep contrasted backdrop
+    ribbon_bg: egui::Color32::from_rgb(30, 33, 40),          // Elevated control surfaces
+    ribbon_border: egui::Color32::from_rgb(46, 51, 62),      // Refined hairline border
+    canvas_bg: egui::Color32::from_rgb(14, 15, 18),          // Immersive dark pasteboard
+    paper_fill: egui::Color32::WHITE,                        // Pure white paper
+    paper_border: egui::Color32::from_rgb(70, 77, 92),       // Subtle shadow outline
+    margin_guide: egui::Color32::from_rgb(6, 182, 212),      // Clean Cyan
+    column_guide: egui::Color32::from_rgb(14, 165, 233),     // Soft Sky Blue
+    center_guide: egui::Color32::from_rgb(236, 72, 153),     // Precision Pink
+    baseline_guide: egui::Color32::from_rgb(51, 65, 85),     // Deep Slate
+    bleed_guide: egui::Color32::from_rgb(239, 68, 68),       // Red Bleed
+    user_guide: egui::Color32::from_rgb(59, 130, 246),       // Precision Royal Blue
+    ruler_bg: egui::Color32::from_rgb(20, 22, 27),           // Dark ruler
+    ruler_tick: egui::Color32::from_rgb(100, 116, 139),      // Slate-400 ticks
+    snap_line: egui::Color32::from_rgb(244, 63, 94),         // Vivid Rose snap line
+    selection_box: egui::Color32::from_rgb(59, 130, 246),    // Electric Blue
+    handle_border: egui::Color32::from_rgb(29, 78, 216),
+    accent: egui::Color32::from_rgb(59, 130, 246),           // Electric Blue accent
+    accent_hover: egui::Color32::from_rgb(96, 165, 250),
+    text_main: egui::Color32::from_rgb(248, 250, 252),       // Crisp anti-aliased legibility
+    text_muted: egui::Color32::from_rgb(148, 163, 184),      // Slate-400
+    badge_bg: egui::Color32::from_rgb(36, 40, 50),
+    border: egui::Color32::from_rgb(42, 47, 58),             // Hairline border
+};
+
+#[inline]
+pub(crate) fn semibold_family() -> egui::FontFamily {
+    egui::FontFamily::Name("SegoeSemibold".into())
+}
+
+#[inline]
+pub(crate) fn semibold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, semibold_family())
+}
+
+
+// ============================================================================
+// GIMP / SCRIBUS-STYLE PERSISTENT FONT CACHE ARCHITECTURE
+// ============================================================================
+
+
+pub const SETTINGS_FILE: &str = "oxide_settings.json";
+pub const AUTOSAVE_FILE: &str = "oxide_autosave.oxpub";
+
+/// Resolves a path inside the per-user application data directory.
+///
+/// On Windows this prefers `%APPDATA%\OxideStudioPublisher`, then `%LOCALAPPDATA%\OxideStudioPublisher`.
+/// Only if neither environment directory can be created does it fall back to the current working
+/// directory (documented last resort); configuration and font-cache *reads* never read from the
+/// CWD, so an untrusted working directory cannot inject settings or font paths.
+pub fn app_data_path(filename: &str) -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        for var in ["APPDATA", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(var) {
+                if base.trim().is_empty() {
+                    continue;
+                }
+                let dir = std::path::PathBuf::from(base).join("OxideStudioPublisher");
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    return dir.join(filename);
+                }
+            }
+        }
+        std::env::current_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from("."))
+            .join(filename)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::path::PathBuf::from(filename)
+    }
+}
+
+/// Writes a file atomically (temp file in the same directory, fsync, rename over destination).
+/// Falls back to a direct write only when the target is not a normal file path.
+pub(crate) fn atomic_write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(dir) = parent {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("oxide_file");
+    let tmp_name = format!(".{}.tmp.{}", file_name, std::process::id());
+    let tmp_path = match parent {
+        Some(dir) => dir.join(tmp_name),
+        None => std::path::PathBuf::from(tmp_name),
+    };
+    let write_result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp_path, path)
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_result
+}
+
+pub(crate) fn sanitize_ui_scale(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.85_f32, 1.5_f32)
+    } else {
+        1.0_f32
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StudioSettings {
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    #[serde(default)]
+    pub recent_files: Vec<String>,
+    #[serde(default)]
+    pub dark_mode: bool,
+}
+
+fn default_ui_scale() -> f32 { 1.0_f32 }
+
+impl Default for StudioSettings {
+    fn default() -> Self {
+        Self { ui_scale: 1.0_f32, recent_files: Vec::new(), dark_mode: false }
+    }
+}
+
+impl StudioSettings {
+    /// Loads settings from the per-user app-data directory only (never from the CWD).
+    /// Invalid or out-of-range values are corrected instead of failing the whole load.
+    pub fn load() -> Self {
+        let mut settings: StudioSettings = std::fs::read_to_string(app_data_path(SETTINGS_FILE))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        settings.ui_scale = sanitize_ui_scale(settings.ui_scale);
+        settings.recent_files.retain(|p| !p.trim().is_empty());
+        settings.recent_files.truncate(10);
+        settings
+    }
+
+    pub fn save(&self) {
+        let mut clean = self.clone();
+        clean.ui_scale = sanitize_ui_scale(clean.ui_scale);
+        clean.recent_files.truncate(10);
+        if let Ok(json) = serde_json::to_string_pretty(&clean) {
+            let _ = atomic_write_file(&app_data_path(SETTINGS_FILE), json.as_bytes());
+        }
+    }
+
+    pub fn push_recent(&mut self, path: &str) {
+        if path.trim().is_empty() {
+            return;
+        }
+        self.recent_files.retain(|p| !p.eq_ignore_ascii_case(path));
+        self.recent_files.insert(0, path.to_string());
+        self.recent_files.truncate(10);
+        self.save();
+    }
+}
+
+fn csv_finish_field(field: &mut String, was_quoted: bool) -> String {
+    if was_quoted {
+        std::mem::take(field)
+    } else {
+        let trimmed = field.trim().to_string();
+        field.clear();
+        trimmed
+    }
+}
+
+fn csv_finish_row(
+    rows: &mut Vec<Vec<String>>,
+    row: &mut Vec<String>,
+    field: &mut String,
+    was_quoted: &mut bool,
+    row_started: &mut bool,
+    row_quoted: &mut bool,
+) {
+    // Skip truly blank lines (but keep an explicit quoted empty row such as `""`).
+    if !*row_started && row.is_empty() && field.is_empty() && !*was_quoted && !*row_quoted {
+        return;
+    }
+    row.push(csv_finish_field(field, *was_quoted));
+    let is_blank = row.len() == 1 && row[0].is_empty() && !*row_quoted;
+    if !is_blank {
+        rows.push(std::mem::take(row));
+    } else {
+        row.clear();
+    }
+    *was_quoted = false;
+    *row_started = false;
+    *row_quoted = false;
+}
+
+/// RFC-4180-style CSV parser: supports quoted fields with embedded commas/newlines, doubled quotes
+/// (`""`), CRLF/LF, and a leading UTF-8 BOM. Whitespace inside quotes is preserved; unquoted fields
+/// are trimmed. Blank lines are skipped.
+pub fn parse_csv_content(content: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let clean_content = content.trim_start_matches('\u{FEFF}');
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut was_quoted = false;
+    let mut row_started = false;
+    let mut row_quoted = false;
+    let mut chars = clean_content.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' && !was_quoted && field.trim().is_empty() {
+            field.clear();
+            in_quotes = true;
+            was_quoted = true;
+            row_started = true;
+            row_quoted = true;
+            continue;
+        }
+        // Ignore whitespace between a closing quote and the next delimiter.
+        if was_quoted && (ch == ' ' || ch == '\t') {
+            continue;
+        }
+        match ch {
+            ',' => {
+                row.push(csv_finish_field(&mut field, was_quoted));
+                was_quoted = false;
+                row_started = true;
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                csv_finish_row(
+                    &mut rows,
+                    &mut row,
+                    &mut field,
+                    &mut was_quoted,
+                    &mut row_started,
+                    &mut row_quoted,
+                );
+            }
+            '\n' => {
+                csv_finish_row(
+                    &mut rows,
+                    &mut row,
+                    &mut field,
+                    &mut was_quoted,
+                    &mut row_started,
+                    &mut row_quoted,
+                );
+            }
+            other => {
+                field.push(other);
+                row_started = true;
+            }
+        }
+    }
+    if in_quotes || was_quoted || row_started || !row.is_empty() || !field.is_empty() {
+        csv_finish_row(
+            &mut rows,
+            &mut row,
+            &mut field,
+            &mut was_quoted,
+            &mut row_started,
+            &mut row_quoted,
+        );
+    }
+    if rows.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let headers = rows.remove(0);
+        (headers, rows)
+    }
+}
+
+pub const FONT_CACHE_FILE: &str = "oxide_font_cache.json";
+
+/// Current font cache schema version. Bumped to 3 after TTC/OTF/face-index and style-slot fixes;
+/// old caches are rebuilt instead of reused.
+pub const FONT_CACHE_VERSION: u32 = 3;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FontCacheEntry {
+    pub family: String,
+    #[serde(default)]
+    pub regular_file: String,
+    #[serde(default)]
+    pub regular_index: u32,
+    #[serde(default)]
+    pub bold_file: Option<String>,
+    #[serde(default)]
+    pub bold_index: u32,
+    #[serde(default)]
+    pub italic_file: Option<String>,
+    #[serde(default)]
+    pub italic_index: u32,
+    #[serde(default)]
+    pub bold_italic_file: Option<String>,
+    #[serde(default)]
+    pub bold_italic_index: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FontCache {
+    pub version: u32,
+    pub fonts: Vec<FontCacheEntry>,
+}
+
+/// Builds an `egui::FontData` that loads a specific face from a font/collection, e.g. face `index`
+/// of a `.ttc` collection.
+pub fn make_font_data(font: Vec<u8>, index: u32) -> egui::FontData {
+    egui::FontData {
+        font: std::borrow::Cow::Owned(font),
+        index,
+        tweak: Default::default(),
+    }
+}
+
+/// Validates a single font face using the same parser stack egui/epaint uses (ab_glyph /
+/// ttf-parser). Accepts TrueType, OpenType/CFF, and TTC collections (with the face index), and
+/// rejects malformed data or units-per-em values that would make epaint panic later.
+pub fn is_valid_font(data: &[u8], index: u32) -> bool {
+    if data.len() < 12 {
+        return false;
+    }
+    use ab_glyph::Font as _;
+    match ab_glyph::FontRef::try_from_slice_and_index(data, index) {
+        Ok(font) => match font.units_per_em() {
+            Some(upm) => (16.0..=16384.0).contains(&upm),
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// Backwards-compatible alias validating face 0.
+pub fn is_valid_ttf(data: &[u8]) -> bool {
+    is_valid_font(data, 0)
+}
+
+/// Directories that hold installed fonts. `resolve_font_path` refuses files outside these roots
+/// so a tampered cache/cache-entry cannot point at arbitrary files.
+fn font_roots() -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        roots.push(std::path::PathBuf::from(r"C:\Windows\Fonts"));
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            if !local_app.trim().is_empty() {
+                roots.push(
+                    std::path::PathBuf::from(local_app)
+                        .join("Microsoft")
+                        .join("Windows")
+                        .join("Fonts"),
+                );
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        for dir in [
+            "/usr/share/fonts/truetype",
+            "/usr/share/fonts",
+            "/usr/local/share/fonts",
+            "/System/Library/Fonts",
+            "/Library/Fonts",
+        ] {
+            roots.push(std::path::PathBuf::from(dir));
+        }
+    }
+    roots
+}
+
+fn is_under_font_root(candidate: &std::path::Path) -> bool {
+    let Ok(canon) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    font_roots().iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canon_root| canon.starts_with(&canon_root))
+            .unwrap_or(false)
+    })
+}
+
+/// Resolves a font file name from the cache. Absolute paths are accepted only when they resolve
+/// (after canonicalization) inside a known font directory; relative names may not traverse with
+/// `..` and are looked up in the system/user font directories.
+pub(crate) fn resolve_font_path(filename: &str) -> Option<std::path::PathBuf> {
+    if filename.trim().is_empty() {
+        return None;
+    }
+    let p = std::path::Path::new(filename);
+    if p.is_absolute() {
+        if p.is_file() && is_under_font_root(p) {
+            return std::fs::canonicalize(p).ok();
+        }
+        return None;
+    }
+    if p.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    }) {
+        return None;
+    }
+    for root in font_roots() {
+        let candidate = root.join(p);
+        if candidate.is_file() && is_under_font_root(&candidate) {
+            if let Ok(canon) = std::fs::canonicalize(&candidate) {
+                return Some(canon);
+            }
+        }
+    }
+    None
+}
+
+const MAX_FONT_FACES_PER_COLLECTION: usize = 512;
+
+/// One named face inside a font file/collection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedFontFace {
+    pub family: String,
+    pub style: String,
+    /// Face index for `FontData.index` / `try_from_slice_and_index` (0 for single-face fonts).
+    pub index: u32,
+}
+
+fn name_platform_rank(platform_id: u16, encoding_id: u16, language_id: u16) -> u16 {
+    match platform_id {
+        // Windows platform: English language ids (0x0409, 0x0809, ...) are preferred.
+        3 => {
+            if (language_id & 0x00FF) == 0x0009 {
+                5
+            } else {
+                4
+            }
+        }
+        // Unicode platform.
+        0 => 3,
+        // Macintosh platform: English (language 0) / Roman encoding preferred.
+        1 => {
+            if language_id == 0 {
+                3
+            } else if encoding_id == 0 {
+                2
+            } else {
+                1
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn decode_name_value(platform_id: u16, raw: &[u8]) -> Option<String> {
+    match platform_id {
+        0 | 3 => {
+            if raw.len() < 2 {
+                return None;
+            }
+            let u16s: Vec<u16> = raw
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16(&u16s).ok()
+        }
+        1 => Some(raw.iter().map(|&b| b as char).collect()),
+        _ => None,
+    }
+}
+
+/// Parses an OpenType `name` table, choosing the highest-ranked (English/Unicode) records.
+/// Name IDs 16/17 (typographic family/subfamily) are preferred over 1/2 on equal rank.
+fn parse_name_table(nt: &[u8]) -> Option<(String, String)> {
+    if nt.len() < 6 {
+        return None;
+    }
+    let count = u16::from_be_bytes([nt[2], nt[3]]) as usize;
+    let str_offset = u16::from_be_bytes([nt[4], nt[5]]) as usize;
+
+    let mut family: Option<(u16, String)> = None;
+    let mut style: Option<(u16, String)> = None;
+
+    for r in 0..count {
+        let rec_off = match 6usize.checked_add(r.checked_mul(12)?) {
+            Some(v) => v,
+            None => break,
+        };
+        if rec_off + 12 > nt.len() {
+            break;
+        }
+        let platform_id = u16::from_be_bytes([nt[rec_off], nt[rec_off + 1]]);
+        let encoding_id = u16::from_be_bytes([nt[rec_off + 2], nt[rec_off + 3]]);
+        let language_id = u16::from_be_bytes([nt[rec_off + 4], nt[rec_off + 5]]);
+        let name_id = u16::from_be_bytes([nt[rec_off + 6], nt[rec_off + 7]]);
+        let length = u16::from_be_bytes([nt[rec_off + 8], nt[rec_off + 9]]) as usize;
+        let s_off = u16::from_be_bytes([nt[rec_off + 10], nt[rec_off + 11]]) as usize;
+
+        if !matches!(name_id, 1 | 2 | 16 | 17) {
+            continue;
+        }
+        let start = match str_offset.checked_add(s_off) {
+            Some(v) => v,
+            None => continue,
+        };
+        let end = match start.checked_add(length) {
+            Some(v) => v,
+            None => continue,
+        };
+        if start >= nt.len() || end > nt.len() || start >= end {
+            continue;
+        }
+        let raw = &nt[start..end];
+        let Some(decoded) = decode_name_value(platform_id, raw) else {
+            continue;
+        };
+        let clean = decoded.trim();
+        if clean.is_empty() || clean.starts_with('@') {
+            continue;
+        }
+        let base_rank = name_platform_rank(platform_id, encoding_id, language_id);
+        let is_typographic = matches!(name_id, 16 | 17);
+        let rank = base_rank.saturating_mul(2) + if is_typographic { 1 } else { 0 };
+        let slot = if matches!(name_id, 16 | 1) {
+            &mut family
+        } else {
+            &mut style
+        };
+        let replace = match slot {
+            Some((best_rank, _)) => rank > *best_rank,
+            None => true,
+        };
+        if replace {
+            *slot = Some((rank, clean.to_string()));
+        }
+    }
+
+    let family = family?.1;
+    let sub = style.map(|(_, s)| s).unwrap_or_else(|| "Regular".to_string());
+    if family == "Arial" && sub.to_lowercase().contains("black") {
+        Some(("Arial Black".to_string(), "Regular".to_string()))
+    } else {
+        Some((family, sub))
+    }
+}
+
+fn parse_face_at(
+    file: &mut std::fs::File,
+    face_off: u64,
+    file_len: u64,
+    index: u32,
+) -> Option<ParsedFontFace> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if face_off >= file_len {
+        return None;
+    }
+    file.seek(SeekFrom::Start(face_off)).ok()?;
+    let mut hdr = [0u8; 12];
+    file.read_exact(&mut hdr).ok()?;
+
+    let tag = &hdr[0..4];
+    if tag != &[0, 1, 0, 0] && tag != b"true" && tag != b"OTTO" && tag != b"typ1" {
+        return None;
+    }
+
+    let num_tables = u16::from_be_bytes([hdr[4], hdr[5]]) as usize;
+    if num_tables == 0 || num_tables > 512 {
+        return None;
+    }
+    let dir_len = num_tables.checked_mul(16)?;
+    let dir_end = face_off.checked_add(12)?.checked_add(dir_len as u64)?;
+    if dir_end > file_len {
+        return None;
+    }
+
+    let mut dir_bytes = vec![0u8; dir_len];
+    file.read_exact(&mut dir_bytes).ok()?;
+
+    let mut name_off: Option<u64> = None;
+    let mut name_len: Option<usize> = None;
+    for i in 0..num_tables {
+        let off = i * 16;
+        if &dir_bytes[off..off + 4] == b"name" {
+            name_off = Some(u32::from_be_bytes([
+                dir_bytes[off + 8],
+                dir_bytes[off + 9],
+                dir_bytes[off + 10],
+                dir_bytes[off + 11],
+            ]) as u64);
+            name_len = Some(u32::from_be_bytes([
+                dir_bytes[off + 12],
+                dir_bytes[off + 13],
+                dir_bytes[off + 14],
+                dir_bytes[off + 15],
+            ]) as usize);
+            break;
+        }
+    }
+    let name_off = name_off?;
+    let name_len = name_len?;
+    if name_len == 0 || name_len > 1_000_000 {
+        return None;
+    }
+    // In a TTC, table offsets are relative to the beginning of the TTC file (tables are shared
+    // between faces), not to the individual face's offset table. For standalone fonts face_off is
+    // 0, so the same formula applies.
+    let nt_start = name_off;
+    if nt_start.checked_add(name_len as u64)? > file_len {
+        return None;
+    }
+    file.seek(SeekFrom::Start(nt_start)).ok()?;
+    let mut nt = vec![0u8; name_len];
+    file.read_exact(&mut nt).ok()?;
+    let (family, style) = parse_name_table(&nt)?;
+    Some(ParsedFontFace {
+        family,
+        style,
+        index,
+    })
+}
+
+/// Parses all faces (name + style + face index) from a TTF/OTF/TTC file.
+/// TTC header layout: tag(4), major(2), minor(2), numFonts(4 at bytes 8..12), offsetTable[] from 12.
+pub fn parse_font_file_seeking(path: &std::path::Path) -> Vec<ParsedFontFace> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut out = Vec::new();
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return out;
+    };
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if file_len < 12 {
+        return out;
+    }
+    let mut hdr = [0u8; 12];
+    if file.read_exact(&mut hdr).is_err() {
+        return out;
+    }
+
+    let face_offsets: Vec<u64> = if &hdr[0..4] == b"ttcf" {
+        let num_fonts = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+        if num_fonts == 0 || num_fonts > MAX_FONT_FACES_PER_COLLECTION {
+            return out;
+        }
+        if file.seek(SeekFrom::Start(12)).is_err() {
+            return out;
+        }
+        let mut offsets = Vec::with_capacity(num_fonts.min(64));
+        let mut b = [0u8; 4];
+        for _ in 0..num_fonts {
+            if file.read_exact(&mut b).is_err() {
+                break;
+            }
+            offsets.push(u32::from_be_bytes(b) as u64);
+        }
+        offsets
+    } else {
+        vec![0u64]
+    };
+
+    for (face_idx, off) in face_offsets.iter().enumerate() {
+        if let Some(face) = parse_face_at(&mut file, *off, file_len, face_idx as u32) {
+            out.push(face);
+        }
+    }
+    out
+}
+
+fn scan_dir_for_fonts(
+    dir: &std::path::Path,
+    map: &mut std::collections::HashMap<String, FontCacheEntry>,
+    regular_rank: &mut std::collections::HashMap<String, u8>,
+) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            process_font_file_candidate(&path, map, regular_rank);
+        } else if path.is_dir() {
+            if let Ok(sub) = std::fs::read_dir(&path) {
+                for sub_e in sub.flatten() {
+                    let sp = sub_e.path();
+                    if sp.is_file() {
+                        process_font_file_candidate(&sp, map, regular_rank);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Classifies a subfamily name into bold/italic. "Bold", "Demi", "Black", "Heavy" count as bold;
+/// "Italic"/"Oblique" count as italic. "Arial Black" is handled specially in the name parser.
+fn classify_style(style: &str) -> (bool, bool) {
+    let s = style.to_ascii_lowercase();
+    let bold = s.contains("bold") || s.contains("demi") || s.contains("black") || s.contains("heavy");
+    let italic = s.contains("italic") || s.contains("oblique");
+    (bold, italic)
+}
+
+/// Preference for filling the regular slot (lower is better): true Regular/Book/Normal/Plain first,
+/// then other neutral styles, then lighter/condensed variants.
+fn regular_style_rank(style: &str) -> u8 {
+    let s = style.trim().to_ascii_lowercase();
+    if s.is_empty() || matches!(s.as_str(), "regular" | "normal" | "book" | "roman" | "plain") {
+        0
+    } else if s.contains("medium")
+        || s.contains("light")
+        || s.contains("thin")
+        || s.contains("condensed")
+        || s.contains("narrow")
+        || s.contains("extended")
+        || s.contains("semi")
+    {
+        2
+    } else {
+        1
+    }
+}
+
+fn process_font_file_candidate(
+    path: &std::path::Path,
+    map: &mut std::collections::HashMap<String, FontCacheEntry>,
+    regular_rank: &mut std::collections::HashMap<String, u8>,
+) {
+    let ext = match path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()) {
+        Some(e) => e,
+        None => return,
+    };
+    if ext != "ttf" && ext != "otf" && ext != "ttc" {
+        return;
+    }
+    let metadata = match path.metadata() {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    let sz = metadata.len();
+    // Raised from 15 MB to 64 MB so CJK collections and large OTFs can be indexed.
+    if !(1024..=64 * 1024 * 1024).contains(&sz) {
+        return;
+    }
+
+    let filename = path.to_string_lossy().to_string();
+    for face in parse_font_file_seeking(path) {
+        let family = face.family;
+        let style = face.style;
+        let index = face.index;
+        let (is_bold, is_italic) = classify_style(&style);
+
+        let entry = map.entry(family.clone()).or_insert_with(|| FontCacheEntry {
+            family: family.clone(),
+            regular_file: String::new(),
+            regular_index: 0,
+            bold_file: None,
+            bold_index: 0,
+            italic_file: None,
+            italic_index: 0,
+            bold_italic_file: None,
+            bold_italic_index: 0,
+        });
+
+        if is_bold && is_italic {
+            if entry.bold_italic_file.is_none() {
+                entry.bold_italic_file = Some(filename.clone());
+                entry.bold_italic_index = index;
+            }
+        } else if is_bold {
+            if entry.bold_file.is_none() {
+                entry.bold_file = Some(filename.clone());
+                entry.bold_index = index;
+            }
+        } else if is_italic {
+            if entry.italic_file.is_none() {
+                entry.italic_file = Some(filename.clone());
+                entry.italic_index = index;
+            }
+        } else {
+            let new_rank = regular_style_rank(&style);
+            let should_replace = if entry.regular_file.is_empty() {
+                true
+            } else {
+                // Only replace when this family's regular slot came from the scan (not a seed)
+                // and the new face is a better regular candidate.
+                regular_rank
+                    .get(&family)
+                    .map(|&current| new_rank < current)
+                    .unwrap_or(false)
+            };
+            if should_replace {
+                entry.regular_file = filename.clone();
+                entry.regular_index = index;
+                regular_rank.insert(family.clone(), new_rank);
+            }
+        }
+    }
+}
+
+impl FontCache {
+    pub fn build_catalog() -> Vec<FontCacheEntry> {
+        let mut map: std::collections::HashMap<String, FontCacheEntry> = std::collections::HashMap::new();
+        let mut regular_rank: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+
+        // 1. Seed with known core Windows fonts. Cambria's regular face lives in cambria.ttc
+        //    (face 0); its bold/italic faces are standalone TTFs.
+        for &(fam, files) in &[
+            ("Segoe UI", ("segoeui.ttf", Some("segoeuib.ttf"), Some("segoeuii.ttf"), Some("segoeuiz.ttf"))),
+            ("Arial", ("arial.ttf", Some("arialbd.ttf"), Some("ariali.ttf"), Some("arialbi.ttf"))),
+            ("Arial Black", ("ariblk.ttf", None, None, None)),
+            ("Calibri", ("calibri.ttf", Some("calibrib.ttf"), Some("calibrii.ttf"), Some("calibriz.ttf"))),
+            ("Cambria", ("cambria.ttc", Some("cambriab.ttf"), Some("cambriai.ttf"), Some("cambriaz.ttf"))),
+            ("Century Gothic", ("gothic.ttf", Some("gothicb.ttf"), Some("gothici.ttf"), Some("gothicbi.ttf"))),
+            ("Comic Sans MS", ("comic.ttf", Some("comicbd.ttf"), Some("comici.ttf"), Some("comicz.ttf"))),
+            ("Consolas", ("consola.ttf", Some("consolab.ttf"), Some("consolai.ttf"), Some("consolaz.ttf"))),
+            ("Constantia", ("constan.ttf", Some("constanb.ttf"), Some("constani.ttf"), Some("constanz.ttf"))),
+            ("Corbel", ("corbel.ttf", Some("corbelb.ttf"), Some("corbeli.ttf"), Some("corbelz.ttf"))),
+            ("Courier New", ("cour.ttf", Some("courbd.ttf"), Some("couri.ttf"), Some("courbi.ttf"))),
+            ("Franklin Gothic Medium", ("framd.ttf", None, Some("framdit.ttf"), None)),
+            ("Gabriola", ("gabriola.ttf", None, None, None)),
+            ("Georgia", ("georgia.ttf", Some("georgiab.ttf"), Some("georgiai.ttf"), Some("georgiaz.ttf"))),
+            ("Impact", ("impact.ttf", None, None, None)),
+            ("Lucida Console", ("lucon.ttf", None, None, None)),
+            ("Palatino Linotype", ("pala.ttf", Some("palab.ttf"), Some("palai.ttf"), Some("palabi.ttf"))),
+            ("Segoe Print", ("segoepr.ttf", Some("segoeprb.ttf"), None, None)),
+            ("Segoe Script", ("segoesc.ttf", Some("segoescb.ttf"), None, None)),
+            ("Tahoma", ("tahoma.ttf", Some("tahomabd.ttf"), None, None)),
+            ("Times New Roman", ("times.ttf", Some("timesbd.ttf"), Some("timesi.ttf"), Some("timesbi.ttf"))),
+            ("Trebuchet MS", ("trebuc.ttf", Some("trebucbd.ttf"), Some("trebucit.ttf"), Some("trebucbi.ttf"))),
+            ("Verdana", ("verdana.ttf", Some("verdanab.ttf"), Some("verdanai.ttf"), Some("verdanaz.ttf"))),
+        ] {
+            map.insert(fam.to_string(), FontCacheEntry {
+                family: fam.to_string(),
+                regular_file: files.0.to_string(),
+                regular_index: 0,
+                bold_file: files.1.map(|s| s.to_string()),
+                bold_index: 0,
+                italic_file: files.2.map(|s| s.to_string()),
+                italic_index: 0,
+                bold_italic_file: files.3.map(|s| s.to_string()),
+                bold_italic_index: 0,
+            });
+        }
+
+        // 2. Scan system directories
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        #[cfg(target_os = "windows")]
+        {
+            dirs.push(std::path::PathBuf::from(r"C:\Windows\Fonts"));
+            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                let user_fonts = std::path::PathBuf::from(local_app)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Fonts");
+                if user_fonts.exists() { dirs.push(user_fonts); }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            for d in &["/usr/share/fonts/truetype", "/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts", "/Library/Fonts"] {
+                dirs.push(std::path::PathBuf::from(d));
+            }
+        }
+
+        for d in dirs {
+            if !d.exists() { continue; }
+            scan_dir_for_fonts(&d, &mut map, &mut regular_rank);
+        }
+
+        // 3. Promote a bold/italic-only family's first available face into the regular slot so
+        //    families with a single weight still render. Then drop entries without any face.
+        let mut list: Vec<FontCacheEntry> = map
+            .into_values()
+            .filter_map(|mut entry| {
+                if entry.regular_file.is_empty() {
+                    if let Some(f) = entry.bold_file.clone() {
+                        entry.regular_file = f;
+                        entry.regular_index = entry.bold_index;
+                    } else if let Some(f) = entry.italic_file.clone() {
+                        entry.regular_file = f;
+                        entry.regular_index = entry.italic_index;
+                    } else if let Some(f) = entry.bold_italic_file.clone() {
+                        entry.regular_file = f;
+                        entry.regular_index = entry.bold_italic_index;
+                    }
+                }
+                if entry.regular_file.is_empty() {
+                    None
+                } else {
+                    Some(entry)
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| a.family.to_lowercase().cmp(&b.family.to_lowercase()));
+        list
+    }
+
+    /// Reads the cache from app-data only (never the CWD) and rebuilds when the schema version
+    /// is not current or the file is missing/corrupt.
+    pub fn load_or_create() -> Self {
+        if let Ok(content) = std::fs::read_to_string(app_data_path(FONT_CACHE_FILE)) {
+            if let Ok(cache) = serde_json::from_str::<FontCache>(&content) {
+                if cache.version == FONT_CACHE_VERSION && !cache.fonts.is_empty() {
+                    return cache;
+                }
+            }
+        }
+        Self::build_and_save()
+    }
+
+    pub fn build_and_save() -> Self {
+        let fonts = Self::build_catalog();
+        let cache = Self {
+            version: FONT_CACHE_VERSION,
+            fonts,
+        };
+        if let Ok(json_str) = serde_json::to_string_pretty(&cache) {
+            let _ = atomic_write_file(&app_data_path(FONT_CACHE_FILE), json_str.as_bytes());
+        }
+        cache
+    }
+}
+
+/// Reads and validates a font face from a known font directory.
+fn read_valid_font_file(filename: &str, index: u32) -> Option<Vec<u8>> {
+    let path = resolve_font_path(filename)?;
+    let bytes = fs::read(path).ok()?;
+    if is_valid_font(&bytes, index) {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+/// Returns emoji fallbacks present in the current font definitions (egui ships these by default).
+fn emoji_fallback_keys(fonts: &egui::FontDefinitions) -> Vec<String> {
+    ["NotoEmoji-Regular", "emoji-icon-font"]
+        .iter()
+        .filter(|k| fonts.font_data.contains_key(**k))
+        .map(|k| (*k).to_string())
+        .collect()
+}
+
+/// Fallback chain appended to custom family chains: only keys that actually exist are included.
+/// Never produces a chain containing a missing font key (which would make epaint panic).
+fn available_fallback_chain(fonts: &egui::FontDefinitions) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in ["segoe_ui", "segoe_sym"] {
+        if fonts.font_data.contains_key(key) {
+            out.push(key.to_string());
+        }
+    }
+    for key in emoji_fallback_keys(fonts) {
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
+}
+
+fn chain_with_fallbacks(primary: &[String], fallbacks: &[String]) -> Vec<String> {
+    let mut chain: Vec<String> = primary.to_vec();
+    for key in fallbacks {
+        if !chain.contains(key) {
+            chain.push(key.clone());
+        }
+    }
+    chain
+}
+
+/// Inserts a validated cached face into `fonts.font_data` under `key`. Returns Some(key) on success.
+fn insert_cached_font(
+    fonts: &mut egui::FontDefinitions,
+    filename: &str,
+    index: u32,
+    key: &str,
+) -> Option<String> {
+    let path = resolve_font_path(filename)?;
+    let bytes = fs::read(path).ok()?;
+    if !is_valid_font(&bytes, index) {
+        return None;
+    }
+    fonts.font_data.insert(key.to_string(), make_font_data(bytes, index));
+    Some(key.to_string())
+}
+
+pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (egui::FontDefinitions, std::collections::HashSet<String>, Vec<String>) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut valid_families = std::collections::HashSet::new();
+    let mut system_font_list = Vec::new();
+
+    // Families are inserted into valid_families only after being registered in `fonts.families`.
+
+    // Symbol fallback (validated like every other font).
+    let has_symbol = if let Some(sym) = read_valid_font_file("seguisym.ttf", 0) {
+        fonts.font_data.insert("segoe_sym".into(), make_font_data(sym, 0));
+        true
+    } else {
+        false
+    };
+
+    // Primary UI font. If Segoe UI is missing/corrupt we leave the egui default proportional chain
+    // intact and alias one of its fonts as `segoe_ui` below so hard-coded fallback chains still resolve.
+    if let Some(segoe) = read_valid_font_file("segoeui.ttf", 0) {
+        fonts.font_data.insert("segoe_ui".into(), make_font_data(segoe, 0));
+        if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            prop.insert(0, "segoe_ui".into());
+            if has_symbol {
+                prop.insert(1, "segoe_sym".into());
+            }
+        }
+    }
+    if !fonts.font_data.contains_key("segoe_ui") {
+        let alias_key = fonts
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .and_then(|chain| chain.first())
+            .cloned();
+        if let Some(alias_key) = alias_key {
+            if let Some(data) = fonts.font_data.get(&alias_key).cloned() {
+                fonts.font_data.insert("segoe_ui".into(), data);
+            }
+        }
+    }
+
+    // Semibold (used for headings/UI chrome).
+    let semibold_bytes = ["seguisb.ttf", "segoeuib.ttf", "segoeui.ttf"]
+        .iter()
+        .find_map(|name| read_valid_font_file(name, 0));
+    if let Some(sb) = semibold_bytes {
+        fonts.font_data.insert("segoe_ui_sb".into(), make_font_data(sb, 0));
+        let fallbacks = available_fallback_chain(&fonts);
+        let sb_chain = chain_with_fallbacks(&["segoe_ui_sb".to_string()], &fallbacks);
+        fonts.families.insert(semibold_family(), sb_chain);
+        valid_families.insert("SegoeSemibold".to_string());
+    } else if let Some(prop) = fonts.families.get(&egui::FontFamily::Proportional).cloned() {
+        fonts.families.insert(semibold_family(), prop);
+        valid_families.insert("SegoeSemibold".to_string());
+    }
+
+    if let Some(consola) = read_valid_font_file("consola.ttf", 0) {
+        fonts.font_data.insert("consola".into(), make_font_data(consola, 0));
+        if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            mono.insert(0, "consola".into());
+        }
+    }
+
+    const CORE_PRELOAD: &[&str] = &["Segoe UI", "Arial", "Consolas", "Times New Roman"];
+    for item in &font_cache.fonts {
+        if !system_font_list.contains(&item.family) {
+            system_font_list.push(item.family.clone());
+        }
+        if !CORE_PRELOAD.iter().any(|&c| c.eq_ignore_ascii_case(&item.family)) {
+            continue;
+        }
+
+        let base_key = item.family.replace(' ', "_");
+        let reg_key = insert_cached_font(
+            &mut fonts,
+            &item.regular_file,
+            item.regular_index,
+            &format!("cache_{}_reg", base_key),
+        );
+        let bold_key = item.bold_file.as_deref().and_then(|f| {
+            insert_cached_font(&mut fonts, f, item.bold_index, &format!("cache_{}_bold", base_key))
+        });
+        let italic_key = item.italic_file.as_deref().and_then(|f| {
+            insert_cached_font(&mut fonts, f, item.italic_index, &format!("cache_{}_italic", base_key))
+        });
+        let bi_key = item.bold_italic_file.as_deref().and_then(|f| {
+            insert_cached_font(&mut fonts, f, item.bold_italic_index, &format!("cache_{}_bi", base_key))
+        });
+
+        let fallbacks = available_fallback_chain(&fonts);
+        if let Some(rk) = reg_key {
+            let family_chain = chain_with_fallbacks(&[rk.clone()], &fallbacks);
+            fonts.families.insert(egui::FontFamily::Name(item.family.clone().into()), family_chain);
+            valid_families.insert(item.family.clone());
+
+            let mut bold_primary = vec![bold_key.clone().unwrap_or_else(|| rk.clone())];
+            if bold_key.is_some() {
+                bold_primary.push(rk.clone());
+            }
+            let b_name = format!("{}-Bold", item.family);
+            fonts.families.insert(
+                egui::FontFamily::Name(b_name.clone().into()),
+                chain_with_fallbacks(&bold_primary, &fallbacks),
+            );
+            valid_families.insert(b_name);
+
+            let mut italic_primary = vec![italic_key.clone().unwrap_or_else(|| rk.clone())];
+            if italic_key.is_some() {
+                italic_primary.push(rk.clone());
+            }
+            let i_name = format!("{}-Italic", item.family);
+            fonts.families.insert(
+                egui::FontFamily::Name(i_name.clone().into()),
+                chain_with_fallbacks(&italic_primary, &fallbacks),
+            );
+            valid_families.insert(i_name);
+
+            let bi_primary_key = bi_key
+                .clone()
+                .or_else(|| bold_key.clone())
+                .or_else(|| italic_key.clone())
+                .unwrap_or_else(|| rk.clone());
+            let mut bi_primary = vec![bi_primary_key];
+            if bi_primary.last().map(|k| k != &rk).unwrap_or(false) {
+                bi_primary.push(rk.clone());
+            }
+            let bi_name = format!("{}-BoldItalic", item.family);
+            fonts.families.insert(
+                egui::FontFamily::Name(bi_name.clone().into()),
+                chain_with_fallbacks(&bi_primary, &fallbacks),
+            );
+            valid_families.insert(bi_name);
+        } else if !fallbacks.is_empty() {
+            // Fallback chain only; registered so the family name remains usable in documents while
+            // the canvas renders with the system fallback.
+            fonts.families.insert(egui::FontFamily::Name(item.family.clone().into()), fallbacks);
+            valid_families.insert(item.family.clone());
+        }
+    }
+
+    ctx.set_fonts(fonts.clone());
+    system_font_list.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    (fonts, valid_families, system_font_list)
+}
+pub fn apply_studio_theme(ctx: &egui::Context, dark_mode: bool) {
+    let pal = if dark_mode { PALETTE_DARK } else { PALETTE_LIGHT };
+    let mut visuals = if dark_mode { egui::Visuals::dark() } else { egui::Visuals::light() };
+    visuals.panel_fill = pal.panel_bg;
+    visuals.window_fill = pal.deck_bg;
+    visuals.window_rounding = egui::Rounding::same(8.0_f32);
+    visuals.window_shadow.spread = if dark_mode { 8.0_f32 } else { 4.0_f32 };
+    visuals.window_shadow.blur = if dark_mode { 16.0_f32 } else { 12.0_f32 };
+    visuals.window_shadow.color = egui::Color32::from_black_alpha(if dark_mode { 110 } else { 35 });
+    visuals.extreme_bg_color = if dark_mode { egui::Color32::from_rgb(15, 17, 21) } else { egui::Color32::WHITE };
+
+    // Inactive widgets (buttons, dropdowns, inputs). Button backgrounds are drawn with
+    // `weak_bg_fill` in egui, so set both fills to keep buttons/inputs consistent.
+    visuals.widgets.inactive.bg_fill = pal.ribbon_bg;
+    visuals.widgets.inactive.weak_bg_fill = pal.ribbon_bg;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, pal.border);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_main);
+    visuals.widgets.inactive.rounding = egui::Rounding::same(5.0_f32);
+
+    // Hovered widgets
+    visuals.widgets.hovered.bg_fill = if dark_mode { egui::Color32::from_rgb(40, 44, 54) } else { egui::Color32::from_rgb(241, 245, 249) };
+    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, pal.accent_hover);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_main);
+    visuals.widgets.hovered.rounding = egui::Rounding::same(5.0_f32);
+
+    // Active widgets
+    visuals.widgets.active.bg_fill = if dark_mode { egui::Color32::from_rgb(30, 58, 98) } else { egui::Color32::from_rgb(224, 238, 255) };
+    visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.2_f32, pal.accent);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, if dark_mode { egui::Color32::WHITE } else { pal.accent });
+    visuals.widgets.active.rounding = egui::Rounding::same(5.0_f32);
+
+    // Open menus & combo-boxes
+    visuals.widgets.open.bg_fill = if dark_mode { egui::Color32::from_rgb(32, 35, 43) } else { egui::Color32::from_rgb(248, 250, 252) };
+    visuals.widgets.open.weak_bg_fill = visuals.widgets.open.bg_fill;
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, pal.accent);
+    visuals.widgets.open.rounding = egui::Rounding::same(5.0_f32);
+
+    // Non-interactive labels & group panels
+    visuals.widgets.noninteractive.bg_fill = pal.panel_bg;
+    visuals.widgets.noninteractive.weak_bg_fill = pal.panel_bg;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, pal.border);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_muted);
+    visuals.widgets.noninteractive.rounding = egui::Rounding::same(5.0_f32);
+
+    visuals.selection.bg_fill = pal.accent.gamma_multiply(if dark_mode { 0.35 } else { 0.25 });
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, pal.accent);
+
+    ctx.set_visuals(visuals);
+
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(6.0, 5.0);
+        s.spacing.button_padding = egui::vec2(8.0, 4.0);
+        s.spacing.menu_margin = egui::Margin::symmetric(6.0, 6.0);
+        s.spacing.window_margin = egui::Margin::symmetric(12.0, 12.0);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf16be(s: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for u in s.encode_utf16() {
+            out.extend_from_slice(&u.to_be_bytes());
+        }
+        out
+    }
+
+    /// Builds a minimal OpenType `name` table with English Windows records plus optional extra
+    /// (language, family) record used to test language preference.
+    fn build_name_table(family: &str, subfamily: &str, localized: Option<(u16, &str)>) -> Vec<u8> {
+        // (platform, encoding, language, name_id, bytes)
+        let mut records: Vec<(u16, u16, u16, u16, Vec<u8>)> = Vec::new();
+        records.push((3, 1, 0x0409, 1, utf16be(family)));
+        records.push((3, 1, 0x0409, 2, utf16be(subfamily)));
+        if let Some((lang, loc_family)) = localized {
+            // Appear AFTER the English record to prove ranking (not last-wins) is used.
+            records.push((3, 1, lang, 1, utf16be(loc_family)));
+        }
+        let count = records.len() as u16;
+        let str_offset = 6u16 + count * 12;
+        let mut strings: Vec<u8> = Vec::new();
+        let mut rec_bytes: Vec<u8> = Vec::new();
+        for (platform, encoding, language, name_id, data) in &records {
+            let off = strings.len() as u16;
+            strings.extend_from_slice(data);
+            rec_bytes.extend_from_slice(&platform.to_be_bytes());
+            rec_bytes.extend_from_slice(&encoding.to_be_bytes());
+            rec_bytes.extend_from_slice(&language.to_be_bytes());
+            rec_bytes.extend_from_slice(&name_id.to_be_bytes());
+            rec_bytes.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            rec_bytes.extend_from_slice(&off.to_be_bytes());
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&0u16.to_be_bytes()); // format
+        out.extend_from_slice(&count.to_be_bytes());
+        out.extend_from_slice(&str_offset.to_be_bytes());
+        out.extend_from_slice(&rec_bytes);
+        out.extend_from_slice(&strings);
+        out
+    }
+
+    /// Builds a fake single-table sfnt face containing only a `name` table (enough for the
+    /// name/TTC parsers; ab_glyph validation is expected to reject it).
+    fn build_fake_face(family: &str, subfamily: &str, localized: Option<(u16, &str)>) -> Vec<u8> {
+        let name = build_name_table(family, subfamily, localized);
+        let mut face = Vec::new();
+        face.extend_from_slice(&[0, 1, 0, 0]); // sfnt version
+        face.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        face.extend_from_slice(&0u16.to_be_bytes()); // searchRange
+        face.extend_from_slice(&0u16.to_be_bytes()); // entrySelector
+        face.extend_from_slice(&0u16.to_be_bytes()); // rangeShift
+        face.extend_from_slice(b"name");
+        face.extend_from_slice(&0u32.to_be_bytes()); // checksum
+        face.extend_from_slice(&28u32.to_be_bytes()); // offset
+        face.extend_from_slice(&(name.len() as u32).to_be_bytes());
+        face.extend_from_slice(&name);
+        face
+    }
+
+    fn build_fake_ttc(faces: &[(String, String, Option<(u16, String)>)]) -> Vec<u8> {
+        let face_bytes: Vec<Vec<u8>> = faces
+            .iter()
+            .map(|(family, style, loc)| {
+                build_fake_face(
+                    family,
+                    style,
+                    loc.as_ref().map(|(lang, s)| (*lang, s.as_str())),
+                )
+            })
+            .collect();
+        let num = face_bytes.len();
+        let header_len = 12 + 4 * num;
+        let mut offsets = Vec::new();
+        let mut pos = header_len;
+        for f in &face_bytes {
+            offsets.push(pos as u32);
+            pos += f.len();
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ttcf");
+        out.extend_from_slice(&2u16.to_be_bytes()); // major
+        out.extend_from_slice(&0u16.to_be_bytes()); // minor
+        out.extend_from_slice(&(num as u32).to_be_bytes());
+        for off in &offsets {
+            out.extend_from_slice(&off.to_be_bytes());
+        }
+        for (i, f) in face_bytes.iter().enumerate() {
+            let mut fb = f.clone();
+            // TTC table offsets are absolute from the start of the collection file.
+            let name_abs = offsets[i] + 28;
+            fb[20..24].copy_from_slice(&name_abs.to_be_bytes());
+            out.extend_from_slice(&fb);
+        }
+        out
+    }
+
+    #[test]
+    fn csv_supports_quotes_newlines_and_bom() {
+        let input = "\u{FEFF}Name,Note\r\n\"Smith, John\",\"Line1\nLine2\"\r\n\"A \"\"quoted\"\" value\",  padded  \r\n\r\n\"\",end\r\n";
+        let (headers, rows) = parse_csv_content(input);
+        assert_eq!(headers, vec!["Name", "Note"]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], vec!["Smith, John", "Line1\nLine2"]);
+        // Whitespace inside quotes is preserved; unquoted whitespace is trimmed.
+        assert_eq!(rows[1], vec!["A \"quoted\" value", "padded"]);
+        // Explicit quoted empty field row is preserved; blank lines are skipped.
+        assert_eq!(rows[2], vec!["", "end"]);
+    }
+
+    #[test]
+    fn csv_handles_trailing_comma_and_no_final_newline() {
+        let (headers, rows) = parse_csv_content("a,b,c\n1,2,");
+        assert_eq!(headers, vec!["a", "b", "c"]);
+        assert_eq!(rows, vec![vec!["1", "2", ""]]);
+        assert_eq!(parse_csv_content(""), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn csv_keeps_quoted_multiline_with_unclosed_quote() {
+        let (headers, rows) = parse_csv_content("h1,h2\n\"unterminated,still going");
+        assert_eq!(headers, vec!["h1", "h2"]);
+        // The unclosed quote consumes the rest of the input as a single field.
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], "unterminated,still going");
+        assert_eq!(rows[0].len(), 1);
+    }
+
+    #[test]
+    fn ttc_parses_both_faces_and_ignores_localized_names() {
+        let ttc = build_fake_ttc(&[
+            ("Test Family".to_string(), "Regular".to_string(), Some((0x0411, "テストファミリー".to_string()))),
+            ("Test Family".to_string(), "Bold".to_string(), None),
+            ("Other Family".to_string(), "Italic".to_string(), None),
+        ]);
+        let path = std::env::temp_dir().join(format!(
+            "oxide_test_ttc_{}_{}.ttc",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&path, &ttc).unwrap();
+        let faces = parse_font_file_seeking(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(faces.len(), 3, "faces: {:?}", faces);
+        assert_eq!(faces[0].family, "Test Family");
+        assert_eq!(faces[0].style, "Regular");
+        assert_eq!(faces[0].index, 0);
+        assert_eq!(faces[1].family, "Test Family");
+        assert_eq!(faces[1].style, "Bold");
+        assert_eq!(faces[1].index, 1);
+        assert_eq!(faces[2].family, "Other Family");
+        assert_eq!(faces[2].style, "Italic");
+        assert_eq!(faces[2].index, 2);
+    }
+
+    #[test]
+    fn standalone_font_parses_with_index_zero() {
+        let face = build_fake_face("Solo Family", "Regular", None);
+        let path = std::env::temp_dir().join(format!(
+            "oxide_test_ttf_{}_{}.ttf",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::write(&path, &face).unwrap();
+        let faces = parse_font_file_seeking(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].family, "Solo Family");
+        assert_eq!(faces[0].style, "Regular");
+        assert_eq!(faces[0].index, 0);
+    }
+
+    #[test]
+    fn font_style_helpers() {
+        assert_eq!(classify_style("Bold"), (true, false));
+        assert_eq!(classify_style("Bold Italic"), (true, true));
+        assert_eq!(classify_style("Italic"), (false, true));
+        assert_eq!(classify_style("Regular"), (false, false));
+        assert_eq!(classify_style("Demi"), (true, false));
+        assert!(regular_style_rank("Regular") < regular_style_rank("Light"));
+        assert!(regular_style_rank("Book") < regular_style_rank("Medium"));
+    }
+
+    #[test]
+    fn ab_glyph_validation_rejects_fake_and_bad_input() {
+        let fake = build_fake_face("No Glyphs", "Regular", None);
+        assert!(!is_valid_font(&fake, 0));
+        assert!(!is_valid_ttf(b"not a font at all"));
+        assert!(!is_valid_font(&[], 0));
+    }
+
+    #[test]
+    fn resolve_font_path_rejects_traversal_and_untrusted_absolute() {
+        assert!(resolve_font_path("..\\..\\evil.ttf").is_none());
+        assert!(resolve_font_path("../evil.ttf").is_none());
+        assert!(resolve_font_path("C:\\Windows\\System32\\drivers\\etc\\hosts").is_none());
+        assert!(resolve_font_path("").is_none());
+    }
+
+    #[test]
+    fn settings_defaults_and_ui_scale_validation() {
+        let s: StudioSettings = serde_json::from_str(r#"{"ui_scale":1.0}"#).unwrap();
+        assert!(!s.dark_mode);
+        assert!(s.recent_files.is_empty());
+        let s: StudioSettings = serde_json::from_str(r#"{"ui_scale":1.15,"dark_mode":true,"recent_files":["a"]}"#).unwrap();
+        assert!(s.dark_mode);
+        assert_eq!(sanitize_ui_scale(9.0), 1.5);
+        assert_eq!(sanitize_ui_scale(0.1), 0.85);
+        assert_eq!(sanitize_ui_scale(f32::NAN), 1.0);
+        assert_eq!(StudioSettings::default().ui_scale, 1.0);
+    }
+
+    #[test]
+    fn font_cache_version_is_current() {
+        assert_eq!(FONT_CACHE_VERSION, 3);
+    }
+
+    /// Optional real-font smoke test (skips gracefully on machines without these Windows fonts).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn real_windows_font_resolution_and_ttc_face_validation() {
+        let fonts_dir = std::path::Path::new(r"C:\Windows\Fonts");
+        if fonts_dir.join("ariblk.ttf").is_file() {
+            assert!(resolve_font_path("ariblk.ttf").is_some(), "seeded relative name should resolve");
+            assert!(
+                resolve_font_path(r"C:\Windows\Fonts\ariblk.ttf").is_some(),
+                "absolute system font path should resolve"
+            );
+        }
+        // Cambria's regular face is seeded as a relative collection name; it must resolve and
+        // validate face 0 via the fallback directory lookup.
+        if fonts_dir.join("cambria.ttc").is_file() {
+            let p = resolve_font_path("cambria.ttc").expect("seeded cambria.ttc should resolve");
+            let bytes = std::fs::read(&p).expect("read cambria.ttc");
+            assert!(is_valid_font(&bytes, 0), "Cambria face 0 should validate");
+            let faces = parse_font_file_seeking(&p);
+            assert!(faces.iter().any(|f| f.family == "Cambria" && f.index == 0));
+        }
+        let yahei = fonts_dir.join("msyh.ttc");
+        if yahei.is_file() {
+            let faces = parse_font_file_seeking(&yahei);
+            let face = faces.iter().find(|f| f.family == "Microsoft YaHei");
+            if let Some(face) = face {
+                assert_eq!(face.index, 0);
+                assert_eq!(face.style, "Regular");
+                let bytes = std::fs::read(&yahei).expect("read msyh.ttc");
+                assert!(is_valid_font(&bytes, face.index), "ab_glyph should validate TTC face 0");
+                // Index past the collection end must be rejected, not panic.
+                assert!(!is_valid_font(&bytes, 99));
+            }
+        }
+    }
+}
+
+// ============================================================================
