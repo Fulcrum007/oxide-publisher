@@ -44,6 +44,8 @@ cargo run --release
 ```
 
 Release output: `target/release/oxide-studio-publisher.exe`.
+A ready-to-run package is rebuilt as `target/release/oxide-studio-publisher-1.2.7-win64.zip`
+(executable + this README; DirectML is provided by Windows rather than bundled).
 
 ## Files and data
 
