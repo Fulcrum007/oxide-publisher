@@ -11,6 +11,18 @@ const MODAL_WAS_OPEN_TEMP_ID: &str = "oxide_modal_was_open";
 const EDIT_KEY_PAGE_NUMBERING: u64 = u64::MAX - 1;
 const EDIT_KEY_ABOUT_AUTHOR: u64 = u64::MAX - 2;
 
+/// Shorten a label for the wrapping context toolbar while preserving its full text in a
+/// hover tooltip. Handles multi-byte characters safely.
+fn truncate_for_toolbar(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct DialogFlags {
     page_number: bool,
@@ -1473,17 +1485,18 @@ impl eframe::App for OxidePublisherApp {
         let mut topbar_undo: Option<(ElementId, bool, u64, LayoutElement, LayoutElement)> = None;
         let track_topbar_edit = !modal_open && edit_input_this_frame;
 
-        egui::TopBottomPanel::top("top_tier2_context_strip").exact_height(48.0_f32).show(ctx, |ui| {
+        egui::TopBottomPanel::top("top_tier2_context_strip").show(ctx, |ui| {
             if modal_open {
                 ui.set_enabled(false);
             }
-            // Horizontally scrollable contextual strip: on narrow windows or 125% UI scale the
-            // picture-only actions (Remove BG, Sheet Impose, Ratio, 1:1) remain reachable.
-            egui::ScrollArea::horizontal()
-                .auto_shrink([false, false])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
+            // Wrapping contextual strip: row 1 holds selection/geometry/alignment and row 2 holds
+            // element-specific properties. Wrapping (instead of clipping in a fixed-height
+            // horizontal scroll area) keeps the right-hand controls such as Recolor, Flip, Crop
+            // and Trim fully visible at wide windows and 125% scale, and grows to more rows at
+            // narrow widths instead of hiding controls off the right edge.
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
+            ui.horizontal_wrapped(|ui| {
                 let topbar_master = self.doc.editing_master_page;
                 let page = if topbar_master { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
                 let topbar_page_id = page.id;
@@ -1499,7 +1512,8 @@ impl eframe::App for OxidePublisherApp {
                         // Snapshot lazily: only clone on frames that can actually edit, and only
                         // push an undo entry if the element really changed (see post-panel settle).
                         let elem_before = if track_topbar_edit { Some(elem.clone()) } else { None };
-                        ui.label(egui::RichText::new(&elem.name).font(semibold_font(11.5_f32)).color(pal.accent));
+                        ui.label(egui::RichText::new(truncate_for_toolbar(&elem.name, 44)).font(semibold_font(11.5_f32)).color(pal.accent))
+                            .on_hover_text(&elem.name);
                         let has_any_grp = self.doc.element_groups.contains_key(&id) || self.selected_ids.iter().any(|eid| self.doc.element_groups.contains_key(eid));
                         let all_one_grp = self.selected_ids.len() > 1 && self.doc.element_groups.get(&id).map(|&g| self.selected_ids.iter().all(|eid| self.doc.element_groups.get(eid) == Some(&g))).unwrap_or(false);
                         if self.selected_ids.len() > 1 || has_any_grp {
@@ -1625,7 +1639,10 @@ impl eframe::App for OxidePublisherApp {
                         if icon_btn(ui, "↷", "Rotate 90° CW") { triggered_action = Some(DtpAction::RotCw); }
                         if icon_btn(ui, "🔃", "Invert 180°") { triggered_action = Some(DtpAction::Rot180); }
 
-                        ui.separator();
+                        // Start the element-specific property row here. On narrow windows the
+                        // wrapping layout can still break a row further; on typical widths this
+                        // keeps picture/text/shape controls together on a second full-width row.
+                        ui.end_row();
 
                         // Specific properties per element type
                         match &mut elem.payload {
@@ -1953,10 +1970,23 @@ impl eframe::App for OxidePublisherApp {
                             }
                         }
 
+                        // Keep the Opacity label and its sized slider together: if there is not
+                        // enough room left on this row, start a new row before the control.
+                        // (`available_rect_before_wrap` is the remaining row width in a wrapping
+                        // layout; `available_width` can report the full panel width.)
+                        if ui.available_rect_before_wrap().width() < 235.0_f32 {
+                            ui.end_row();
+                        }
                         ui.separator();
                         ui.label("Opacity:");
                         let mut op_pct = (elem.opacity * 100.0_f32).round();
-                        let op_r = ui.add(egui::Slider::new(&mut op_pct, 0.0..=100.0).suffix("%").show_value(true));
+                        // A sized slider lets the wrapping layout move the whole control to the
+                        // next row when it does not fit; a raw Slider lays out internally and can
+                        // extend past the right edge at narrow widths.
+                        let op_r = ui.add_sized(
+                            [140.0_f32, ui.spacing().interact_size.y],
+                            egui::Slider::new(&mut op_pct, 0.0..=100.0).suffix("%").show_value(true),
+                        );
                         if op_r.changed() {
                             elem.opacity = (op_pct / 100.0_f32).clamp(0.0_f32, 1.0_f32);
                         }
@@ -1977,7 +2007,8 @@ impl eframe::App for OxidePublisherApp {
                         }
                     }
                 } else {
-                    ui.label(egui::RichText::new(&self.doc.title).size(11.0_f32).font(semibold_font(11.0_f32)));
+                    ui.label(egui::RichText::new(truncate_for_toolbar(&self.doc.title, 56)).size(11.0_f32).font(semibold_font(11.0_f32)))
+                        .on_hover_text(&self.doc.title);
                     ui.separator();
                     ui.label(egui::RichText::new(self.doc.format.label()).size(11.0_f32).color(pal.text_muted));
                     ui.separator();
@@ -1990,7 +2021,6 @@ impl eframe::App for OxidePublisherApp {
                     if ui.button("⛶ Fit Page (Ctrl+0)").clicked() { self.first_frame_fit = true; }
                 }
             });
-                });
         });
 
         // Settle inspector edits: compare pre/post so exactly one pre-edit snapshot is pushed per
@@ -5629,6 +5659,19 @@ mod ui_helper_tests {
     #[test]
     fn modal_flags_default_to_closed() {
         assert!(!any_dialog_flag(&DialogFlags::default()));
+    }
+
+    #[test]
+    fn toolbar_label_truncation_is_unicode_safe() {
+        assert_eq!(truncate_for_toolbar("Short", 10), "Short");
+        assert_eq!(truncate_for_toolbar("1234567890", 10), "1234567890");
+        let truncated = truncate_for_toolbar("1234567890X", 10);
+        assert_eq!(truncated.chars().count(), 10);
+        assert!(truncated.ends_with('…'));
+        // Multi-byte characters must not panic or be split mid-codepoint.
+        let unicode = truncate_for_toolbar("Picture: 日本語のファイル名.png", 12);
+        assert!(unicode.chars().count() <= 12);
+        assert!(unicode.ends_with('…'));
     }
 
     #[test]
