@@ -24,7 +24,8 @@
 //! factor), paragraph style chains and docDefaults, explicit/inherited run bold/italic/
 //! underline/strikethrough/font/size/colour, hyperlink text, tabs (expanded to spaces), soft
 //! line breaks, tables with gridSpan/vMerge, shading, cell margins/borders (approximated), row
-//! heights, inline and anchored images, list markers, simple header/footer text, readable text
+//! heights, row-level table pagination with repeated leading `tblHeader` rows, inline and anchored
+//! images, list markers, simple header/footer text, readable text
 //! from text boxes, equations, SmartArt, footnotes/endnotes, anchored-image text wrap (mode, side
 //! and distances, with tight/through contours approximated by the picture bounds), and top-level
 //! PAGE/NUMPAGES fields in body paragraphs and headers/footers.
@@ -35,8 +36,8 @@
 //! specific page setups (one page size/margin/column layout is used for the whole document),
 //! first-page/even-page headers and footers, tables inside headers/footers, images inside table
 //! cells or headers/footers, nested tables (flattened), rich inline formatting inside table cells
-//! (collapsed to a cell style), table header-row repetition, charts (skipped), shapes without text
-//! (skipped), OLE objects, external/linked media, and uncommon image formats (EMF/WMF/SVG).
+//! (collapsed to a cell style), charts (skipped), shapes without text (skipped), OLE objects,
+//! external/linked media, and uncommon image formats (EMF/WMF/SVG).
 //! SECTIONPAGES and other non-PAGE/NUMPAGES fields keep their cached result.
 //!
 //! Style "artistic/auto-size" text is intentionally left at [`TextAutoSize::Fixed`]; paragraph
@@ -46,7 +47,7 @@
 use crate::model::*;
 use crate::table_ops::{
     normalize_cell_formats, normalize_merges, MergedCell, TableCellAlign, TableCellFormat,
-    TableCellFormatEntry,
+    TableCellFormatEntry, TableFragmentData, TableSplitWarning,
 };
 use crate::text_layout::{layout_text, ApproxTextMeasurer, TextLayoutInput};
 use quick_xml::events::{BytesStart, Event};
@@ -4410,7 +4411,6 @@ impl<'a> Importer<'a> {
         }
         let mut parsed_rows: Vec<ParsedRow> = Vec::with_capacity(row_nodes.len());
         let mut max_columns = grid_widths.len();
-        let mut any_header_repeat = false;
         for row_node in &row_nodes {
             let mut row = ParsedRow {
                 cells: Vec::new(),
@@ -4445,7 +4445,6 @@ impl<'a> Importer<'a> {
                     row.grid_after = after.min(MAX_TABLE_COLS);
                 }
             }
-            any_header_repeat |= row.header_repeat;
             let mut col_cursor = row.grid_before;
             for cell_node in expand_children(row_node) {
                 if cell_node.name != "tc" {
@@ -4530,10 +4529,19 @@ impl<'a> Importer<'a> {
             self.warnings.add("An empty table was skipped.");
             return;
         }
-        if any_header_repeat {
-            self.warnings.add(
-                "Table header-row repetition is not supported; header rows were imported as ordinary rows.",
-            );
+        let leading_header_rows = parsed_rows
+            .iter()
+            .take_while(|row| row.header_repeat)
+            .count();
+        let non_leading_header_rows = parsed_rows
+            .iter()
+            .skip(leading_header_rows)
+            .filter(|row| row.header_repeat)
+            .count();
+        if non_leading_header_rows > 0 {
+            self.warnings.add(format!(
+                "{non_leading_header_rows} header-row mark(s) after the leading header rows were ignored; those rows were imported as ordinary rows."
+            ));
         }
         let column_width_guess = self.flow.column_width().max(24.0);
         let mut col_widths: Vec<f32> = Vec::with_capacity(cols);
@@ -4828,47 +4836,179 @@ impl<'a> Importer<'a> {
             _ => 0.0,
         };
         let page_body_height = (self.flow.bottom - self.flow.top).max(1.0);
-        if table_height > page_body_height + 1.0 {
+        let header_rows = leading_header_rows;
+        // If the table does not fit the remaining flow space and even the header rows plus the
+        // first body row cannot fit there, move to the next flow area before splitting so the
+        // first fragment does not start with an overflowing best-effort row. This mirrors
+        // `place_flow`'s own "does not fit -> advance" rule for a whole table.
+        let mut remaining = (self.flow.bottom - self.flow.y).max(0.0);
+        if crate::table_ops::table_split_needed(table_height, remaining) {
+            let minimum_first =
+                crate::table_ops::table_split_minimum_first_height(&row_heights, rows, header_rows);
+            if remaining + crate::table_ops::SPLIT_CAPACITY_EPSILON_PT < minimum_first
+                && self.flow.y > self.flow.top + 0.01
+            {
+                self.advance_column();
+                if self.stop_import() {
+                    return;
+                }
+                remaining = (self.flow.bottom - self.flow.y).max(0.0);
+            }
+        }
+        let plan = crate::table_ops::plan_table_split(
+            rows,
+            &row_heights,
+            &merges,
+            header_rows,
+            remaining,
+            page_body_height,
+        );
+        if plan.fragments.is_empty() {
+            return;
+        }
+        self.report_table_split_warnings(&plan.warnings);
+        if plan.fragments.len() == 1 {
+            // The table fits (or cannot be split further: a single row/header+row taller than the
+            // page). Keep the historical single-element placement and payload.
+            let Some(placement) = self.place_flow(table_height, 0.0, 0.0) else {
+                return;
+            };
+            let Some(id) = self.allocate_element_id() else {
+                return;
+            };
+            self.table_counter += 1;
+            let element = LayoutElement {
+                id,
+                name: format!("Word Table {}", self.table_counter),
+                x: placement.x + align_offset,
+                y: placement.y,
+                width: table_width,
+                height: table_height,
+                rotation_deg: 0.0,
+                opacity: 1.0,
+                locked: false,
+                visible: true,
+                layer_id: 1,
+                text_wrap: TextWrapSettings::default(),
+                payload: ElementPayload::Table {
+                    rows,
+                    cols,
+                    cells,
+                    col_widths,
+                    row_heights,
+                    cell_padding_pt,
+                    border_color,
+                    border_width,
+                    header_fill: None,
+                    alt_row_fill: None,
+                    merged_cells: merges,
+                    cell_formats: formats,
+                },
+            };
+            self.add_element(placement.page_idx, element);
+            return;
+        }
+
+        let source_data = TableFragmentData {
+            rows,
+            cols,
+            cells,
+            col_widths,
+            row_heights,
+            merged_cells: merges,
+            cell_formats: formats,
+        };
+        let mut fragments_placed = 0usize;
+        let mut table_number = 0u64;
+        for (index, fragment) in plan.fragments.iter().enumerate() {
+            if index > 0 {
+                // Continuations always start in the next flow area (next column, or a new page in
+                // the usual single-column case). `advance_column` creates pages like the rest of
+                // the importer and never places a continuation back on the previous page.
+                self.advance_column();
+                if self.stop_import() {
+                    break;
+                }
+            }
+            let data = crate::table_ops::fragment_table_data(&source_data, &fragment.source_rows);
+            let fragment_height: f32 = data.row_heights.iter().sum();
+            let Some(placement) = self.place_flow(fragment_height, 0.0, 0.0) else {
+                break;
+            };
+            let Some(id) = self.allocate_element_id() else {
+                break;
+            };
+            if fragments_placed == 0 {
+                self.table_counter += 1;
+                table_number = self.table_counter;
+            }
+            let name = if index == 0 {
+                format!("Word Table {}", table_number)
+            } else {
+                format!("Word Table {} (continued {})", table_number, index)
+            };
+            let element = LayoutElement {
+                id,
+                name,
+                x: placement.x + align_offset,
+                y: placement.y,
+                width: table_width,
+                height: fragment_height,
+                rotation_deg: 0.0,
+                opacity: 1.0,
+                locked: false,
+                visible: true,
+                layer_id: 1,
+                text_wrap: TextWrapSettings::default(),
+                payload: ElementPayload::Table {
+                    rows: data.rows,
+                    cols: data.cols,
+                    cells: data.cells,
+                    col_widths: data.col_widths,
+                    row_heights: data.row_heights,
+                    cell_padding_pt,
+                    border_color,
+                    border_width,
+                    header_fill: None,
+                    alt_row_fill: None,
+                    merged_cells: data.merged_cells,
+                    cell_formats: data.cell_formats,
+                },
+            };
+            self.add_element(placement.page_idx, element);
+            fragments_placed += 1;
+        }
+        if fragments_placed < plan.fragments.len() {
             self.warnings.add(
-                "A table is taller than the page body; it was placed as one element without splitting across pages and may overflow.",
+                "A table split across pages was cut short by the import page or element limit; the remaining fragments were skipped.",
             );
         }
-        let Some(placement) = self.place_flow(table_height, 0.0, 0.0) else {
-            return;
-        };
-        let Some(id) = self.allocate_element_id() else {
-            return;
-        };
-        self.table_counter += 1;
-        let element = LayoutElement {
-            id,
-            name: format!("Word Table {}", self.table_counter),
-            x: placement.x + align_offset,
-            y: placement.y,
-            width: table_width,
-            height: table_height,
-            rotation_deg: 0.0,
-            opacity: 1.0,
-            locked: false,
-            visible: true,
-            layer_id: 1,
-            text_wrap: TextWrapSettings::default(),
-            payload: ElementPayload::Table {
-                rows,
-                cols,
-                cells,
-                col_widths,
-                row_heights,
-                cell_padding_pt,
-                border_color,
-                border_width,
-                header_fill: None,
-                alt_row_fill: None,
-                merged_cells: merges,
-                cell_formats: formats,
-            },
-        };
-        self.add_element(placement.page_idx, element);
+    }
+
+    fn report_table_split_warnings(&mut self, warnings: &[TableSplitWarning]) {
+        for warning in warnings {
+            let message = match warning {
+                TableSplitWarning::HeaderCountClamped {
+                    requested,
+                    effective,
+                } => format!(
+                    "All {requested} rows of a table were marked as repeating header rows; the table was split with {effective} repeated header row(s) so it could paginate."
+                ),
+                TableSplitWarning::HeaderBodyMergeSplit { source_row } => format!(
+                    "A vertically merged cell crosses the header/body boundary of a split table (origin row {}); the merge was clipped in each page fragment.",
+                    source_row + 1
+                ),
+                TableSplitWarning::VerticalMergeCut { before_source_row } => format!(
+                    "A vertically merged cell group in a split table was taller than the available page space and was cut before row {}.",
+                    before_source_row + 1
+                ),
+                TableSplitWarning::RowExceedsCapacity { source_row } => format!(
+                    "Row {} of a table, together with any repeated header rows, is taller than the available page space; it was placed on its own fragment and may overflow.",
+                    source_row + 1
+                ),
+            };
+            self.warnings.add(message);
+        }
     }
 
     fn import_blocks(&mut self, blocks: &[&XmlNode]) {
@@ -5524,6 +5664,112 @@ mod tests {
             .collect()
     }
 
+    fn table_cell_with(text: &str, tc_pr: &str, bold: bool) -> String {
+        let run_props = if bold { "<w:rPr><w:b/></w:rPr>" } else { "" };
+        format!(
+            r#"<w:tc><w:tcPr>{tc_pr}</w:tcPr><w:p><w:r>{run_props}<w:t>{text}</w:t></w:r></w:p></w:tc>"#
+        )
+    }
+
+    fn table_cell(text: &str, tc_pr: &str) -> String {
+        table_cell_with(text, tc_pr, false)
+    }
+
+    fn table_wrapper(rows_xml: &str) -> String {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="8" w:color="4472C4"/><w:left w:val="single" w:sz="8" w:color="4472C4"/><w:bottom w:val="single" w:sz="8" w:color="4472C4"/><w:right w:val="single" w:sz="8" w:color="4472C4"/><w:insideH w:val="single" w:sz="8" w:color="4472C4"/><w:insideV w:val="single" w:sz="8" w:color="4472C4"/></w:tblBorders><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>{rows_xml}</w:tbl>"#
+        )
+    }
+
+    /// Two-column table with one text cell per column, an explicit row height and the listed
+    /// `tblHeader` marks. Row 0's first cell is bold and shaded so header formatting is visible.
+    fn simple_table_xml(header_marks: &[bool], row_height_twips: u32) -> String {
+        let mut rows = String::new();
+        for (row, header) in header_marks.iter().enumerate() {
+            rows.push_str("<w:tr><w:trPr>");
+            if *header {
+                rows.push_str("<w:tblHeader/>");
+            }
+            rows.push_str(&format!(
+                r#"<w:trHeight w:val="{row_height_twips}"/></w:trPr>"#
+            ));
+            let first_props = if row == 0 {
+                r#"<w:tcW w:w="4500" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/>"#
+            } else {
+                r#"<w:tcW w:w="4500" w:type="dxa"/>"#
+            };
+            rows.push_str(&table_cell_with(&format!("R{row}"), first_props, row == 0));
+            rows.push_str(&table_cell(
+                &format!("C{row}"),
+                r#"<w:tcW w:w="4500" w:type="dxa"/>"#,
+            ));
+            rows.push_str("</w:tr>");
+        }
+        table_wrapper(&rows)
+    }
+
+    /// Two-column table whose first column has a vertical merge over `merge_start..=merge_end`
+    /// (0-based rows). Optionally marks row 0 as a header and shades the second cell of one row.
+    fn vertical_merge_table_xml(
+        row_count: usize,
+        row_height_twips: u32,
+        header: bool,
+        merge_start: usize,
+        merge_end: usize,
+        shaded_second_cell_row: Option<usize>,
+    ) -> String {
+        let mut rows = String::new();
+        for row in 0..row_count {
+            rows.push_str("<w:tr><w:trPr>");
+            if header && row == 0 {
+                rows.push_str("<w:tblHeader/>");
+            }
+            rows.push_str(&format!(
+                r#"<w:trHeight w:val="{row_height_twips}"/></w:trPr>"#
+            ));
+            let (first_props, first_text, bold) = if header && row == 0 {
+                (
+                    r#"<w:tcW w:w="9000" w:type="dxa"/><w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/>"#,
+                    "Header".to_string(),
+                    true,
+                )
+            } else if row == merge_start {
+                (
+                    r#"<w:tcW w:w="4500" w:type="dxa"/><w:vMerge w:val="restart"/>"#,
+                    "Merged".to_string(),
+                    false,
+                )
+            } else if row > merge_start && row <= merge_end {
+                (
+                    r#"<w:tcW w:w="4500" w:type="dxa"/><w:vMerge/>"#,
+                    String::new(),
+                    false,
+                )
+            } else {
+                (
+                    r#"<w:tcW w:w="4500" w:type="dxa"/>"#,
+                    format!("R{row}"),
+                    false,
+                )
+            };
+            rows.push_str(&table_cell_with(&first_text, first_props, bold));
+            if header && row == 0 {
+                // The header is one cell spanning both columns (a horizontal merge that also has to
+                // survive header repetition).
+                rows.push_str("</w:tr>");
+                continue;
+            }
+            let second_props = if shaded_second_cell_row == Some(row) {
+                r#"<w:tcW w:w="4500" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="FCE4D6"/>"#
+            } else {
+                r#"<w:tcW w:w="4500" w:type="dxa"/>"#
+            };
+            rows.push_str(&table_cell(&format!("C{row}"), second_props));
+            rows.push_str("</w:tr>");
+        }
+        table_wrapper(&rows)
+    }
+
     fn text_frames(result: &DocxImportResult) -> Vec<(&LayoutElement, &str, &TextStyle)> {
         result
             .document
@@ -5859,9 +6105,22 @@ mod tests {
     }
 
     #[test]
-    fn imports_tables_with_merges_fills_and_header_repeat_warning() {
+    fn imports_short_tables_with_merges_fills_and_header_rows_unchanged() {
         let table = r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="9000" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders><w:top w:val="single" w:sz="8" w:color="4472C4"/><w:left w:val="single" w:sz="8" w:color="4472C4"/><w:bottom w:val="single" w:sz="8" w:color="4472C4"/><w:right w:val="single" w:sz="8" w:color="4472C4"/><w:insideH w:val="single" w:sz="8" w:color="4472C4"/><w:insideV w:val="single" w:sz="8" w:color="4472C4"/></w:tblBorders><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Merged Header</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>Right</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Tall</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>E</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
         let result = import_text(&simple_parts_with_body(table));
+        assert_eq!(
+            result.document.pages.len(),
+            1,
+            "a table that fits its page must not create continuation pages"
+        );
+        assert_eq!(
+            all_elements(&result)
+                .iter()
+                .filter(|element| matches!(element.payload, ElementPayload::Table { .. }))
+                .count(),
+            1,
+            "a table that fits its page must not be split"
+        );
         let table_element = all_elements(&result)
             .into_iter()
             .find(|element| matches!(element.payload, ElementPayload::Table { .. }))
@@ -5920,14 +6179,320 @@ mod tests {
         assert_eq!(header_format.fill, Some([217, 226, 243, 255]));
         let right_format = format_at(cell_formats, 0, 2);
         assert_eq!(right_format.align, Some(TableCellAlign::Right));
-        assert!(result
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("header-row repetition")));
+        assert!(
+            !result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("header-row repetition")),
+            "leading header rows are now supported: {:?}",
+            result.warnings
+        );
         assert!(result
             .warnings
             .iter()
             .any(|warning| warning.contains("table styles")));
+    }
+
+    #[test]
+    fn splits_long_imported_table_across_pages_and_repeats_the_header_row() {
+        let table = simple_table_xml(
+            &[true, false, false, false, false, false, false, false],
+            2400,
+        );
+        let body = format!(r#"{table}<w:p><w:r><w:t>After table</w:t></w:r></w:p>"#);
+        let result = import_text(&simple_parts_with_body(&body));
+        assert!(result.document.pages.len() >= 2);
+        let first_page_tables: Vec<&LayoutElement> = result.document.pages[0]
+            .elements
+            .values()
+            .filter(|element| matches!(element.payload, ElementPayload::Table { .. }))
+            .collect();
+        let second_page_tables: Vec<&LayoutElement> = result.document.pages[1]
+            .elements
+            .values()
+            .filter(|element| matches!(element.payload, ElementPayload::Table { .. }))
+            .collect();
+        assert_eq!(first_page_tables.len(), 1);
+        assert_eq!(second_page_tables.len(), 1);
+        let first = first_page_tables[0];
+        let second = second_page_tables[0];
+
+        let ElementPayload::Table {
+            rows: first_rows,
+            cells: first_cells,
+            row_heights: first_heights,
+            cell_formats: first_formats,
+            ..
+        } = &first.payload
+        else {
+            unreachable!();
+        };
+        let ElementPayload::Table {
+            rows: second_rows,
+            cells: second_cells,
+            row_heights: second_heights,
+            cell_formats: second_formats,
+            col_widths: second_widths,
+            ..
+        } = &second.payload
+        else {
+            unreachable!();
+        };
+        // 120 pt rows on a 648 pt body: header + four body rows, then header + three body rows.
+        assert_eq!(*first_rows, 5);
+        assert_eq!(*second_rows, 4);
+        assert_eq!(first_cells[0], vec!["R0".to_string(), "C0".to_string()]);
+        assert_eq!(first_cells[4], vec!["R4".to_string(), "C4".to_string()]);
+        assert_eq!(second_cells[0], vec!["R0".to_string(), "C0".to_string()]);
+        assert_eq!(second_cells[1], vec!["R5".to_string(), "C5".to_string()]);
+        assert_eq!(second_cells[3], vec!["R7".to_string(), "C7".to_string()]);
+        assert_eq!(first_heights, &vec![120.0; 5]);
+        assert_eq!(second_heights, &vec![120.0; 4]);
+        // First fragment starts at the top of page 1; the continuation starts at the top content
+        // margin of page 2 and keeps the table's x/width.
+        assert!((first.y - 72.0).abs() < 0.01);
+        assert!((second.y - 72.0).abs() < 0.01);
+        assert!((first.x - second.x).abs() < 0.01);
+        assert!((first.width - second.width).abs() < 0.01);
+        assert!((second_widths.iter().sum::<f32>() - 450.0).abs() < 0.01);
+        // Header formatting is copied into the continuation.
+        let first_header = format_at(first_formats, 0, 0);
+        let second_header = format_at(second_formats, 0, 0);
+        assert!(first_header.bold && second_header.bold);
+        assert_eq!(first_header.fill, Some([217, 226, 243, 255]));
+        assert_eq!(second_header.fill, Some([217, 226, 243, 255]));
+        assert!(!format_at(second_formats, 1, 0).bold);
+        // The old "repetition is not supported" warning is gone and a clean split warns nothing.
+        assert!(
+            !result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("header-row repetition")),
+            "{:?}",
+            result.warnings
+        );
+        assert!(
+            !result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("split")),
+            "a clean split should not warn: {:?}",
+            result.warnings
+        );
+        // Flow after the table resumes below the last fragment on the continuation page, not back
+        // on the previous page.
+        let after = find_frame(&result, "After table");
+        assert!(
+            result.document.pages[1].elements.contains_key(&after.id),
+            "content after a split table should continue on the continuation page"
+        );
+        assert!(
+            after.y >= second.y + second.height - 0.01,
+            "content after the table should start below the last fragment: {} vs {}",
+            after.y,
+            second.y + second.height
+        );
+    }
+
+    #[test]
+    fn split_import_keeps_vertical_merge_groups_together_and_remaps_them() {
+        // Body rows 4 and 5 are vertically merged; the naive 5-row boundary would cut the group, so
+        // the importer ends the first fragment before the group instead.
+        let table = vertical_merge_table_xml(8, 2400, true, 4, 5, Some(6));
+        let result = import_text(&simple_parts_with_body(&table));
+        let first_page_tables: Vec<&LayoutElement> = result.document.pages[0]
+            .elements
+            .values()
+            .filter(|element| matches!(element.payload, ElementPayload::Table { .. }))
+            .collect();
+        let second_page_tables: Vec<&LayoutElement> = result.document.pages[1]
+            .elements
+            .values()
+            .filter(|element| matches!(element.payload, ElementPayload::Table { .. }))
+            .collect();
+        assert_eq!(first_page_tables.len(), 1);
+        assert_eq!(second_page_tables.len(), 1);
+
+        let ElementPayload::Table {
+            rows: first_rows,
+            merged_cells: first_merges,
+            cell_formats: first_formats,
+            ..
+        } = &first_page_tables[0].payload
+        else {
+            unreachable!();
+        };
+        let ElementPayload::Table {
+            rows: second_rows,
+            cells: second_cells,
+            merged_cells: second_merges,
+            cell_formats: second_formats,
+            ..
+        } = &second_page_tables[0].payload
+        else {
+            unreachable!();
+        };
+        // Page 1: header + body rows 1..3 (4 rows, 480 pt). The merge (rows 4..5) is kept whole
+        // on page 2: header + rows 4..7 (5 rows, 600 pt).
+        assert_eq!(*first_rows, 4);
+        assert_eq!(*second_rows, 5);
+        assert_eq!(
+            first_merges,
+            &vec![MergedCell {
+                row: 0,
+                col: 0,
+                row_span: 1,
+                col_span: 2
+            }]
+        );
+        assert_eq!(
+            second_merges,
+            &vec![
+                MergedCell {
+                    row: 0,
+                    col: 0,
+                    row_span: 1,
+                    col_span: 2
+                },
+                MergedCell {
+                    row: 1,
+                    col: 0,
+                    row_span: 2,
+                    col_span: 1
+                }
+            ]
+        );
+        assert_eq!(second_cells[0], vec!["Header".to_string(), String::new()]);
+        assert_eq!(second_cells[1][0], "Merged");
+        assert_eq!(second_cells[2][0], "");
+        assert_eq!(second_cells[4], vec!["R7".to_string(), "C7".to_string()]);
+        // Header styling repeats; the shaded second cell of source row 6 maps to continuation row 3.
+        assert!(format_at(second_formats, 0, 0).bold);
+        assert_eq!(
+            format_at(second_formats, 0, 0).fill,
+            Some([217, 226, 243, 255])
+        );
+        assert_eq!(
+            format_at(second_formats, 3, 1).fill,
+            Some([252, 228, 214, 255])
+        );
+        assert!(format_at(first_formats, 0, 0).bold);
+        // Avoiding the merge-group cut is not a fallback, so no split warnings are emitted.
+        assert!(
+            !result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("split")),
+            "{:?}",
+            result.warnings
+        );
+    }
+
+    #[test]
+    fn split_import_surfaces_a_warning_for_a_merge_group_taller_than_a_page() {
+        // The vertical merge spans body rows 1..7 (840 pt), taller than the 648 pt page body, so it
+        // must be cut. The fallback copies the merge origin into the continuation fragment.
+        let table = vertical_merge_table_xml(8, 2400, true, 1, 7, None);
+        let result = import_text(&simple_parts_with_body(&table));
+        let first_page_tables: Vec<&LayoutElement> = result.document.pages[0]
+            .elements
+            .values()
+            .filter(|element| matches!(element.payload, ElementPayload::Table { .. }))
+            .collect();
+        let second_page_tables: Vec<&LayoutElement> = result.document.pages[1]
+            .elements
+            .values()
+            .filter(|element| matches!(element.payload, ElementPayload::Table { .. }))
+            .collect();
+        assert_eq!(first_page_tables.len(), 1);
+        assert_eq!(second_page_tables.len(), 1);
+        let ElementPayload::Table {
+            rows: first_rows,
+            merged_cells: first_merges,
+            ..
+        } = &first_page_tables[0].payload
+        else {
+            unreachable!();
+        };
+        let ElementPayload::Table {
+            rows: second_rows,
+            cells: second_cells,
+            merged_cells: second_merges,
+            ..
+        } = &second_page_tables[0].payload
+        else {
+            unreachable!();
+        };
+        // Page 1: header + body rows 1..4 (merge clipped to local row 1, span 4).
+        assert_eq!(*first_rows, 5);
+        assert_eq!(
+            first_merges,
+            &vec![
+                MergedCell {
+                    row: 0,
+                    col: 0,
+                    row_span: 1,
+                    col_span: 2
+                },
+                MergedCell {
+                    row: 1,
+                    col: 0,
+                    row_span: 4,
+                    col_span: 1
+                }
+            ]
+        );
+        // Page 2: repeated header + body rows 5..7; the clipped merge carries the origin text.
+        assert_eq!(*second_rows, 4);
+        assert_eq!(
+            second_merges,
+            &vec![
+                MergedCell {
+                    row: 0,
+                    col: 0,
+                    row_span: 1,
+                    col_span: 2
+                },
+                MergedCell {
+                    row: 1,
+                    col: 0,
+                    row_span: 3,
+                    col_span: 1
+                }
+            ]
+        );
+        assert_eq!(second_cells[1][0], "Merged");
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("vertically merged cell group")
+                    && warning.contains("cut before row 6")),
+            "{:?}",
+            result.warnings
+        );
+    }
+
+    #[test]
+    fn warns_about_non_leading_header_row_marks() {
+        let table = simple_table_xml(&[true, false, true], 2400);
+        let result = import_text(&simple_parts_with_body(&table));
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("header-row mark(s) after the leading header rows")));
+        let tables: Vec<&LayoutElement> = all_elements(&result)
+            .into_iter()
+            .filter(|element| matches!(element.payload, ElementPayload::Table { .. }))
+            .collect();
+        assert_eq!(tables.len(), 1);
+        let ElementPayload::Table { rows, .. } = &tables[0].payload else {
+            unreachable!();
+        };
+        assert_eq!(
+            *rows, 3,
+            "all rows, including marked non-leading ones, are imported"
+        );
     }
 
     #[test]

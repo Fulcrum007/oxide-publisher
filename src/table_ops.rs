@@ -11,14 +11,16 @@
 //!   [`format_at`], [`apply_format_to_range`], [`clear_format_range`],
 //!   [`clear_formats_for_cells`]),
 //! * auto-fit column/row tracks using the shared text layout core ([`auto_fit_columns`],
-//!   [`auto_fit_rows`], [`auto_fit_rows_with_style`]).
+//!   [`auto_fit_rows`], [`auto_fit_rows_with_style`]),
+//! * row-level page pagination helpers ([`plan_table_split`], [`fragment_table_data`],
+//!   [`page_content_vertical_band`], [`table_vertical_capacities`]).
 //!
 //! Merges and formats do not automatically follow Add/Delete Row/Column operations: UI code that
 //! changes table dimensions must clear (or re-map) the affected `merged_cells`/`cell_formats`
 //! entries. The paste helper returns the new grid only; the caller clears overlapping merges and
 //! formats around the pasted rectangle.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -1269,6 +1271,509 @@ pub fn auto_fit_rows_with_style(
         max_h,
         measure,
     )
+}
+
+// ============================================================================
+// 6. Row-level page pagination
+// ============================================================================
+
+/// Tolerance (pt) used when comparing a fragment's planned height with the available page space.
+/// Matches the flow placement tolerance used by the DOCX importer.
+pub const SPLIT_CAPACITY_EPSILON_PT: f32 = 0.01;
+
+/// Page height used when a caller supplies a non-positive or non-finite page height.
+const SPLIT_DEFAULT_PAGE_HEIGHT_PT: f32 = 792.0;
+
+/// Minimum vertical page content kept when top/bottom margins would otherwise consume the page.
+const SPLIT_MIN_PAGE_CONTENT_PT: f32 = 36.0;
+
+fn split_row_height(row_heights: &[f32], row: usize) -> f32 {
+    match row_heights.get(row) {
+        Some(height) if height.is_finite() => height.max(0.0),
+        _ => DEFAULT_ROW_HEIGHT_PT,
+    }
+}
+
+/// Sum of the sanitized row heights of the first `rows` rows. Missing/non-finite rows use
+/// [`DEFAULT_ROW_HEIGHT_PT`]; negative values count as zero.
+pub fn table_rows_total_height(row_heights: &[f32], rows: usize) -> f32 {
+    (0..rows)
+        .map(|row| split_row_height(row_heights, row))
+        .sum()
+}
+
+/// Effective repeated-header count for a split.
+///
+/// When every row is marked as a header row, repeating the whole header set on every continuation
+/// would reproduce the entire table on each page and make no progress, so the split falls back to
+/// no repeated header rows. Otherwise the requested count is used verbatim (clamped to `rows`).
+pub fn table_split_effective_header_rows(rows: usize, requested_header_rows: usize) -> usize {
+    let requested = requested_header_rows.min(rows);
+    if rows > 0 && requested >= rows {
+        0
+    } else {
+        requested
+    }
+}
+
+/// Smallest height of a first fragment for `rows`: the repeated header rows plus the first body
+/// row. The first fragment always includes the header rows once, so this is the minimum height
+/// that avoids splitting header rows from their first body row.
+pub fn table_split_minimum_first_height(
+    row_heights: &[f32],
+    rows: usize,
+    requested_header_rows: usize,
+) -> f32 {
+    if rows == 0 {
+        return 0.0;
+    }
+    let header = table_split_effective_header_rows(rows, requested_header_rows);
+    let header_height: f32 = (0..header)
+        .map(|row| split_row_height(row_heights, row))
+        .sum();
+    header_height + split_row_height(row_heights, header)
+}
+
+/// Vertical content band `(top, bottom)` of a page, in page coordinates.
+///
+/// Mirrors the DOCX importer's margin fallback: when the top/bottom margins would leave less than
+/// 36 pt of content, both margins are scaled proportionally so at least 36 pt remains. Non-finite
+/// or negative margin values are treated as zero; a non-finite/non-positive page height falls back
+/// to Letter height (792 pt).
+pub fn page_content_vertical_band(
+    page_height_pt: f32,
+    margin_top_pt: f32,
+    margin_bottom_pt: f32,
+) -> (f32, f32) {
+    let page_height = if page_height_pt.is_finite() && page_height_pt > 0.0 {
+        page_height_pt
+    } else {
+        SPLIT_DEFAULT_PAGE_HEIGHT_PT
+    };
+    let mut top = if margin_top_pt.is_finite() {
+        margin_top_pt.max(0.0)
+    } else {
+        0.0
+    };
+    let mut bottom_margin = if margin_bottom_pt.is_finite() {
+        margin_bottom_pt.max(0.0)
+    } else {
+        0.0
+    };
+    if top + bottom_margin + SPLIT_MIN_PAGE_CONTENT_PT > page_height {
+        let total = (top + bottom_margin).max(1.0);
+        let usable = (page_height - SPLIT_MIN_PAGE_CONTENT_PT).max(0.0);
+        let scale = usable / total;
+        top *= scale;
+        bottom_margin *= scale;
+    }
+    let bottom = (page_height - bottom_margin).max(top + 1.0);
+    (top, bottom)
+}
+
+/// Available vertical space for a table at `table_y_pt` on a page:
+/// `(remaining_from_table_y, full_content_height)`.
+pub fn table_vertical_capacities(
+    page_height_pt: f32,
+    margin_top_pt: f32,
+    margin_bottom_pt: f32,
+    table_y_pt: f32,
+) -> (f32, f32) {
+    let (top, bottom) = page_content_vertical_band(page_height_pt, margin_top_pt, margin_bottom_pt);
+    let full = (bottom - top).max(1.0);
+    let remaining = if table_y_pt.is_finite() {
+        (bottom - table_y_pt).max(0.0)
+    } else {
+        0.0
+    };
+    (remaining, full)
+}
+
+/// True when a table of `total_height_pt` does not fit in `remaining_height_pt` (same 0.01 pt
+/// tolerance as the split planner).
+pub fn table_split_needed(total_height_pt: f32, remaining_height_pt: f32) -> bool {
+    let total = if total_height_pt.is_finite() {
+        total_height_pt.max(0.0)
+    } else if total_height_pt > 0.0 {
+        f32::INFINITY
+    } else {
+        0.0
+    };
+    let remaining = if remaining_height_pt.is_finite() {
+        remaining_height_pt.max(0.0)
+    } else {
+        0.0
+    };
+    total > remaining + SPLIT_CAPACITY_EPSILON_PT
+}
+
+/// One row-level fragment produced by [`plan_table_split`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableSplitFragment {
+    /// Source row indices copied into the fragment, top to bottom. Continuation fragments start
+    /// with the repeated header source rows (when there are any) followed by their body rows.
+    /// Repeated header rows are independent copies: editing one fragment's header never updates
+    /// the other fragments.
+    pub source_rows: Vec<usize>,
+    /// Count of leading rows in `source_rows` that are repeated header rows (0 without a header).
+    pub header_rows: usize,
+    /// Sum of the fragment's row heights in points.
+    pub height_pt: f32,
+}
+
+/// A non-fatal issue found while planning or building a table split. Callers surface these as
+/// status/import warnings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TableSplitWarning {
+    /// Every row was marked as a repeating header; splitting fell back to no repeated header.
+    HeaderCountClamped { requested: usize, effective: usize },
+    /// A vertical merge group crosses the header/body boundary, so header repetition and the body
+    /// cannot share that merge. Each fragment clips the merge.
+    HeaderBodyMergeSplit { source_row: usize },
+    /// A vertical merge group did not fit in one fragment and was cut before `before_source_row`.
+    VerticalMergeCut { before_source_row: usize },
+    /// The repeated header rows plus this body row did not fit the fragment's available height.
+    /// The row was still included (best effort), so the fragment may overflow the page body.
+    RowExceedsCapacity { source_row: usize },
+}
+
+/// Result of [`plan_table_split`]: the fragments in page order plus any fallback warnings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableSplitPlan {
+    pub fragments: Vec<TableSplitFragment>,
+    pub warnings: Vec<TableSplitWarning>,
+}
+
+/// Plan a row-level split of a `rows × cols` table into page-sized fragments.
+///
+/// * The table is returned as a single fragment when its total height fits in `first_capacity_pt`;
+///   callers can therefore plan optimistically and keep short tables unchanged.
+/// * Otherwise row `0..header` (the requested leading header rows, clamped as described in
+///   [`table_split_effective_header_rows`]) is repeated at the top of every continuation fragment.
+///   The first fragment contains those header rows once.
+/// * Each fragment takes as many rows as fit its capacity. Cuts inside a vertical merge group
+///   (`row_span > 1`) are avoided whenever a safe cut that still fits is available. When a merge
+///   group is taller than the available space, the cut falls back to the deepest fitting boundary
+///   and reports [`TableSplitWarning::VerticalMergeCut`].
+/// * If even the header rows plus the next body row do not fit, the fragment still takes that one
+///   body row (best-effort progress) and reports [`TableSplitWarning::RowExceedsCapacity`]; a
+///   single-row table that exceeds the capacity is returned as one overflowing fragment.
+///
+/// `row_heights` is sanitized per [`table_rows_total_height`]; non-finite capacities are treated as
+/// zero. The returned fragments always cover each body row (rows after the header set) exactly
+/// once, in order, and each fragment contains at least one body row.
+pub fn plan_table_split(
+    rows: usize,
+    row_heights: &[f32],
+    merged_cells: &[MergedCell],
+    header_rows: usize,
+    first_capacity_pt: f32,
+    rest_capacity_pt: f32,
+) -> TableSplitPlan {
+    let mut warnings: Vec<TableSplitWarning> = Vec::new();
+    if rows == 0 {
+        return TableSplitPlan {
+            fragments: Vec::new(),
+            warnings,
+        };
+    }
+    let heights: Vec<f32> = (0..rows)
+        .map(|row| split_row_height(row_heights, row))
+        .collect();
+    let mut prefix: Vec<f32> = Vec::with_capacity(rows + 1);
+    prefix.push(0.0);
+    for height in &heights {
+        prefix.push(prefix.last().copied().unwrap_or(0.0) + *height);
+    }
+    let first_capacity = if first_capacity_pt.is_finite() {
+        first_capacity_pt.max(0.0)
+    } else {
+        0.0
+    };
+    let rest_capacity = if rest_capacity_pt.is_finite() {
+        rest_capacity_pt.max(0.0)
+    } else {
+        0.0
+    };
+    let fits = |height: f32, capacity: f32| height <= capacity + SPLIT_CAPACITY_EPSILON_PT;
+    let requested_header = header_rows.min(rows);
+    let total = prefix[rows];
+    if fits(total, first_capacity) {
+        return TableSplitPlan {
+            fragments: vec![TableSplitFragment {
+                source_rows: (0..rows).collect(),
+                header_rows: requested_header,
+                height_pt: total,
+            }],
+            warnings,
+        };
+    }
+
+    let header = table_split_effective_header_rows(rows, requested_header);
+    let header_height = prefix[header];
+    let blocked = |cut: usize| -> bool {
+        if cut == 0 || cut >= rows {
+            return false;
+        }
+        merged_cells.iter().any(|merge| {
+            let span = merge.row_span.max(1);
+            let end = merge.row.saturating_add(span);
+            merge.row < cut && cut < end
+        })
+    };
+
+    let mut fragments: Vec<TableSplitFragment> = Vec::new();
+    let mut merge_cut_warned: BTreeSet<usize> = BTreeSet::new();
+    let mut body_start = header;
+    while body_start < rows {
+        let is_first = fragments.is_empty();
+        let capacity = if is_first {
+            first_capacity
+        } else {
+            rest_capacity
+        };
+        // Largest end whose repeated-header + body-row height fits this fragment's capacity.
+        let mut fit_end: Option<usize> = None;
+        for end in (body_start + 1)..=rows {
+            let height = header_height + (prefix[end] - prefix[body_start]);
+            if fits(height, capacity) {
+                fit_end = Some(end);
+            } else {
+                break;
+            }
+        }
+        let end = match fit_end {
+            Some(fit) if fit == rows => rows,
+            Some(fit) => {
+                // Prefer the deepest cut that does not pass through a vertical merge group.
+                let mut safe_cut = None;
+                for candidate in ((body_start + 1)..=fit).rev() {
+                    if !blocked(candidate) {
+                        safe_cut = Some(candidate);
+                        break;
+                    }
+                }
+                match safe_cut {
+                    Some(cut) => cut,
+                    None => {
+                        if blocked(fit) && merge_cut_warned.insert(fit) {
+                            warnings.push(TableSplitWarning::VerticalMergeCut {
+                                before_source_row: fit,
+                            });
+                        }
+                        fit
+                    }
+                }
+            }
+            None => {
+                let end = body_start + 1;
+                warnings.push(TableSplitWarning::RowExceedsCapacity {
+                    source_row: body_start,
+                });
+                end
+            }
+        };
+        let (source_rows, height) = if is_first {
+            ((0..end).collect::<Vec<usize>>(), prefix[end])
+        } else {
+            let mut source_rows: Vec<usize> = (0..header).collect();
+            source_rows.extend(body_start..end);
+            (
+                source_rows,
+                header_height + (prefix[end] - prefix[body_start]),
+            )
+        };
+        fragments.push(TableSplitFragment {
+            source_rows,
+            header_rows: header,
+            height_pt: height,
+        });
+        body_start = end;
+    }
+
+    if fragments.len() > 1 {
+        if header != requested_header {
+            warnings.push(TableSplitWarning::HeaderCountClamped {
+                requested: requested_header,
+                effective: header,
+            });
+        }
+        if header > 0 {
+            if let Some(merge) = merged_cells.iter().find(|merge| {
+                let span = merge.row_span.max(1);
+                merge.row < header && header < merge.row.saturating_add(span)
+            }) {
+                warnings.push(TableSplitWarning::HeaderBodyMergeSplit {
+                    source_row: merge.row,
+                });
+            }
+        }
+    }
+
+    TableSplitPlan {
+        fragments,
+        warnings,
+    }
+}
+
+/// Owned row-level content of a table: the slices that change when a table is split into row
+/// fragments. Table-wide properties (padding, borders, header/alt fills) are not included and are
+/// copied by the caller.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableFragmentData {
+    pub rows: usize,
+    pub cols: usize,
+    pub cells: Vec<Vec<String>>,
+    pub col_widths: Vec<f32>,
+    pub row_heights: Vec<f32>,
+    pub merged_cells: Vec<MergedCell>,
+    pub cell_formats: Vec<TableCellFormatEntry>,
+}
+
+/// Build the row-level content for one fragment of `source`.
+///
+/// `source_rows` lists the source row indices to keep, in fragment order (header rows repeated at
+/// the front of continuation fragments). Rows are copied with their cells, heights, merges and
+/// per-cell formats. Column widths are copied unchanged.
+///
+/// Merges are clipped to the source rows present in the fragment. When a fragment starts in the
+/// middle of a vertical merge (a best-effort cut, or a header/body cross-over), the fragment-local
+/// merge origin receives a copy of the source origin's text and format. Cells covered by a merge
+/// are cleared and their formats removed so the fragment satisfies the table invariants; merges
+/// with only one local row become ordinary cells (1×1 merges are dropped).
+///
+/// Invalid/out-of-range/duplicate `source_rows` entries are ignored.
+pub fn fragment_table_data(source: &TableFragmentData, source_rows: &[usize]) -> TableFragmentData {
+    let cols = source.cols;
+    let mut kept: Vec<usize> = Vec::new();
+    let mut seen = vec![false; source.rows];
+    for &row in source_rows {
+        if row < source.rows && !seen[row] {
+            seen[row] = true;
+            kept.push(row);
+        }
+    }
+    let rows = kept.len();
+    let mut local_of = vec![usize::MAX; source.rows];
+    for (local, &source_row) in kept.iter().enumerate() {
+        local_of[source_row] = local;
+    }
+
+    let mut cells: Vec<Vec<String>> = Vec::with_capacity(rows);
+    for &source_row in &kept {
+        let mut row = source.cells.get(source_row).cloned().unwrap_or_default();
+        row.resize(cols, String::new());
+        row.truncate(cols);
+        cells.push(row);
+    }
+    let row_heights: Vec<f32> = kept
+        .iter()
+        .map(|&source_row| split_row_height(&source.row_heights, source_row))
+        .collect();
+    let col_widths = source.col_widths.clone();
+
+    let mut formats: BTreeMap<(usize, usize), TableCellFormat> = BTreeMap::new();
+    for entry in &source.cell_formats {
+        if entry.row >= source.rows || entry.col >= cols {
+            continue;
+        }
+        let local_row = local_of[entry.row];
+        if local_row == usize::MAX || format_is_default(&entry.format) {
+            continue;
+        }
+        formats.insert((local_row, entry.col), entry.format.clone());
+    }
+
+    let source_merges = normalize_merges(source.rows, cols, &source.merged_cells);
+    let mut new_merges: Vec<MergedCell> = Vec::new();
+    for merge in &source_merges {
+        let col_span = merge.col_span.min(cols.saturating_sub(merge.col)).max(1);
+        let merge_end = merge.row.saturating_add(merge.row_span.max(1));
+        let mut local = 0usize;
+        while local < rows {
+            let source_row = kept[local];
+            if source_row < merge.row || source_row >= merge_end {
+                local += 1;
+                continue;
+            }
+            // A run of adjacent fragment rows that are consecutive source rows inside the merge.
+            let run_start = local;
+            let mut run_len = 1usize;
+            while local + run_len < rows {
+                let next_source_row = kept[local + run_len];
+                if next_source_row != source_row + run_len || next_source_row >= merge_end {
+                    break;
+                }
+                run_len += 1;
+            }
+            if run_len > 1 || col_span > 1 {
+                new_merges.push(MergedCell {
+                    row: run_start,
+                    col: merge.col,
+                    row_span: run_len,
+                    col_span,
+                });
+            }
+            if source_row != merge.row {
+                // The original origin row is absent: copy its text/format to the new local origin.
+                if let Some(origin_text) = source
+                    .cells
+                    .get(merge.row)
+                    .and_then(|row| row.get(merge.col))
+                {
+                    if let Some(cell) = cells
+                        .get_mut(run_start)
+                        .and_then(|row| row.get_mut(merge.col))
+                    {
+                        if cell.is_empty() {
+                            *cell = origin_text.clone();
+                        }
+                    }
+                }
+                let origin_format = format_at(&source.cell_formats, merge.row, merge.col);
+                if !format_is_default(&origin_format) {
+                    formats.insert((run_start, merge.col), origin_format);
+                }
+            }
+            local += run_len;
+        }
+    }
+
+    let merged_cells = normalize_merges(rows, cols, &new_merges);
+    let mut covered: Vec<(usize, usize)> = Vec::new();
+    for merge in &merged_cells {
+        let row_end = merge.row.saturating_add(merge.row_span).min(rows);
+        let col_end = merge.col.saturating_add(merge.col_span).min(cols);
+        for row in merge.row..row_end {
+            for col in merge.col..col_end {
+                if row == merge.row && col == merge.col {
+                    continue;
+                }
+                covered.push((row, col));
+            }
+        }
+    }
+    for (row, col) in &covered {
+        if let Some(cell) = cells.get_mut(*row).and_then(|row| row.get_mut(*col)) {
+            cell.clear();
+        }
+        formats.remove(&(*row, *col));
+    }
+    let entries: Vec<TableCellFormatEntry> = formats
+        .into_iter()
+        .map(|((row, col), format)| TableCellFormatEntry { row, col, format })
+        .collect();
+    let cell_formats = normalize_cell_formats(rows, cols, &entries);
+
+    TableFragmentData {
+        rows,
+        cols,
+        cells,
+        col_widths,
+        row_heights,
+        merged_cells,
+        cell_formats,
+    }
 }
 
 // ============================================================================
@@ -2762,5 +3267,336 @@ mod tests {
         assert_eq!(via_pt, vec![13.75 + 4.0]);
         assert_eq!(styled, vec![24.0]);
         assert_eq!(via_pt, vec![17.75]);
+    }
+
+    // ---- row-level page pagination -----------------------------------------
+
+    fn merge(row: usize, col: usize, row_span: usize, col_span: usize) -> MergedCell {
+        MergedCell {
+            row,
+            col,
+            row_span,
+            col_span,
+        }
+    }
+
+    fn format_entry(row: usize, col: usize, format: TableCellFormat) -> TableCellFormatEntry {
+        TableCellFormatEntry { row, col, format }
+    }
+
+    #[test]
+    fn plan_table_split_keeps_a_fitting_table_as_one_fragment() {
+        let plan = plan_table_split(3, &[20.0, 20.0, 20.0], &[], 1, 60.0, 100.0);
+        assert_eq!(plan.fragments.len(), 1);
+        assert_eq!(plan.fragments[0].source_rows, vec![0, 1, 2]);
+        assert_eq!(plan.fragments[0].header_rows, 1);
+        assert!(approx(plan.fragments[0].height_pt, 60.0));
+        assert!(plan.warnings.is_empty());
+    }
+
+    #[test]
+    fn plan_table_split_repeats_leading_header_rows_on_each_continuation() {
+        let plan = plan_table_split(6, &[20.0; 6], &[], 2, 100.0, 60.0);
+        assert_eq!(plan.fragments.len(), 2);
+        assert_eq!(plan.fragments[0].source_rows, vec![0, 1, 2, 3, 4]);
+        assert_eq!(plan.fragments[0].header_rows, 2);
+        assert!(approx(plan.fragments[0].height_pt, 100.0));
+        assert_eq!(plan.fragments[1].source_rows, vec![0, 1, 5]);
+        assert_eq!(plan.fragments[1].header_rows, 2);
+        assert!(approx(plan.fragments[1].height_pt, 60.0));
+
+        // Every body row appears exactly once, in source order; header rows repeat.
+        let body: Vec<usize> = plan
+            .fragments
+            .iter()
+            .flat_map(|fragment| {
+                fragment
+                    .source_rows
+                    .iter()
+                    .skip(fragment.header_rows)
+                    .copied()
+            })
+            .collect();
+        assert_eq!(body, vec![2, 3, 4, 5]);
+        assert!(plan.warnings.is_empty());
+    }
+
+    #[test]
+    fn plan_table_split_without_header_uses_plain_row_ranges() {
+        let plan = plan_table_split(5, &[20.0; 5], &[], 0, 50.0, 50.0);
+        let ranges: Vec<Vec<usize>> = plan
+            .fragments
+            .iter()
+            .map(|fragment| fragment.source_rows.clone())
+            .collect();
+        assert_eq!(ranges, vec![vec![0, 1], vec![2, 3], vec![4]]);
+        assert!(plan
+            .fragments
+            .iter()
+            .all(|fragment| fragment.header_rows == 0));
+        assert!(plan.warnings.is_empty());
+    }
+
+    #[test]
+    fn plan_table_split_avoids_cutting_vertical_merge_groups_when_they_fit() {
+        let merges = vec![merge(3, 0, 3, 1)];
+        let plan = plan_table_split(7, &[20.0; 7], &merges, 0, 100.0, 60.0);
+        let ranges: Vec<Vec<usize>> = plan
+            .fragments
+            .iter()
+            .map(|fragment| fragment.source_rows.clone())
+            .collect();
+        // The first fragment stops at the safe cut before the merged group instead of using all
+        // 100 pt; the three merge rows (3..6) then stay together in the continuation.
+        assert_eq!(ranges, vec![vec![0, 1, 2], vec![3, 4, 5], vec![6]]);
+        assert!(!plan
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, TableSplitWarning::VerticalMergeCut { .. })));
+    }
+
+    #[test]
+    fn plan_table_split_cuts_a_vertical_merge_only_when_it_cannot_fit() {
+        let merges = vec![merge(3, 0, 3, 1)];
+        let plan = plan_table_split(7, &[20.0; 7], &merges, 0, 100.0, 40.0);
+        let ranges: Vec<Vec<usize>> = plan
+            .fragments
+            .iter()
+            .map(|fragment| fragment.source_rows.clone())
+            .collect();
+        assert_eq!(ranges, vec![vec![0, 1, 2], vec![3, 4], vec![5, 6]]);
+        assert!(plan
+            .warnings
+            .contains(&TableSplitWarning::VerticalMergeCut {
+                before_source_row: 5
+            }));
+    }
+
+    #[test]
+    fn plan_table_split_makes_best_effort_progress_when_header_plus_row_cannot_fit() {
+        let plan = plan_table_split(3, &[100.0, 100.0, 100.0], &[], 1, 50.0, 150.0);
+        let ranges: Vec<Vec<usize>> = plan
+            .fragments
+            .iter()
+            .map(|fragment| fragment.source_rows.clone())
+            .collect();
+        // Header row 0 is repeated even though header + row does not fit either capacity.
+        assert_eq!(ranges, vec![vec![0, 1], vec![0, 2]]);
+        assert_eq!(
+            plan.warnings
+                .iter()
+                .filter(|warning| matches!(warning, TableSplitWarning::RowExceedsCapacity { .. }))
+                .count(),
+            2
+        );
+        assert!(plan
+            .warnings
+            .contains(&TableSplitWarning::RowExceedsCapacity { source_row: 1 }));
+        assert!(plan
+            .warnings
+            .contains(&TableSplitWarning::RowExceedsCapacity { source_row: 2 }));
+
+        // A single row that is taller than the page stays one (overflowing) fragment.
+        let single = plan_table_split(1, &[100.0], &[], 0, 50.0, 50.0);
+        assert_eq!(single.fragments.len(), 1);
+        assert_eq!(single.fragments[0].source_rows, vec![0]);
+        assert!(single
+            .warnings
+            .contains(&TableSplitWarning::RowExceedsCapacity { source_row: 0 }));
+    }
+
+    #[test]
+    fn plan_table_split_falls_back_to_no_header_when_every_row_is_marked_header() {
+        let plan = plan_table_split(3, &[20.0; 3], &[], 3, 30.0, 30.0);
+        let ranges: Vec<Vec<usize>> = plan
+            .fragments
+            .iter()
+            .map(|fragment| fragment.source_rows.clone())
+            .collect();
+        assert_eq!(ranges, vec![vec![0], vec![1], vec![2]]);
+        assert!(plan
+            .fragments
+            .iter()
+            .all(|fragment| fragment.header_rows == 0));
+        assert!(plan
+            .warnings
+            .contains(&TableSplitWarning::HeaderCountClamped {
+                requested: 3,
+                effective: 0
+            }));
+    }
+
+    #[test]
+    fn plan_table_split_reports_vertical_merges_crossing_the_header_boundary() {
+        let merges = vec![merge(0, 0, 2, 1)];
+        let plan = plan_table_split(4, &[20.0; 4], &merges, 1, 40.0, 40.0);
+        let ranges: Vec<Vec<usize>> = plan
+            .fragments
+            .iter()
+            .map(|fragment| fragment.source_rows.clone())
+            .collect();
+        assert_eq!(ranges, vec![vec![0, 1], vec![0, 2], vec![0, 3]]);
+        assert!(plan
+            .warnings
+            .contains(&TableSplitWarning::HeaderBodyMergeSplit { source_row: 0 }));
+    }
+
+    #[test]
+    fn page_content_vertical_band_scales_overlarge_margins_like_the_importer() {
+        let (top, bottom) = page_content_vertical_band(792.0, 72.0, 72.0);
+        assert!(approx(top, 72.0));
+        assert!(approx(bottom, 720.0));
+
+        let (top, bottom) = page_content_vertical_band(100.0, 500.0, 500.0);
+        assert!(approx(bottom - top, 36.0), "band {}..{}", top, bottom);
+        assert!(top >= 0.0 && bottom <= 100.0);
+
+        let (remaining, full) = table_vertical_capacities(792.0, 72.0, 72.0, 700.0);
+        assert!(approx(remaining, 20.0));
+        assert!(approx(full, 648.0));
+        assert!(table_split_needed(700.0, 20.0));
+        assert!(!table_split_needed(20.0, 20.0));
+        assert!(!table_split_needed(f32::NAN, 20.0));
+
+        // Non-finite page height falls back to Letter; negative/non-finite margins count as zero.
+        let (top, bottom) = page_content_vertical_band(f32::NAN, -10.0, f32::NAN);
+        assert!(approx(top, 0.0));
+        assert!(approx(bottom, 792.0));
+    }
+
+    #[test]
+    fn table_split_header_and_minimum_helpers_are_consistent() {
+        assert_eq!(table_split_effective_header_rows(5, 2), 2);
+        assert_eq!(table_split_effective_header_rows(5, 5), 0);
+        assert_eq!(table_split_effective_header_rows(5, 9), 0);
+        assert_eq!(table_split_effective_header_rows(0, 0), 0);
+        assert!(approx(
+            table_split_minimum_first_height(&[10.0, 20.0, 30.0], 3, 1),
+            30.0
+        ));
+        assert!(approx(
+            table_split_minimum_first_height(&[10.0, 20.0, 30.0], 3, 2),
+            60.0
+        ));
+        // All rows marked as header falls back to no header: the first body row is row 0.
+        assert!(approx(
+            table_split_minimum_first_height(&[10.0, 20.0, 30.0], 3, 3),
+            10.0
+        ));
+        assert!(approx(
+            table_rows_total_height(&[10.0, f32::NAN], 2),
+            10.0 + DEFAULT_ROW_HEIGHT_PT
+        ));
+    }
+
+    #[test]
+    fn fragment_table_data_repeats_headers_and_preserves_formats_and_merges() {
+        let bold = TableCellFormat {
+            bold: true,
+            ..Default::default()
+        };
+        let italic = TableCellFormat {
+            italic: true,
+            ..Default::default()
+        };
+        let fill = TableCellFormat {
+            fill: Some([1, 2, 3, 255]),
+            ..Default::default()
+        };
+        let source = TableFragmentData {
+            rows: 5,
+            cols: 3,
+            cells: rows(&[
+                &["H1", "", "H3"],
+                &["M", "B", "C"],
+                &["", "BB", "D"],
+                &["N", "Y", "E"],
+                &["X", "Z", "F"],
+            ]),
+            col_widths: vec![100.0, 120.0, 80.0],
+            row_heights: vec![10.0, 20.0, 30.0, 40.0, 50.0],
+            merged_cells: vec![merge(0, 0, 1, 2), merge(1, 0, 2, 1)],
+            cell_formats: vec![
+                format_entry(0, 0, bold.clone()),
+                format_entry(0, 2, fill.clone()),
+                format_entry(1, 0, italic.clone()),
+                format_entry(3, 1, fill.clone()),
+            ],
+        };
+
+        // First page: rows 0..3 keep the horizontal header merge and the whole vertical merge.
+        let first = fragment_table_data(&source, &[0, 1, 2]);
+        assert_eq!(first.rows, 3);
+        assert_eq!(first.cols, 3);
+        assert_eq!(first.col_widths, source.col_widths);
+        assert_eq!(first.row_heights, vec![10.0, 20.0, 30.0]);
+        assert_eq!(
+            first.cells,
+            rows(&[&["H1", "", "H3"], &["M", "B", "C"], &["", "BB", "D"]])
+        );
+        assert_eq!(
+            first.merged_cells,
+            vec![merge(0, 0, 1, 2), merge(1, 0, 2, 1)]
+        );
+        assert!(format_at(&first.cell_formats, 0, 0).bold);
+        assert_eq!(
+            format_at(&first.cell_formats, 0, 2).fill,
+            Some([1, 2, 3, 255])
+        );
+        assert!(format_at(&first.cell_formats, 1, 0).italic);
+
+        // Continuation: header row 0 repeats, body rows 3 and 4 follow; the header merge repeats,
+        // the vertical merge disappears, and formats map to their new rows.
+        let second = fragment_table_data(&source, &[0, 3, 4]);
+        assert_eq!(
+            second.cells,
+            rows(&[&["H1", "", "H3"], &["N", "Y", "E"], &["X", "Z", "F"]])
+        );
+        assert_eq!(second.row_heights, vec![10.0, 40.0, 50.0]);
+        assert_eq!(second.merged_cells, vec![merge(0, 0, 1, 2)]);
+        assert!(format_at(&second.cell_formats, 0, 0).bold);
+        assert_eq!(
+            format_at(&second.cell_formats, 0, 2).fill,
+            Some([1, 2, 3, 255])
+        );
+        assert_eq!(
+            format_at(&second.cell_formats, 1, 1).fill,
+            Some([1, 2, 3, 255])
+        );
+
+        // Invalid and duplicate source rows are ignored.
+        let cleaned = fragment_table_data(&source, &[0, 0, 99, 4]);
+        assert_eq!(cleaned.rows, 2);
+        assert_eq!(cleaned.cells, rows(&[&["H1", "", "H3"], &["X", "Z", "F"]]));
+    }
+
+    #[test]
+    fn fragment_table_data_copies_merge_origin_into_a_cut_continuation() {
+        let bold = TableCellFormat {
+            bold: true,
+            ..Default::default()
+        };
+        let source = TableFragmentData {
+            rows: 3,
+            cols: 2,
+            cells: rows(&[&["head", "x"], &["tall", "a"], &["", "b"]]),
+            col_widths: vec![50.0, 60.0],
+            row_heights: vec![10.0, 20.0, 30.0],
+            merged_cells: vec![merge(1, 0, 2, 1)],
+            cell_formats: vec![format_entry(1, 0, bold.clone())],
+        };
+
+        // Row 2 starts in the middle of the vertical merge (1..3): the new local origin receives
+        // the source origin text/format and the clipped 1×1 merge is dropped.
+        let cut = fragment_table_data(&source, &[2]);
+        assert_eq!(cut.rows, 1);
+        assert_eq!(cut.cells, rows(&[&["tall", "b"]]));
+        assert!(cut.merged_cells.is_empty());
+        assert!(format_at(&cut.cell_formats, 0, 0).bold);
+
+        // A fragment containing both merge rows keeps the merge and one copy of the origin text.
+        let whole = fragment_table_data(&source, &[1, 2]);
+        assert_eq!(whole.cells, rows(&[&["tall", "a"], &["", "b"]]));
+        assert_eq!(whole.merged_cells, vec![merge(0, 0, 2, 1)]);
     }
 }

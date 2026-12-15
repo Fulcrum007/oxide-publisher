@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.12.0
+# Oxide Studio Publisher Pro 1.13.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -24,7 +24,10 @@ reliability (missing image links and font-family diagnostics with auto-relink/lo
 vector-PDF table cell wrapping, and a user-visible Undo/Redo History window. Version 1.12 adds
 accessibility foundations for images: per-picture **Alt text** and **Decorative** fields, Word
 DrawingML `descr`/`title` alt-text import, and a non-blocking "Image Missing Alt Text" preflight
-advisory. PDF tagging remains future work. Version 1.5 "Productivity"
+advisory. PDF tagging remains future work. Version 1.13 adds **row-level table pagination**:
+split Word tables automatically at import (leading `tblHeader` rows repeated on continuations)
+and a native Table inspector command to split a selected table across pages with an explicit
+header-row count. Existing table JSON is unchanged. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -199,7 +202,10 @@ and the HIG/Fluent rationale.
   multiple cells at once (bold, italic, underline, fill, text colour, left/centre/right
   alignment, clear formatting); auto-fit columns to their content and rows to wrapped text.
   Merged cells, per-cell formats and merged-cell editing/rendering work on canvas and in raster
-  and vector PDF export.
+  and vector PDF export. **Table pagination:** Word import splits overflowing tables by row at
+  page/column boundaries and repeats leading `tblHeader` rows; the Table inspector offers
+  **Repeat header rows** plus **Split Table Across Pages** for an explicit one-time split of a
+  native table. Fragments are ordinary Table elements (no format change).
 - **Snippets & Custom Templates** (File/Insert → Templates & Snippets…): save the current
   selection as a reusable snippet (relative positions, groups and fresh IDs on insert), save the
   current document as a named template (also listed under File → New from Template), and delete
@@ -249,7 +255,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 471 unit tests at the time of writing
+cargo test                              # 492 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -356,7 +362,9 @@ configured. Without a certificate the artifacts are unsigned.
   Table cell text wraps in canvas, raster PDF and (since v1.11) vector PDF. The vector path uses
   a 10 pt base-14 estimate and centers multi-line blocks while canvas top-aligns, so line breaks
   and vertical placement can differ; row heights do not auto-grow except via the estimated
-  Auto-fit rows command, and tables still do not paginate or repeat header rows.
+  Auto-fit rows command. Table pagination exists only as explicit fragments: Word import splits
+  overflowing tables and repeats detected header rows, and the inspector command splits a native
+  table once; there is no automatic reflow after edits or persisted header-row metadata.
 - **Typography & table scope (v1.6).** These are intentionally focused implementations:
   - **Paragraph styles** are linked to story heads through `paragraph_style_id`. Saving a style
     updates linked frames; continuation frames always follow their head frame, so applying a
@@ -531,7 +539,7 @@ configured. Without a certificate the artifacts are unsigned.
     - **Vector PDF table cells** now wrap using base-14 width estimates, 10 pt type and a centered
       multi-line block; canvas uses 11 pt Segoe UI and top alignment, and raster uses GDI+. Line
       breaks/vertical placement can therefore differ by backend, explicit newlines now render as
-      multiple lines in vector PDF, and row heights still do not auto-grow or paginate.
+      multiple lines in vector PDF, and row heights still do not auto-grow.
   - **v1.12 accessibility foundations**:
     - Alt text/decorative state are editing and preflight features only; **PDF output is not
       tagged**, has no structure tree/reading order, no PDF `/Alt` or `/Lang`, and raster PDFs
@@ -540,12 +548,31 @@ configured. Without a certificate the artifacts are unsigned.
       empty alt. Alt/decorative edits are primary-only under multi-selection, and watermarks/new
       images start non-decorative with empty alt. Preflight reports missing alt as Info and only
       when the picture has a real image path, is not decorative, and its alt is empty/whitespace.
-  - **Still external/backlog after v1.12:** style inheritance/next-style/edit-style UI, table
-    pagination/header-repeat and table/cell styles, multi-section page setups and
-    first/even/odd headers, fields/TOC/cross-references/footnotes, comments/track changes,
-    resize-handle snapping, advanced formatting/regex Find & Replace, paste options, tagged/
-    accessible PDF and document reading-order checks, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded
-    fonts, named/persisted version history, command palette/custom shortcuts, batch background
+  - **v1.13 table pagination**:
+    - DOCX import splits overflowing tables automatically, but only at Word page/column flow
+      boundaries and with repeated leading `tblHeader` rows. The native **Split Table Across Pages**
+      command is an explicit one-time operation: it uses current stored row heights (run
+      Auto-fit Rows first for content-accurate heights), inserts continuation pages after the
+      source page, does not reflow other objects or reuse later pages, and leaves page labels
+      unrenumbered. Repeated header rows are independent table rows—editing a header on one
+      fragment does not update its copies. The repeat count is session-only and not stored in the
+      table. Later edits do not auto-reflow; splitting a continuation again requires choosing the
+      count again.
+    - Vertical merge groups are kept together when they fit a page; groups taller than a page are
+      cut with a warning and the merge origin text/format copied into the continuation. Merges
+      crossing header/body boundaries are clipped with a warning. All-header tables are split with
+      zero repeated headers. Header and single rows taller than a page are best-effort and can
+      overflow. Continuation fragments are not in the first fragment's group. Alt-row stripe phase
+      can shift on native fragments because renderers stripe by local row parity; DOCX imports have
+      no table fills. Table text wrap metrics still differ between canvas/raster/vector PDF, and
+      rows still do not auto-grow after content edits (Auto-fit Rows remains a manual command).
+  - **Still external/backlog after v1.13:** style inheritance/next-style/edit-style UI, table/cell
+    styles, automatic native table pagination/reflow and persisted header metadata, multi-section
+    page setups and first/even/odd headers, fields/TOC/cross-references/footnotes, comments/track
+    changes, resize-handle snapping, advanced formatting/regex Find & Replace, paste options,
+    tagged/accessible PDF and document reading-order checks, PDF/IDML/RTF import,
+    CMYK/ICC/PDF-X/embedded fonts, named/persisted version history, command palette/custom
+    shortcuts, batch background
     removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
     duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:

@@ -1086,6 +1086,10 @@ pub struct OxidePublisherApp {
     // v1.6 table upgrades: multi-cell selection.
     pub table_cell_selection: Option<TableCellSelection>,
     pub table_selection_dragging: bool,
+    /// Session-only "repeat header rows" count for the one-time Split Table Across Pages command.
+    /// It is deliberately not persisted in the table/document: the user chooses it again for a
+    /// later split, and continuation fragments are ordinary tables without header metadata.
+    pub(crate) table_split_repeat_rows: usize,
     // Cached content fingerprint + JSON used by dirty tracking (interior mutability
     // because has_unsaved_changes takes &self and is called per frame by the UI).
     pub(crate) dirty_cache: std::cell::RefCell<ContentCache>,
@@ -1305,6 +1309,206 @@ fn reorder_page_preserving_active(
     Some(doc.active_page_idx)
 }
 
+/// Result of [`split_table_across_pages`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TablePageSplitOutcome {
+    pub fragment_count: usize,
+    pub pages_inserted: usize,
+    pub started_on_new_page: bool,
+    pub warnings: Vec<table_ops::TableSplitWarning>,
+}
+
+/// Split a table element into row-level page fragments.
+///
+/// This is the document-only core of the native "Split Table Across Pages" command so the page
+/// arithmetic can be unit-tested without egui. It:
+///
+/// * measures the page's real content band from `doc.format` and `doc.margins` (with the same
+///   over-large-margin fallback as the DOCX importer),
+/// * keeps the first fragment at the table's current `x`/`y` when the header rows plus the first
+///   body row fit in the remaining space; otherwise the split starts on a newly inserted page at
+///   the top content margin,
+/// * inserts new pages immediately after `page_idx` for continuation fragments (existing later
+///   pages are shifted, not reused; other objects are not reflowed),
+/// * places every continuation at `y = content_top`, preserving `x`, `width` and every other
+///   element attribute, and
+/// * repeats the chosen leading header rows on each continuation by using
+///   [`table_ops::plan_table_split`] + [`table_ops::fragment_table_data`].
+///
+/// The first fragment keeps the original element id (selection and group membership survive);
+/// continuation fragments receive fresh ids and are not added to any group. Returns `None` when
+/// the page/table is invalid, the table already fits, or it has fewer than two rows.
+fn split_table_across_pages(
+    doc: &mut PublisherDocument,
+    page_idx: usize,
+    table_id: ElementId,
+    header_rows: usize,
+) -> Option<TablePageSplitOutcome> {
+    let original = doc.pages.get(page_idx)?.elements.get(&table_id)?.clone();
+    let ElementPayload::Table {
+        rows,
+        row_heights,
+        merged_cells,
+        ..
+    } = &original.payload
+    else {
+        return None;
+    };
+    if *rows < 2 {
+        return None;
+    }
+    let dims = doc.format.dimensions_pt();
+    let (content_top, content_bottom) =
+        table_ops::page_content_vertical_band(dims.y, doc.margins.top, doc.margins.bottom);
+    let full_capacity = (content_bottom - content_top).max(1.0);
+    let mut remaining = (content_bottom - original.y).max(0.0);
+    let total_height = table_ops::table_rows_total_height(row_heights, *rows);
+    if !table_ops::table_split_needed(total_height, remaining) {
+        return None;
+    }
+    let minimum_first =
+        table_ops::table_split_minimum_first_height(row_heights, *rows, header_rows);
+    let mut started_on_new_page = false;
+    if remaining + table_ops::SPLIT_CAPACITY_EPSILON_PT < minimum_first
+        && original.y > content_top + 0.01
+    {
+        started_on_new_page = true;
+        remaining = full_capacity;
+    }
+    let plan = table_ops::plan_table_split(
+        *rows,
+        row_heights,
+        merged_cells,
+        header_rows,
+        remaining,
+        full_capacity,
+    );
+    let fragment_count = plan.fragments.len();
+    if fragment_count == 0 || (fragment_count == 1 && !started_on_new_page) {
+        return None;
+    }
+
+    // Prepare the fragment elements before touching the page list.
+    let mut fragments: Vec<LayoutElement> = Vec::with_capacity(fragment_count);
+    if fragment_count == 1 {
+        // The table fits on a fresh page: just move it there, unchanged.
+        fragments.push(original.clone());
+    } else {
+        let ElementPayload::Table {
+            rows: source_rows,
+            cols,
+            cells,
+            col_widths,
+            row_heights,
+            cell_padding_pt,
+            border_color,
+            border_width,
+            header_fill,
+            alt_row_fill,
+            merged_cells,
+            cell_formats,
+        } = &original.payload
+        else {
+            return None;
+        };
+        let source = table_ops::TableFragmentData {
+            rows: *source_rows,
+            cols: *cols,
+            cells: cells.clone(),
+            col_widths: col_widths.clone(),
+            row_heights: row_heights.clone(),
+            merged_cells: merged_cells.clone(),
+            cell_formats: cell_formats.clone(),
+        };
+        for fragment in &plan.fragments {
+            let data = table_ops::fragment_table_data(&source, &fragment.source_rows);
+            let mut element = original.clone();
+            element.height = data.row_heights.iter().sum();
+            element.payload = ElementPayload::Table {
+                rows: data.rows,
+                cols: data.cols,
+                cells: data.cells,
+                col_widths: data.col_widths,
+                row_heights: data.row_heights,
+                cell_padding_pt: *cell_padding_pt,
+                border_color: *border_color,
+                border_width: *border_width,
+                header_fill: *header_fill,
+                alt_row_fill: *alt_row_fill,
+                merged_cells: data.merged_cells,
+                cell_formats: data.cell_formats,
+            };
+            fragments.push(element);
+        }
+    }
+
+    // Reserve ids before removing the original element (so the first continuation id is above
+    // the original table id even when that id was the document's maximum).
+    let mut next_element_id = max_existing_element_id(doc)
+        .saturating_add(1)
+        .max(doc.next_element_id)
+        .max(1);
+    let base_name = original.name.clone();
+    let first_fragment_page = if started_on_new_page {
+        page_idx + 1
+    } else {
+        page_idx
+    };
+    let pages_to_insert = if started_on_new_page {
+        fragment_count
+    } else {
+        fragment_count.saturating_sub(1)
+    };
+    doc.pages[page_idx].elements.remove(&table_id);
+    let mut next_page_id = doc
+        .pages
+        .iter()
+        .map(|page| page.id)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+        .max(1);
+    for offset in 0..pages_to_insert {
+        let insert_at = page_idx + 1 + offset;
+        let page_id = next_page_id;
+        next_page_id = next_page_id.saturating_add(1);
+        doc.pages.insert(
+            insert_at,
+            DocumentPage::new(page_id, format!("Page {}", insert_at + 1)),
+        );
+    }
+
+    for (index, mut fragment) in fragments.into_iter().enumerate() {
+        let destination = first_fragment_page + index;
+        if index == 0 {
+            // Keep the first fragment's id so the selection (and any group membership) survives.
+            fragment.y = if started_on_new_page {
+                content_top
+            } else {
+                original.y
+            };
+        } else {
+            fragment.id = next_element_id;
+            next_element_id = next_element_id.saturating_add(1);
+            fragment.y = content_top;
+            fragment.name = format!("{} (continued {})", base_name, index);
+        }
+        // x, width, rotation, opacity, locking, visibility, layer and text wrap are preserved.
+        if let Some(page) = doc.pages.get_mut(destination) {
+            page.elements.insert(fragment.id, fragment);
+        }
+    }
+    if next_element_id > doc.next_element_id {
+        doc.next_element_id = next_element_id;
+    }
+    Some(TablePageSplitOutcome {
+        fragment_count,
+        pages_inserted: pages_to_insert,
+        started_on_new_page,
+        warnings: plan.warnings,
+    })
+}
+
 impl OxidePublisherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let font_cache = FontCache::load_or_create();
@@ -1406,6 +1610,7 @@ impl OxidePublisherApp {
             spell_suggestion_idx: 0,
             table_cell_selection: None,
             table_selection_dragging: false,
+            table_split_repeat_rows: 0,
             dirty_cache: std::cell::RefCell::new(ContentCache::default()),
             print_preview_tex: None,
             page_thumbnail_cache: std::collections::HashMap::new(),
@@ -11644,6 +11849,35 @@ impl OxidePublisherApp {
         self.selected_ids.iter().copied().find(|id| is_table(id))
     }
 
+    /// Inspector availability for the one-time pagination command: `(needs_split, rows)` for the
+    /// primary selected table on a regular page. `None` on the master page or when the selection
+    /// is not a table. "Needs split" uses the same page band and height math as
+    /// [`split_table_across_pages`].
+    pub(crate) fn selected_table_split_availability(&self) -> Option<(bool, usize)> {
+        if self.doc.editing_master_page {
+            return None;
+        }
+        let id = self.selected_id?;
+        let page = self.current_page_map()?;
+        let element = page.get(&id)?;
+        let ElementPayload::Table {
+            rows, row_heights, ..
+        } = &element.payload
+        else {
+            return None;
+        };
+        let dims = self.doc.format.dimensions_pt();
+        let (remaining, _full) = table_ops::table_vertical_capacities(
+            dims.y,
+            self.doc.margins.top,
+            self.doc.margins.bottom,
+            element.y,
+        );
+        let total = table_ops::table_rows_total_height(row_heights, *rows);
+        let needed = table_ops::table_split_needed(total, remaining);
+        Some((needed, *rows))
+    }
+
     /// Normalized cell selection on the selected table, clamped to its current dimensions.
     fn selected_table_cell_range(
         &self,
@@ -11946,6 +12180,132 @@ impl OxidePublisherApp {
             total.max(1.0_f32),
             total.max(1.0_f32) / POINTS_PER_INCH
         ));
+        true
+    }
+
+    /// One-time, user-triggered pagination of the selected table: split it into ordinary Table
+    /// fragments on following pages, repeating the top [`Self::table_split_repeat_rows`] rows as
+    /// headers on each continuation. The header count is session UI state, not table JSON: a later
+    /// split of a continuation needs the user to choose the count again.
+    ///
+    /// The split uses the current page's real format/margins and the table's current position:
+    /// the first fragment stays at the table's y when the header rows plus the first body row fit
+    /// in the remaining space, otherwise the table starts on a new page. Continuations are placed
+    /// at the top content margin with the original x/width. New pages are inserted after the
+    /// source page; following pages are shifted and other objects are never reflowed. One undo
+    /// snapshot covers the whole split.
+    pub fn split_selected_table_across_pages(&mut self) -> bool {
+        let Some(table_id) = self.selected_table_id() else {
+            self.notify("Select a table to split across pages");
+            return false;
+        };
+        if self.doc.editing_master_page {
+            self.notify("Table pagination is not available on the master page");
+            return false;
+        }
+        let page_idx = self.doc.active_page_idx;
+        let Some((needs_split, rows)) = self.selected_table_split_availability() else {
+            return false;
+        };
+        if rows < 2 {
+            self.notify("A table needs at least two rows to split across pages");
+            return false;
+        }
+        if !needs_split {
+            self.notify("The table already fits in the remaining space on this page");
+            return false;
+        }
+        let requested_header_rows = self.table_split_repeat_rows.min(rows);
+        self.snapshot_for_undo();
+        let Some(outcome) =
+            split_table_across_pages(&mut self.doc, page_idx, table_id, requested_header_rows)
+        else {
+            // Nothing changed (for example, a repeated header row plus one body row is taller
+            // than the page body); drop the just-pushed no-op snapshot.
+            self.undo_stack.pop();
+            self.notify(
+                "The table could not be split across pages (a header row plus one body row may be taller than the page body)",
+            );
+            return false;
+        };
+
+        if outcome.started_on_new_page {
+            self.doc.active_page_idx = (page_idx + 1).min(self.doc.pages.len().saturating_sub(1));
+        }
+        self.selected_page_indices.clear();
+        self.selected_page_indices.insert(self.doc.active_page_idx);
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+        // The first fragment keeps the original element id, so reselecting it keeps the user's
+        // selection on the table they split. Cell-range/editor state refers to the old table shape
+        // and is cleared rather than left stale.
+        self.select_single(Some(table_id));
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.table_cell_selection = None;
+        self.table_selection_dragging = false;
+        self.print_preview_tex = None;
+        self.print_preview_sheet_idx = 0;
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+
+        let effective_header =
+            table_ops::table_split_effective_header_rows(rows, requested_header_rows);
+        let first_page = if outcome.started_on_new_page {
+            page_idx + 2
+        } else {
+            page_idx + 1
+        };
+        let last_page = first_page + outcome.fragment_count.saturating_sub(1);
+        let mut message = if outcome.fragment_count > 1 {
+            let header_note = if effective_header > 0 {
+                format!(", repeating {} header row(s)", effective_header)
+            } else {
+                String::new()
+            };
+            format!(
+                "Split table into {} fragments across pages {}–{}{}",
+                outcome.fragment_count, first_page, last_page, header_note
+            )
+        } else {
+            let page_body_overflow = outcome.warnings.iter().any(|warning| {
+                matches!(
+                    warning,
+                    table_ops::TableSplitWarning::RowExceedsCapacity { .. }
+                )
+            });
+            if page_body_overflow {
+                format!("Table moved to page {first_page}, but it still overflows the page body")
+            } else {
+                format!("Table moved to page {first_page} (it fits on one page)")
+            }
+        };
+        if outcome.warnings.iter().any(|warning| {
+            matches!(
+                warning,
+                table_ops::TableSplitWarning::RowExceedsCapacity { .. }
+            )
+        }) {
+            message.push_str("; some rows are taller than the page body and may overflow");
+        }
+        if outcome.warnings.iter().any(|warning| {
+            matches!(
+                warning,
+                table_ops::TableSplitWarning::VerticalMergeCut { .. }
+            )
+        }) {
+            message.push_str("; a tall merged cell group was split");
+        }
+        if outcome.warnings.iter().any(|warning| {
+            matches!(
+                warning,
+                table_ops::TableSplitWarning::HeaderCountClamped { .. }
+            )
+        }) {
+            message.push_str("; header rows were reset because every row was marked as a header");
+        }
+        self.notify(message);
         true
     }
 
@@ -12785,6 +13145,317 @@ mod app_tests {
         assert_eq!(OxidePublisherApp::history_future_redo_steps(1, 2), Some(2));
         assert_eq!(OxidePublisherApp::history_future_redo_steps(2, 2), None);
         assert_eq!(OxidePublisherApp::history_future_redo_steps(0, 0), None);
+    }
+
+    // ---- native table pagination -------------------------------------------
+
+    fn table_element_for_test(
+        id: ElementId,
+        rows: usize,
+        cols: usize,
+        row_height: f32,
+        y: f32,
+    ) -> LayoutElement {
+        LayoutElement {
+            id,
+            name: format!("Table {id}"),
+            x: 50.0,
+            y,
+            width: 200.0,
+            height: row_height * rows as f32,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::Table {
+                rows,
+                cols,
+                cells: (0..rows)
+                    .map(|row| (0..cols).map(|col| format!("R{row}C{col}")).collect())
+                    .collect(),
+                col_widths: vec![100.0; cols],
+                row_heights: vec![row_height; rows],
+                cell_padding_pt: 4.0,
+                border_color: [0, 0, 0, 255],
+                border_width: 1.0,
+                header_fill: None,
+                alt_row_fill: None,
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn split_table_across_pages_repeats_header_and_inserts_continuation_page() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let table_id = 1;
+        let mut element = table_element_for_test(table_id, 12, 2, 100.0, 100.0);
+        if let ElementPayload::Table { cell_formats, .. } = &mut element.payload {
+            cell_formats.push(table_ops::TableCellFormatEntry {
+                row: 0,
+                col: 0,
+                format: table_ops::TableCellFormat {
+                    bold: true,
+                    ..Default::default()
+                },
+            });
+        }
+        doc.pages[0].elements.insert(table_id, element);
+        doc.pages
+            .push(DocumentPage::new(2, "Existing Page 2".to_string()));
+        doc.next_element_id = 2;
+
+        let outcome = split_table_across_pages(&mut doc, 0, table_id, 1).expect("split outcome");
+        assert_eq!(outcome.fragment_count, 2);
+        assert_eq!(outcome.pages_inserted, 1);
+        assert!(!outcome.started_on_new_page);
+        assert!(outcome.warnings.is_empty());
+        // The new continuation page is inserted right after the source page; existing following
+        // pages are shifted rather than reused.
+        assert_eq!(doc.pages.len(), 3);
+        assert_eq!(doc.pages[1].label, "Page 2");
+        assert_eq!(doc.pages[2].label, "Existing Page 2");
+
+        let first = doc.pages[0]
+            .elements
+            .get(&table_id)
+            .expect("first fragment keeps its id");
+        let continuation_id = *doc.pages[1]
+            .elements
+            .keys()
+            .next()
+            .expect("continuation fragment");
+        assert_eq!(continuation_id, 2);
+        let second = &doc.pages[1].elements[&continuation_id];
+        assert_eq!(second.name, "Table 1 (continued 1)");
+        let ElementPayload::Table {
+            rows: first_rows,
+            cells: first_cells,
+            row_heights: first_heights,
+            cell_formats: first_formats,
+            ..
+        } = &first.payload
+        else {
+            panic!("expected table");
+        };
+        let ElementPayload::Table {
+            rows: second_rows,
+            cells: second_cells,
+            row_heights: second_heights,
+            cell_formats: second_formats,
+            ..
+        } = &second.payload
+        else {
+            panic!("expected table");
+        };
+        // 100 pt rows from y=100 on a 612x792 page with 36 pt margins: the first fragment holds
+        // its header and five body rows; the continuation repeats the header plus the other six.
+        assert_eq!(*first_rows, 6);
+        assert_eq!(*second_rows, 7);
+        assert_eq!(first_cells[0], vec!["R0C0".to_string(), "R0C1".to_string()]);
+        assert_eq!(
+            second_cells[0],
+            vec!["R0C0".to_string(), "R0C1".to_string()]
+        );
+        assert_eq!(
+            second_cells[1],
+            vec!["R6C0".to_string(), "R6C1".to_string()]
+        );
+        assert_eq!(
+            second_cells[6],
+            vec!["R11C0".to_string(), "R11C1".to_string()]
+        );
+        assert!(first_heights
+            .iter()
+            .all(|height| (*height - 100.0).abs() < 0.01));
+        assert!(second_heights
+            .iter()
+            .all(|height| (*height - 100.0).abs() < 0.01));
+        assert!((first.y - 100.0).abs() < 0.01);
+        assert!((second.y - 36.0).abs() < 0.01);
+        assert!((second.x - first.x).abs() < 0.01);
+        assert!((second.width - first.width).abs() < 0.01);
+        assert!((first.height - 600.0).abs() < 0.01);
+        assert!((second.height - 700.0).abs() < 0.01);
+        assert!(table_ops::format_at(first_formats, 0, 0).bold);
+        assert!(table_ops::format_at(second_formats, 0, 0).bold);
+        assert_eq!(doc.next_element_id, 3);
+    }
+
+    #[test]
+    fn split_table_across_pages_starts_on_a_new_page_when_no_room_remains() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let table_id = 1;
+        let element = table_element_for_test(table_id, 5, 2, 50.0, 740.0);
+        doc.pages[0].elements.insert(table_id, element);
+        doc.next_element_id = 2;
+
+        let outcome = split_table_across_pages(&mut doc, 0, table_id, 1).expect("move outcome");
+        // The whole table fits a fresh page, so it is moved there unchanged rather than split with
+        // an overflowing first row at the bottom of the old page.
+        assert_eq!(outcome.fragment_count, 1);
+        assert_eq!(outcome.pages_inserted, 1);
+        assert!(outcome.started_on_new_page);
+        assert!(outcome.warnings.is_empty());
+        assert_eq!(doc.pages.len(), 2);
+        assert!(doc.pages[0].elements.is_empty());
+        let moved = doc.pages[1]
+            .elements
+            .get(&table_id)
+            .expect("table moved to the new page");
+        assert!((moved.y - 36.0).abs() < 0.01);
+        assert!((moved.x - 50.0).abs() < 0.01);
+        assert!((moved.width - 200.0).abs() < 0.01);
+        assert!((moved.height - 250.0).abs() < 0.01);
+        let ElementPayload::Table { rows, .. } = &moved.payload else {
+            panic!("expected table");
+        };
+        assert_eq!(*rows, 5);
+        assert_eq!(moved.name, "Table 1");
+    }
+
+    #[test]
+    fn split_table_across_pages_keeps_merge_groups_whole_and_remaps_formats() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let table_id = 1;
+        let mut element = table_element_for_test(table_id, 8, 2, 100.0, 36.0);
+        if let ElementPayload::Table {
+            cells,
+            merged_cells,
+            cell_formats,
+            ..
+        } = &mut element.payload
+        {
+            // Vertical merge over source rows 6..=7.
+            cells[6][0] = "M".to_string();
+            cells[7][0].clear();
+            merged_cells.push(table_ops::MergedCell {
+                row: 6,
+                col: 0,
+                row_span: 2,
+                col_span: 1,
+            });
+            cell_formats.push(table_ops::TableCellFormatEntry {
+                row: 0,
+                col: 0,
+                format: table_ops::TableCellFormat {
+                    bold: true,
+                    ..Default::default()
+                },
+            });
+            cell_formats.push(table_ops::TableCellFormatEntry {
+                row: 6,
+                col: 1,
+                format: table_ops::TableCellFormat {
+                    fill: Some([252, 228, 214, 255]),
+                    ..Default::default()
+                },
+            });
+        }
+        doc.pages[0].elements.insert(table_id, element);
+        doc.next_element_id = 2;
+
+        let outcome = split_table_across_pages(&mut doc, 0, table_id, 1).expect("split outcome");
+        assert_eq!(outcome.fragment_count, 2);
+        assert!(!outcome.started_on_new_page);
+        // The naive capacity boundary after row 6 would cut the merged group, so the first
+        // fragment ends one row earlier and the merge stays intact on the continuation.
+        assert!(outcome.warnings.is_empty());
+        let first = &doc.pages[0].elements[&table_id];
+        let continuation_id = *doc.pages[1].elements.keys().next().expect("continuation");
+        let second = &doc.pages[1].elements[&continuation_id];
+        let ElementPayload::Table {
+            rows: first_rows,
+            merged_cells: first_merges,
+            cell_formats: first_formats,
+            ..
+        } = &first.payload
+        else {
+            panic!("expected table");
+        };
+        let ElementPayload::Table {
+            rows: second_rows,
+            cells: second_cells,
+            merged_cells: second_merges,
+            cell_formats: second_formats,
+            ..
+        } = &second.payload
+        else {
+            panic!("expected table");
+        };
+        assert_eq!(*first_rows, 6);
+        assert_eq!(*second_rows, 3);
+        assert!(first_merges.is_empty());
+        assert!(table_ops::format_at(first_formats, 0, 0).bold);
+        assert_eq!(
+            second_merges,
+            &vec![table_ops::MergedCell {
+                row: 1,
+                col: 0,
+                row_span: 2,
+                col_span: 1
+            }]
+        );
+        assert_eq!(second_cells[1][0], "M");
+        assert_eq!(second_cells[2][0], "");
+        assert!(table_ops::format_at(second_formats, 0, 0).bold);
+        assert_eq!(
+            table_ops::format_at(second_formats, 1, 1).fill,
+            Some([252, 228, 214, 255])
+        );
+        assert!((second.y - 36.0).abs() < 0.01);
+        assert!((second.height - 300.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn split_table_across_pages_resets_all_header_count_with_warning() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let table_id = 1;
+        let element = table_element_for_test(table_id, 4, 2, 200.0, 36.0);
+        doc.pages[0].elements.insert(table_id, element);
+        doc.next_element_id = 2;
+
+        let outcome = split_table_across_pages(&mut doc, 0, table_id, 4).expect("split outcome");
+        assert_eq!(outcome.fragment_count, 2);
+        assert!(outcome
+            .warnings
+            .contains(&table_ops::TableSplitWarning::HeaderCountClamped {
+                requested: 4,
+                effective: 0
+            }));
+        // With every row marked as a header the split falls back to no repeated header.
+        let ElementPayload::Table { rows, .. } = &doc.pages[0].elements[&table_id].payload else {
+            panic!("expected table");
+        };
+        assert_eq!(*rows, 3);
+        let continuation_id = *doc.pages[1].elements.keys().next().expect("continuation");
+        let ElementPayload::Table {
+            rows: second_rows,
+            cells: second_cells,
+            ..
+        } = &doc.pages[1].elements[&continuation_id].payload
+        else {
+            panic!("expected table");
+        };
+        assert_eq!(*second_rows, 1);
+        assert_eq!(second_cells[0][0], "R3C0");
+    }
+
+    #[test]
+    fn split_table_across_pages_is_a_noop_when_the_table_fits() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let table_id = 1;
+        let element = table_element_for_test(table_id, 2, 2, 20.0, 100.0);
+        doc.pages[0].elements.insert(table_id, element);
+        doc.next_element_id = 2;
+        assert!(split_table_across_pages(&mut doc, 0, table_id, 1).is_none());
+        assert_eq!(doc.pages.len(), 1);
+        assert_eq!(doc.pages[0].elements.len(), 1);
+        assert!((doc.pages[0].elements[&table_id].height - 40.0).abs() < 0.01);
+        assert_eq!(doc.next_element_id, 2);
     }
 }
 

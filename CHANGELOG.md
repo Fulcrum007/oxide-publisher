@@ -1,5 +1,61 @@
 # Changelog
 
+## [1.13.0] — Row-level table pagination & header repetition (2026-12-16)
+
+Second phase of the in-process gap work; no DLLs/dependencies/support files, no Table JSON shape
+change. Table fragments are ordinary Table elements, so existing canvas/PDF rendering applies.
+
+### DOCX import
+- Leading consecutive rows with `w:tblHeader` are treated as a repeating header set. Non-leading
+  header marks are reported (imported as ordinary rows); the old "header-row repetition is not
+  supported" warning is gone for handled cases.
+- Tables that overflow the remaining Word flow/page are split by rows across pages/columns and
+  placed as continuation Table fragments, repeating the detected header rows. Continuations follow
+  the importer's normal `advance_column`/`place_flow` path so following paragraphs resume after the
+  last fragment. Tables that fit are still a single unchanged table.
+- Splitting preserves cells, column widths, row heights, padding, borders, header/alt fills,
+  per-cell formats and merges. It greedily cuts at the deepest boundary that fits and avoids
+  cutting through a vertical merge group; if a merge group is taller than a page or a merge
+  crosses header/body, it uses a documented clipped/copy fallback and reports a warning. Rows or
+  header+row taller than the page body are best-effort and warn rather than looping.
+
+### Native command
+- Table Properties → **Table Grid & Cell Geometry → Pagination** adds:
+  * **Repeat header rows** (0..=row count; session-only, not stored in Table JSON), and
+  * **Split Table Across Pages** — explicit one-time split of the selected table.
+- The command measures the page format/margins, keeps the first fragment at its current position
+  when header+first body row fit, otherwise starts it at the top of a newly inserted page;
+  continuation fragments are inserted on pages immediately after the source page at the top
+  content margin with the original x/width and other element attributes. One undo snapshot covers
+  the split; the first fragment keeps the original element id/selection; cell-range/editor state is
+  cleared; pages/selection/scroll update; notifications report fragment count, page range, repeated
+  headers and fallback warnings. Master-page tables and tables that already fit are rejected.
+- Vertical merge safety mirrors DOCX import. New pages shift existing later pages; other objects
+  and existing page labels are not reflowed/renumbered. Repeat header rows are independent copies;
+  later edits do not auto-reflow and splitting a continuation needs the count chosen again.
+
+### Tests and verification
+- **492 tests passed, 0 failed** (+21): pure split-plan/fragment/format/merge tests, page-band and
+  capacity tests, DOCX long-table split/header/merge/format tests, non-leading-header warning test,
+  and native split helper tests (page insertion, header repetition, move-to-new-page, no-op).
+- fmt and clippy clean.
+- Live GUI: imported a 31-row Word table with a repeating header — 2 pages, page 1 rows 1-18,
+  page 2 repeated header + rows 19-30 and the following paragraph. Opened a 55-row native table,
+  set Repeat header rows = 1, ran Split Table Across Pages: notification
+  "Split table into 2 fragments across pages 1–2, repeating 1 header row(s)" and page 2 showed the
+  repeated header plus rows 37-55. A 34-row table that fit was correctly refused by the command.
+- Installer smoke: silent install → `oxide-diag 1.13.0` → silent uninstall.
+
+### Known residuals (also README)
+- No automatic native reflow after later edits; fragments inserted after the source page; later
+  pages not reused; other objects/group membership not reflowed; header copies not linked; repeat
+  count not persisted. Native fragments with repeated headers can shift alt-row stripe phase.
+- Vertical-merge/header fallbacks clip/copy merge origins with warnings; over-tall single rows can
+  overflow. Row heights are still stored heights (run Auto-fit Rows first); no new content-accurate
+  auto-grow. Table/cell styles remain future work.
+- Remaining gaps: tagged PDF, cross-page text flow/sections/spreads, style inheritance/edit-style
+  UI, WYSIWYG rich inline editor, automatic native table pagination, table/cell styles.
+
 ## [1.12.0] — Accessibility foundations for images (2026-12-16)
 
 First phase of the in-process "close the DTP gap" work; no new DLLs, dependencies, external tools
