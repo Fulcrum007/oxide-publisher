@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.10.1] — Tab indents in inline text editing (2026-12-15)
+
+- Pressing **Tab** while the inline text editor is active now inserts a tab/indent at the caret
+  instead of moving keyboard focus to the next control. This is the Publisher/Word behavior: the
+  inserted tab is stored in the story text and advances the caret/text in both the legacy and rich
+  layout paths; the first live check inserted `\tx` after a word, and the committed frame retained
+  the gap after Escape.
+- **Table-cell editing still uses Tab to move to the next cell** (the single-line cell editor is
+  intentionally separate); **Ctrl+Tab** continues to switch document tabs.
+- The tab is a literal `\t` measured by the layout rather than a custom tab stop. Custom tab stops
+  and per-paragraph tab rulers remain future work, and the DOCX importer still expands Word tab
+  characters to four spaces (with its existing warning) because those files often carry custom tab
+  stops. The Inspector's multiline **Content** field and other UI fields keep normal Tab focus
+  navigation.
+- Verification: inserted and committed Tab checked live; 446 unit tests remain green; installer
+  smoke at 1.10.1.
+
 ## [1.10.0] — Word-compatible indentation, diagnostics & DOCX fidelity (2026-12-15)
 
 A compatibility-preserving Word-inspired follow-up. Zero-value defaults keep every existing

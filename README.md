@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.10.0
+# Oxide Studio Publisher Pro 1.10.1
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -97,7 +97,9 @@ and the HIG/Fluent rationale.
   auto-size, linked stories and click mapping all use the shifted interval. A non-zero value routes
   the frame through the rich layout; zero preserves the historical path exactly. The Word DOCX
   importer now maps `w:firstLine`/`w:hanging` instead of warning, using left padding for hanging
-  indents so subsequent lines stay aligned.
+  indents so subsequent lines stay aligned. While inline editing, **Tab inserts a literal tab/indent
+  at the caret** (Publisher/Word behavior); table cells keep Tab-to-next-cell and Ctrl+Tab switches
+  document tabs. Custom tab stops are not yet supported.
 - **Word-style diagnostics and navigation**: **View → Show Formatting Marks (¶)** overlays pilcrows
   at paragraph ends (and middle dots for spaces/tabs in rich text) on the pasteboard only—never
   printed/exported. **Inspector → Reveal Formatting** shows the linked paragraph style, resolved
@@ -442,6 +444,11 @@ configured. Without a certificate the artifacts are unsigned.
         clamps the stored value to ±1,000 pt; the rich engine sanitizes non-finite values. Tab
         stops, keep-with-next/keep-together, widow/orphan control and paragraph spacing rules
         remain unimplemented because frames are independent objects, not a paginated Word flow.
+        The inline editor's Tab inserts a literal `\t` which the layout treats as whitespace with a
+        measured width; it is not a smart tab that jumps to the next custom/default tab stop, and
+        Shift+Tab/backtab and the Inspector's Content multiline field keep normal focus behavior.
+        The DOCX importer still expands Word tabs to four spaces because those files may carry
+        custom tab stops.
       - **Formatting Marks** is a viewport-only diagnostic: paragraph pilcrows are shown in rich and
         legacy main-canvas text (space/tab dots only in rich text because legacy lines expose one
         pre-measured string), and nothing is exported or painted in the inline editor/dimmed master

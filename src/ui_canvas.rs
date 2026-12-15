@@ -4113,6 +4113,10 @@ impl OxidePublisherApp {
                             .margin(egui::Vec2::ZERO)
                             .frame(false)
                             .desired_width(target_wrap_w)
+                            // Publisher/Word-style editing: Tab advances the caret instead of
+                            // moving keyboard focus out of the text frame. Table-cell editing keeps
+                            // its Tab-to-next-cell behavior separately.
+                            .lock_focus(true)
                             .show(&mut child_ui);
                         let cursor_range = edit_output.cursor_range;
                         let resp = edit_output.response;
