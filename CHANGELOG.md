@@ -1,5 +1,60 @@
 # Changelog
 
+## [1.7.0] — Publisher-style overflow linking (2026-12-15)
+
+A direct-manipulation follow-up to 1.6.1's threaded typing: instead of only pre-creating frames
+and using Thread Selected Frames, you can now link from the overflow indicator the way Publisher
+does.
+
+### Overflow "…" → paint bucket workflow
+- An overflowing story's last frame draws a clickable red **"…"** button at its bottom-right
+  (replacing the static warning badge). Clicking it selects the source frame and arms
+  **overflow-link mode**: the OS cursor is hidden over the canvas, a paint-bucket pointer glyph
+  follows the pointer, and a hint bar plus status message explain the next click.
+- **Click an existing text frame**: it becomes the next frame in the chain (`source.flow_next =
+  target`, `target.flow_prev = source`) and the overflow flows into it automatically through the
+  existing chain layout. If the target already has text, its text and character-style runs are
+  appended to the story with a paragraph break (the target's old paragraph/text style is
+  replaced by the head frame's); the target is then cleared and behaves as a continuation.
+  Targets already linked to another story or already in this chain are refused with a message.
+- **Click blank page**: a new text frame is created at the click point with the source frame's
+  width, at least 180 pt tall, clamped fully inside the page. It is linked after the tail, the
+  overflow immediately appears in it, and it is selected. The click is one undo step. Hovering
+  blank page ghosts the future frame; hovering a target text frame outlines it. Clicking a
+  non-text object is treated as blank page (new frame on top of it).
+- **Esc** cancels; page/master switches and selection changes clear the mode. Clicking the
+  source frame itself, an already-linked frame, or a locked/hidden text frame keeps the mode
+  armed and shows why. Badge clicks are intercepted even when a drawing tool is selected, so the
+  tool doesn't create an element under the click.
+- New geometry helper uses the source width and clamps position/size to a 12 pt page inset; tests
+  cover normal, bottom-right clamped, and oversized-source cases. Text-merge helper tests cover
+  paragraph insertion, run shifting, unknown-style removal, empty target, and existing break.
+
+### Verification
+- **360 tests passed, 0 failed**; `cargo fmt --all -- --check` and `cargo clippy --all-targets -- -D
+  warnings` clean.
+- Live GUI checks (screenshots in `target/release/ui-verification-v170/`): overflow "…" on a
+  2-frame head overflowing at frame 1; armed bucket mode with target outline and hint; linking an
+  existing empty frame (frame 2 becomes a continuation, overflow shown, status "Linked
+  'TextFrame #2' — overflow text now flows into it"); Esc cancel; ghost preview on blank page;
+  clicking blank page creates a new linked frame with the overflow and status "Created a linked
+  text frame after 'TextFrame #2' — overflow now flows into it"; 3-frame chain saved with
+  `1→2→5`, head text 629 chars, continuations empty; linking a non-empty target appended
+  `"Existing text already in the target frame. "` to the head (673 chars) and flowed it through
+  the new third frame; double-clicking that new frame and typing at the story end appended
+  `TYPED-AT-END.` into the committed layout.
+- Installer smoke: silent install → `oxide-diag 1.7.0` → uninstall.
+
+### Known residuals (also in README)
+- Overflow linking is page-local (normal page or master page), and only frames with no flow links
+  can be targets. The target's old paragraph style is not preserved when its text is merged.
+- The "…" indicator only exists when the final frame overflows; adding an empty frame to a
+  fitting story still uses Thread Selected Frames (or shrink the frame).
+- New frames use the source width/minimum 180 pt height; resize/move afterwards.
+- 1.6.1's inline-editor residual remains: plain editor overlay can briefly differ from rich
+  layout around frame boundaries while editing styled or unequal-width stories, and `{#token}`
+  stories keep the head-anchored editor. Double-click still starts at the story end.
+
 ## [1.6.1] — Threaded typing follows the linked frame (2026-12-15)
 
 A focused follow-up to 1.6.0's threaded text. Fit/overset was already chain-wide; this release

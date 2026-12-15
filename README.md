@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.6.1
+# Oxide Studio Publisher Pro 1.7.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -9,7 +9,10 @@ hyphenation, and offline **Windows spellcheck** (the built-in Windows Spell Chec
 bundled dictionary). It also upgrades tables with **clipboard TSV/CSV paste**, **multi-cell
 formatting**, **merge/split cells**, and **auto-fit rows/columns**. Version 1.6.1 makes threaded
 editing follow the caret: typing at the end of one linked frame continues in the next linked
-frame, and the fit/overset check always uses the whole frame chain. Version 1.5 "Productivity"
+frame, and the fit/overset check always uses the whole frame chain. Version 1.7.0 adds
+Publisher-style **overflow linking**: click the overflow "…" indicator on a story's last frame to
+get a paint-bucket pointer, then click an existing text frame to thread into it or click blank
+page to create a new linked frame that receives the overflow. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -45,6 +48,21 @@ and the HIG/Fluent rationale.
   the next linked frame automatically (caret and editor jump forward with the text); editing
   mid-story keeps the caret in that frame and reflows later frames. Fit/overset stays chain-wide,
   so a story is not overset while any linked frame still has room.
+- **Publisher-style overflow linking ("…" → paint bucket)**: an overflowing story's last frame
+  shows a clickable red "…" indicator at its bottom-right. Click it (or the indicator on any
+  overflowing final frame) and the pointer becomes a paint-bucket cursor with a hint bar:
+  - **Click an existing standalone text frame** and it is linked after the story tail; the
+    overflow flows into it. If the target already contains text, that text is appended to the
+    story end with a paragraph break (as Publisher joins text boxes).
+  - **Click blank page** and a new linked text frame is created at that point, using the
+    overflowing frame's width and a minimum 180 pt height, clamped inside the page; the overflow
+    immediately appears in it and the new frame is selected.
+  - Hovering a target text frame outlines it; hovering blank page ghosts the frame that a click
+    would create. **Esc** cancels; clicking the same source frame, an already-linked frame, or a
+    locked/hidden target keeps the mode armed and explains why. The mode is one undo step and
+    clears on selection change, page switch, or editing.
+  - The existing **Thread Selected Frames** command remains for linking pre-existing frames in
+    bulk; Unlink still breaks a chain.
 - **Linked paragraph styles & character styles**: save the primary text frame's typography as a
   named paragraph style, apply it to selected story heads, update linked frames by saving under
   the same name, or detach/delete it. Add starter character styles (Strong, Emphasis, Underline,
@@ -250,6 +268,16 @@ configured. Without a certificate the artifacts are unsigned.
     different widths) the overlay can briefly show the boundary line twice while editing; the
     committed layout is exact. Double-click opens the editor at the story end; click inside the
     editor to move to another position.
+  - **Overflow linking** works within the current page (or master page); linking to a frame on
+    another page, or to a frame already linked to a different story, is refused with a status
+    message. The "…" indicator exists only while the final frame actually overflows; to add an
+    empty frame to a story that fits, use Thread Selected Frames or resize the last frame shorter.
+    Clicking blank page creates a frame with the source frame's width and a minimum height of
+    180 pt (clamped inside the page) — resize/move it afterwards for a custom shape. Clicking a
+    non-text object is treated as blank page and places the new frame over it. Linking a
+    non-empty target keeps its character-style runs (valid IDs) but adopts the head frame's
+    paragraph/text style and joins with a paragraph break; the target's old paragraph style is
+    not preserved.
   - **Hyphenation** is English (en-US embedded patterns) only; dictionary breaks apply to
     all-alphabetic words of at least 5 characters with at least 2 characters on each side, and
     soft hyphens (U+00AD) are always honoured. It is a paragraph/story switch, not per-word

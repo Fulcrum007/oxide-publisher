@@ -78,6 +78,33 @@ impl OxidePublisherApp {
         if edit_anchor.is_none() {
             self.text_edit_frame_id = None;
         }
+        // v1.7: overflow-link mode ("…" -> click a text frame or blank page). Revalidate the
+        // source each frame so page/master switches or structural edits cancel it cleanly.
+        self.overflow_badges.clear();
+        if let Some(src) = self.overflow_link_source {
+            let still_valid = self
+                .active_canvas_page()
+                .elements
+                .get(&src)
+                .map(|elem| {
+                    matches!(
+                        &elem.payload,
+                        ElementPayload::TextFrame {
+                            flow_next: None,
+                            ..
+                        }
+                    ) && !elem.locked
+                        && elem.visible
+                })
+                .unwrap_or(false);
+            if !still_valid {
+                self.overflow_link_source = None;
+            }
+        }
+        if self.overflow_link_source.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.overflow_link_source = None;
+            self.notify("Overflow link cancelled");
+        }
 
         let ruler_thickness = 20.0_f32;
         // Use the press origin while a button is held so a drag that started in a ruler keeps
@@ -2756,23 +2783,35 @@ impl OxidePublisherApp {
                     }
 
                     if show_overset {
+                        // Publisher-style clickable overflow indicator: a small "…" button at the
+                        // frame's bottom-right. Clicking it enters overflow-link mode.
+                        let base = rot_pt(r_screen.right_bottom());
                         let badge_rect = egui::Rect::from_min_size(
-                            rot_pt(r_screen.right_bottom()) - egui::vec2(14.0_f32, 14.0_f32),
-                            egui::vec2(14.0_f32, 14.0_f32),
+                            base - egui::vec2(24.0_f32, 18.0_f32),
+                            egui::vec2(20.0_f32, 14.0_f32),
                         );
-                        painter.rect_filled(badge_rect, RADIUS_SM, pal.danger);
+                        let hovered = ui
+                            .input(|i| i.pointer.hover_pos())
+                            .map(|p| badge_rect.expand(5.0_f32).contains(p))
+                            .unwrap_or(false);
+                        let fill = if hovered { pal.accent } else { pal.danger };
+                        painter.rect_filled(badge_rect, RADIUS_SM, fill);
                         painter.rect_stroke(
                             badge_rect,
                             RADIUS_SM,
                             egui::Stroke::new(1.0_f32, pal.paper_fill),
                         );
-                        painter.text(
-                            badge_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            icons::WARNING,
-                            egui::FontId::new(9.5_f32, egui::FontFamily::Proportional),
-                            pal.on_accent,
-                        );
+                        for off in [-5.0_f32, 0.0_f32, 5.0_f32] {
+                            painter.circle_filled(
+                                badge_rect.center() + egui::vec2(off, 0.0_f32),
+                                1.5_f32,
+                                pal.on_accent,
+                            );
+                        }
+                        if hovered && self.overflow_link_source.is_none() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        self.overflow_badges.push((id, badge_rect.expand(5.0_f32)));
                     }
                 }
                 ElementPayload::Table {
@@ -4222,7 +4261,16 @@ impl OxidePublisherApp {
         // not also be interpreted as a transform-handle drag on the brand-new element (the release
         // point is exactly where its end handle now lives).
         let mut created_element_this_frame = false;
-        if is_creating && !in_ruler_zone {
+        // A click on an overflow "…" badge always arms link mode, even if a creation tool is
+        // currently selected; don't let the tool draw a new element under that click.
+        let overflow_badge_click = response.clicked()
+            && !in_ruler_zone
+            && self.overflow_link_source.is_none()
+            && response
+                .hover_pos()
+                .map(|p| self.overflow_badge_at(p).is_some())
+                .unwrap_or(false);
+        if is_creating && !in_ruler_zone && !overflow_badge_click {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             let mut spawn_bounds: Option<CreationGeometry> = None;
             let is_line_tool = matches!(
@@ -4557,6 +4605,7 @@ impl OxidePublisherApp {
             if response.drag_started_by(egui::PointerButton::Primary)
                 && !is_middle_drag
                 && !in_ruler_zone
+                && self.overflow_link_source.is_none()
             {
                 let press_pos = ui
                     .input(|i| i.pointer.press_origin())
@@ -4842,7 +4891,10 @@ impl OxidePublisherApp {
                         self.marquee_start = Some(mouse_doc);
                     }
                 }
-            } else if response.double_clicked() && !in_ruler_zone {
+            } else if response.double_clicked()
+                && !in_ruler_zone
+                && self.overflow_link_source.is_none()
+            {
                 if let Some(pos) = response.hover_pos() {
                     let doc_pos = self.viewport.screen_to_doc(pos);
                     // Resolve the target while borrowing the page, then mutate self. Double-clicks go
@@ -4954,14 +5006,116 @@ impl OxidePublisherApp {
                 if let Some(pos) = response.hover_pos() {
                     let doc_pos = self.viewport.screen_to_doc(pos);
 
-                    // 1. Clicks on the selected element's transform/crop handles are consumed (no selection change).
-                    let clicked_handle = self.selected_handle_at(pos, !self.is_crop_mode).is_some();
+                    // v1.7: overflow-link mode takes the next click; otherwise a click on an
+                    // overflow "…" badge arms link mode.
+                    if self.overflow_link_source.is_some() {
+                        self.handle_overflow_link_click(doc_pos);
+                    } else if let Some(source) = self.overflow_badge_at(pos) {
+                        self.begin_overflow_link(source);
+                    } else {
+                        // 1. Clicks on the selected element's transform/crop handles are consumed (no selection change).
+                        let clicked_handle =
+                            self.selected_handle_at(pos, !self.is_crop_mode).is_some();
 
-                    if !clicked_handle {
-                        // 2. Objects win over guides: clicking any editable element selects/toggles it.
-                        if let Some((hit_id, _rect, _rot)) = self.editable_element_at(doc_pos) {
-                            self.selected_user_guide = None;
-                            if Some(hit_id) != self.selected_id {
+                        if !clicked_handle {
+                            // 2. Objects win over guides: clicking any editable element selects/toggles it.
+                            if let Some((hit_id, _rect, _rot)) = self.editable_element_at(doc_pos) {
+                                self.selected_user_guide = None;
+                                if Some(hit_id) != self.selected_id {
+                                    self.clear_inline_editors();
+                                    self.active_drag = None;
+                                    self.active_crop_handle = None;
+                                    self.crop_initial_full_rect = None;
+                                    if self.is_crop_mode {
+                                        self.exit_crop_mode();
+                                        self.notify("Crop Applied");
+                                    }
+                                }
+                                if ui.input(|i| i.modifiers.shift) {
+                                    // Shift-click inside the selected table picks one cell instead of
+                                    // toggling the table's membership in a multi-selection.
+                                    let cell_hit = if self.selected_id == Some(hit_id) {
+                                        let page = if self.doc.editing_master_page {
+                                            &self.doc.master_page
+                                        } else {
+                                            &self.doc.pages[self.doc.active_page_idx]
+                                        };
+                                        page.elements
+                                            .get(&hit_id)
+                                            .and_then(|elem| table_cell_hit_merged(elem, doc_pos))
+                                    } else {
+                                        None
+                                    };
+                                    if let Some((r, c)) = cell_hit {
+                                        self.table_cell_selection = Some(TableCellSelection {
+                                            table_id: hit_id,
+                                            anchor_row: r,
+                                            anchor_col: c,
+                                            focus_row: r,
+                                            focus_col: c,
+                                        });
+                                        self.table_selection_dragging = false;
+                                        self.selected_user_guide = None;
+                                    } else {
+                                        self.toggle_select_multi(hit_id);
+                                        // Keep groups whole: adding adds all editable members, removing removes the group.
+                                        self.normalize_group_selection_after_toggle(hit_id);
+                                    }
+                                } else {
+                                    self.select_single(Some(hit_id));
+                                }
+                            } else if self.press_on_locked_selected(pos, doc_pos) {
+                                // Locked selected element: keep the selection. Dragging its (hidden) handle area
+                                // must not fall through to marquee/selection clearing either.
+                                self.selected_user_guide = None;
+                            } else {
+                                // 3. Empty canvas: guides can only be picked here (never over objects/handles).
+                                let mut clicked_guide = false;
+                                if self.doc.guides.show_user_guides
+                                    && !self.any_visible_element_at(doc_pos)
+                                {
+                                    for (g_idx, ug) in self.doc.user_guides.iter().enumerate() {
+                                        let guide_pos_pt = ug.position_pt;
+                                        let is_hit = match ug.orientation {
+                                            GuideOrientation::Horizontal => {
+                                                let s_y = self
+                                                    .viewport
+                                                    .doc_to_screen(egui::pos2(0.0, guide_pos_pt))
+                                                    .y;
+                                                (pos.y - s_y).abs() < 8.0_f32
+                                            }
+                                            GuideOrientation::Vertical => {
+                                                let s_x = self
+                                                    .viewport
+                                                    .doc_to_screen(egui::pos2(guide_pos_pt, 0.0))
+                                                    .x;
+                                                (pos.x - s_x).abs() < 8.0_f32
+                                            }
+                                        };
+                                        if is_hit {
+                                            self.selected_user_guide = Some(g_idx);
+                                            self.selected_id = None;
+                                            self.selected_ids.clear();
+                                            self.clear_inline_editors();
+                                            self.active_drag = None;
+                                            self.active_crop_handle = None;
+                                            self.crop_initial_full_rect = None;
+                                            if self.is_crop_mode {
+                                                self.exit_crop_mode();
+                                            }
+                                            self.notify(format!(
+                                                "Selected Guideline at {:.2} in",
+                                                guide_pos_pt / POINTS_PER_INCH
+                                            ));
+                                            clicked_guide = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if !clicked_guide {
+                                    self.selected_user_guide = None;
+                                }
+                                // Clicking empty canvas ends editing/crop; shift-click keeps element selection.
                                 self.clear_inline_editors();
                                 self.active_drag = None;
                                 self.active_crop_handle = None;
@@ -4970,102 +5124,9 @@ impl OxidePublisherApp {
                                     self.exit_crop_mode();
                                     self.notify("Crop Applied");
                                 }
-                            }
-                            if ui.input(|i| i.modifiers.shift) {
-                                // Shift-click inside the selected table picks one cell instead of
-                                // toggling the table's membership in a multi-selection.
-                                let cell_hit = if self.selected_id == Some(hit_id) {
-                                    let page = if self.doc.editing_master_page {
-                                        &self.doc.master_page
-                                    } else {
-                                        &self.doc.pages[self.doc.active_page_idx]
-                                    };
-                                    page.elements
-                                        .get(&hit_id)
-                                        .and_then(|elem| table_cell_hit_merged(elem, doc_pos))
-                                } else {
-                                    None
-                                };
-                                if let Some((r, c)) = cell_hit {
-                                    self.table_cell_selection = Some(TableCellSelection {
-                                        table_id: hit_id,
-                                        anchor_row: r,
-                                        anchor_col: c,
-                                        focus_row: r,
-                                        focus_col: c,
-                                    });
-                                    self.table_selection_dragging = false;
-                                    self.selected_user_guide = None;
-                                } else {
-                                    self.toggle_select_multi(hit_id);
-                                    // Keep groups whole: adding adds all editable members, removing removes the group.
-                                    self.normalize_group_selection_after_toggle(hit_id);
+                                if !ui.input(|i| i.modifiers.shift) && !clicked_guide {
+                                    self.select_single(None);
                                 }
-                            } else {
-                                self.select_single(Some(hit_id));
-                            }
-                        } else if self.press_on_locked_selected(pos, doc_pos) {
-                            // Locked selected element: keep the selection. Dragging its (hidden) handle area
-                            // must not fall through to marquee/selection clearing either.
-                            self.selected_user_guide = None;
-                        } else {
-                            // 3. Empty canvas: guides can only be picked here (never over objects/handles).
-                            let mut clicked_guide = false;
-                            if self.doc.guides.show_user_guides
-                                && !self.any_visible_element_at(doc_pos)
-                            {
-                                for (g_idx, ug) in self.doc.user_guides.iter().enumerate() {
-                                    let guide_pos_pt = ug.position_pt;
-                                    let is_hit = match ug.orientation {
-                                        GuideOrientation::Horizontal => {
-                                            let s_y = self
-                                                .viewport
-                                                .doc_to_screen(egui::pos2(0.0, guide_pos_pt))
-                                                .y;
-                                            (pos.y - s_y).abs() < 8.0_f32
-                                        }
-                                        GuideOrientation::Vertical => {
-                                            let s_x = self
-                                                .viewport
-                                                .doc_to_screen(egui::pos2(guide_pos_pt, 0.0))
-                                                .x;
-                                            (pos.x - s_x).abs() < 8.0_f32
-                                        }
-                                    };
-                                    if is_hit {
-                                        self.selected_user_guide = Some(g_idx);
-                                        self.selected_id = None;
-                                        self.selected_ids.clear();
-                                        self.clear_inline_editors();
-                                        self.active_drag = None;
-                                        self.active_crop_handle = None;
-                                        self.crop_initial_full_rect = None;
-                                        if self.is_crop_mode {
-                                            self.exit_crop_mode();
-                                        }
-                                        self.notify(format!(
-                                            "Selected Guideline at {:.2} in",
-                                            guide_pos_pt / POINTS_PER_INCH
-                                        ));
-                                        clicked_guide = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if !clicked_guide {
-                                self.selected_user_guide = None;
-                            }
-                            // Clicking empty canvas ends editing/crop; shift-click keeps element selection.
-                            self.clear_inline_editors();
-                            self.active_drag = None;
-                            self.active_crop_handle = None;
-                            self.crop_initial_full_rect = None;
-                            if self.is_crop_mode {
-                                self.exit_crop_mode();
-                                self.notify("Crop Applied");
-                            }
-                            if !ui.input(|i| i.modifiers.shift) && !clicked_guide {
-                                self.select_single(None);
                             }
                         }
                     }
@@ -6755,6 +6816,7 @@ impl OxidePublisherApp {
                 }
             }
         }
+        self.render_overflow_link_overlay(ui, &painter, canvas_rect, &pal);
     }
 }
 
@@ -6763,6 +6825,15 @@ impl OxidePublisherApp {
 // ============================================================================
 
 impl OxidePublisherApp {
+    /// The page currently displayed on the canvas (normal page or master page).
+    fn active_canvas_page(&self) -> &crate::model::DocumentPage {
+        if self.doc.editing_master_page {
+            &self.doc.master_page
+        } else {
+            &self.doc.pages[self.doc.active_page_idx]
+        }
+    }
+
     fn layer_visible_by_id(&self, layer_id: u8) -> bool {
         self.doc
             .layers
@@ -6796,7 +6867,226 @@ impl OxidePublisherApp {
         self.crop_initial_full_rect = None;
     }
 
-    fn clear_inline_editors(&mut self) {
+    /// Topmost visible element under a document point for overflow-link targeting, with a flag
+    /// saying whether it is a text frame. Non-text elements are treated as empty canvas (the
+    /// Publisher workflow creates a new linked frame on top when the click is not on a text frame).
+    fn overflow_drop_target_at(&self, doc_pos: egui::Pos2) -> Option<(ElementId, bool)> {
+        let page = self.active_canvas_page();
+        for (&id, elem) in page.elements.iter().rev() {
+            if elem.visible
+                && self.layer_visible_by_id(elem.layer_id)
+                && self.elem_hit_by_doc_pt(elem, doc_pos)
+            {
+                return Some((id, matches!(elem.payload, ElementPayload::TextFrame { .. })));
+            }
+        }
+        None
+    }
+
+    fn overflow_badge_at(&self, pos: egui::Pos2) -> Option<ElementId> {
+        self.overflow_badges
+            .iter()
+            .rev()
+            .find(|(_, rect)| rect.contains(pos))
+            .map(|(id, _)| *id)
+    }
+
+    /// Arm Publisher-style overflow-link mode for the selected/clicked overflowing frame.
+    fn begin_overflow_link(&mut self, source_id: ElementId) {
+        let valid = self
+            .active_canvas_page()
+            .elements
+            .get(&source_id)
+            .map(|elem| {
+                matches!(
+                    &elem.payload,
+                    ElementPayload::TextFrame {
+                        flow_next: None,
+                        ..
+                    }
+                ) && self.elem_editable(elem)
+            })
+            .unwrap_or(false);
+        if !valid {
+            self.notify("Only the last frame of an overflowing text story can flow onward.");
+            return;
+        }
+        self.clear_inline_editors();
+        self.select_single(Some(source_id));
+        self.active_tool = ToolKind::Pointer;
+        self.active_drag = None;
+        self.active_crop_handle = None;
+        self.crop_initial_full_rect = None;
+        self.selected_user_guide = None;
+        self.table_cell_selection = None;
+        self.table_selection_dragging = false;
+        self.overflow_link_source = Some(source_id);
+        self.notify(
+            "Overflow link: click a text frame, or click blank page to create the next frame (Esc to cancel)",
+        );
+    }
+
+    /// Resolve a click while overflow-link mode is armed: link an existing text frame, or create a
+    /// new linked frame at the click point when the click is not on a text frame.
+    fn handle_overflow_link_click(&mut self, doc_pos: egui::Pos2) {
+        let Some(source) = self.overflow_link_source else {
+            return;
+        };
+        let source_still_valid = self
+            .active_canvas_page()
+            .elements
+            .get(&source)
+            .map(|elem| {
+                matches!(
+                    &elem.payload,
+                    ElementPayload::TextFrame {
+                        flow_next: None,
+                        ..
+                    }
+                ) && self.elem_editable(elem)
+            })
+            .unwrap_or(false);
+        if !source_still_valid {
+            self.overflow_link_source = None;
+            self.notify("Overflow link cancelled — the source frame is no longer available.");
+            return;
+        }
+        match self.overflow_drop_target_at(doc_pos) {
+            Some((target, true)) => {
+                if target == source {
+                    self.notify("Click a different text frame, or click blank page to create one.");
+                    return;
+                }
+                let editable = self
+                    .active_canvas_page()
+                    .elements
+                    .get(&target)
+                    .map(|elem| self.elem_editable(elem))
+                    .unwrap_or(false);
+                if !editable {
+                    self.notify("That text frame is locked or on a hidden layer.");
+                    return;
+                }
+                if let Err(err) = self.link_overflow_to_frame(source, target) {
+                    self.notify(err);
+                } else {
+                    self.overflow_link_source = None;
+                }
+            }
+            _ => {
+                if let Err(err) = self.create_linked_overflow_frame(source, doc_pos) {
+                    self.notify(err);
+                } else {
+                    self.overflow_link_source = None;
+                }
+            }
+        }
+    }
+
+    /// Paint the link-mode affordances: paint-bucket pointer, target/preview outline, and hint.
+    fn render_overflow_link_overlay(
+        &self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        canvas_rect: egui::Rect,
+        pal: &StudioPalette,
+    ) {
+        let Some(source) = self.overflow_link_source else {
+            return;
+        };
+        let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) else {
+            return;
+        };
+        if !canvas_rect.contains(pointer) {
+            return;
+        }
+        let doc_pos = self.viewport.screen_to_doc(pointer);
+        let page_rect = egui::Rect::from_min_size(
+            egui::pos2(0.0_f32, 0.0_f32),
+            self.doc.format.dimensions_pt(),
+        );
+        // While the pointer still rests on the badge that armed the mode, don't ghost a frame
+        // under it; the preview appears once the pointer moves onto the page or a target frame.
+        let over_badge = self
+            .overflow_badges
+            .iter()
+            .any(|(_, rect)| rect.contains(pointer));
+        if !over_badge {
+            match self.overflow_drop_target_at(doc_pos) {
+                Some((target, true)) => {
+                    // Existing text frame under the pointer: outline it so the user sees the target.
+                    if let Some(elem) = self.active_canvas_page().elements.get(&target) {
+                        let r = self.viewport.doc_rect_to_screen(elem.rotated_aabb());
+                        let color = if target == source {
+                            pal.danger
+                        } else {
+                            pal.accent
+                        };
+                        painter.rect_stroke(
+                            r.expand(3.0_f32),
+                            RADIUS_SM,
+                            egui::Stroke::new(1.6_f32, color),
+                        );
+                    }
+                }
+                _ => {
+                    // No text frame under the pointer: ghost the frame that a click would create.
+                    if page_rect.contains(doc_pos) {
+                        if let Some(rect) = self.linked_overflow_frame_rect(source, doc_pos) {
+                            let r = self.viewport.doc_rect_to_screen(rect);
+                            painter.rect_filled(
+                                r,
+                                RADIUS_SM,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    pal.accent.r(),
+                                    pal.accent.g(),
+                                    pal.accent.b(),
+                                    28,
+                                ),
+                            );
+                            painter.rect_stroke(
+                                r,
+                                RADIUS_SM,
+                                egui::Stroke::new(1.4_f32, pal.accent),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Paint-bucket pointer: hide the OS cursor over the canvas and draw our own bucket glyph.
+        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        let bucket = pointer + egui::vec2(11.0_f32, 11.0_f32);
+        painter.circle_filled(bucket, 11.0_f32, pal.accent);
+        painter.circle_stroke(bucket, 11.0_f32, egui::Stroke::new(1.2_f32, pal.paper_fill));
+        painter.text(
+            bucket,
+            egui::Align2::CENTER_CENTER,
+            icons::FILL,
+            egui::FontId::proportional(13.0_f32),
+            pal.on_accent,
+        );
+
+        // Hint pill above the bottom edge of the canvas.
+        let hint = "Link overflow: click a text frame · click blank page to create the next frame · Esc to cancel";
+        let font = egui::FontId::proportional(12.5_f32);
+        let galley = ui.fonts(|f| f.layout_no_wrap(hint.to_owned(), font, pal.text_main));
+        let size = galley.size() + egui::vec2(24.0_f32, 12.0_f32);
+        let pill = egui::Rect::from_center_size(
+            egui::pos2(canvas_rect.center().x, canvas_rect.bottom() - 22.0_f32),
+            size,
+        );
+        painter.rect_filled(pill, RADIUS_LG, pal.badge_bg);
+        painter.rect_stroke(pill, RADIUS_LG, egui::Stroke::new(1.0_f32, pal.border));
+        painter.galley(
+            pill.center() - galley.size() / 2.0_f32,
+            galley,
+            pal.text_main,
+        );
+    }
+
+    pub(crate) fn clear_inline_editors(&mut self) {
         self.editing_text_id = None;
         self.editing_table_cell = None;
         self.just_started_text_edit = false;
