@@ -1,5 +1,56 @@
 # Changelog
 
+## [1.23.0] — Semantic heading/table tags in tagged PDF (2026-12-16)
+
+Twelfth phase of the in-process gap work. No DLLs/dependencies/support files; no layout/model/UI
+option changes. Opt-in tagged vector PDF only; untagged/raster/N-up paths unchanged.
+
+### Heading semantics
+- Linked paragraph styles whose names normalize (trim, remove whitespace, ASCII-lowercase) to
+  `heading1`..`heading6`, `title` or `subtitle` now produce `/H1`..`/H6`, `/Title`, `/Subtitle`
+  structure roles; other text stays `/P`. Style-name-only (no bold/size/based-on heuristics).
+- Normal and rich/threaded frames both resolve the role from the frame's paragraph_style_id; for
+  threaded stories the story head's linked style wins, so continuations follow the head role.
+- Existing figure/alt/artifact behavior is unchanged.
+
+### Table semantics
+- Tagged tables now emit `/Table` → one `/TR` per logical row → one `/TH` or `/TD` per visible
+  origin cell, with direct cell marked-content MCIDs in row-major order. `/Table` and `/TR` are
+  structure-only grouping nodes; untagged paths are no-ops.
+- Cell fill/border/text (and empty-cell painting) are wrapped in the cell's BDC; the outer table
+  border is an artifact. Merged origin cells carry `/A << /O /Table /ColSpan n >>` and/or
+  `/RowSpan n`; covered cells are omitted. Fully covered rows still emit a `/TR` without `/K`.
+- Header cells use persisted `header_rows` when >0 (clamped), otherwise row 0 if the legacy
+  `header_fill` is set; all TD otherwise.
+- Structure nodes carry parent/child links; Sect `/K` lists top-level nodes, Table `/K` lists TRs,
+  TR `/K` lists cells, leaves `/K mcid`; ParentTree maps each MCID to its owning leaf. Object ids
+  for pages/images/content streams are unchanged.
+- 7 new tests (597 total) cover heading mapping, linked Heading 2 + threaded continuation, table
+  row/cell hierarchy with matching ParentTree, merged/empty cells, header fallback, covered rows,
+  and updated existing tagged expectations (untagged contains no table/structure tags). fmt/clippy
+  clean.
+
+### Live verification
+- Loaded a tagged/vector fixture with its paragraph style renamed `Heading 1` and its persisted
+  table, exported through the GUI (Ctrl+E), and validated the PDF with pypdf strict: 1 page, `/Lang
+  en-US`, `/Tabs /S`, roles `Document, Sect, H1 x3, Table, TR x4, TH x3, TD x9`, ParentTree
+  `/StructParents 0`. Agent-side pypdf/PyMuPDF validation also checked headings (Title/Subtitle/H1/
+  P/H2) and table spans, merges/empty cells, and repaired=False.
+- Installer smoke: silent install → `oxide-diag 1.23.0` → silent uninstall.
+
+### Known residuals
+- Still **not PDF/UA/PDF/A**: base-14 fonts are not embedded; no list roles; no heading heuristic
+  beyond exact style names; no PDF outline/bookmarks; reading order remains paint order (master
+  then page) with no user-controlled order or accessibility checker beyond missing-alt.
+- Table structure omits thead/tbody, `/Scope`, `/Headers`, `/Summary`, row/col count attributes,
+  and nested `/P` in cells; cells own direct MCIDs. Empty cells still emit cell painting; fully
+  covered rows are empty TRs. Tagged export remains single-page vector only; N-up/booklet
+  rejected; untagged/raster/N-up paths unchanged.
+- Remaining phases: next-style/per-paragraph controls and keep/widow/tabs; editable spreads/full
+  sections; full WYSIWYG; PDF/UA (embedded fonts, table thead/Scope/Headers, lists, outlines,
+  reading-order controls); continuous table reflow; named history, comments and advanced
+  Find/paste.
+
 ## [1.22.0] — Native paragraph space before/after (2026-12-16)
 
 Eleventh phase of the in-process gap work. No DLLs/dependencies/support files. TextStyle gains

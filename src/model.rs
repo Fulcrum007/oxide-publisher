@@ -2551,8 +2551,8 @@ pub struct PrintSetupSettings {
     pub pdf_vector: bool,
     /// Experimental basic tagged/accessible PDF (structure tree + marked content).
     /// Requires `pdf_vector`; the export path validates this. This is not a PDF/UA
-    /// claim: fonts remain base-14/not embedded and tables/shapes are only coarsely
-    /// tagged.
+    /// claim: fonts remain base-14/not embedded, tables carry semantic /Table/TR/TH/TD
+    /// structure, linked paragraph styles produce heading roles, and shapes remain artifacts.
     #[serde(default)]
     pub pdf_tagged: bool,
     /// Document language written to the PDF catalog `/Lang` entry (and used by

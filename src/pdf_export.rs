@@ -3521,10 +3521,12 @@ pub struct PdfExportOptions {
     /// Request the vector builder even on Windows (experimental; base-14 fonts,
     /// uncompressed images and reduced shape fidelity — see docs/NEXT_RELEASE.md).
     pub vector: bool,
-    /// Tagged/accessible PDF (basic structure tree + marked content). Requires
-    /// `vector`; the raster builder never emits tags. This is a basic tagged PDF,
-    /// not a PDF/UA claim: fonts stay base-14/not embedded and complex content
-    /// (tables, shapes) is only coarsely tagged.
+    /// Tagged/accessible PDF (structure tree + marked content). Requires
+    /// `vector`; the raster builder never emits tags. Paragraph styles named
+    /// Heading 1..6, Title or Subtitle produce `/H1`..`/H6`, `/Title` and
+    /// `/Subtitle`; tables produce `/Table` -> `/TR` -> `/TH`/`/TD` structure
+    /// with per-cell marked content. This is not a PDF/UA claim: fonts stay
+    /// base-14/not embedded and shapes/crop marks are artifacts.
     pub tagged: bool,
     /// Document language written to the catalog `/Lang` entry for tagged PDFs.
     /// `None` or blank uses the default `en-US`. Non-ASCII values are emitted as
@@ -3649,15 +3651,30 @@ fn finalize_pdf(mut out: Vec<u8>, mut obj_offsets: Vec<usize>, metadata: &PdfMet
     out
 }
 
-/// Structure role for a marked-content item emitted by the vector builder.
+/// Structure role for a marked-content item or grouping element emitted by the
+/// vector builder.
 ///
-/// Deliberately tiny: text frames, tables and rich/threaded text are all `/P`,
-/// pictures are `/Figure`. Shapes, crop marks and decorative pictures are
-/// artifacts instead of structure elements.
+/// Text frames become `/P`, or one of the semantic heading roles (`/H1`..`/H6`,
+/// `/Title`, `/Subtitle`) when their linked paragraph style names one. Tables
+/// use the `/Table` -> `/TR` -> `/TH`/`/TD` hierarchy; pictures are `/Figure`.
+/// Shapes, crop marks, table borders and decorative pictures are artifacts
+/// instead of structure elements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TagRole {
     P,
     Figure,
+    H1,
+    H2,
+    H3,
+    H4,
+    H5,
+    H6,
+    Title,
+    Subtitle,
+    Table,
+    Tr,
+    Th,
+    Td,
 }
 
 impl TagRole {
@@ -3665,16 +3682,94 @@ impl TagRole {
         match self {
             Self::P => "P",
             Self::Figure => "Figure",
+            Self::H1 => "H1",
+            Self::H2 => "H2",
+            Self::H3 => "H3",
+            Self::H4 => "H4",
+            Self::H5 => "H5",
+            Self::H6 => "H6",
+            Self::Title => "Title",
+            Self::Subtitle => "Subtitle",
+            Self::Table => "Table",
+            Self::Tr => "TR",
+            Self::Th => "TH",
+            Self::Td => "TD",
         }
     }
 }
 
-/// One tagged content item on a page. Its index in the page's record list is
-/// the MCID used by both the content stream and the structure tree.
+/// Maps a paragraph style name to its semantic PDF structure role.
+///
+/// Only the style name is inspected: matching is case-insensitive, ignores
+/// surrounding and internal whitespace, and accepts `Heading 1`, `heading 1`
+/// and `heading1` for `/H1` (likewise 2..6). Bold/large layout properties
+/// deliberately never promote a paragraph; an unlinked or differently named
+/// style stays `/P`.
+fn heading_role_for_style_name(name: &str) -> Option<TagRole> {
+    let normalized: String = name
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match normalized.as_str() {
+        "title" => Some(TagRole::Title),
+        "subtitle" => Some(TagRole::Subtitle),
+        "heading1" => Some(TagRole::H1),
+        "heading2" => Some(TagRole::H2),
+        "heading3" => Some(TagRole::H3),
+        "heading4" => Some(TagRole::H4),
+        "heading5" => Some(TagRole::H5),
+        "heading6" => Some(TagRole::H6),
+        _ => None,
+    }
+}
+
+/// Resolves a frame's linked paragraph style to a tag role. A missing style id
+/// or a style whose name is not a known heading role falls back to `/P`.
+fn paragraph_style_tag_role(doc: &PublisherDocument, paragraph_style_id: Option<u64>) -> TagRole {
+    paragraph_style_id
+        .and_then(|id| doc.text_styles.iter().find(|style| style.id == id))
+        .and_then(|style| heading_role_for_style_name(&style.name))
+        .unwrap_or(TagRole::P)
+}
+
+/// Tag role for a text frame. Rich/threaded continuation frames are resolved
+/// through their story head, so they inherit the head frame's paragraph style
+/// (matching the layout engine, which also takes the story's base style from
+/// the head).
+fn text_frame_tag_role(doc: &PublisherDocument, elem: &LayoutElement) -> TagRole {
+    let paragraph_style_id = match &elem.payload {
+        ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } => *paragraph_style_id,
+        _ => None,
+    };
+    paragraph_style_tag_role(doc, paragraph_style_id)
+}
+
+/// One structure-tree node on a page. Leaf nodes own a marked-content item
+/// (`mcid`); grouping nodes (`Table`, `TR`) own children. The node's index in
+/// the page's node list is not the MCID: the PageTagger's `mcid_owners` maps
+/// MCIDs to nodes. `parent` is a node index in the same page list and `None`
+/// means the page's `Sect` element.
 #[derive(Clone, Debug)]
 struct TagRecord {
     role: TagRole,
     alt_text: Option<String>,
+    mcid: Option<usize>,
+    row_span: usize,
+    col_span: usize,
+    parent: Option<usize>,
+    children: Vec<usize>,
+}
+
+/// One page's tagging result: all structure nodes plus the ParentTree mapping
+/// from MCID (index in `mcid_owners`) to the owning node.
+#[derive(Clone, Debug, Default)]
+struct PageTagData {
+    nodes: Vec<TagRecord>,
+    mcid_owners: Vec<usize>,
 }
 
 /// Per-page tagging sink threaded through the vector renderer.
@@ -3684,26 +3779,104 @@ struct TagRecord {
 /// byte-for-byte unchanged.
 struct PageTagger {
     enabled: bool,
-    records: Vec<TagRecord>,
+    nodes: Vec<TagRecord>,
+    mcid_owners: Vec<usize>,
 }
 
 impl PageTagger {
     fn new(enabled: bool) -> Self {
         Self {
             enabled,
-            records: Vec::new(),
+            nodes: Vec::new(),
+            mcid_owners: Vec::new(),
         }
     }
 
-    /// Starts a structure element / marked-content sequence and returns its
-    /// page-local MCID. No-op when tagging is disabled.
-    fn begin(&mut self, out: &mut String, role: TagRole, alt_text: Option<String>) {
-        if !self.enabled {
-            return;
+    fn push_node(
+        &mut self,
+        role: TagRole,
+        alt_text: Option<String>,
+        mcid: Option<usize>,
+        row_span: usize,
+        col_span: usize,
+        parent: Option<usize>,
+    ) -> usize {
+        let idx = self.nodes.len();
+        self.nodes.push(TagRecord {
+            role,
+            alt_text,
+            mcid,
+            row_span,
+            col_span,
+            parent,
+            children: Vec::new(),
+        });
+        if let Some(parent) = parent {
+            self.nodes[parent].children.push(idx);
         }
-        let mcid = self.records.len();
-        self.records.push(TagRecord { role, alt_text });
+        idx
+    }
+
+    /// Starts a structure element / marked-content sequence and returns its
+    /// structure-node index. No-op when tagging is disabled.
+    fn begin(
+        &mut self,
+        out: &mut String,
+        role: TagRole,
+        alt_text: Option<String>,
+    ) -> Option<usize> {
+        if !self.enabled {
+            return None;
+        }
+        let mcid = self.mcid_owners.len();
+        let node = self.push_node(role, alt_text, Some(mcid), 1, 1, None);
+        self.mcid_owners.push(node);
         out.push_str(&format!("/{} << /MCID {} >> BDC\n", role.name(), mcid));
+        Some(node)
+    }
+
+    /// Starts a `/Table` grouping element. It owns no marked content; the
+    /// individual cells do. Returns the table node index.
+    fn begin_table(&mut self) -> Option<usize> {
+        if !self.enabled {
+            return None;
+        }
+        Some(self.push_node(TagRole::Table, None, None, 1, 1, None))
+    }
+
+    /// Starts a `/TR` grouping element as a child of `table`. One row is
+    /// created for every logical table row, including rows whose cells are all
+    /// covered by merges (those rows stay empty).
+    fn begin_row(&mut self, table: Option<usize>) -> Option<usize> {
+        if !self.enabled {
+            return None;
+        }
+        let table = table?;
+        Some(self.push_node(TagRole::Tr, None, None, 1, 1, Some(table)))
+    }
+
+    /// Starts a `/TH` or `/TD` cell element (child of `row`) and its marked
+    /// content sequence, returning the cell node index. Every visible cell
+    /// gets an MCID, including empty cells, so the ParentTree maps every MCID
+    /// to exactly one cell.
+    fn begin_cell(
+        &mut self,
+        out: &mut String,
+        row: Option<usize>,
+        role: TagRole,
+        row_span: usize,
+        col_span: usize,
+    ) -> Option<usize> {
+        if !self.enabled {
+            return None;
+        }
+        let row = row?;
+        debug_assert!(matches!(role, TagRole::Th | TagRole::Td));
+        let mcid = self.mcid_owners.len();
+        let node = self.push_node(role, None, Some(mcid), row_span, col_span, Some(row));
+        self.mcid_owners.push(node);
+        out.push_str(&format!("/{} << /MCID {} >> BDC\n", role.name(), mcid));
+        Some(node)
     }
 
     fn end(&mut self, out: &mut String) {
@@ -3723,6 +3896,13 @@ impl PageTagger {
     fn end_artifact(&mut self, out: &mut String) {
         self.end(out);
     }
+
+    fn into_data(self) -> PageTagData {
+        PageTagData {
+            nodes: self.nodes,
+            mcid_owners: self.mcid_owners,
+        }
+    }
 }
 
 /// Object layout of the tagged-PDF structure tree. Objects are appended after
@@ -3740,9 +3920,10 @@ struct TaggedStructurePlan {
 impl TaggedStructurePlan {
     /// Assigns consecutive object ids starting at `first_object_id`:
     /// StructTreeRoot, Document, one Sect per exported page, one StructElem per
-    /// tagged content item, then the ParentTree number tree.
-    fn new(records: &[Vec<TagRecord>], first_object_id: usize) -> Self {
-        let page_count = records.len();
+    /// structure node (text/figure leaves, and Table/TR/TH/TD nodes), then the
+    /// ParentTree number tree.
+    fn new(page_tags: &[PageTagData], first_object_id: usize) -> Self {
+        let page_count = page_tags.len();
         let struct_tree_root_id = first_object_id;
         let document_id = first_object_id + 1;
         let section_ids: Vec<usize> = (0..page_count)
@@ -3750,9 +3931,9 @@ impl TaggedStructurePlan {
             .collect();
         let mut next_object_id = first_object_id + 2 + page_count;
         let mut element_ids: Vec<Vec<usize>> = Vec::with_capacity(page_count);
-        for page_records in records {
-            let mut ids = Vec::with_capacity(page_records.len());
-            for _ in page_records {
+        for page in page_tags {
+            let mut ids = Vec::with_capacity(page.nodes.len());
+            for _ in &page.nodes {
                 ids.push(next_object_id);
                 next_object_id += 1;
             }
@@ -3793,20 +3974,22 @@ fn append_pdf_object(
 }
 
 /// Emits the complete tagged structure tree (StructTreeRoot, Document, one Sect
-/// per page, one StructElem per tagged content item, ParentTree number tree).
+/// per page, one StructElem per structure node, ParentTree number tree).
 ///
-/// `records[page][mcid]` is written as `StructElem` `/K mcid` and referenced at
-/// the matching MCID index in the ParentTree page array; the page's
-/// `/StructParents` key is the exported page index. Readers therefore resolve
-/// every MCID in the content stream to exactly one structure element.
+/// Every node with an MCID is written as `StructElem /K mcid`; grouping nodes
+/// (`Table`, `TR`) instead list their children's object references in `/K`.
+/// The ParentTree's page array is indexed by MCID and references the owning
+/// leaf (`P`, heading, `Figure`, `TH`/`TD`); the page's `/StructParents` key is
+/// the exported page index. Readers therefore resolve every MCID in the
+/// content stream to exactly one structure element.
 fn append_tagged_structure(
     out: &mut Vec<u8>,
     obj_offsets: &mut Vec<usize>,
     plan: &TaggedStructurePlan,
-    records: &[Vec<TagRecord>],
+    page_tags: &[PageTagData],
     page_object_ids: &[usize],
 ) {
-    debug_assert_eq!(records.len(), plan.page_count);
+    debug_assert_eq!(page_tags.len(), plan.page_count);
     debug_assert_eq!(page_object_ids.len(), plan.page_count);
 
     // StructTreeRoot
@@ -3837,11 +4020,15 @@ fn append_tagged_structure(
         ),
     );
 
-    // One Sect per page.
+    // One Sect per page. Only top-level nodes (parent == None) are direct
+    // children of the Sect; table rows/cells hang off their parent elements.
     for (page, &section_id) in plan.section_ids.iter().enumerate() {
-        let element_refs = plan.element_ids[page]
+        let element_refs = page_tags[page]
+            .nodes
             .iter()
-            .map(|id| format!("{} 0 R", id))
+            .enumerate()
+            .filter(|(_, node)| node.parent.is_none())
+            .map(|(idx, _)| format!("{} 0 R", plan.element_ids[page][idx]))
             .collect::<Vec<_>>()
             .join(" ");
         let kids = if element_refs.is_empty() {
@@ -3860,27 +4047,60 @@ fn append_tagged_structure(
         );
     }
 
-    // One StructElem per tagged content item. /P, /Pg, /K and (for figures)
-    // /Alt are all resolvable: /P is the owning Sect, /Pg is the page object
-    // carrying /StructParents, and /K is an integer MCID.
-    for (page, page_records) in records.iter().enumerate() {
-        for (mcid, record) in page_records.iter().enumerate() {
-            let alt = record
+    // One StructElem per structure node. /P is the owning parent element (or
+    // the page Sect for top-level nodes), /Pg is the page object carrying
+    // /StructParents, and /K is an integer MCID for leaves or child object
+    // references for Table/TR containers. Table cells add the standard
+    // /RowSpan and /ColSpan attributes when they merge several grid cells.
+    for (page, page_tag) in page_tags.iter().enumerate() {
+        for (node_idx, node) in page_tag.nodes.iter().enumerate() {
+            let parent_id = node
+                .parent
+                .map(|parent| plan.element_ids[page][parent])
+                .unwrap_or(plan.section_ids[page]);
+            let alt = node
                 .alt_text
                 .as_deref()
                 .filter(|text| !text.trim().is_empty())
                 .map(|text| format!(" /Alt {}", PdfMetadata::pdf_string(text)))
                 .unwrap_or_default();
+            let attrs = if node.row_span > 1 || node.col_span > 1 {
+                let mut attrs = String::from(" /A << /O /Table");
+                if node.col_span > 1 {
+                    attrs.push_str(&format!(" /ColSpan {}", node.col_span));
+                }
+                if node.row_span > 1 {
+                    attrs.push_str(&format!(" /RowSpan {}", node.row_span));
+                }
+                attrs.push_str(" >>");
+                attrs
+            } else {
+                String::new()
+            };
+            let kids = if let Some(mcid) = node.mcid {
+                format!(" /K {}", mcid)
+            } else if node.children.is_empty() {
+                String::new()
+            } else {
+                let child_refs = node
+                    .children
+                    .iter()
+                    .map(|&child| format!("{} 0 R", plan.element_ids[page][child]))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!(" /K [ {} ]", child_refs)
+            };
             append_pdf_object(
                 out,
                 obj_offsets,
-                plan.element_ids[page][mcid],
+                plan.element_ids[page][node_idx],
                 &format!(
-                    "<< /Type /StructElem /S /{} /P {} 0 R /Pg {} 0 R /K {}{} >>",
-                    record.role.name(),
-                    plan.section_ids[page],
+                    "<< /Type /StructElem /S /{} /P {} 0 R /Pg {} 0 R{}{}{} >>",
+                    node.role.name(),
+                    parent_id,
                     page_object_ids[page],
-                    mcid,
+                    attrs,
+                    kids,
                     alt
                 ),
             );
@@ -3890,10 +4110,11 @@ fn append_tagged_structure(
     // ParentTree number tree: key = page's /StructParents value, value = array
     // indexed by MCID. Keys are the exported page indices, emitted in order.
     let mut nums = String::new();
-    for (page, element_ids) in plan.element_ids.iter().enumerate() {
-        let refs = element_ids
+    for (page, page_tag) in page_tags.iter().enumerate() {
+        let refs = page_tag
+            .mcid_owners
             .iter()
-            .map(|id| format!("{} 0 R", id))
+            .map(|&node_idx| format!("{} 0 R", plan.element_ids[page][node_idx]))
             .collect::<Vec<_>>()
             .join(" ");
         if refs.is_empty() {
@@ -4576,7 +4797,7 @@ impl NativePdfExport {
         // ids; untagged builds stay identical because PageTagger is a no-op.
         let tagging = metadata.tagged;
         let mut page_contents: Vec<String> = Vec::with_capacity(page_count);
-        let mut page_tag_records: Vec<Vec<TagRecord>> = Vec::with_capacity(page_count);
+        let mut page_tag_data: Vec<PageTagData> = Vec::with_capacity(page_count);
         for (out_idx, &p_idx) in page_indices.iter().enumerate() {
             if is_cancelled(cancel) {
                 return Err(cancelled_error());
@@ -4636,7 +4857,7 @@ impl NativePdfExport {
             );
             stream_ops.push_str("Q\n");
             page_contents.push(stream_ops);
-            page_tag_records.push(tagger.records);
+            page_tag_data.push(tagger.into_data());
             progress(out_idx + 1, page_count, "Rendering pages");
         }
         if is_cancelled(cancel) {
@@ -4647,7 +4868,7 @@ impl NativePdfExport {
         // Tagged builds append the structure tree after the content streams, so
         // image and content object ids stay identical to the untagged build.
         let structure_plan = if tagging {
-            Some(TaggedStructurePlan::new(&page_tag_records, next_obj_id))
+            Some(TaggedStructurePlan::new(&page_tag_data, next_obj_id))
         } else {
             None
         };
@@ -4743,7 +4964,7 @@ impl NativePdfExport {
                 &mut out,
                 &mut obj_offsets,
                 plan,
-                &page_tag_records,
+                &page_tag_data,
                 &page_object_ids,
             );
         }
@@ -4813,7 +5034,11 @@ impl NativePdfExport {
             {
                 let measurer = Base14RichTextMeasurer;
                 if let Some(story) = story_scope.layout_frame(idx, elem.id, &measurer) {
-                    tags.begin(stream_ops, TagRole::P, None);
+                    // A continuation frame renders its story slice and shows
+                    // the story head's paragraph style; tag it with the head's
+                    // semantic role so heading levels survive threading.
+                    let head = story_scope.element(story.head_id).unwrap_or(elem);
+                    tags.begin(stream_ops, text_frame_tag_role(doc, head), None);
                     append_rich_text_frame_pdf(stream_ops, elem, &story, pdf_y);
                     tags.end(stream_ops);
                     if is_rotated {
@@ -5370,7 +5595,7 @@ impl NativePdfExport {
                 } => {
                     let display_text = doc.format_text_for_page(text, idx);
                     if !display_text.trim().is_empty() {
-                        tags.begin(stream_ops, TagRole::P, None);
+                        tags.begin(stream_ops, text_frame_tag_role(doc, elem), None);
                         // Clip text to the frame so overset text cannot spill
                         // outside the frame in the vector fallback either.
                         stream_ops.push_str(&format!(
@@ -5479,15 +5704,18 @@ impl NativePdfExport {
                     cell_padding_pt,
                     border_color,
                     border_width,
+                    header_rows,
                     header_fill,
                     alt_row_fill,
                     merged_cells,
                     cell_formats,
                     ..
                 } => {
-                    // Basic table tagging: the whole table is one /P structure
-                    // element in paint order. Cells keep no per-cell semantics.
-                    tags.begin(stream_ops, TagRole::P, None);
+                    // Table tagging: /Table -> one /TR per row -> one /TH or
+                    // /TD per visible cell. The table's outer border is
+                    // painting only, so it is an artifact; each cell's fill,
+                    // border and text live inside that cell's marked content.
+                    tags.begin_artifact(stream_ops);
                     let sw = border_width.max(0.5_f32);
                     let sr = border_color[0] as f32 / 255.0_f32;
                     let sg = border_color[1] as f32 / 255.0_f32;
@@ -5497,6 +5725,7 @@ impl NativePdfExport {
                         "{:.2} {:.2} {:.2} {:.2} re S\n",
                         elem.x, pdf_y, elem.width, elem.height
                     ));
+                    tags.end_artifact(stream_ops);
 
                     let eff_cols = (*cols).clamp(1, 512);
                     let eff_rows = (*rows).clamp(1, 512);
@@ -5529,6 +5758,22 @@ impl NativePdfExport {
                         row_top.push(ry_acc);
                     }
 
+                    let table_tag = tags.begin_table();
+                    let row_tags: Vec<Option<usize>> =
+                        (0..eff_rows).map(|_| tags.begin_row(table_tag)).collect();
+                    // `header_rows` is the persisted semantic header count.
+                    // Legacy tables created before that field existed store 0
+                    // but still mark row 0 with `header_fill`; for those the
+                    // first row is the header. A table with neither stays all
+                    // data cells.
+                    let effective_header_rows = if *header_rows > 0 {
+                        (*header_rows).min(eff_rows)
+                    } else if header_fill.is_some() {
+                        1
+                    } else {
+                        0
+                    };
+
                     for cell in visible_cells(eff_rows, eff_cols, merged_cells) {
                         let r = cell.row;
                         let c = cell.col;
@@ -5543,6 +5788,18 @@ impl NativePdfExport {
                         let top_y = row_top[r];
                         let cur_y = row_top[r_end];
                         let cur_h = (top_y - cur_y).max(1.0_f32);
+                        let cell_role = if r < effective_header_rows {
+                            TagRole::Th
+                        } else {
+                            TagRole::Td
+                        };
+                        tags.begin_cell(
+                            stream_ops,
+                            row_tags.get(r).copied().flatten(),
+                            cell_role,
+                            cell.row_span,
+                            cell.col_span,
+                        );
                         let fmt = format_at(cell_formats, r, c);
                         let default_fill = if r == 0 {
                             *header_fill
@@ -5693,8 +5950,8 @@ impl NativePdfExport {
                                 stream_ops.push_str("Q\n");
                             }
                         }
+                        tags.end(stream_ops);
                     }
-                    tags.end(stream_ops);
                 }
                 ElementPayload::PictureFrame {
                     stroke,
@@ -9617,6 +9874,129 @@ mod tests {
             .expect("tagged vector PDF")
     }
 
+    fn set_text_frame_paragraph_style(elem: &mut LayoutElement, style_id: Option<u64>) {
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut elem.payload
+        {
+            *paragraph_style_id = style_id;
+        }
+    }
+
+    /// Body of an indirect PDF object, for structure-tree hierarchy assertions.
+    fn pdf_object_body(pdf: &str, object_id: usize) -> &str {
+        let marker = format!("{object_id} 0 obj\n");
+        let start = pdf
+            .find(&marker)
+            .unwrap_or_else(|| panic!("PDF object {object_id} not found"))
+            + marker.len();
+        let end = pdf[start..]
+            .find("\nendobj\n")
+            .map(|offset| start + offset)
+            .expect("PDF object end");
+        &pdf[start..end]
+    }
+
+    /// Finds the object containing `needle` and returns its id and body.
+    fn pdf_struct_object_containing<'a>(pdf: &'a str, needle: &str) -> (usize, &'a str) {
+        let pos = pdf
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing structure marker {needle}"));
+        let header_end = pdf[..pos]
+            .rfind(" 0 obj\n")
+            .expect("object header before structure marker");
+        let digits_start = pdf[..header_end]
+            .rfind(|ch: char| !ch.is_ascii_digit())
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        let id: usize = pdf[digits_start..header_end].parse().expect("object id");
+        (id, pdf_object_body(pdf, id))
+    }
+
+    /// Parses `N 0 R` references between `marker` and the closing `]`; all
+    /// references in these arrays are indirect object references.
+    fn pdf_reference_ids_after(body: &str, marker: &str) -> Vec<usize> {
+        let start = body
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing marker {marker} in {body}"))
+            + marker.len();
+        let end = body[start..]
+            .find(']')
+            .map(|offset| start + offset)
+            .expect("reference array end");
+        body[start..end]
+            .split_whitespace()
+            .filter_map(|token| token.parse::<usize>().ok())
+            .step_by(2)
+            .collect()
+    }
+
+    /// Parses the first object id after a `/Key ` reference marker.
+    fn pdf_object_id_after_reference(body: &str, marker: &str) -> usize {
+        let start = body
+            .find(marker)
+            .unwrap_or_else(|| panic!("missing reference marker {marker} in {body}"))
+            + marker.len();
+        body[start..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect::<String>()
+            .parse()
+            .expect("reference object id")
+    }
+
+    /// ParentTree owners for one page, in MCID order.
+    fn pdf_parent_tree_owners(pdf: &str, page: usize) -> Vec<usize> {
+        let nums = pdf.find("/Nums [ ").expect("ParentTree /Nums") + "/Nums [ ".len();
+        let marker = format!("{page} [ ");
+        let start = pdf[nums..]
+            .find(&marker)
+            .unwrap_or_else(|| panic!("ParentTree page {page} array missing"))
+            + nums
+            + marker.len();
+        let end = pdf[start..]
+            .find(']')
+            .map(|offset| start + offset)
+            .expect("ParentTree page array end");
+        pdf[start..end]
+            .split_whitespace()
+            .filter_map(|token| token.parse::<usize>().ok())
+            .step_by(2)
+            .collect()
+    }
+
+    /// Returns `(table_id, row_ids, cell_ids_per_row, flattened_cell_ids)` for
+    /// the single `/Table` in `pdf`, asserting the parent chain on the way.
+    fn pdf_table_structure(pdf: &str) -> (usize, Vec<usize>, Vec<Vec<usize>>, Vec<usize>) {
+        let (table_id, table_body) =
+            pdf_struct_object_containing(pdf, "/Type /StructElem /S /Table");
+        let row_ids = pdf_reference_ids_after(table_body, "/K [ ");
+        let mut rows = Vec::new();
+        let mut flat = Vec::new();
+        for row_id in &row_ids {
+            let row_body = pdf_object_body(pdf, *row_id);
+            assert!(
+                row_body.contains("/Type /StructElem /S /TR"),
+                "row {row_id} is not a TR: {row_body}"
+            );
+            assert!(
+                row_body.contains(&format!("/P {table_id} 0 R")),
+                "row {row_id} parent is not the table: {row_body}"
+            );
+            let cells = pdf_reference_ids_after(row_body, "/K [ ");
+            for cell_id in &cells {
+                let cell_body = pdf_object_body(pdf, *cell_id);
+                assert!(
+                    cell_body.contains(&format!("/P {row_id} 0 R")),
+                    "cell {cell_id} parent is not row {row_id}: {cell_body}"
+                );
+            }
+            flat.extend(cells.iter().copied());
+            rows.push(cells);
+        }
+        (table_id, row_ids, rows, flat)
+    }
+
     #[test]
     fn tagged_pdf_requires_vector_and_is_rejected_for_nup() {
         assert!(!PdfExportOptions::default().tagged);
@@ -9828,12 +10208,18 @@ mod tests {
         // Default language when none is configured.
         assert!(text.contains("/Lang (en-US)"), "{text}");
 
-        // Text frame and table are basic /P structure elements.
+        // The text frame stays /P; the table now emits /Table -> /TR -> /TD
+        // with per-cell marked content.
         assert_eq!(
             text.matches("/StructElem /S /P").count(),
-            2,
-            "text frame + one coarse table tag"
+            1,
+            "text frame only"
         );
+        assert_eq!(text.matches("/StructElem /S /Table").count(), 1);
+        assert_eq!(text.matches("/StructElem /S /TR").count(), 1);
+        assert_eq!(text.matches("/StructElem /S /TD").count(), 1);
+        assert_eq!(text.matches("/P << /MCID 0 >> BDC").count(), 1);
+        assert_eq!(text.matches("/TD << /MCID 1 >> BDC").count(), 1);
         // Non-decorative picture is a Figure with escaped Alt text.
         assert_eq!(text.matches("/StructElem /S /Figure").count(), 1);
         assert!(text.contains("/Alt (A red bicycle \\(test\\))"), "{text}");
@@ -9844,8 +10230,8 @@ mod tests {
         // Decorative picture and shape are artifacts, not structure elements.
         assert_eq!(
             text.matches("/Artifact BMC").count(),
-            2,
-            "shape + decorative picture are artifacts"
+            3,
+            "shape + decorative picture + table outer border are artifacts"
         );
         assert_eq!(
             text.matches("/Figure << /MCID").count(),
@@ -9949,6 +10335,490 @@ mod tests {
         assert_eq!(text.matches("/StructElem /S /Figure").count(), 0);
         assert!(!text.contains("/MCID"), "blank page has no marked content");
         assert!(!text.contains("BDC"), "blank page has no marked content");
+    }
+
+    #[test]
+    fn heading_role_mapping_uses_style_names_only() {
+        assert_eq!(heading_role_for_style_name("Heading 1"), Some(TagRole::H1));
+        assert_eq!(
+            heading_role_for_style_name("  heading 2  "),
+            Some(TagRole::H2)
+        );
+        assert_eq!(heading_role_for_style_name("HEADING3"), Some(TagRole::H3));
+        assert_eq!(heading_role_for_style_name("heading\t4"), Some(TagRole::H4));
+        assert_eq!(heading_role_for_style_name("Heading 5"), Some(TagRole::H5));
+        assert_eq!(heading_role_for_style_name("heading6"), Some(TagRole::H6));
+        assert_eq!(heading_role_for_style_name("Title"), Some(TagRole::Title));
+        assert_eq!(
+            heading_role_for_style_name(" subtitle "),
+            Some(TagRole::Subtitle)
+        );
+        // Only the documented names map; a big/bold "body" style and a
+        // near-miss name both stay out of the heading roles.
+        for name in ["Body", "Heading 7", "My Heading 1", "Headings", ""] {
+            assert_eq!(heading_role_for_style_name(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn tagged_vector_pdf_maps_linked_paragraph_styles_to_heading_roles() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.text_styles = vec![
+            DocumentTextStyle {
+                id: 1,
+                name: "Heading 1".to_string(),
+                ..Default::default()
+            },
+            DocumentTextStyle {
+                id: 2,
+                name: "  heading2  ".to_string(),
+                ..Default::default()
+            },
+            DocumentTextStyle {
+                id: 3,
+                name: "TITLE".to_string(),
+                ..Default::default()
+            },
+            DocumentTextStyle {
+                id: 4,
+                name: " subtitle ".to_string(),
+                ..Default::default()
+            },
+            DocumentTextStyle {
+                id: 5,
+                name: "Body".to_string(),
+                // Visually large and bold, but the name is not a heading name:
+                // layout properties must never promote it.
+                style: TextStyle {
+                    bold: true,
+                    font_size: 30.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ];
+        let frames = [
+            (1u64, "ONE", Some(1u64)),
+            (2, "TWO", Some(2)),
+            (3, "THREE", Some(3)),
+            (4, "FOUR", Some(4)),
+            (5, "FIVE", Some(5)),
+            (6, "SIX", None),
+        ];
+        for (idx, (id, text, style_id)) in frames.into_iter().enumerate() {
+            let style = if id >= 5 {
+                TextStyle {
+                    bold: true,
+                    font_size: 30.0,
+                    ..Default::default()
+                }
+            } else {
+                TextStyle::default()
+            };
+            let mut elem = text_frame_element(
+                id,
+                text,
+                40.0,
+                40.0 + idx as f32 * 50.0,
+                200.0,
+                36.0,
+                style,
+                1,
+                0.0,
+                VerticalAlign::Top,
+                [0.0; 4],
+            );
+            set_text_frame_paragraph_style(&mut elem, style_id);
+            doc.pages[0].elements.insert(id, elem);
+        }
+
+        let pdf = tagged_vector_pdf_with_language(&doc, None);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+
+        // Structure roles come from the linked style names.
+        assert_eq!(text.matches("/StructElem /S /H1").count(), 1);
+        assert_eq!(text.matches("/StructElem /S /H2").count(), 1);
+        assert_eq!(text.matches("/StructElem /S /Title").count(), 1);
+        assert_eq!(text.matches("/StructElem /S /Subtitle").count(), 1);
+        assert_eq!(
+            text.matches("/StructElem /S /P").count(),
+            2,
+            "body style and unlinked frame stay /P"
+        );
+        assert!(!text.contains("/StructElem /S /H3"), "{text}");
+
+        // Each marked-content BDC uses the same role and MCID as its structure
+        // element, in paint order (frame id order).
+        assert_eq!(text.matches("/H1 << /MCID 0 >> BDC").count(), 1);
+        assert_eq!(text.matches("/H2 << /MCID 1 >> BDC").count(), 1);
+        assert_eq!(text.matches("/Title << /MCID 2 >> BDC").count(), 1);
+        assert_eq!(text.matches("/Subtitle << /MCID 3 >> BDC").count(), 1);
+        assert_eq!(text.matches("/P << /MCID 4 >> BDC").count(), 1);
+        assert_eq!(text.matches("/P << /MCID 5 >> BDC").count(), 1);
+        assert_eq!(text.matches("/MCID").count(), 6);
+    }
+
+    #[test]
+    fn tagged_vector_pdf_threaded_continuation_uses_story_head_heading_role() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.text_styles = vec![
+            DocumentTextStyle {
+                id: 1,
+                name: "Heading 2".to_string(),
+                ..Default::default()
+            },
+            DocumentTextStyle {
+                id: 2,
+                name: "Body".to_string(),
+                ..Default::default()
+            },
+        ];
+        let style = TextStyle {
+            font_size: 14.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut head = text_frame_element(
+            1,
+            "one two three four five six seven eight nine ten eleven twelve",
+            50.0,
+            50.0,
+            120.0,
+            18.0,
+            style.clone(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut head, Vec::new(), false, None, Some(2));
+        set_text_frame_paragraph_style(&mut head, Some(1));
+        let mut cont = text_frame_element(
+            2,
+            "",
+            50.0,
+            100.0,
+            120.0,
+            40.0,
+            style,
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut cont, Vec::new(), false, Some(1), None);
+        // The continuation is explicitly linked to Body; the resolved story
+        // head is Heading 2, and layout/role both follow the head.
+        set_text_frame_paragraph_style(&mut cont, Some(2));
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[0].elements.insert(2, cont);
+
+        let pdf = tagged_vector_pdf_with_language(&doc, None);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/StructElem /S /H2").count(), 2);
+        assert_eq!(
+            text.matches("/StructElem /S /P").count(),
+            0,
+            "the continuation's Body link must not override the story head"
+        );
+        assert_eq!(text.matches("/H2 << /MCID 0 >> BDC").count(), 1);
+        assert_eq!(text.matches("/H2 << /MCID 1 >> BDC").count(), 1);
+    }
+
+    #[test]
+    fn tagged_table_structure_has_rows_cells_and_matching_parent_tree() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let table = layout_element_from_json(serde_json::json!({
+            "id": 30u64, "name": "Tagged header table",
+            "x": 40.0, "y": 40.0, "width": 160.0, "height": 52.0,
+            "payload": { "Table": {
+                "rows": 2, "cols": 2,
+                "cells": [["Head A", "Head B"], ["Cell A", "Cell B"]],
+                "col_widths": [80.0, 80.0],
+                "row_heights": [26.0, 26.0],
+                "header_rows": 1
+            } }
+        }));
+        doc.pages[0].elements.insert(30, table);
+
+        let pdf = tagged_vector_pdf_with_language(&doc, None);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/StructElem /S /Table").count(), 1);
+        assert_eq!(text.matches("/StructElem /S /TR").count(), 2);
+        assert_eq!(text.matches("/StructElem /S /TH").count(), 2);
+        assert_eq!(text.matches("/StructElem /S /TD").count(), 2);
+        assert!(
+            !text.contains("/Table <<"),
+            "a Table is a grouping element and owns no marked content: {text}"
+        );
+
+        // Document -> Sect -> Table -> TR -> cells, with every cell pointing
+        // back at its row and the table listed under the page Sect.
+        let (table_id, _, rows, cell_ids) = pdf_table_structure(&text);
+        let (_, table_body) = pdf_struct_object_containing(&text, "/Type /StructElem /S /Table");
+        let sect_id = pdf_object_id_after_reference(table_body, "/P ");
+        let (sect_found_id, sect_body) =
+            pdf_struct_object_containing(&text, "/Type /StructElem /S /Sect");
+        assert_eq!(sect_found_id, sect_id);
+        assert!(
+            sect_body.contains(&format!("{} 0 R", table_id)),
+            "Table must be a top-level child of the page Sect: {sect_body}"
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].len(), 2);
+        assert_eq!(rows[1].len(), 2);
+        assert_eq!(cell_ids.len(), 4);
+        let roles: Vec<&str> = cell_ids
+            .iter()
+            .map(|cell_id| {
+                let body = pdf_object_body(&text, *cell_id);
+                if body.contains("/S /TH") {
+                    "TH"
+                } else if body.contains("/S /TD") {
+                    "TD"
+                } else {
+                    panic!("cell {cell_id} is neither TH nor TD: {body}");
+                }
+            })
+            .collect();
+        assert_eq!(roles, vec!["TH", "TH", "TD", "TD"]);
+        for (mcid, cell_id) in cell_ids.iter().enumerate() {
+            let body = pdf_object_body(&text, *cell_id);
+            assert!(
+                body.contains(&format!("/K {mcid} >>")),
+                "cell {cell_id} must own MCID {mcid}: {body}"
+            );
+        }
+        // ParentTree is indexed by MCID and names the four cells in reading
+        // order; the content stream has the same role+MCID pairs.
+        assert_eq!(pdf_parent_tree_owners(&text, 0), cell_ids);
+        assert_eq!(text.matches("/TH << /MCID 0 >> BDC").count(), 1);
+        assert_eq!(text.matches("/TH << /MCID 1 >> BDC").count(), 1);
+        assert_eq!(text.matches("/TD << /MCID 2 >> BDC").count(), 1);
+        assert_eq!(text.matches("/TD << /MCID 3 >> BDC").count(), 1);
+
+        // Row-major reading order and no duplicated cell text.
+        let order = ["(Head A) Tj", "(Head B) Tj", "(Cell A) Tj", "(Cell B) Tj"];
+        let positions: Vec<usize> = order
+            .iter()
+            .map(|needle| {
+                assert_eq!(text.matches(needle).count(), 1, "{needle} duplicated");
+                text.find(needle)
+                    .unwrap_or_else(|| panic!("{needle} missing"))
+            })
+            .collect();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+
+        // With tagging off the table content stream is the old, untagged one.
+        let untagged = build_vector_pdf(&doc);
+        assert_valid_pdf(&untagged);
+        let untagged_text = String::from_utf8_lossy(&untagged);
+        assert!(untagged_text.contains("(Head A) Tj"));
+        for marker in [
+            "/StructTreeRoot",
+            "/MCID",
+            "/Artifact BMC",
+            "/S /Table",
+            "/S /TR",
+            "/S /TH",
+            "/S /TD",
+        ] {
+            assert!(
+                !untagged_text.contains(marker),
+                "untagged table output unexpectedly contains {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn tagged_table_merges_and_empty_cells_keep_structure_and_mcid_mapping() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let table = layout_element_from_json(serde_json::json!({
+            "id": 31u64, "name": "Merged tagged table",
+            "x": 40.0, "y": 40.0, "width": 180.0, "height": 78.0,
+            "payload": { "Table": {
+                "rows": 3, "cols": 3,
+                "cells": [
+                    ["H0", "MERGE", ""],
+                    ["A", "VERT", ""],
+                    ["", "", "E3"]
+                ],
+                "col_widths": [60.0, 60.0, 60.0],
+                "row_heights": [26.0, 26.0, 26.0],
+                "header_rows": 1,
+                "merged_cells": [
+                    { "row": 0, "col": 1, "row_span": 1, "col_span": 2 },
+                    { "row": 1, "col": 1, "row_span": 2, "col_span": 1 }
+                ]
+            } }
+        }));
+        doc.pages[0].elements.insert(31, table);
+
+        let pdf = tagged_vector_pdf_with_language(&doc, None);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/StructElem /S /Table").count(), 1);
+        assert_eq!(text.matches("/StructElem /S /TR").count(), 3);
+        assert_eq!(text.matches("/StructElem /S /TH").count(), 2);
+        assert_eq!(text.matches("/StructElem /S /TD").count(), 5);
+
+        let (_, _, rows, cell_ids) = pdf_table_structure(&text);
+        // One TR per logical row; merged cells reduce the cell count per row.
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 3, 2]);
+        assert_eq!(cell_ids.len(), 7, "covered cells must not become cells");
+
+        // Roles and MCIDs follow row-major visible-cell order: the header merge
+        // is TH with /ColSpan 2, the data merge is TD with /RowSpan 2. Empty
+        // origin cells still get a cell element and an MCID.
+        let expected_roles = ["TH", "TH", "TD", "TD", "TD", "TD", "TD"];
+        for (mcid, (cell_id, role)) in cell_ids.iter().zip(expected_roles).enumerate() {
+            let body = pdf_object_body(&text, *cell_id);
+            assert!(body.contains(&format!("/S /{role}")), "{body}");
+            assert!(body.contains(&format!("/K {mcid} >>")), "{body}");
+        }
+        let header_merge = pdf_object_body(&text, cell_ids[1]);
+        assert!(
+            header_merge.contains("/A << /O /Table /ColSpan 2 >>"),
+            "{header_merge}"
+        );
+        let data_merge = pdf_object_body(&text, cell_ids[3]);
+        assert!(
+            data_merge.contains("/A << /O /Table /RowSpan 2 >>"),
+            "{data_merge}"
+        );
+        assert_eq!(
+            text.matches("/A << /O /Table").count(),
+            2,
+            "only the two merged cells carry span attributes"
+        );
+        // ParentTree maps all seven MCIDs to the cell elements in order.
+        assert_eq!(pdf_parent_tree_owners(&text, 0), cell_ids);
+        for (mcid, role) in expected_roles.iter().enumerate() {
+            assert_eq!(
+                text.matches(&format!("/{role} << /MCID {mcid} >> BDC"))
+                    .count(),
+                1,
+                "{role} MCID {mcid} missing from content stream"
+            );
+        }
+        // Empty cells are real structure elements even though they draw no text.
+        assert!(cell_ids.len() > 4);
+        for (mcid, cell_id) in [cell_ids[4], cell_ids[5]].into_iter().enumerate() {
+            let body = pdf_object_body(&text, cell_id);
+            assert!(body.contains(&format!("/K {} >>", mcid + 4)), "{body}");
+        }
+        // The merged-cell geometry and text are unchanged by tagging.
+        assert!(text.contains("(MERGE) Tj"), "{text}");
+        assert!(text.contains("(VERT) Tj"), "{text}");
+        assert!(
+            text.contains("120.00 26.00 re W n"),
+            "header merge clip: {text}"
+        );
+        assert!(
+            text.contains("60.00 52.00 re W n"),
+            "vertical merge clip: {text}"
+        );
+    }
+
+    #[test]
+    fn tagged_table_header_cells_use_header_rows_then_header_fill_fallback() {
+        let render = |table_payload: serde_json::Value| -> String {
+            let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+            let table = layout_element_from_json(serde_json::json!({
+                "id": 40u64, "name": "Header selection table",
+                "x": 40.0, "y": 40.0, "width": 160.0, "height": 52.0,
+                "payload": { "Table": table_payload }
+            }));
+            doc.pages[0].elements.insert(40, table);
+            let pdf = tagged_vector_pdf_with_language(&doc, None);
+            assert_valid_pdf(&pdf);
+            String::from_utf8_lossy(&pdf).into_owned()
+        };
+
+        // Persisted header_rows = 2 wins; no header_fill is needed.
+        let explicit = render(serde_json::json!({
+            "rows": 2, "cols": 2,
+            "cells": [["a", "b"], ["c", "d"]],
+            "header_rows": 2
+        }));
+        assert_eq!(explicit.matches("/StructElem /S /TH").count(), 4);
+        assert_eq!(explicit.matches("/StructElem /S /TD").count(), 0);
+        assert_eq!(explicit.matches("/StructElem /S /TR").count(), 2);
+        assert_eq!(explicit.matches("/TH << /MCID").count(), 4);
+
+        // Legacy table: header_rows defaults to 0, but header_fill styles row
+        // 0 as the header, so the fallback makes that row TH.
+        let fallback = render(serde_json::json!({
+            "rows": 2, "cols": 2,
+            "cells": [["a", "b"], ["c", "d"]],
+            "header_fill": [220, 235, 252, 255]
+        }));
+        assert_eq!(fallback.matches("/StructElem /S /TH").count(), 2);
+        assert_eq!(fallback.matches("/StructElem /S /TD").count(), 2);
+        assert_eq!(fallback.matches("/TH << /MCID 0 >> BDC").count(), 1);
+        assert_eq!(fallback.matches("/TH << /MCID 1 >> BDC").count(), 1);
+        assert_eq!(fallback.matches("/TD << /MCID 2 >> BDC").count(), 1);
+        assert_eq!(fallback.matches("/TD << /MCID 3 >> BDC").count(), 1);
+
+        // Neither header_rows nor header_fill: all cells are data cells.
+        let plain = render(serde_json::json!({
+            "rows": 2, "cols": 2,
+            "cells": [["a", "b"], ["c", "d"]]
+        }));
+        assert_eq!(plain.matches("/StructElem /S /TH").count(), 0);
+        assert_eq!(plain.matches("/StructElem /S /TD").count(), 4);
+        assert_eq!(plain.matches("/TD << /MCID").count(), 4);
+    }
+
+    #[test]
+    fn tagged_table_fully_covered_row_still_gets_a_tr() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let table = layout_element_from_json(serde_json::json!({
+            "id": 32u64, "name": "Row-covered table",
+            "x": 40.0, "y": 40.0, "width": 160.0, "height": 78.0,
+            "payload": { "Table": {
+                "rows": 3, "cols": 2,
+                "cells": [["SPAN", ""], ["", ""], ["", ""]],
+                "col_widths": [80.0, 80.0],
+                "row_heights": [26.0, 26.0, 26.0],
+                "merged_cells": [
+                    { "row": 0, "col": 0, "row_span": 3, "col_span": 2 }
+                ]
+            } }
+        }));
+        doc.pages[0].elements.insert(32, table);
+
+        let pdf = tagged_vector_pdf_with_language(&doc, None);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/StructElem /S /Table").count(), 1);
+        assert_eq!(text.matches("/StructElem /S /TR").count(), 3);
+        assert_eq!(text.matches("/StructElem /S /TD").count(), 1);
+        assert!(
+            text.contains("/A << /O /Table /ColSpan 2 /RowSpan 3 >>"),
+            "{text}"
+        );
+        let (_, table_body) = pdf_struct_object_containing(&text, "/Type /StructElem /S /Table");
+        let row_ids = pdf_reference_ids_after(table_body, "/K [ ");
+        assert_eq!(row_ids.len(), 3);
+        let row0 = pdf_object_body(&text, row_ids[0]);
+        assert!(row0.contains("/K [ "), "{row0}");
+        for row_id in &row_ids[1..] {
+            let row = pdf_object_body(&text, *row_id);
+            assert!(
+                !row.contains("/K"),
+                "a row fully covered by a merge has no cells: {row}"
+            );
+        }
+        // Only the merge origin owns marked content; the empty TRs are
+        // structure-only (no fake MCIDs or ParentTree entries).
+        assert_eq!(text.matches("/TD << /MCID 0 >> BDC").count(), 1);
+        assert_eq!(text.matches("/MCID").count(), 1);
+        assert_eq!(text.matches("BDC").count(), 1);
+        assert_eq!(pdf_parent_tree_owners(&text, 0).len(), 1);
     }
 
     #[cfg(target_os = "windows")]

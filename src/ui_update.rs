@@ -6915,7 +6915,7 @@ impl eframe::App for OxidePublisherApp {
                                 &mut self.print_setup_settings.pdf_tagged,
                                 "Tagged PDF (experimental, requires Vector PDF)",
                             )
-                            .on_hover_text("Adds a basic tagged-PDF structure tree and marked content for screen readers. Requires Vector PDF and single-page exports (One page per sheet). Not PDF/UA: fonts stay base-14/not embedded, tables are tagged coarsely and shapes are artifacts. Applies to PDF exports, not to printer output.");
+                            .on_hover_text("Adds a tagged-PDF structure tree and marked content for screen readers: linked paragraph styles named Heading 1-6/Title/Subtitle produce /H1../H6/Title/Subtitle roles, and tables produce /Table -> /TR -> /TH or /TD (with merged-cell spans). Requires Vector PDF and single-page exports (One page per sheet). Not PDF/UA: fonts stay base-14/not embedded, heading detection is style-name-only, and shapes are artifacts. Applies to PDF exports, not to printer output.");
                             if tagged_toggle.changed() && self.print_setup_settings.pdf_tagged {
                                 // Checking Tagged PDF auto-enables Vector PDF.
                                 self.print_setup_settings.pdf_vector = true;
@@ -10208,7 +10208,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.22.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.23.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10365,7 +10365,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.22.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.23.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10403,7 +10403,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("3. Place text, images, tables, and vector shapes using the left tool rail or Insert menu.");
                                         ui.label("4. Review the Print / Preflight deck in the right inspector to catch low-DPI images, overset text, bleed gaps, or missing image alt text (an informational accessibility advisory).");
                                         ui.label("5. Open File -> Print & Multi-Up Layout Setup (Ctrl+P) to tile onto your target paper and print or export PDF (Ctrl+E).");
-                                        ui.label("• Print Setup -> Tagged PDF (experimental) adds basic structure tags, image alt text and a document language for single-page Vector PDF exports. It is not PDF/UA: fonts are not embedded, tables are coarsely tagged, reading order is paint order, and N-up/booklet tagged exports are rejected.");
+                                        ui.label("• Print Setup -> Tagged PDF (experimental) adds structure tags, image alt text, heading roles and /Table/TR/TH/TD table semantics with a document language for single-page Vector PDF exports. Heading roles come from linked paragraph style names (Heading 1-6, Title, Subtitle); tables use persisted header rows (or a header fill on row 1), and merged cells carry ColSpan/RowSpan. It is not PDF/UA: fonts are not embedded, heading detection is style-name-only, table thead/tbody/Scope/Headers are not emitted, reading order is paint order, and N-up/booklet tagged exports are rejected.");
                                         ui.label("6. Bring in a Word document with File -> Import Word Document (.docx)... (or drop a .docx on the canvas); review the Word Import Report for approximations/skips and save the editable tab as a new .oxpub.");
                                         ui.label("• Long Word tables split by row at page/column boundaries with leading header rows repeated. For a native table, Properties -> Table -> Pagination -> Header rows to repeat (saved with the table) + Split Table Across Pages performs an explicit one-time split; Page -> Auto-Paginate Tables splits every overflowing native table. Later edits and other objects do not reflow automatically.");
                                         ui.label("• Table Properties -> Row Heights -> Auto-fit rows to content (opt-in, per table) recalculates row/frame heights from wrapped 11 pt cell text on edits, structural changes, column widths, CSV/paste, Find/Replace and Auto-Paginate; manual row/frame heights are disabled while on. Legacy/new tables default off; disabling keeps the current heights. This does not continuously repaginate across pages.");

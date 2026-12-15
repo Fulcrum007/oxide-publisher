@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.22.0
+# Oxide Studio Publisher Pro 1.23.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -36,7 +36,8 @@ cycle-safe base changes, and guarded delete/duplicate/load repair). Next-style, 
 styles and full WYSIWYG wrap fidelity remain future work. Version 1.16 adds an opt-in **Tagged PDF**
 export for the experimental vector path: basic structure tree/marked content, text/table paragraphs,
 picture figures with alt text, artifacts for decorative/shape content, document language and
-title display preference. It is not PDF/UA (fonts are not embedded; tables are coarsely tagged).
+title display preference. It is not PDF/UA (fonts are not embedded; tables gained semantic
+`/Table`/`/TR`/`/TH`/`/TD` structure in v1.23).
 Version 1.17 adds the **Character Style Manager** (rename/edit tri-state overrides/duplicate/delete/
 apply character styles with usage and one undo per edit). Version 1.18 adds **explicit cross-page text
 threading**: a story can link through continuation frames on later normal pages, with page-aware
@@ -57,7 +58,10 @@ Version 1.22 adds native **paragraph spacing before/after** on text styles: per-
 gaps (after + before) in the shared rich/threaded layout, suppressed before the story's first
 paragraph/after its last and at new frame/column tops; counted in overflow/auto-size; editable in
 Text & Typography and the Paragraph Style Manager, with based-on inheritance overrides. Zero spacing
-keeps prior layouts unchanged. Version 1.5 "Productivity"
+keeps prior layouts unchanged. Version 1.23 upgrades opt-in **Tagged PDF** with semantic heading
+roles (`/H1`..`/H6`, `/Title`, `/Subtitle` from linked paragraph style names) and real
+`/Table` → `/TR` → `/TH`/`/TD` structure (row-major, merged-cell spans, empty cells, header-row
+selection); it is still not PDF/UA because fonts remain non-embedded. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -361,7 +365,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 590 unit tests at the time of writing
+cargo test                              # 597 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -443,17 +447,23 @@ configured. Without a certificate the artifacts are unsigned.
   (all/custom/current previewed page), crop marks, and an experimental **vector** builder
   (`Vector PDF` in Print Setup). Single-page export honors the page range; N-up/Booklet honor the
   side/sheet range.
-- **Tagged PDF (experimental)** (Print Setup; auto-enables Vector PDF): adds a basic structure tree
-  and marked content (`/StructTreeRoot` → `/Document` → per-page `/Sect` and `/P`/`/Figure`
-  elements), `/MarkInfo`, `/Tabs /S`, page `/StructParents` + `/ParentTree`, a PDF language
-  (`/Lang`; default `en-US`, editable in Print Setup) and `/ViewerPreferences /DisplayDocTitle`.
-  Text frames and tables are tagged as paragraphs, non-decorative pictures as figures with `/Alt`
-  from their Alt text, decorative pictures and shapes/crop marks as artifacts. Reading order is
-  the existing paint order (master content then page elements). Tagged output is single-page vector
-  only (N-up/Booklet rejected). It is a basic tagged PDF, **not PDF/UA**: fonts remain base-14 and
-  are not embedded, tables are one coarse paragraph (no `/Table`/`TR`/`TD`), shapes have no roles,
-  pictures with empty alt are tagged as figures without `/Alt`, and there are no heading/list roles
-  or user-controlled reading order. Default untagged raster/vector output is unchanged.
+- **Tagged PDF (experimental)** (Print Setup; auto-enables Vector PDF): adds a structure tree
+  and marked content (`/StructTreeRoot` → `/Document` → per-page `/Sect`), `/MarkInfo`, `/Tabs /S`,
+  page `/StructParents` + `/ParentTree`, a PDF language (`/Lang`; default `en-US`, editable in
+  Print Setup) and `/ViewerPreferences /DisplayDocTitle`. Linked paragraph styles named
+  Heading 1-6/Title/Subtitle become `/H1`..`/H6`/`/Title`/`/Subtitle`; ordinary text is `/P`.
+  A Table becomes `/Table` → `/TR` → `/TH` or `/TD` in row-major order (merged origin cells carry
+  `/RowSpan`/`/ColSpan`, covered cells are omitted, empty cells still get structure/MCID, fully
+  covered rows still get a `/TR`). Header cells use persisted `header_rows`, falling back to a
+  header fill on row 1 when no count is persisted. Non-decorative pictures are `/Figure` with
+  `/Alt` from their Alt text; decorative pictures, shapes, crop marks and table outer borders are
+  artifacts. Reading order is paint order (master content then page elements). Tagged output is
+  single-page vector only (N-up/Booklet rejected). It is **not PDF/UA**: fonts remain base-14 and
+  are not embedded, heading detection is style-name-only (based-on/custom names/bold/size are not
+  used), there are no table `/Scope`/`/Headers`/`/Summary` or thead/tbody grouping, no
+  heading/list roles beyond the style-name rule, pictures with empty alt are figures without
+  `/Alt`, and there is no user-controlled reading order/accessibility checker beyond missing-alt.
+  Default untagged raster/vector output is unchanged.
 - Crop marks reserve at least 18 pt bleed, fit that reserve, and interior N-up marks are limited
   by the available gutter. Zero-gutter sheets draw no interior marks.
 - Master-page content is always included in print/PDF/preview/thumbnails; the "Show Master Page
@@ -741,9 +751,11 @@ configured. Without a certificate the artifacts are unsigned.
       though it was live-verified.
   - **v1.16 tagged PDF limits**:
     - Tagging is opt-in, vector-only and single-page/One-page-per-sheet only; N-up/Booklet tagged
-      exports are rejected with a clear error. It is a basic tagged structure, **not PDF/UA/PDF/A**:
-      base-14 fonts remain non-embedded, there are no heading/list roles, table tags are one coarse
-      `/P` per table (no `/Table`/`TR`/`TD` cell semantics), shapes are artifacts, and pictures
+      exports are rejected with a clear error. It is **not PDF/UA/PDF/A**: base-14 fonts remain
+      non-embedded, headings come only from linked style names (Heading 1-6/Title/Subtitle; no
+      lists or custom/based-on detection), tables now have semantic `/Table`/`/TR`/`/TH`/`/TD`
+      structure (v1.23) but no thead/tbody, `/Scope`, `/Headers`, `/Summary` or row/col count
+      attributes, shapes are artifacts, and pictures
       with empty alt are `/Figure` without `/Alt` (preflight still warns). Reading order is paint
       order (master elements before page elements), with no user control or accessibility checker
       beyond missing-alt/DPI advisories. `/Lang` defaults to `en-US`, is trimmed/blank-fallback and
@@ -827,16 +839,31 @@ configured. Without a certificate the artifacts are unsigned.
       style fields, so imported Word paragraph styles keep spacing 0 (no double spacing, but no
       style-level spacing value to edit). Zero spacing retains prior layouts. No keep-with-next/
       together, widow/orphan controls or custom tab stops.
-  - **Still external/backlog after v1.22:** next-style, per-paragraph styles, keep-with-next/
+  - **v1.23 tagged-PDF semantic limits**:
+    - Heading roles are derived only from linked paragraph style names `Heading 1`..`Heading 6`,
+      `Title`, `Subtitle` (whitespace-insensitive/case-insensitive); custom styles, based-on names,
+      bold/size heuristics and lists are not inferred. Threaded continuations follow the story
+      head's role even if the continuation frame has another paragraph_style_id. Paragraph style
+      edits update roles at export.
+    - Tables emit `/Table` → `/TR` → `/TH`/`/TD` with cells owning direct MCIDs; no nested `/P` in
+      cells, no thead/tbody grouping, `/Scope`, `/Headers`, `/Summary`, row/col count attributes,
+      or per-cell heading roles. Header cells use persisted `header_rows`, else a header fill on
+      row 1. Merged origin cells carry `/RowSpan`/`/ColSpan`; covered cells are omitted and fully
+      covered rows are empty `/TR` elements. Empty cells still emit cell painting/MCID. Reading
+      order is still paint order (master then page); no user control or accessibility checker
+      beyond missing-alt. Still **not PDF/UA** (fonts non-embedded), no bookmarks/outlines, and
+      tagged export remains single-page vector only. Untagged/N-up/raster output unchanged.
+  - **Still external/backlog after v1.23:** next-style, per-paragraph styles, keep-with-next/
     together, widow/orphan control, custom tab stops, table/cell/object styles, continuous table
     reflow/merge, editable spreads, automatic page flow on overflow, per-section headers/footers
     and page setups/odd-even/first-page variants, multiple master pages, fields/TOC/cross-
     references/footnotes, comments/track changes, resize-handle snapping, advanced formatting/
-    regex Find & Replace, paste options, PDF/UA features (embedded fonts, heading/table roles,
-    reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/
-    persisted version history, command palette/custom shortcuts, batch background removal/batch
-    relink, per-row merge image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat,
-    and editable group-level numeric transforms in the inspector.
+    regex Find & Replace, paste options, PDF/UA compliance features (embedded fonts, list roles,
+    table thead/Scope/Headers/Summary, bookmark/outline structure, reading-order controls/checker),
+    PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version history, command
+    palette/custom shortcuts, batch background removal/batch relink, per-row merge image tokens,
+    multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level numeric
+    transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.
