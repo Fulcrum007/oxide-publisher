@@ -70,6 +70,10 @@ const MAX_START_ROW_COL: usize = 64;
 const MAX_BOOKLET_CREEP_PT: f32 = 72.0;
 /// Maximum number of elements accepted from a single external clipboard payload.
 pub const MAX_PASTED_ELEMENTS: usize = 1_000;
+/// Maximum number of named text styles kept in a document (`PublisherDocument::text_styles`).
+pub const MAX_TEXT_STYLES: usize = 128;
+/// Maximum length (in characters) of a named text style's name.
+pub const MAX_TEXT_STYLE_NAME_CHARS: usize = 128;
 
 // ---------------------------------------------------------------------------
 // Small clamping / default helpers shared by repair, validation and layout.
@@ -385,6 +389,31 @@ impl Default for TextStyle {
                 color: [0, 0, 0, 100],
             },
             auto_shrink_to_fit: false,
+        }
+    }
+}
+
+/// A named, reusable text style stored in a document (`PublisherDocument::text_styles`).
+///
+/// `style` holds the same [`TextStyle`] used by `ElementPayload::TextFrame` (font family/size,
+/// colour, alignment, bold/italic/underline/strikethrough, outline, shadow, auto-shrink). Styles
+/// are document content (included in `content_json` and saved with the project), not app settings.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DocumentTextStyle {
+    /// Positive, unique identifier within the document (`0` is only used by `Default`/legacy data
+    /// and is reassigned by `repair_loaded_document`).
+    pub id: u64,
+    pub name: String,
+    pub style: TextStyle,
+}
+
+impl Default for DocumentTextStyle {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: "Text Style".to_string(),
+            style: TextStyle::default(),
         }
     }
 }
@@ -2256,6 +2285,9 @@ pub struct PublisherDocument {
     pub csv_rows: Vec<Vec<String>>,
     #[serde(default)]
     pub author: Option<String>,
+    /// Named, reusable text styles (v1.5). Legacy files without this field load with none.
+    #[serde(default)]
+    pub text_styles: Vec<DocumentTextStyle>,
 }
 
 impl Default for PublisherDocument {
@@ -2324,7 +2356,100 @@ impl PublisherDocument {
             csv_headers: Vec::new(),
             csv_rows: Vec::new(),
             author: None,
+            text_styles: Vec::new(),
         }
+    }
+}
+
+impl PublisherDocument {
+    /// Next free ID for a named text style (`max(ids) + 1`, at least 1).
+    ///
+    /// Returns `u64::MAX` if all IDs are exhausted; `upsert_text_style` detects that and returns
+    /// `0` instead of creating a duplicate ID.
+    pub fn next_text_style_id(&self) -> u64 {
+        let max_id = self
+            .text_styles
+            .iter()
+            .map(|style| style.id)
+            .max()
+            .unwrap_or(0);
+        max_id.saturating_add(1)
+    }
+
+    /// Save `style` as a named document text style and return its ID.
+    ///
+    /// * The name is trimmed and capped at [`MAX_TEXT_STYLE_NAME_CHARS`] characters. A blank name
+    ///   falls back to `"Text Style {id}"` (using the next free ID) so styles always have a label.
+    /// * If a style with the same (normalized) name already exists it is updated **in place**
+    ///   (ID preserved) and its ID is returned.
+    /// * Otherwise a new style with a unique ID is appended; the list is capped at
+    ///   [`MAX_TEXT_STYLES`] styles.
+    /// * The stored style is cloned and sanitized with the same bounds as repair (non-finite
+    ///   numbers fall back to the clamp minimum, blank font family becomes `"Segoe UI"`).
+    ///
+    /// Returns `0` (and changes nothing) when the list is full, the ID space is exhausted, or a
+    /// new style could not be named.
+    pub fn upsert_text_style(&mut self, name: &str, style: &TextStyle) -> u64 {
+        let mut clean_style = style.clone();
+        clamp_text_style(&mut clean_style);
+
+        let trimmed = normalize_text_style_name(name);
+        let max_id = self
+            .text_styles
+            .iter()
+            .map(|item| item.id)
+            .max()
+            .unwrap_or(0);
+        // Reserve room for one future ID: never allocate u64::MAX, because a style at u64::MAX
+        // would leave no valid next ID and `repair_loaded_document` would reject the saved file.
+        let candidate_id = max_id.checked_add(1).filter(|id| *id < u64::MAX);
+        let lookup_name = if trimmed.is_empty() {
+            match candidate_id {
+                Some(id) => format!("Text Style {}", id),
+                None => return 0,
+            }
+        } else {
+            trimmed
+        };
+
+        // Same-name styles are updated in place (first match wins), even when at the style cap.
+        if let Some(existing) = self
+            .text_styles
+            .iter_mut()
+            .find(|item| item.name == lookup_name)
+        {
+            existing.style = clean_style;
+            return existing.id;
+        }
+
+        if self.text_styles.len() >= MAX_TEXT_STYLES {
+            return 0;
+        }
+        let Some(id) = candidate_id else {
+            return 0;
+        };
+        self.text_styles.push(DocumentTextStyle {
+            id,
+            name: lookup_name,
+            style: clean_style,
+        });
+        id
+    }
+
+    /// Delete the named text style with `id`. Returns `true` when a style was removed.
+    /// Style IDs are never reused (`next_text_style_id` is `max + 1`).
+    pub fn delete_text_style(&mut self, id: u64) -> bool {
+        if let Some(pos) = self.text_styles.iter().position(|item| item.id == id) {
+            self.text_styles.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Look up a named text style by ID (returns the full `DocumentTextStyle`: id, name, style).
+    pub fn text_style_by_id(&self, id: u64) -> Option<&DocumentTextStyle> {
+        self.text_styles.iter().find(|item| item.id == id)
     }
 }
 
@@ -2355,6 +2480,8 @@ struct DocumentContentJson<'a> {
     csv_headers: &'a [String],
     csv_rows: &'a [Vec<String>],
     author: &'a Option<String>,
+    /// Named text styles are document content: adding/editing/removing one marks the document dirty.
+    text_styles: &'a [DocumentTextStyle],
 }
 
 impl PublisherDocument {
@@ -2381,6 +2508,7 @@ impl PublisherDocument {
             csv_headers: &self.csv_headers,
             csv_rows: &self.csv_rows,
             author: &self.author,
+            text_styles: &self.text_styles,
         };
         serde_json::to_string(&content).unwrap_or_default()
     }
@@ -2455,6 +2583,10 @@ impl PublisherDocument {
         for (id, elem) in &self.master_page.elements {
             let context = format!("Master page element #{} ('{}')", id, elem.name);
             check_element_finite(elem, &context)?;
+        }
+        for (idx, text_style) in self.text_styles.iter().enumerate() {
+            let context = format!("Text style #{} ('{}')", idx + 1, text_style.name);
+            check_text_style_finite(&text_style.style, &context)?;
         }
         Ok(())
     }
@@ -2710,6 +2842,32 @@ impl PublisherDocument {
         next_free_id
     }
 
+    /// Normalize named text styles: cap the list at [`MAX_TEXT_STYLES`], keep the first valid
+    /// positive ID of each style and reassign duplicate/zero IDs from `max_valid_id + 1`, trim and
+    /// cap names (with a `"Text Style {id}"` fallback for blank names), and clamp style values.
+    /// ID-space overflow is validated by `repair_loaded_document` before this runs.
+    fn repair_text_styles(&mut self, max_valid_id: u64) {
+        if self.text_styles.len() > MAX_TEXT_STYLES {
+            self.text_styles.truncate(MAX_TEXT_STYLES);
+        }
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut next_id = max_valid_id.saturating_add(1);
+        for text_style in &mut self.text_styles {
+            if text_style.id == 0 || !seen.insert(text_style.id) {
+                text_style.id = next_id;
+                next_id = next_id.saturating_add(1);
+                seen.insert(text_style.id);
+            }
+        }
+        for text_style in &mut self.text_styles {
+            text_style.name = normalize_text_style_name(&text_style.name);
+            if text_style.name.is_empty() {
+                text_style.name = format!("Text Style {}", text_style.id);
+            }
+            clamp_text_style(&mut text_style.style);
+        }
+    }
+
     /// Repair a freshly deserialized document so the rest of the app can trust it.
     ///
     /// Non-finite floats are rejected (never silently written back as `null`); everything else is
@@ -2753,6 +2911,32 @@ impl PublisherDocument {
                 "Cannot repair document: page ID space is exhausted (u64 overflow).".to_string()
             })?;
 
+        // 2b. Named text styles: keep the first valid positive ID of each style, reassign duplicate
+        //     and zero IDs from max_valid + 1, and reserve room for one future ID (upsert allocates
+        //     max + 1). The list is capped at MAX_TEXT_STYLES; repair drops excess entries.
+        let kept_style_count = self.text_styles.len().min(MAX_TEXT_STYLES);
+        let mut seen_text_style_ids: HashSet<u64> = HashSet::new();
+        let mut max_text_style_id = 0u64;
+        let mut text_style_ids_to_reassign = 0usize;
+        for text_style in self.text_styles.iter().take(kept_style_count) {
+            if text_style.id != 0 && seen_text_style_ids.insert(text_style.id) {
+                max_text_style_id = max_text_style_id.max(text_style.id);
+            } else {
+                text_style_ids_to_reassign += 1;
+            }
+        }
+        let text_style_ids_to_reserve = if kept_style_count == 0 {
+            0
+        } else {
+            text_style_ids_to_reassign.saturating_add(1)
+        };
+        max_text_style_id
+            .checked_add(text_style_ids_to_reserve as u64)
+            .ok_or_else(|| {
+                "Cannot repair document: text style ID space is exhausted (u64 overflow)."
+                    .to_string()
+            })?;
+
         // 3. Document-level settings.
         if self.schema_version < CURRENT_SCHEMA_VERSION {
             self.schema_version = CURRENT_SCHEMA_VERSION;
@@ -2788,8 +2972,9 @@ impl PublisherDocument {
             );
         }
 
-        // 4. Layers, pages, elements, groups and ID spaces.
+        // 4. Layers, text styles, pages, elements, groups and ID spaces.
         self.repair_layers();
+        self.repair_text_styles(max_text_style_id);
         let repaired_next_element_id =
             self.repair_pages_and_elements(first_new_element_id, page_high_water);
         debug_assert_eq!(repaired_next_element_id, max_element_id_after + 1);
@@ -2920,6 +3105,51 @@ impl PublisherDocument {
             }
         }
 
+        // Named text styles: bounded list, positive unique IDs, trimmed non-empty names within the
+        // length cap. Style float fields are covered by check_finite_values above.
+        if self.text_styles.len() > MAX_TEXT_STYLES {
+            return Err(format!(
+                "Document has {} named text styles; the maximum is {}.",
+                self.text_styles.len(),
+                MAX_TEXT_STYLES
+            ));
+        }
+        let mut text_style_ids: HashSet<u64> = HashSet::new();
+        let mut max_text_style_id = 0u64;
+        for (idx, text_style) in self.text_styles.iter().enumerate() {
+            let context = format!("Text style #{} ('{}')", idx + 1, text_style.name);
+            if text_style.id == 0 {
+                return Err(format!(
+                    "{}: id 0 is reserved; text styles need a positive id.",
+                    context
+                ));
+            }
+            if !text_style_ids.insert(text_style.id) {
+                return Err(format!(
+                    "{}: duplicate text style ID {}.",
+                    context, text_style.id
+                ));
+            }
+            max_text_style_id = max_text_style_id.max(text_style.id);
+            if text_style.name.is_empty() || text_style.name.trim() != text_style.name {
+                return Err(format!("{}: name must be non-empty and trimmed.", context));
+            }
+            if text_style.name.chars().count() > MAX_TEXT_STYLE_NAME_CHARS {
+                return Err(format!(
+                    "{}: name is longer than {} characters.",
+                    context, MAX_TEXT_STYLE_NAME_CHARS
+                ));
+            }
+        }
+        if max_text_style_id == u64::MAX {
+            // `repair_loaded_document` reserves one future style ID; a style at u64::MAX could not
+            // be reopened, so refuse to save it.
+            return Err(
+                "Text style ID space is exhausted (u64 overflow); cannot allocate another style ID."
+                    .to_string(),
+            );
+        }
+
         Ok(())
     }
 
@@ -2979,6 +3209,15 @@ fn check_fill_finite(fill: &FillStyle, context: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Finite checks for a reusable [`TextStyle`] (shared by text frames and named styles).
+fn check_text_style_finite(style: &TextStyle, context: &str) -> Result<(), String> {
+    require_finite(style.font_size, context, "text font_size")?;
+    require_finite(style.line_height_factor, context, "text line_height_factor")?;
+    require_finite(style.outline_width, context, "text outline_width")?;
+    check_shadow_finite(&style.shadow, context, "text shadow ")?;
+    Ok(())
+}
+
 fn check_element_finite(elem: &LayoutElement, context: &str) -> Result<(), String> {
     require_finite(elem.x, context, "x")?;
     require_finite(elem.y, context, "y")?;
@@ -2993,10 +3232,7 @@ fn check_element_finite(elem: &LayoutElement, context: &str) -> Result<(), Strin
             padding_pt,
             ..
         } => {
-            require_finite(style.font_size, context, "text font_size")?;
-            require_finite(style.line_height_factor, context, "text line_height_factor")?;
-            require_finite(style.outline_width, context, "text outline_width")?;
-            check_shadow_finite(&style.shadow, context, "text shadow ")?;
+            check_text_style_finite(style, context)?;
             require_finite(*column_gutter_pt, context, "column_gutter_pt")?;
             for (idx, pad) in padding_pt.iter().enumerate() {
                 require_finite(*pad, context, &format!("padding_pt[{}]", idx))?;
@@ -3081,6 +3317,34 @@ fn clamp_text_style(style: &mut TextStyle) {
     clamp_shadow(&mut style.shadow);
     if style.font_family.trim().is_empty() {
         style.font_family = "Segoe UI".to_string();
+    }
+}
+
+/// Trim and cap a text-style name. Returns `""` for blank names so callers apply their fallback.
+fn normalize_text_style_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let mut capped: String = trimmed.chars().take(MAX_TEXT_STYLE_NAME_CHARS).collect();
+    let end = capped.trim_end().len();
+    capped.truncate(end);
+    capped
+}
+
+/// Apply a reusable [`TextStyle`] to a text frame element. Returns `true` when `elem` is a
+/// `TextFrame` (its whole `TextStyle` — font, colour, alignment, decoration, outline, shadow and
+/// auto-shrink — is replaced with a sanitized copy); returns `false` and leaves `elem` untouched
+/// for shapes, tables and picture frames. Text content, columns, padding and geometry are kept.
+pub fn apply_text_style_to_element(elem: &mut LayoutElement, style: &TextStyle) -> bool {
+    if let ElementPayload::TextFrame {
+        style: target_style,
+        ..
+    } = &mut elem.payload
+    {
+        let mut clean_style = style.clone();
+        clamp_text_style(&mut clean_style);
+        *target_style = clean_style;
+        true
+    } else {
+        false
     }
 }
 
@@ -3902,6 +4166,7 @@ impl PublisherDocument {
             csv_headers: Vec::new(),
             csv_rows: Vec::new(),
             author: Some("Dan Borja".to_string()),
+            text_styles: Vec::new(),
         }
     }
 
@@ -4146,6 +4411,7 @@ impl PublisherDocument {
             csv_headers: Vec::new(),
             csv_rows: Vec::new(),
             author: Some("Dan Borja".to_string()),
+            text_styles: Vec::new(),
         }
     }
 
@@ -4293,6 +4559,7 @@ impl PublisherDocument {
             csv_headers: Vec::new(),
             csv_rows: Vec::new(),
             author: Some("Dan Borja".to_string()),
+            text_styles: Vec::new(),
         }
     }
 
@@ -4668,6 +4935,7 @@ impl PublisherDocument {
             csv_headers: Vec::new(),
             csv_rows: Vec::new(),
             author: Some("Dan Borja".to_string()),
+            text_styles: Vec::new(),
         }
     }
 }
@@ -7438,6 +7706,649 @@ mod tests {
             assert!(!kind.is_line_like(), "{kind:?} should not be line-like");
             assert!(!kind.is_thin_line(), "{kind:?} should not be a thin line");
         }
+    }
+
+    // ------------------------------------------------------------------
+    // v1.5 named text styles
+    // ------------------------------------------------------------------
+
+    fn heading_style() -> TextStyle {
+        TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 24.0,
+            line_height_factor: 1.15,
+            color: [9, 8, 7, 255],
+            align: HorizontalAlign::Center,
+            bold: true,
+            italic: true,
+            underline: true,
+            strikethrough: true,
+            outline_width: 2.0,
+            outline_color: [1, 2, 3, 255],
+            shadow: ShadowEffect {
+                enabled: true,
+                offset_x: 2.0,
+                offset_y: 3.0,
+                blur: 4.0,
+                color: [0, 0, 0, 80],
+            },
+            auto_shrink_to_fit: true,
+        }
+    }
+
+    #[test]
+    fn text_style_legacy_json_defaults_and_roundtrip() {
+        // Sensible Default and serde defaults.
+        let default_style = DocumentTextStyle::default();
+        assert_eq!(default_style.id, 0);
+        assert_eq!(default_style.name, "Text Style");
+        assert_eq!(
+            serde_json::to_value(&default_style.style).unwrap(),
+            serde_json::to_value(TextStyle::default()).unwrap()
+        );
+        let from_empty: DocumentTextStyle = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_empty.id, 0);
+        assert_eq!(from_empty.name, "Text Style");
+        let from_id: DocumentTextStyle = serde_json::from_str(r#"{"id": 7}"#).unwrap();
+        assert_eq!(from_id.id, 7);
+        assert_eq!(from_id.name, "Text Style");
+        let from_style: DocumentTextStyle =
+            serde_json::from_str(r#"{"style": {"font_size": 20.0, "bold": true}}"#).unwrap();
+        assert_eq!(from_style.style.font_size, 20.0);
+        assert!(from_style.style.bold);
+        assert_eq!(from_style.style.font_family, "Segoe UI");
+        assert_eq!(from_style.style.line_height_factor, 1.25);
+
+        // A legacy document without `text_styles` loads with an empty list.
+        let mut legacy_value = serde_json::to_value(blank_doc()).unwrap();
+        legacy_value.as_object_mut().unwrap().remove("text_styles");
+        let mut loaded: PublisherDocument = serde_json::from_value(legacy_value).unwrap();
+        assert!(loaded.text_styles.is_empty());
+        assert!(loaded.next_text_style_id() == 1);
+        loaded.repair_loaded_document().unwrap();
+        assert!(loaded.validate_for_save().is_ok());
+
+        // A minimal legacy document JSON also loads (container defaults + styles).
+        let minimal: PublisherDocument =
+            serde_json::from_str(r#"{"text_styles": [{"name": "Legacy"}]}"#).unwrap();
+        let mut minimal = minimal;
+        assert_eq!(minimal.text_styles.len(), 1);
+        assert_eq!(minimal.text_styles[0].id, 0);
+        assert_eq!(minimal.text_styles[0].name, "Legacy");
+        minimal.repair_loaded_document().unwrap();
+        assert_eq!(minimal.text_styles[0].id, 1);
+        assert_eq!(minimal.text_styles[0].name, "Legacy");
+        assert!(minimal.validate_for_save().is_ok());
+
+        // Round-trip through serde preserves ids, names and styles.
+        let mut doc = blank_doc();
+        let body = TextStyle::default();
+        let heading = heading_style();
+        let body_id = doc.upsert_text_style("Body", &body);
+        let heading_id = doc.upsert_text_style("Heading", &heading);
+        assert_eq!((body_id, heading_id), (1, 2));
+        let before = serde_json::to_value(&doc.text_styles).unwrap();
+        let json = serde_json::to_string(&doc).unwrap();
+        let loaded: PublisherDocument = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_value(&loaded.text_styles).unwrap(), before);
+        assert_eq!(loaded.text_styles[0].name, "Body");
+        assert_eq!(loaded.text_styles[1].name, "Heading");
+        assert_eq!(loaded.text_styles[1].style.font_family, "Georgia");
+        assert_eq!(loaded.text_styles[1].style.font_size, 24.0);
+        assert_eq!(loaded.next_text_style_id(), 3);
+        let mut loaded = loaded;
+        loaded.repair_loaded_document().unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded.text_styles).unwrap(),
+            before,
+            "repair must keep valid styles unchanged"
+        );
+
+        // `text_styles` is document content: included in content_json and dirties the baseline.
+        let settings = PrintSetupSettings::default();
+        let baseline = doc.content_json(&settings);
+        let value: serde_json::Value = serde_json::from_str(&baseline).unwrap();
+        assert_eq!(
+            value["text_styles"].as_array().map(|items| items.len()),
+            Some(2)
+        );
+        assert_eq!(value["text_styles"][1]["name"], "Heading");
+        // Changing a style in place changes the content baseline.
+        assert_eq!(doc.upsert_text_style("Body", &heading), 1);
+        assert_ne!(doc.content_json(&settings), baseline);
+        // Adding and deleting styles changes the baseline too.
+        let after_update = doc.content_json(&settings);
+        let added = doc.upsert_text_style("Caption", &TextStyle::default());
+        assert_eq!(added, 3);
+        assert_ne!(doc.content_json(&settings), after_update);
+        let after_add = doc.content_json(&settings);
+        assert!(doc.delete_text_style(added));
+        assert_ne!(doc.content_json(&settings), after_add);
+        let deleted_value: serde_json::Value =
+            serde_json::from_str(&doc.content_json(&settings)).unwrap();
+        assert_eq!(
+            deleted_value["text_styles"]
+                .as_array()
+                .map(|items| items.len()),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn text_style_helpers_upsert_update_delete_and_next_id() {
+        let mut doc = blank_doc();
+        assert!(doc.text_styles.is_empty());
+        assert_eq!(doc.next_text_style_id(), 1);
+        assert!(doc.text_style_by_id(1).is_none());
+        assert!(!doc.delete_text_style(1));
+
+        let body = TextStyle::default();
+        let id = doc.upsert_text_style("  Body  ", &body);
+        assert_eq!(id, 1);
+        assert_eq!(doc.text_styles.len(), 1);
+        assert_eq!(doc.text_styles[0].id, 1);
+        assert_eq!(doc.text_styles[0].name, "Body", "names are trimmed");
+        let stored = doc.text_style_by_id(1).expect("style by id");
+        assert_eq!(stored.id, 1);
+        assert_eq!(stored.name, "Body");
+        assert_eq!(
+            serde_json::to_value(&stored.style).unwrap(),
+            serde_json::to_value(&body).unwrap()
+        );
+        assert_eq!(doc.next_text_style_id(), 2);
+
+        // Same name (after trimming) updates in place and keeps its ID.
+        let heading = heading_style();
+        let updated = doc.upsert_text_style("Body", &heading);
+        assert_eq!(
+            updated, 1,
+            "upsert must update an existing same-name style in place"
+        );
+        assert_eq!(doc.text_styles.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&doc.text_style_by_id(1).unwrap().style).unwrap(),
+            serde_json::to_value(&heading).unwrap()
+        );
+        assert_eq!(doc.next_text_style_id(), 2);
+
+        // A new name gets the next unique ID.
+        let second = doc.upsert_text_style("Heading", &heading);
+        assert_eq!(second, 2);
+        assert_eq!(doc.text_styles.len(), 2);
+        assert_eq!(doc.next_text_style_id(), 3);
+
+        // Blank names fall back to "Text Style {id}" using the next free ID.
+        let blank_named = doc.upsert_text_style("   \t ", &heading);
+        assert_eq!(blank_named, 3);
+        assert_eq!(doc.text_styles[2].name, "Text Style 3");
+        assert_eq!(doc.next_text_style_id(), 4);
+
+        // Long names are capped at MAX_TEXT_STYLE_NAME_CHARS characters; re-saving the same long
+        // name updates the same style instead of adding another.
+        let long_name = "H".repeat(MAX_TEXT_STYLE_NAME_CHARS + 50);
+        let long_id = doc.upsert_text_style(&long_name, &body);
+        assert_eq!(long_id, 4);
+        assert_eq!(
+            doc.text_style_by_id(long_id).unwrap().name.chars().count(),
+            MAX_TEXT_STYLE_NAME_CHARS
+        );
+        let long_id_again = doc.upsert_text_style(&long_name, &heading);
+        assert_eq!(long_id_again, 4);
+        assert_eq!(doc.text_styles.len(), 4);
+        assert_eq!(
+            serde_json::to_value(&doc.text_style_by_id(4).unwrap().style).unwrap(),
+            serde_json::to_value(&heading).unwrap()
+        );
+
+        // Stored styles are sanitized (non-finite values degrade to clamp bounds; blank family
+        // falls back) so an upsert can never make validate_for_save fail.
+        let dirty_style = TextStyle {
+            font_family: "   ".to_string(),
+            font_size: f32::NAN,
+            line_height_factor: 99.0,
+            outline_width: -5.0,
+            shadow: ShadowEffect {
+                enabled: true,
+                offset_x: f32::INFINITY,
+                offset_y: 1.0e9,
+                blur: -3.0,
+                color: [0, 0, 0, 255],
+            },
+            ..Default::default()
+        };
+        let dirty_id = doc.upsert_text_style("Dirty", &dirty_style);
+        assert_eq!(dirty_id, 5);
+        let stored = &doc.text_style_by_id(dirty_id).unwrap().style;
+        assert_eq!(stored.font_family, "Segoe UI");
+        assert_eq!(stored.font_size, MIN_FONT_SIZE_PT);
+        assert_eq!(stored.line_height_factor, MAX_LINE_HEIGHT_FACTOR);
+        assert_eq!(stored.outline_width, 0.0);
+        // Non-finite values fall back to the clamp minimum (-MAX_SHADOW_OFFSET_PT for offsets).
+        assert_eq!(stored.shadow.offset_x, -MAX_SHADOW_OFFSET_PT);
+        assert_eq!(stored.shadow.offset_y, MAX_SHADOW_OFFSET_PT);
+        assert_eq!(stored.shadow.blur, 0.0);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Delete removes exactly the requested style; IDs are not reused.
+        assert!(doc.delete_text_style(2));
+        assert!(!doc.delete_text_style(2), "deleting twice reports false");
+        assert!(doc.text_style_by_id(2).is_none());
+        assert_eq!(doc.text_styles.len(), 4);
+        assert_eq!(
+            doc.next_text_style_id(),
+            6,
+            "max remaining id is 5, so next is 6"
+        );
+        let new_id = doc.upsert_text_style("New", &body);
+        assert_eq!(new_id, 6);
+        assert!(
+            !doc.delete_text_style(999),
+            "deleting a missing id reports false"
+        );
+        assert_eq!(
+            doc.text_styles.len(),
+            5,
+            "deleting a missing id changes nothing"
+        );
+        assert!(doc.delete_text_style(1));
+        assert!(doc.text_style_by_id(1).is_none());
+    }
+
+    #[test]
+    fn text_style_cap_and_name_fallback_collision() {
+        // Cap: at most MAX_TEXT_STYLES styles; existing names can still be updated at the cap,
+        // new names are rejected with 0 and nothing changes.
+        let mut doc = blank_doc();
+        let base = TextStyle::default();
+        for index in 0..MAX_TEXT_STYLES {
+            let id = doc.upsert_text_style(&format!("Style {index}"), &base);
+            assert_eq!(id, index as u64 + 1, "style {index} id");
+        }
+        assert_eq!(doc.text_styles.len(), MAX_TEXT_STYLES);
+        assert_eq!(doc.next_text_style_id(), MAX_TEXT_STYLES as u64 + 1);
+        assert_eq!(doc.upsert_text_style("One Too Many", &base), 0);
+        assert_eq!(doc.text_styles.len(), MAX_TEXT_STYLES);
+        assert!(doc.text_style_by_id(1).is_some());
+
+        let replacement = heading_style();
+        let updated = doc.upsert_text_style("Style 0", &replacement);
+        assert_eq!(
+            updated, 1,
+            "updating an existing name is allowed at the cap"
+        );
+        assert_eq!(doc.text_styles.len(), MAX_TEXT_STYLES);
+        assert_eq!(
+            serde_json::to_value(&doc.text_style_by_id(1).unwrap().style).unwrap(),
+            serde_json::to_value(&replacement).unwrap()
+        );
+        assert!(doc.validate_for_save().is_ok());
+
+        // Blank-name fallback collides with an existing "Text Style {next}" name: the fallback
+        // follows the same update-in-place rule and returns the existing style's ID.
+        let mut doc = blank_doc();
+        let first = doc.upsert_text_style("Text Style 3", &base);
+        assert_eq!(first, 1);
+        let second = doc.upsert_text_style("Body", &base);
+        assert_eq!(second, 2);
+        // Next free ID is 3, so the fallback name is "Text Style 3", which already exists.
+        let fallback = doc.upsert_text_style("   ", &replacement);
+        assert_eq!(
+            fallback, 1,
+            "fallback name updates the existing style in place"
+        );
+        assert_eq!(doc.text_styles.len(), 2);
+        assert_eq!(doc.text_styles[0].name, "Text Style 3");
+        assert_eq!(
+            serde_json::to_value(&doc.text_styles[0].style).unwrap(),
+            serde_json::to_value(&replacement).unwrap()
+        );
+
+        // Exhausted ID space: next_text_style_id saturates at u64::MAX and upsert refuses to
+        // allocate (returns 0) instead of creating a duplicate ID.
+        let mut doc = blank_doc();
+        doc.text_styles.push(DocumentTextStyle {
+            id: u64::MAX - 1,
+            name: "Last".to_string(),
+            style: base.clone(),
+        });
+        assert_eq!(doc.next_text_style_id(), u64::MAX);
+        assert_eq!(doc.upsert_text_style("Overflow", &base), 0);
+        assert_eq!(doc.text_styles.len(), 1);
+        // Updating the existing name still works even when no new ID can be allocated.
+        let updated = doc.upsert_text_style("Last", &replacement);
+        assert_eq!(updated, u64::MAX - 1);
+    }
+
+    #[test]
+    fn text_style_apply_to_text_frames_only() {
+        let style = heading_style();
+        let mut frame = text_element(10, "Hello {#page}", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            columns,
+            padding_pt,
+            is_overset,
+            ..
+        } = &mut frame.payload
+        {
+            *columns = 2;
+            *padding_pt = [1.0, 2.0, 3.0, 4.0];
+            *is_overset = true;
+        }
+        let before = serde_json::to_value(&frame).unwrap();
+        assert!(apply_text_style_to_element(&mut frame, &style));
+        match &frame.payload {
+            ElementPayload::TextFrame {
+                text,
+                style: applied,
+                columns,
+                padding_pt,
+                is_overset,
+                ..
+            } => {
+                assert_eq!(text, "Hello {#page}", "text content is preserved");
+                assert_eq!(*columns, 2, "columns are not part of a TextStyle");
+                assert_eq!(*padding_pt, [1.0, 2.0, 3.0, 4.0], "padding is preserved");
+                assert!(*is_overset, "apply does not touch derived overset state");
+                assert_eq!(
+                    serde_json::to_value(applied).unwrap(),
+                    serde_json::to_value(&style).unwrap(),
+                    "the whole TextStyle (font, colour, align, decorations, outline, shadow, auto-shrink) is applied"
+                );
+            }
+            _ => panic!("expected text frame"),
+        }
+        // Only the TextStyle field changed.
+        let after = serde_json::to_value(&frame).unwrap();
+        assert_eq!(before["id"], after["id"]);
+        assert_eq!(before["name"], after["name"]);
+        assert_eq!(before["x"], after["x"]);
+        assert_eq!(before["width"], after["width"]);
+        assert_ne!(before["payload"], after["payload"]);
+
+        // Non-text payloads are left untouched and report false.
+        let mut shape = rectangle_element(11, 1.0, 2.0, 30.0, 40.0, 0.0);
+        let shape_before = serde_json::to_value(&shape).unwrap();
+        assert!(!apply_text_style_to_element(&mut shape, &style));
+        assert_eq!(serde_json::to_value(&shape).unwrap(), shape_before);
+
+        let mut table = table_element(
+            12,
+            1,
+            1,
+            vec![vec!["cell".to_string()]],
+            vec![100.0],
+            vec![20.0],
+        );
+        let table_before = serde_json::to_value(&table).unwrap();
+        assert!(!apply_text_style_to_element(&mut table, &style));
+        assert_eq!(serde_json::to_value(&table).unwrap(), table_before);
+
+        let mut picture = picture_element(13, None, 100.0, 80.0);
+        let picture_before = serde_json::to_value(&picture).unwrap();
+        assert!(!apply_text_style_to_element(&mut picture, &style));
+        assert_eq!(serde_json::to_value(&picture).unwrap(), picture_before);
+
+        // Applying a dirty style sanitizes the copy stored on the frame.
+        let dirty = TextStyle {
+            font_size: f32::NAN,
+            font_family: "  ".to_string(),
+            line_height_factor: 0.0,
+            ..Default::default()
+        };
+        let mut frame = text_element(14, "x", 100.0, 40.0);
+        assert!(apply_text_style_to_element(&mut frame, &dirty));
+        match &frame.payload {
+            ElementPayload::TextFrame { style, .. } => {
+                assert_eq!(style.font_size, MIN_FONT_SIZE_PT);
+                assert_eq!(style.font_family, "Segoe UI");
+                assert_eq!(style.line_height_factor, MIN_LINE_HEIGHT_FACTOR);
+                assert!(style.font_size.is_finite());
+            }
+            _ => panic!("expected text frame"),
+        }
+    }
+
+    #[test]
+    fn text_style_repair_normalizes_ids_names_and_caps() {
+        let mut doc = blank_doc();
+        doc.text_styles = vec![
+            DocumentTextStyle {
+                id: 5,
+                name: "  Body  ".to_string(),
+                style: TextStyle {
+                    font_size: 0.0,
+                    ..Default::default()
+                },
+            },
+            DocumentTextStyle {
+                id: 5,
+                name: "Dup".to_string(),
+                style: TextStyle::default(),
+            },
+            DocumentTextStyle {
+                id: 0,
+                name: " \t ".to_string(),
+                style: TextStyle::default(),
+            },
+            DocumentTextStyle {
+                id: 7,
+                name: String::new(),
+                style: TextStyle {
+                    font_family: "   ".to_string(),
+                    ..Default::default()
+                },
+            },
+            DocumentTextStyle {
+                id: 7,
+                name: "  Heading  ".to_string(),
+                style: TextStyle::default(),
+            },
+        ];
+        doc.repair_loaded_document().unwrap();
+        // First occurrence of a valid positive ID keeps it; duplicates and zero IDs are reassigned
+        // from max valid + 1 (8, 9, 10 in list order).
+        let ids: Vec<u64> = doc.text_styles.iter().map(|style| style.id).collect();
+        assert_eq!(ids, vec![5, 8, 9, 7, 10]);
+        let names: Vec<&str> = doc
+            .text_styles
+            .iter()
+            .map(|style| style.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["Body", "Dup", "Text Style 9", "Text Style 7", "Heading"]
+        );
+        assert_eq!(doc.text_styles[0].style.font_size, MIN_FONT_SIZE_PT);
+        assert_eq!(doc.text_styles[3].style.font_family, "Segoe UI");
+        assert_eq!(doc.next_text_style_id(), 11);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Repair is idempotent on the normalized list.
+        let normalized = serde_json::to_value(&doc.text_styles).unwrap();
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(serde_json::to_value(&doc.text_styles).unwrap(), normalized);
+        assert_eq!(doc.upsert_text_style("Fresh", &TextStyle::default()), 11);
+
+        // The list is capped at MAX_TEXT_STYLES; excess entries are dropped and retained ones keep
+        // unique IDs and valid names.
+        let mut doc = blank_doc();
+        doc.text_styles = (0..MAX_TEXT_STYLES + 72)
+            .map(|index| DocumentTextStyle {
+                id: index as u64 + 1,
+                name: if index % 3 == 0 {
+                    format!("  Style {index}  ")
+                } else {
+                    String::new()
+                },
+                style: TextStyle::default(),
+            })
+            .collect();
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(doc.text_styles.len(), MAX_TEXT_STYLES);
+        let ids: std::collections::HashSet<u64> =
+            doc.text_styles.iter().map(|style| style.id).collect();
+        assert_eq!(ids.len(), MAX_TEXT_STYLES);
+        assert!(ids.contains(&1) && ids.contains(&(MAX_TEXT_STYLES as u64)));
+        assert_eq!(doc.text_styles[0].name, "Style 0");
+        assert_eq!(doc.text_styles[1].name, "Text Style 2");
+        assert!(doc.validate_for_save().is_ok());
+        assert_eq!(doc.upsert_text_style("Full", &TextStyle::default()), 0);
+
+        // Style ID exhaustion is reported as a u64 overflow (before any mutation).
+        for bad_ids in [vec![u64::MAX], vec![u64::MAX - 1, u64::MAX - 1]] {
+            let mut doc = blank_doc();
+            doc.text_styles = bad_ids
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| DocumentTextStyle {
+                    id,
+                    name: format!("S{index}"),
+                    style: TextStyle::default(),
+                })
+                .collect();
+            let err = doc.repair_loaded_document().unwrap_err();
+            assert!(err.contains("overflow"), "unexpected error: {err}");
+        }
+        // A single style at u64::MAX - 1 is kept (next id saturates at u64::MAX, upsert returns 0).
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: u64::MAX - 1,
+            name: "Last".to_string(),
+            style: TextStyle::default(),
+        }];
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(doc.text_styles[0].id, u64::MAX - 1);
+        assert_eq!(doc.next_text_style_id(), u64::MAX);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Non-finite style floats are rejected on load and before save.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Bad".to_string(),
+            style: TextStyle {
+                font_size: f32::NAN,
+                ..Default::default()
+            },
+        }];
+        let err = doc.repair_loaded_document().unwrap_err();
+        assert!(err.contains("Text style #1"), "unexpected error: {err}");
+        assert!(err.contains("font_size"), "unexpected error: {err}");
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("font_size"), "unexpected error: {err}");
+
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Bad shadow".to_string(),
+            style: TextStyle {
+                shadow: ShadowEffect {
+                    blur: f32::INFINITY,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        }];
+        assert!(doc.validate_for_save().unwrap_err().contains("blur"));
+        assert!(doc.repair_loaded_document().unwrap_err().contains("blur"));
+    }
+
+    #[test]
+    fn text_style_validation_rejects_broken_invariants() {
+        // Helper: a document with one valid style passes.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Body".to_string(),
+            style: TextStyle::default(),
+        }];
+        assert!(doc.validate_for_save().is_ok());
+
+        // id 0 is reserved.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 0,
+            name: "Body".to_string(),
+            style: TextStyle::default(),
+        }];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("id 0"), "unexpected error: {err}");
+
+        // Duplicate IDs.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![
+            DocumentTextStyle {
+                id: 4,
+                name: "A".to_string(),
+                style: TextStyle::default(),
+            },
+            DocumentTextStyle {
+                id: 4,
+                name: "B".to_string(),
+                style: TextStyle::default(),
+            },
+        ];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(
+            err.contains("duplicate text style ID 4"),
+            "unexpected error: {err}"
+        );
+
+        // Empty name.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: String::new(),
+            style: TextStyle::default(),
+        }];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("non-empty"), "unexpected error: {err}");
+
+        // Untrimmed name.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: " Body ".to_string(),
+            style: TextStyle::default(),
+        }];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("trimmed"), "unexpected error: {err}");
+
+        // Name too long.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "x".repeat(MAX_TEXT_STYLE_NAME_CHARS + 1),
+            style: TextStyle::default(),
+        }];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("longer than"), "unexpected error: {err}");
+
+        // Too many styles.
+        let mut doc = blank_doc();
+        doc.text_styles = (0..MAX_TEXT_STYLES + 1)
+            .map(|index| DocumentTextStyle {
+                id: index as u64 + 1,
+                name: format!("S{index}"),
+                style: TextStyle::default(),
+            })
+            .collect();
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("named text styles"), "unexpected error: {err}");
+
+        // A style at u64::MAX could not be reopened (repair reserves a future ID), so save
+        // validation rejects it; a style at u64::MAX - 1 is still valid.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: u64::MAX,
+            name: "Last".to_string(),
+            style: TextStyle::default(),
+        }];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("exhausted"), "unexpected error: {err}");
+        assert!(err.contains("Text style"), "unexpected error: {err}");
+        doc.text_styles[0].id = u64::MAX - 1;
+        assert!(doc.validate_for_save().is_ok());
     }
 }
 

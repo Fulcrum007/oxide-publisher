@@ -120,6 +120,8 @@ struct DialogFlags {
     page_rename: bool,
     data_merge: bool,
     spread_preview: bool,
+    find_replace: bool,
+    library: bool,
 }
 
 fn any_dialog_flag(flags: &DialogFlags) -> bool {
@@ -138,6 +140,8 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.page_rename
         || flags.data_merge
         || flags.spread_preview
+        || flags.find_replace
+        || flags.library
 }
 
 /// Drag-and-drop payload for reordering page thumbnails in the Pages deck.
@@ -483,6 +487,8 @@ impl OxidePublisherApp {
             page_rename: self.show_page_rename_dialog,
             data_merge: self.show_data_merge_dialog,
             spread_preview: self.show_spread_preview,
+            find_replace: self.show_find_replace_dialog,
+            library: self.show_library_dialog,
         }
     }
 
@@ -495,6 +501,14 @@ impl OxidePublisherApp {
     fn cancel_top_dialog(&mut self) -> bool {
         if self.show_recovery_prompt {
             false
+        } else if self.show_find_replace_dialog {
+            self.show_find_replace_dialog = false;
+            self.find_hits.clear();
+            self.find_status.clear();
+            true
+        } else if self.show_library_dialog {
+            self.show_library_dialog = false;
+            true
         } else if self.show_page_rename_dialog {
             self.show_page_rename_dialog = false;
             self.page_rename_buffer.clear();
@@ -875,6 +889,12 @@ impl eframe::App for OxidePublisherApp {
                 ctx.memory_mut(|m| m.surrender_focus(focused));
             }
             clear_edit_session(ctx);
+            // The Find & Replace dialog autofocuses its query field on the frame it opens
+            // (Ctrl+F / Edit menu), consuming `find_focus_requested`. The modal transition runs
+            // on the following frame and surrenders that focus, so request one re-focus.
+            if self.show_find_replace_dialog {
+                self.find_focus_requested = true;
+            }
             ctx.data_mut(|d| d.insert_temp(egui::Id::new(MODAL_WAS_OPEN_TEMP_ID), modal_open));
         }
 
@@ -983,7 +1003,20 @@ impl eframe::App for OxidePublisherApp {
             }
 
             let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            // Find & Replace is intentionally available while typing/inline-editing (unlike the
+            // canvas tool shortcuts); it is still inside the outer modal/popup gate above.
+            if ctrl && ctx.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::F)) {
+                self.show_find_replace_dialog = true;
+                self.find_focus_requested = true;
+                self.library_status.clear();
+            }
             if !is_typing {
+                if ctrl && ctx.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::I)) {
+                    self.select_all_pictures();
+                }
+                if ctrl && ctx.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::T)) {
+                    self.select_all_text_frames();
+                }
                 if ctrl && ctx.input(|i| i.key_pressed(egui::Key::D)) {
                     self.duplicate_selected();
                 }
@@ -1070,8 +1103,12 @@ impl eframe::App for OxidePublisherApp {
                     };
                     self.notify(msg);
                 }
-                // GIMP-Style Eyedropper Shortcut: 'I'
-                if ctx.input(|i| i.key_pressed(egui::Key::I)) {
+                // GIMP-Style Eyedropper Shortcut: 'I' (plain key only, so Ctrl+Shift+I can
+                // select all images without also toggling the eyedropper).
+                let plain_i = !ctx.input(|i| {
+                    i.modifiers.ctrl || i.modifiers.command || i.modifiers.alt || i.modifiers.shift
+                });
+                if plain_i && ctx.input(|i| i.key_pressed(egui::Key::I)) {
                     if self.active_tool == ToolKind::Eyedropper {
                         self.active_tool = ToolKind::Pointer;
                         self.eyedropper_page_buffer = None;
@@ -1369,7 +1406,31 @@ impl eframe::App for OxidePublisherApp {
                             self.new_document_tab(tpl, format!("Loaded Template: {}", name));
                             ui.close_menu();
                         }
+                        let custom_templates = library::list_templates();
+                        if !custom_templates.is_empty() {
+                            ui.separator();
+                            ui.label(ui_kit::text_caption("Custom Templates").color(pal.text_muted));
+                            for entry in custom_templates {
+                                let name = entry.name.clone();
+                                let label = format!(
+                                    "{}  ({} page{})",
+                                    name,
+                                    entry.page_count,
+                                    if entry.page_count == 1 { "" } else { "s" }
+                                );
+                                if ui_kit::menu_item(ui, icons::PAGE, &label, None).clicked()
+                                    && self.open_custom_template(&name).is_ok()
+                                {
+                                    ui.close_menu();
+                                }
+                            }
+                        }
                     });
+                    if ui_kit::menu_item(ui, icons::STAR, "Templates & Snippets...", None).clicked() {
+                        self.show_library_dialog = true;
+                        self.library_status.clear();
+                        ui.close_menu();
+                    }
                     if ui_kit::menu_item(ui, icons::OPEN, "Open Project...", Some("Ctrl+O")).clicked() {
                         self.open_project();
                         ui.close_menu();
@@ -1504,6 +1565,44 @@ impl eframe::App for OxidePublisherApp {
                     if ui_kit::menu_item(ui, icons::COPY, "Duplicate", Some("Ctrl+D")).clicked() { self.duplicate_selected(); ui.close_menu(); }
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::TRASH, "Delete", Some("Del")).clicked() { self.delete_selected(); ui.close_menu(); }
+                    ui.separator();
+                    if ui_kit::menu_item(ui, icons::SEARCH, "Find & Replace...", Some("Ctrl+F")).clicked() {
+                        self.show_find_replace_dialog = true;
+                        self.find_focus_requested = true;
+                        self.library_status.clear();
+                        ui.close_menu();
+                    }
+                    ui.menu_button(format!("{}  Select All {}", icons::SELECT, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::SELECT, "All Objects", Some("Ctrl+A")).clicked() {
+                            self.select_all_objects();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::IMAGE, "Images", Some("Ctrl+Shift+I")).clicked() {
+                            self.select_all_pictures();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::TEXT, "Text Frames", Some("Ctrl+Shift+T")).clicked() {
+                            self.select_all_text_frames();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::RECTANGLE, "Shapes", None).clicked() {
+                            self.select_all_shapes();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::TABLE, "Tables", None).clicked() {
+                            self.select_all_tables();
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::OBJECTS, "Same Type as Primary", None).clicked() {
+                            self.select_all_same_type();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::LAYERS, "Active Layer", None).clicked() {
+                            self.select_all_on_active_layer();
+                            ui.close_menu();
+                        }
+                    });
                 });
 
                 ui.menu_button("Insert", |ui| {
@@ -1671,6 +1770,15 @@ impl eframe::App for OxidePublisherApp {
                         .clicked()
                     {
                         self.insert_image_polaroid();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui_kit::menu_item(ui, icons::STAR, "Templates & Snippets...", None)
+                        .on_hover_text("Open the saved templates and reusable snippets library")
+                        .clicked()
+                    {
+                        self.show_library_dialog = true;
+                        self.library_status.clear();
                         ui.close_menu();
                     }
                 });
@@ -2867,6 +2975,10 @@ impl eframe::App for OxidePublisherApp {
         let mut sb_eyedropper_target: Option<(EyedropperTarget, &'static str)> = None;
         let mut sb_choose_image = false;
         let mut sb_reset_crop = false;
+        let mut sb_apply_text_style: Option<u64> = None;
+        let mut sb_delete_text_style: Option<u64> = None;
+        let mut sb_save_text_style = false;
+        let mut sb_import_table_csv = false;
         let mut sb_table_action: Option<DtpAction> = None;
         let mut clear_editing_text_id = false;
         let mut sb_lock_changed: Option<(ElementId, bool)> = None;
@@ -2913,6 +3025,14 @@ impl eframe::App for OxidePublisherApp {
                                 let selected_count = self.selected_ids.len();
                                 let sb_multi = track_sb_edit
                                     && inspector_propagates_to_selection(selected_count, sb_single_group || sb_has_group);
+                                // Clone the document's style names/ids before taking the mutable page/element
+                                // borrow; Apply/Delete/Save calls are deferred until after the sidebar pass.
+                                let sb_text_style_rows: Vec<(u64, String)> = self
+                                    .doc
+                                    .text_styles
+                                    .iter()
+                                    .map(|style| (style.id, style.name.clone()))
+                                    .collect();
                                 let page = if sb_master { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
                                 let sb_page_id = page.id;
                                 if let Some(id) = self.selected_id {
@@ -3348,6 +3468,49 @@ impl eframe::App for OxidePublisherApp {
                                                         if ui.add(egui::DragValue::new(&mut padding_pt[2]).speed(0.5).clamp_range(0.0..=50.0).suffix(" pt")).changed() { clear_editing_text_id = true; ui.ctx().request_repaint(); }
                                                     });
                                                 });
+                                                // Document text styles: apply/delete rows and save the primary frame's
+                                                // current typography. App calls are deferred via sb_* so we never borrow
+                                                // `self` mutably while the element/page borrow is active.
+                                                let _ = ui_kit::section(ui, &pal, icons::SWATCHES, "Text Styles", true, |ui| {
+                                                    if sb_text_style_rows.is_empty() {
+                                                        ui.label(ui_kit::text_muted(
+                                                            &pal,
+                                                            "No text styles yet. Format the primary text frame, name the style, and choose Save Current.",
+                                                        ));
+                                                    } else {
+                                                        for (style_id, style_name) in &sb_text_style_rows {
+                                                            ui.horizontal(|ui| {
+                                                                ui.label(ui_kit::text_label(truncate_for_toolbar(style_name, 18)))
+                                                                    .on_hover_text(style_name.as_str());
+                                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                    if ui_kit::icon_button(ui, &pal, icons::TRASH, "Delete text style", false) {
+                                                                        sb_delete_text_style = Some(*style_id);
+                                                                    }
+                                                                    if ui_kit::ghost_button(ui, &pal, Some(icons::CHECK), "Apply")
+                                                                        .on_hover_text("Apply this style to the selected text frame(s)")
+                                                                        .clicked()
+                                                                    {
+                                                                        sb_apply_text_style = Some(*style_id);
+                                                                    }
+                                                                });
+                                                            });
+                                                        }
+                                                    }
+                                                    ui.add_space(SPACE_1);
+                                                    ui.horizontal(|ui| {
+                                                        ui.add(
+                                                            egui::TextEdit::singleline(&mut self.new_text_style_name)
+                                                                .hint_text("New style name")
+                                                                .desired_width(135.0_f32),
+                                                        );
+                                                        if ui_kit::secondary_button(ui, &pal, Some(icons::SAVE), "Save Current")
+                                                            .on_hover_text("Save the primary text frame's current typography as a named style")
+                                                            .clicked()
+                                                        {
+                                                            sb_save_text_style = true;
+                                                        }
+                                                    });
+                                                });
                                             }
                                             ElementPayload::PictureFrame {
                                                 asset_name,
@@ -3511,6 +3674,14 @@ impl eframe::App for OxidePublisherApp {
                                                         }
                                                         if ui_kit::icon_button_enabled(ui, &pal, icons::TRASH, "Delete Last Column", false, *cols > 1) {
                                                             sb_table_action = Some(DtpAction::DelTableCol);
+                                                        }
+                                                    });
+                                                    ui.horizontal(|ui| {
+                                                        if ui_kit::secondary_button(ui, &pal, Some(icons::CSV), "Import CSV...")
+                                                            .on_hover_text("Replace this table with CSV data (header row included)")
+                                                            .clicked()
+                                                        {
+                                                            sb_import_table_csv = true;
                                                         }
                                                     });
 
@@ -4412,6 +4583,18 @@ impl eframe::App for OxidePublisherApp {
         }
         if sb_reset_crop {
             self.reset_selected_crop();
+        }
+        if let Some(style_id) = sb_apply_text_style {
+            let _ = self.apply_text_style_to_selection(style_id);
+        }
+        if let Some(style_id) = sb_delete_text_style {
+            let _ = self.delete_text_style(style_id);
+        }
+        if sb_save_text_style {
+            let _ = self.save_selected_as_text_style();
+        }
+        if sb_import_table_csv {
+            let _ = self.import_csv_into_selected_table();
         }
         match sb_table_action {
             Some(DtpAction::AddTableRow) => self.table_add_row(),
@@ -7270,7 +7453,7 @@ mod ui_helper_tests {
 
     #[test]
     fn each_dialog_flag_opens_modal_state() {
-        let variants: [fn(&mut DialogFlags); 15] = [
+        let variants: [fn(&mut DialogFlags); 17] = [
             |f| f.recovery = true,
             |f| f.page_number = true,
             |f| f.insert_page = true,
@@ -7286,6 +7469,8 @@ mod ui_helper_tests {
             |f| f.page_rename = true,
             |f| f.data_merge = true,
             |f| f.spread_preview = true,
+            |f| f.find_replace = true,
+            |f| f.library = true,
         ];
         for set in variants {
             let mut flags = DialogFlags::default();

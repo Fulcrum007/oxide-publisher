@@ -1293,7 +1293,7 @@ pub fn open_csv_file_dialog() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         let mut file_buf = vec![0u16; DIALOG_FILE_BUF_LEN];
-        let title = to_wide_nul("Load CSV File for Variable Data Merge");
+        let title = to_wide_nul("Load CSV File");
         let filter: Vec<u16> = "CSV Files (*.csv)\0*.csv\0All Files (*.*)\0*.*\0\0"
             .encode_utf16()
             .collect();

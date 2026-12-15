@@ -960,6 +960,25 @@ pub struct OxidePublisherApp {
     pub page_rename_idx: usize,
     pub page_rename_buffer: String,
     pub csv_source_path: Option<String>,
+    // v1.5 productivity: Find & Replace dialog/state.
+    pub show_find_replace_dialog: bool,
+    pub find_query: String,
+    pub replace_query: String,
+    pub find_match_case: bool,
+    pub find_whole_word: bool,
+    pub find_current_page_only: bool,
+    pub find_include_master: bool,
+    pub find_hits: Vec<find_replace::FindHit>,
+    pub find_index: usize,
+    pub find_status: String,
+    pub find_focus_requested: bool,
+    // v1.5 productivity: Snippets & custom templates library dialog/state.
+    pub show_library_dialog: bool,
+    pub snippet_name_buffer: String,
+    pub template_name_buffer: String,
+    pub library_status: String,
+    // v1.5 productivity: Text Styles save/apply buffer.
+    pub new_text_style_name: String,
     // Cached content fingerprint + JSON used by dirty tracking (interior mutability
     // because has_unsaved_changes takes &self and is called per frame by the UI).
     pub(crate) dirty_cache: std::cell::RefCell<ContentCache>,
@@ -1231,6 +1250,22 @@ impl OxidePublisherApp {
             page_rename_idx: 0,
             page_rename_buffer: String::new(),
             csv_source_path: None,
+            show_find_replace_dialog: false,
+            find_query: String::new(),
+            replace_query: String::new(),
+            find_match_case: false,
+            find_whole_word: false,
+            find_current_page_only: false,
+            find_include_master: true,
+            find_hits: Vec::new(),
+            find_index: 0,
+            find_status: String::new(),
+            find_focus_requested: false,
+            show_library_dialog: false,
+            snippet_name_buffer: String::new(),
+            template_name_buffer: String::new(),
+            library_status: String::new(),
+            new_text_style_name: String::new(),
             dirty_cache: std::cell::RefCell::new(ContentCache::default()),
             print_preview_tex: None,
             page_thumbnail_cache: std::collections::HashMap::new(),
@@ -9129,6 +9164,785 @@ impl OxidePublisherApp {
         } else {
             format!("Rotated {} Objects", ids.len())
         });
+    }
+
+    // =========================================================================
+    // v1.5 productivity: Find & Replace
+    // =========================================================================
+
+    pub fn find_options(&self) -> crate::find_replace::FindOptions {
+        crate::find_replace::FindOptions {
+            case_sensitive: self.find_match_case,
+            whole_word: self.find_whole_word,
+            current_page_only: self.find_current_page_only,
+            include_master: self.find_include_master,
+        }
+    }
+
+    /// Re-scan the document for the current query/options. Resets the current hit to the first
+    /// match but does not jump/select; the caller chooses a hit.
+    pub fn find_refresh(&mut self) -> usize {
+        let query = self.find_query.clone();
+        self.find_index = 0;
+        if query.is_empty() {
+            self.find_hits.clear();
+            self.find_status = "Enter text to find.".to_string();
+            return 0;
+        }
+        let options = self.find_options();
+        self.find_hits = crate::find_replace::find_all(&self.doc, &query, &options);
+        let n = self.find_hits.len();
+        self.find_status = if n == 0 {
+            format!("No matches for \"{}\".", query)
+        } else {
+            format!("{} match(es).", n)
+        };
+        n
+    }
+
+    /// Jump to (and select) a hit. Returns false if the hit/page is stale.
+    pub fn jump_to_find_hit(&mut self, idx: usize) -> bool {
+        let Some(hit) = self.find_hits.get(idx).cloned() else {
+            return false;
+        };
+        let total = self.find_hits.len();
+        if !hit.is_master {
+            if hit.page_index >= self.doc.pages.len() {
+                return false;
+            }
+            self.doc.active_page_idx = hit.page_index;
+        } else if hit.page_index < self.doc.pages.len() {
+            // Master hits are reported on the page where the issue applies; use that context.
+            self.doc.active_page_idx = hit.page_index;
+        }
+        self.doc.editing_master_page = hit.is_master;
+        self.selected_page_indices.clear();
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.clear_transient_modes();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.just_started_text_edit = false;
+        self.just_started_table_edit = false;
+        self.select_single(Some(hit.element_id));
+        self.find_index = idx;
+        let where_tag = if hit.is_master {
+            "Master".to_string()
+        } else {
+            format!("Page {}", hit.page_index + 1)
+        };
+        self.find_status = format!("Match {} of {} · {}", idx + 1, total, where_tag);
+        true
+    }
+
+    /// Find the next/previous match, refreshing the hit list first. Returns the selected index.
+    pub fn find_next_hit(&mut self, forward: bool) -> Option<usize> {
+        let query = self.find_query.clone();
+        if query.is_empty() {
+            self.find_status = "Enter text to find.".to_string();
+            return None;
+        }
+        let options = self.find_options();
+        let had_hits = !self.find_hits.is_empty();
+        let current = self.find_index;
+        self.find_hits = crate::find_replace::find_all(&self.doc, &query, &options);
+        let n = self.find_hits.len();
+        if n == 0 {
+            self.find_index = 0;
+            self.find_status = format!("No matches for \"{}\".", query);
+            return None;
+        }
+        let next = if !had_hits {
+            0
+        } else if forward {
+            (current % n + 1) % n
+        } else {
+            (current % n + n - 1) % n
+        };
+        self.jump_to_find_hit(next);
+        Some(next)
+    }
+
+    /// Replace the current hit (single match). One undo step; validates the hit first.
+    pub fn replace_current_find(&mut self) -> bool {
+        let query = self.find_query.clone();
+        if query.is_empty() {
+            self.find_status = "Enter text to find.".to_string();
+            return false;
+        }
+        if self.find_hits.is_empty() {
+            self.find_refresh();
+        }
+        let Some(hit) = self.find_hits.get(self.find_index).cloned() else {
+            self.find_status = "No current match; run Find first.".to_string();
+            return false;
+        };
+        let replacement = self.replace_query.clone();
+        let options = self.find_options();
+        // Validate against a clone first so a stale hit never pushes a no-op undo state.
+        let mut probe = self.doc.clone();
+        if !crate::find_replace::replace_hit_in_document(
+            &mut probe,
+            &hit,
+            &query,
+            &replacement,
+            &options,
+        ) {
+            self.find_status = "Match no longer valid; run Find again.".to_string();
+            self.notify("Find: match no longer valid — run Find again");
+            return false;
+        }
+        let old_idx = self.find_index;
+        self.snapshot_for_undo();
+        let replaced = crate::find_replace::replace_hit_in_document(
+            &mut self.doc,
+            &hit,
+            &query,
+            &replacement,
+            &options,
+        );
+        if !replaced {
+            self.find_status = "Match no longer valid; run Find again.".to_string();
+            return false;
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.find_refresh();
+        let remaining = self.find_hits.len();
+        if remaining > 0 {
+            let next = old_idx.min(remaining - 1);
+            self.jump_to_find_hit(next);
+        }
+        self.find_status = format!("Replaced 1 match · {} remaining.", remaining);
+        self.notify(format!("Replaced 1 match ({} remaining)", remaining));
+        true
+    }
+
+    /// Replace every current match in scope. One undo step. Returns the number replaced.
+    pub fn replace_all_find(&mut self) -> usize {
+        let query = self.find_query.clone();
+        if query.is_empty() {
+            self.find_status = "Enter text to find.".to_string();
+            return 0;
+        }
+        if self.find_hits.is_empty() {
+            self.find_refresh();
+        }
+        if self.find_hits.is_empty() {
+            self.find_status = format!("No matches for \"{}\".", query);
+            return 0;
+        }
+        let replacement = self.replace_query.clone();
+        let options = self.find_options();
+        let mut probe = self.doc.clone();
+        let probe_count = crate::find_replace::replace_all_in_document(
+            &mut probe,
+            &query,
+            &replacement,
+            &options,
+        );
+        if probe_count == 0 {
+            self.find_status = "No matches to replace.".to_string();
+            return 0;
+        }
+        self.snapshot_for_undo();
+        let count = crate::find_replace::replace_all_in_document(
+            &mut self.doc,
+            &query,
+            &replacement,
+            &options,
+        );
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.find_refresh();
+        let remaining = self.find_hits.len();
+        if remaining > 0 {
+            self.jump_to_find_hit(0);
+        }
+        self.find_status = format!("Replaced {} match(es) · {} remaining.", count, remaining);
+        self.notify(format!(
+            "Replaced {} match(es) ({} remaining)",
+            count, remaining
+        ));
+        count
+    }
+
+    // =========================================================================
+    // v1.5 productivity: Select All by type / layer
+    // =========================================================================
+
+    fn select_matching_on_active_page(
+        &mut self,
+        label: &str,
+        predicate: impl Fn(&LayoutElement) -> bool,
+    ) -> usize {
+        let matching: Vec<ElementId> = self
+            .current_page_map()
+            .map(|page| {
+                page.iter()
+                    .filter(|(_, elem)| self.element_is_selectable(elem) && predicate(elem))
+                    .map(|(&id, _)| id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut ids: std::collections::BTreeSet<ElementId> = matching.into_iter().collect();
+        // Keep groups complete: selecting a group member selects every editable member.
+        let gids: std::collections::BTreeSet<u64> = ids
+            .iter()
+            .filter_map(|id| self.doc.element_groups.get(id).copied())
+            .collect();
+        for gid in gids {
+            ids.extend(self.group_member_ids_current_page(gid));
+        }
+        let count = ids.len();
+        self.selected_ids = ids;
+        self.selected_id = self.selected_ids.iter().next_back().copied();
+        self.selected_page_indices.clear();
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.clear_transient_modes();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.just_started_text_edit = false;
+        self.just_started_table_edit = false;
+        if count == 0 {
+            self.notify(format!("No {} on this page", label));
+        } else {
+            self.notify(format!("Selected {} object(s) — {}", count, label));
+        }
+        count
+    }
+
+    /// Select every editable object on the active page (same effective result as Ctrl+A).
+    pub fn select_all_objects(&mut self) -> usize {
+        self.select_matching_on_active_page("all objects", |_| true)
+    }
+
+    pub fn select_all_pictures(&mut self) -> usize {
+        self.select_matching_on_active_page("images", |e| {
+            matches!(e.payload, ElementPayload::PictureFrame { .. })
+        })
+    }
+
+    pub fn select_all_text_frames(&mut self) -> usize {
+        self.select_matching_on_active_page("text frames", |e| {
+            matches!(e.payload, ElementPayload::TextFrame { .. })
+        })
+    }
+
+    pub fn select_all_shapes(&mut self) -> usize {
+        self.select_matching_on_active_page("shapes", |e| {
+            matches!(e.payload, ElementPayload::Shape { .. })
+        })
+    }
+
+    pub fn select_all_tables(&mut self) -> usize {
+        self.select_matching_on_active_page("tables", |e| {
+            matches!(e.payload, ElementPayload::Table { .. })
+        })
+    }
+
+    pub fn select_all_on_active_layer(&mut self) -> usize {
+        let layer_id = self.doc.active_layer_id;
+        self.select_matching_on_active_page("objects on the active layer", move |e| {
+            e.layer_id == layer_id
+        })
+    }
+
+    /// Select every editable object sharing the primary selection's payload type (for shapes,
+    /// the same shape kind ignoring corner radius/fill/stroke).
+    pub fn select_all_same_type(&mut self) -> usize {
+        let Some(primary_id) = self.selected_id else {
+            self.notify("Select an object first to select matching types");
+            return 0;
+        };
+        let Some(primary) = self
+            .current_page_map()
+            .and_then(|page| page.get(&primary_id))
+        else {
+            return 0;
+        };
+        enum TypeTag {
+            Picture,
+            Text,
+            Table,
+            Shape(std::mem::Discriminant<ShapeKind>),
+        }
+        let tag = match &primary.payload {
+            ElementPayload::PictureFrame { .. } => TypeTag::Picture,
+            ElementPayload::TextFrame { .. } => TypeTag::Text,
+            ElementPayload::Table { .. } => TypeTag::Table,
+            ElementPayload::Shape { kind, .. } => TypeTag::Shape(std::mem::discriminant(kind)),
+        };
+        self.select_matching_on_active_page("objects of the same type", move |e| {
+            match (&tag, &e.payload) {
+                (TypeTag::Picture, ElementPayload::PictureFrame { .. }) => true,
+                (TypeTag::Text, ElementPayload::TextFrame { .. }) => true,
+                (TypeTag::Table, ElementPayload::Table { .. }) => true,
+                (TypeTag::Shape(d), ElementPayload::Shape { kind, .. }) => {
+                    std::mem::discriminant(kind) == *d
+                }
+                _ => false,
+            }
+        })
+    }
+
+    // =========================================================================
+    // v1.5 productivity: Import CSV into the selected table
+    // =========================================================================
+
+    /// Pick a CSV file and replace the selected table with its contents (header row included).
+    /// Rows/columns grow as needed; the table frame size is preserved and tracks are re-weighted.
+    pub fn import_csv_into_selected_table(&mut self) -> bool {
+        let ids = self.active_selected_unlocked_ids();
+        let table_id = {
+            let page = self.current_page_map();
+            let primary_table = self.selected_id.filter(|id| {
+                page.and_then(|p| p.get(id))
+                    .map(|e| matches!(e.payload, ElementPayload::Table { .. }))
+                    .unwrap_or(false)
+            });
+            primary_table.or_else(|| {
+                ids.iter().copied().find(|id| {
+                    page.and_then(|p| p.get(id))
+                        .map(|e| matches!(e.payload, ElementPayload::Table { .. }))
+                        .unwrap_or(false)
+                })
+            })
+        };
+        let Some(table_id) = table_id else {
+            self.notify("Select a table before importing CSV");
+            return false;
+        };
+        let Some((frame_w, frame_h, old_cols, old_rows)) = self
+            .current_page_map()
+            .and_then(|p| p.get(&table_id))
+            .and_then(|e| match &e.payload {
+                ElementPayload::Table {
+                    col_widths,
+                    row_heights,
+                    ..
+                } => Some((e.width, e.height, col_widths.clone(), row_heights.clone())),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        let Some(path) = open_csv_file_dialog() else {
+            return false;
+        };
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                self.notify(format!("CSV Read Error: {}", e));
+                return false;
+            }
+        };
+        if content.len() > 32 * 1024 * 1024 {
+            self.notify("CSV is too large for a table (32 MB limit)");
+            return false;
+        }
+        let (headers, rows) = parse_csv_content(&content);
+        let grid = match crate::table_csv::grid_from_csv(
+            &headers, &rows, frame_w, frame_h, &old_cols, &old_rows,
+        ) {
+            Ok(grid) => grid,
+            Err(err) => {
+                self.notify(format!("Table Import Error: {}", err));
+                return false;
+            }
+        };
+        let still_table = self
+            .current_page_map()
+            .and_then(|p| p.get(&table_id))
+            .map(|e| matches!(e.payload, ElementPayload::Table { .. }))
+            .unwrap_or(false);
+        if !still_table {
+            self.notify("Table is no longer available");
+            return false;
+        }
+        self.snapshot_for_undo();
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            if let Some(elem) = page.elements.get_mut(&table_id) {
+                if let ElementPayload::Table {
+                    rows,
+                    cols,
+                    cells,
+                    col_widths,
+                    row_heights,
+                    ..
+                } = &mut elem.payload
+                {
+                    *rows = grid.rows;
+                    *cols = grid.cols;
+                    *cells = grid.cells;
+                    *col_widths = grid.col_widths;
+                    *row_heights = grid.row_heights;
+                }
+            }
+        }
+        self.editing_table_cell = None;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        let file_name = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("CSV")
+            .to_string();
+        self.notify(format!(
+            "Imported {} into table ({} rows × {} columns, header row included)",
+            file_name, grid.rows, grid.cols
+        ));
+        true
+    }
+
+    // =========================================================================
+    // v1.5 productivity: Named Text Styles (frame-level presets)
+    // =========================================================================
+
+    /// Save the primary selected text frame's style as a named document text style. Saving under
+    /// an existing name updates that style in place.
+    pub fn save_selected_as_text_style(&mut self) -> Option<u64> {
+        let style = {
+            let page = self.current_page_map();
+            let primary_style = self
+                .selected_id
+                .and_then(|id| page.and_then(|p| p.get(&id)))
+                .and_then(|e| match &e.payload {
+                    ElementPayload::TextFrame { style, .. } => Some(style.clone()),
+                    _ => None,
+                });
+            primary_style.or_else(|| {
+                self.selected_ids.iter().find_map(|id| {
+                    page.and_then(|p| p.get(id)).and_then(|e| match &e.payload {
+                        ElementPayload::TextFrame { style, .. } => Some(style.clone()),
+                        _ => None,
+                    })
+                })
+            })
+        };
+        let Some(style) = style else {
+            self.notify("Select a text frame to save its style");
+            return None;
+        };
+        let name = self.new_text_style_name.clone();
+        self.snapshot_for_undo();
+        let id = self.doc.upsert_text_style(&name, &style);
+        let saved_name = self
+            .doc
+            .text_style_by_id(id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Text Style".to_string());
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.new_text_style_name.clear();
+        self.notify(format!("Text style saved: {}", saved_name));
+        Some(id)
+    }
+
+    /// Apply a named text style to every selected editable text frame (one undo step).
+    pub fn apply_text_style_to_selection(&mut self, style_id: u64) -> usize {
+        let Some(style) = self
+            .doc
+            .text_style_by_id(style_id)
+            .map(|s| (s.name.clone(), s.style.clone()))
+        else {
+            self.notify("Text style not found");
+            return 0;
+        };
+        let ids: Vec<ElementId> = {
+            let page = self.current_page_map();
+            self.active_selected_unlocked_ids()
+                .into_iter()
+                .filter(|id| {
+                    page.and_then(|p| p.get(id))
+                        .map(|e| matches!(e.payload, ElementPayload::TextFrame { .. }))
+                        .unwrap_or(false)
+                })
+                .collect()
+        };
+        if ids.is_empty() {
+            self.notify("Select one or more text frames to apply a text style");
+            return 0;
+        }
+        self.snapshot_for_undo();
+        let mut count = 0usize;
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            for id in &ids {
+                if let Some(elem) = page.elements.get_mut(id) {
+                    if apply_text_style_to_element(elem, &style.1) {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Applied text style \"{}\" to {} text frame(s)",
+            style.0, count
+        ));
+        count
+    }
+
+    pub fn delete_text_style(&mut self, style_id: u64) -> bool {
+        let Some(name) = self.doc.text_style_by_id(style_id).map(|s| s.name.clone()) else {
+            return false;
+        };
+        self.snapshot_for_undo();
+        let removed = self.doc.delete_text_style(style_id);
+        if removed {
+            self.invalidate_dirty_cache();
+            self.preflight_dirty = true;
+            self.notify(format!("Deleted text style: {}", name));
+        }
+        removed
+    }
+
+    // =========================================================================
+    // v1.5 productivity: Snippets & custom templates library
+    // =========================================================================
+
+    /// Save the current editable selection as a named reusable snippet in the local library.
+    pub fn save_selection_as_snippet(&mut self) -> Result<String, String> {
+        let mut ids: std::collections::BTreeSet<ElementId> =
+            self.active_selected_unlocked_ids().into_iter().collect();
+        let gids: std::collections::BTreeSet<u64> = ids
+            .iter()
+            .filter_map(|id| self.doc.element_groups.get(id).copied())
+            .collect();
+        for gid in gids {
+            ids.extend(self.group_member_ids_current_page(gid));
+        }
+        let elements: Vec<LayoutElement> = self
+            .current_page_map()
+            .map(|page| ids.iter().filter_map(|id| page.get(id).cloned()).collect())
+            .unwrap_or_default();
+        if elements.is_empty() {
+            let msg = "Select one or more objects to save as a snippet".to_string();
+            self.library_status = msg.clone();
+            self.notify(msg.clone());
+            return Err(msg);
+        }
+        let groups: Vec<(ElementId, u64)> = self
+            .doc
+            .element_groups
+            .iter()
+            .filter(|(id, _)| ids.contains(id))
+            .map(|(&id, &gid)| (id, gid))
+            .collect();
+        let name = self.snippet_name_buffer.clone();
+        let result = library::save_snippet(&name, &elements, &groups);
+        match result {
+            Ok(actual) => {
+                self.library_status =
+                    format!("Saved snippet \"{}\" ({} objects).", actual, elements.len());
+                self.notify(self.library_status.clone());
+                self.snippet_name_buffer.clear();
+                Ok(actual)
+            }
+            Err(err) => {
+                self.library_status = format!("Snippet save failed: {}", err);
+                self.notify(self.library_status.clone());
+                Err(err)
+            }
+        }
+    }
+
+    /// Insert a saved snippet into the active page/master at page centre; returns object count.
+    pub fn insert_snippet_named(&mut self, name: &str) -> Result<usize, String> {
+        let snippet = match library::load_snippet(name) {
+            Ok(s) => s,
+            Err(err) => {
+                self.library_status = format!("Snippet load failed: {}", err);
+                self.notify(self.library_status.clone());
+                return Err(err);
+            }
+        };
+        if snippet.elements.is_empty() {
+            let msg = "Snippet contains no objects".to_string();
+            self.library_status = msg.clone();
+            self.notify(msg.clone());
+            return Err(msg);
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for elem in &snippet.elements {
+            let aabb = elem.rotated_aabb();
+            min_x = min_x.min(aabb.min.x);
+            min_y = min_y.min(aabb.min.y);
+            max_x = max_x.max(aabb.max.x);
+            max_y = max_y.max(aabb.max.y);
+        }
+        if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
+            let msg = "Snippet geometry is invalid".to_string();
+            self.library_status = msg.clone();
+            self.notify(msg.clone());
+            return Err(msg);
+        }
+        let page_dim = self.doc.format.dimensions_pt();
+        let offset_x = ((page_dim.x - (max_x - min_x)) * 0.5_f32).max(0.0);
+        let offset_y = ((page_dim.y - (max_y - min_y)) * 0.5_f32).max(0.0);
+        // Prefer the active layer only when it is usable; otherwise pick any visible/unlocked
+        // layer so the snippet lands editable and selectable.
+        let active_layer = self.doc.active_layer_id;
+        let layer_id = self
+            .doc
+            .layers
+            .iter()
+            .find(|l| l.id == active_layer && l.visible && !l.locked)
+            .map(|l| l.id)
+            .or_else(|| {
+                self.doc
+                    .layers
+                    .iter()
+                    .find(|l| l.visible && !l.locked)
+                    .map(|l| l.id)
+            })
+            .unwrap_or(active_layer);
+        let mut next_group = self
+            .doc
+            .element_groups
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let mut group_map: BTreeMap<u64, u64> = BTreeMap::new();
+        for &(_, old_gid) in &snippet.groups {
+            group_map.entry(old_gid).or_insert_with(|| {
+                let gid = next_group;
+                next_group = next_group.saturating_add(1);
+                gid
+            });
+        }
+        self.snapshot_for_undo();
+        let new_ids: Vec<ElementId> = snippet
+            .elements
+            .iter()
+            .map(|_| self.allocate_next_id())
+            .collect();
+        let old_ids: Vec<ElementId> = snippet.elements.iter().map(|e| e.id).collect();
+        let id_map: BTreeMap<ElementId, ElementId> = old_ids
+            .iter()
+            .copied()
+            .zip(new_ids.iter().copied())
+            .collect();
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            for (mut elem, &new_id) in snippet.elements.iter().cloned().zip(new_ids.iter()) {
+                elem.id = new_id;
+                elem.x += offset_x;
+                elem.y += offset_y;
+                elem.layer_id = layer_id;
+                elem.visible = true;
+                page.elements.insert(new_id, elem);
+            }
+        }
+        for (old_id, old_gid) in &snippet.groups {
+            if let (Some(&new_id), Some(&new_gid)) = (id_map.get(old_id), group_map.get(old_gid)) {
+                self.doc.element_groups.insert(new_id, new_gid);
+            }
+        }
+        let count = new_ids.len();
+        self.selected_ids = new_ids.iter().copied().collect();
+        self.selected_id = new_ids.last().copied();
+        self.selected_page_indices.clear();
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.clear_transient_modes();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.library_status = format!("Inserted snippet \"{}\" ({} objects).", name, count);
+        self.notify(self.library_status.clone());
+        Ok(count)
+    }
+
+    pub fn delete_snippet_named(&mut self, name: &str) -> bool {
+        match library::delete_snippet(name) {
+            Ok(()) => {
+                self.library_status = format!("Deleted snippet \"{}\".", name);
+                self.notify(self.library_status.clone());
+                true
+            }
+            Err(err) => {
+                self.library_status = format!("Snippet delete failed: {}", err);
+                self.notify(self.library_status.clone());
+                false
+            }
+        }
+    }
+
+    /// Save the current document as a named custom template in the local library.
+    pub fn save_current_as_template(&mut self) -> Result<String, String> {
+        let name = self.template_name_buffer.clone();
+        let doc = self.build_save_document(None);
+        if let Err(err) = doc.validate_for_save() {
+            self.library_status = format!("Template save failed: {}", err);
+            self.notify(self.library_status.clone());
+            return Err(err);
+        }
+        match library::save_template(&name, &doc) {
+            Ok(actual) => {
+                self.library_status = format!("Saved template \"{}\".", actual);
+                self.notify(self.library_status.clone());
+                self.template_name_buffer.clear();
+                Ok(actual)
+            }
+            Err(err) => {
+                self.library_status = format!("Template save failed: {}", err);
+                self.notify(self.library_status.clone());
+                Err(err)
+            }
+        }
+    }
+
+    /// Open a saved custom template as a new document tab.
+    pub fn open_custom_template(&mut self, name: &str) -> Result<(), String> {
+        match library::load_template(name) {
+            Ok(mut doc) => {
+                doc.title = name.to_string();
+                self.new_document_tab(doc, format!("New Document from Template: {}", name));
+                self.library_status = format!("Opened custom template \"{}\".", name);
+                self.notify(self.library_status.clone());
+                Ok(())
+            }
+            Err(err) => {
+                self.library_status = format!("Template load failed: {}", err);
+                self.notify(self.library_status.clone());
+                Err(err)
+            }
+        }
+    }
+
+    pub fn delete_template_named(&mut self, name: &str) -> bool {
+        match library::delete_template(name) {
+            Ok(()) => {
+                self.library_status = format!("Deleted template \"{}\".", name);
+                self.notify(self.library_status.clone());
+                true
+            }
+            Err(err) => {
+                self.library_status = format!("Template delete failed: {}", err);
+                self.notify(self.library_status.clone());
+                false
+            }
+        }
     }
 }
 

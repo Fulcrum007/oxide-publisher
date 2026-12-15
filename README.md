@@ -1,20 +1,21 @@
-# Oxide Studio Publisher Pro 1.4.2
+# Oxide Studio Publisher Pro 1.5.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
 
-Version 1.4.2 adds multi-selection resizing: select several pictures/objects and drag the
-combined selection handles to scale all of them together (proportional by default for locked
-pictures; hold Shift for free scaling; one undo step). Version 1.4.1 fixed thin
-line/arrow/dimension-line creation and selection: dimensions run from the mouse-down point to
-the release point, and selecting a line no longer stretches it 5×.
-Version 1.4 "Clarity" is a design-system pass: one Phosphor icon language, a contrast-tested
-light/dark palette, a 4 pt spacing/type scale, calmer tool rail and inspector surfaces, a
-two-row contextual toolbar with an overflow menu, consistent dialogs and buttons, an improved
-empty state, and unified menus. The workflow features from 1.3 remain: background jobs with
-progress/cancel, PDF options and saddle-stitch booklet layout, shared text layout, page
-rename/reorder, multi-selection inspector edits, startup autosave recovery, CSV batch export,
-spread preview, printer diagnostics, CI and release/installer tooling.
+Version 1.5 "Productivity" adds document-wide **Find & Replace** (text frames, table cells,
+master page, token-safe replacements), named **Text Styles**, **Select All by type** shortcuts,
+**CSV import into tables**, and a local **Snippets & Custom Templates** library. Version 1.4.2
+added multi-selection resizing: select several pictures/objects and drag the combined selection
+handles to scale all of them together (proportional by default for locked pictures; hold Shift
+for free scaling; one undo step). Version 1.4.1 fixed thin line/arrow/dimension-line creation
+and selection. Version 1.4 "Clarity" is a design-system pass: one Phosphor icon language, a
+contrast-tested light/dark palette, a 4 pt spacing/type scale, calmer surfaces, a two-row
+contextual toolbar, consistent dialogs/buttons, an improved empty state, and unified menus. The
+workflow features from 1.3 remain: background jobs with progress/cancel, PDF options and
+saddle-stitch booklet layout, shared text layout, page rename/reorder, multi-selection
+inspector edits, startup autosave recovery, CSV batch export, spread preview, printer
+diagnostics, CI and release/installer tooling.
 
 See [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) for tokens, components, accessibility targets
 and the HIG/Fluent rationale.
@@ -29,6 +30,23 @@ and the HIG/Fluent rationale.
 - Four prepress layers, alignment/distribution, grouping, rotation, picture cropping/flipping.
 - Multi-selection inspector: geometry, opacity and matching-payload styles/fills apply to the
   whole selection with one undo step (groups keep primary-only editing; see limitations).
+- **Find & Replace** (`Ctrl+F`, Edit menu): literal search across text frames and table cells on
+  all pages and the master; Match case, Whole words, Current page only and Include master page
+  options; result list with click-to-jump; Find Next/Previous; Replace and Replace All (one undo
+  step each). `{#token}` placeholders are protected from partial edits.
+- **Text Styles**: save the primary text frame's typography as a named document style, apply it
+  to every selected text frame, update by saving under the same name, or delete it. Styles travel
+  with the document, templates and packaged projects.
+- **Select All submenu**: All Objects (`Ctrl+A`), Images (`Ctrl+Shift+I`), Text Frames
+  (`Ctrl+Shift+T`), Shapes, Tables, Same Type as Primary and Active Layer; group-safe and
+  restricted to editable objects. Select all images, then drag the combined handles to resize the
+  whole set.
+- **Table CSV import**: replace the selected table with a CSV file (header row included), growing
+  rows/columns up to 512×512 while preserving the frame size, track weights and table styling.
+- **Snippets & Custom Templates** (File/Insert → Templates & Snippets…): save the current
+  selection as a reusable snippet (relative positions, groups and fresh IDs on insert), save the
+  current document as a named template (also listed under File → New from Template), and delete
+  entries. Stored locally under app data.
 - Marquee selection is strict: an object is selected only when it is fully enclosed by the
   dragging frame; groups are selected only when all editable members are enclosed.
 - v1.4 visual system: one Phosphor icon family, contrast-tested light/dark semantic palette,
@@ -74,7 +92,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 192 unit tests at the time of writing
+cargo test                              # 238 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -128,6 +146,14 @@ configured. Without a certificate the artifacts are unsigned.
   sanitized). Cancel keeps already-written complete PDFs; no rollback is attempted.
 - Settings, font cache, processed assets, clipboard assets, crash log and diagnostics live in the
   same app-data folder. Settings accept UTF-8/UTF-16 BOMs.
+- v1.5 libraries: snippets are stored as `snippets/<name>.snippet.json` (normalized coordinates,
+  element/group data, 500-element and 32 MiB caps); custom templates are full document JSON at
+  `templates/<name>.oxpub` (64 MiB cap). Names are sanitized for Windows filenames and cannot
+  escape those folders; corrupt entries are skipped in listings. Snippets keep image file paths
+  as absolute/local paths, so moving the referenced images requires re-linking.
+- Named text styles live in the document (`text_styles`, `serde(default)` for older files);
+  `validate_for_save`/repair bound the list to 128 unique styles. They are frame-level snapshots,
+  not linked paragraph/character styles.
 - Packaging copies images into `<stem>_assets` with collision-free names and fails on missing
   sources; it does not retarget the live document.
 
@@ -163,6 +189,38 @@ configured. Without a certificate the artifacts are unsigned.
   text and the inline text editor still use their own layout. Raster justified decorations are
   drawn per word; vector uses base-14 substitutes, and unsupported WinAnsi glyphs become `?`.
   There is no full shared text-flow engine (linked frames, inline style runs, hyphenation).
+- **v1.5 productivity scope.** These are deliberately frame-level/lightweight implementations:
+  - **Text Styles** are named snapshots of a text frame's whole `TextStyle` (font, size, color,
+    line height, alignment, bold/italic/underline/strike, outline, shadow, auto-shrink). They are
+    not linked paragraph/character styles, do not style inline runs or table cells, and editing a
+    frame after applying a style does not update the preset (save over the same name to update;
+    rename = save under a new name and delete the old one). Applying replaces the text frame's
+    whole style while preserving its text, columns, padding, geometry and overset state.
+  - **Find & Replace** is literal (no regex/wildcards) and scans text-frame text and table cells
+    only — not element names, layer names, CSV headers, CSV data outside tokens, or metadata.
+    `{#token}` placeholders are protected from partial edits; a query that is exactly the full
+    token may replace it deliberately. `Current page only` excludes the master page. Results do
+    not auto-refresh while typing (Enter/Find buttons refresh); at most 10,000 hits are listed;
+    Replace All does one pass per field and does not rescan its own output.
+  - **Table CSV import** replaces the selected table's contents/row-column counts (header row
+    becomes row 1), preserves the frame size and existing table styling, and re-weights tracks
+    with a 4 pt minimum. It is not a merge/append, has no cell merge/split or multi-cell
+    formatting/paste-TSV, no header auto-styling, caps at 512×512, and reads UTF-8 text up to
+    32 MiB. Existing toolbar Add/Delete Row/Column controls still apply.
+  - **Select All by type** operates on the active page (or master page in master view), includes
+    only visible/unlocked editable objects, and expands groups so a group is never partially
+    selected (so selecting all images may also include non-image members of a group that contains
+    images). `Same Type` compares payload type and, for shapes, the shape kind.
+  - **Snippets/custom templates** are local-only (no sharing/cloud, thumbnails or categories).
+    Snippets store relative positions and group IDs, assign fresh IDs on insert at page centre,
+    and keep picture paths as-is (absolute/local images still need to exist). Templates are full
+    document snapshots and include named styles; previews are not generated. The Library dialog
+    re-lists/validates files each frame (not cached for very large libraries).
+  - **Still external/backlog after v1.5:** PDF/IDML/DOCX/RTF import, CMYK/ICC/PDF-X/embedded
+    fonts, linked text frames/inline style runs/hyphenation, spellcheck, comments/review,
+    versioned undo history, command palette/custom shortcuts, batch background removal/batch
+    relink, per-row merge image tokens, multi-selection rotation, alt-drag duplicate/step-and-
+    repeat, and editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

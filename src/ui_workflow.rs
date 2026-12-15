@@ -1,4 +1,5 @@
-//! Workflow dialogs: recovery, job progress, data merge and spread preview (v1.3/v1.4).
+//! Workflow dialogs: recovery, job progress, data merge, spread preview, find & replace and the
+//! snippets/templates library (v1.3–v1.5).
 //!
 //! `OxidePublisherApp::render_workflow_windows` is called unconditionally once per frame from
 //! `ui_update`, after the regular modal dialogs. It draws, in order:
@@ -6,14 +7,18 @@
 //! 1. the mandatory auto-save recovery prompt (no close affordance; Recover / Discard only),
 //! 2. the non-modal background-job progress window (title, stage, progress, elapsed, Cancel),
 //! 3. the data-merge / CSV batch-export dialog,
-//! 4. the facing-page spread preview (two pages side by side at 96 DPI, cached by content hash).
+//! 4. the facing-page spread preview (two pages side by side at 96 DPI, cached by content hash),
+//! 5. the Find & Replace dialog (v1.5),
+//! 6. the Snippets & Templates library dialog (v1.5).
 //!
-//! The windows use the shared v1.4 design system (`crate::ui_kit`, `crate::icons` and
+//! The windows use the shared design system (`crate::ui_kit`, `crate::icons` and
 //! `crate::theme::tokens`) for framing, typography, buttons, badges and cards. The module never
 //! builds PDFs/print jobs itself: exports are started through the app methods added by
 //! state-persistence, and page previews use the shared `NativePageRasterizer` so master page
 //! content is included exactly like the printed output.
 
+use crate::find_replace::{FindHit, FindTarget};
+use crate::library;
 use crate::theme::tokens::*;
 use crate::ui_kit::BadgeTone;
 use crate::*;
@@ -26,6 +31,8 @@ const RECOVERY_WINDOW_ID: &str = "oxide_recovery_prompt";
 const JOB_WINDOW_ID: &str = "oxide_job_progress";
 const DATA_MERGE_WINDOW_ID: &str = "oxide_data_merge_dialog";
 const SPREAD_PREVIEW_WINDOW_ID: &str = "oxide_spread_preview";
+const FIND_REPLACE_WINDOW_ID: &str = "oxide_find_replace_dialog";
+const LIBRARY_WINDOW_ID: &str = "oxide_library_dialog";
 
 /// egui temp-data key for the spread-preview texture cache.
 const SPREAD_CACHE_TEMP_ID: &str = "oxide_spread_preview_cache";
@@ -55,6 +62,19 @@ const JOB_WINDOW_BOTTOM_OFFSET: f32 = 44.0;
 /// Recovery summary scroll cap so a long session summary cannot grow the prompt off screen.
 const RECOVERY_SUMMARY_MAX_HEIGHT: f32 = 180.0;
 
+/// v1.5 Find & Replace dialog: ~700 px requested; 720 keeps the six footer actions on one row.
+const FIND_DIALOG_WIDTH: f32 = 720.0;
+const FIND_RESULTS_MAX_HEIGHT: f32 = 200.0;
+/// Preview characters shown per result row (the full preview is in the row tooltip).
+const FIND_PREVIEW_CHARS: usize = 72;
+
+/// v1.5 Snippets & Templates dialog: list scroll caps keep the whole dialog inside a 900 px-high
+/// window; the save-field reserve leaves room for the longest save button.
+const LIBRARY_DIALOG_WIDTH: f32 = 760.0;
+const LIBRARY_LIST_MAX_HEIGHT: f32 = 150.0;
+const LIBRARY_SAVE_BUTTON_RESERVE: f32 = 210.0;
+const LIBRARY_SAVE_FIELD_MIN_WIDTH: f32 = 140.0;
+
 /// Cached page textures for the spread preview. Keyed by page index so shifting pages (reorder,
 /// insert, delete) cannot show a stale page; the stored content hash invalidates the texture when
 /// the page, master page, layers, CSV data or page numbering change.
@@ -83,6 +103,27 @@ struct SpreadPageView<'a> {
     custom_label: Option<&'a str>,
     texture: Option<&'a egui::TextureHandle>,
     is_blank: bool,
+}
+
+/// One rendered row in the Find & Replace results list. Owned so result clicks can jump after
+/// the dialog closure without holding a borrow into `app.find_hits`.
+struct FindResultRow {
+    index: usize,
+    icon: &'static str,
+    label: String,
+    tooltip: String,
+    selected: bool,
+}
+
+/// Deferred action from the Find & Replace dialog. Applied after the window closure so button
+/// handlers never hold a borrow into `app.find_hits`/`app.find_status`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindDialogAction {
+    FindAll,
+    FindNext,
+    FindPrevious,
+    Replace,
+    ReplaceAll,
 }
 
 // ============================================================================
@@ -345,6 +386,82 @@ fn data_merge_settings_summary(
     parts.join("  ·  ")
 }
 
+/// Tag shown for one Find & Replace hit: `"Page N"` or `"Master"`, with `" · Table r,c"` for
+/// table cells. Row/column numbers are 1-based for operators (matching the table inspector).
+fn find_hit_tag(page_index: usize, is_master: bool, table_cell: Option<(usize, usize)>) -> String {
+    let base = if is_master {
+        "Master".to_string()
+    } else {
+        format!("Page {}", page_index + 1)
+    };
+    match table_cell {
+        Some((row, col)) => format!("{}  ·  Table {},{}", base, row + 1, col + 1),
+        None => base,
+    }
+}
+
+/// Row label for one Find & Replace hit: `"tag · preview"`, or just the tag when the preview is
+/// empty. The preview is flattened to one line and truncated with an ellipsis.
+fn find_result_label(tag: &str, preview: &str, max_chars: usize) -> String {
+    let preview = preview_cell(preview, max_chars);
+    if preview.is_empty() {
+        tag.to_string()
+    } else {
+        format!("{}  ·  {}", tag, preview)
+    }
+}
+
+/// `"1 match"` / `"N matches"` badge label for the Find & Replace results header.
+fn match_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 match".to_string()
+    } else {
+        format!("{} matches", count)
+    }
+}
+
+/// `"1 object"` / `"N objects"` count label for a snippet library row.
+fn object_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 object".to_string()
+    } else {
+        format!("{} objects", count)
+    }
+}
+
+/// `"1 page"` / `"N pages"` count label for a custom-template library row.
+fn page_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 page".to_string()
+    } else {
+        format!("{} pages", count)
+    }
+}
+
+/// True when a find/library status reads as a problem, so the status line can use the warning
+/// tone/icon. The app's statuses are plain human-readable strings; errors contain words such as
+/// `failed`, `Error:`, `No matches`, `Enter text`, `no longer valid`, `no current`, or
+/// `select one or more`. Success messages (`Saved …`, `Inserted …`, `Deleted …`, `Match x of y`)
+/// stay neutral.
+fn status_warning_tone(status: &str) -> bool {
+    let lower = status.to_ascii_lowercase();
+    lower.starts_with("error")
+        || lower.contains("failed")
+        || lower.contains("could not")
+        || lower.contains("cannot")
+        || lower.contains("unable")
+        || lower.contains("invalid")
+        || lower.contains("missing")
+        || lower.contains("empty")
+        || lower.contains("no matches")
+        || lower.contains("no current")
+        || lower.contains("no longer valid")
+        || lower.contains("enter text")
+        || lower.contains("no objects")
+        || lower.contains("select one or more")
+        || lower.contains("select at least")
+}
+
 // ============================================================================
 // SPREAD PREVIEW TEXTURE CACHE
 // ============================================================================
@@ -462,6 +579,14 @@ impl OxidePublisherApp {
         // 4) Facing-page spread preview.
         if self.show_spread_preview {
             render_spread_preview(self, ctx, pal);
+        }
+        // 5) Find & Replace dialog (v1.5).
+        if self.show_find_replace_dialog {
+            render_find_replace_dialog(self, ctx, pal);
+        }
+        // 6) Snippets & Templates library dialog (v1.5).
+        if self.show_library_dialog {
+            render_library_dialog(self, ctx, pal);
         }
     }
 }
@@ -1336,6 +1461,621 @@ fn draw_spread_page(
     }
 }
 
+/// Builds one display row for the Find & Replace results list from a search hit.
+fn find_result_row(index: usize, hit: &FindHit, selected_index: usize) -> FindResultRow {
+    let table_cell = match &hit.target {
+        FindTarget::TextFrame => None,
+        FindTarget::TableCell { row, col } => Some((*row, *col)),
+    };
+    let tag = find_hit_tag(hit.page_index, hit.is_master, table_cell);
+    let preview = hit.preview.trim();
+    let tooltip = if preview.is_empty() {
+        tag.clone()
+    } else {
+        format!("{}  ·  {}", tag, preview)
+    };
+    let icon = if table_cell.is_some() {
+        icons::TABLE
+    } else if hit.is_master {
+        icons::PAGES
+    } else {
+        icons::PAGE
+    };
+    FindResultRow {
+        index,
+        icon,
+        label: find_result_label(&tag, preview, FIND_PREVIEW_CHARS),
+        tooltip,
+        selected: index == selected_index,
+    }
+}
+
+/// Renders a one-line status/hint with an info or warning icon. Long messages wrap inside the
+/// available width; warning tone is chosen by [`status_warning_tone`].
+fn status_line(ui: &mut egui::Ui, pal: &StudioPalette, text: &str) {
+    let warning = status_warning_tone(text);
+    let color = if warning { pal.warning } else { pal.text_muted };
+    let icon = if warning { icons::WARNING } else { icons::INFO };
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(icon).size(TYPE_LABEL).color(color));
+        ui.add(
+            egui::Label::new(egui::RichText::new(text).size(TYPE_SMALL).color(color)).wrap(true),
+        );
+    });
+}
+
+/// Find & Replace dialog (v1.5). All results/status are snapshotted before the window closure so
+/// button handlers never hold a borrow into `app.find_hits`; actions are applied after the window
+/// closes. IDs: window `oxide_find_replace_dialog`, inputs `oxide_find_query` /
+/// `oxide_replace_query`, results scroll `oxide_find_results_scroll`.
+fn render_find_replace_dialog(
+    app: &mut OxidePublisherApp,
+    ctx: &egui::Context,
+    pal: StudioPalette,
+) {
+    // Snapshot before borrowing `app` mutably inside the window closure. The hit list/status
+    // refresh on the next frame after any action (the actions repaint via the click/Enter).
+    let selected_index = app.find_index;
+    let result_rows: Vec<FindResultRow> = app
+        .find_hits
+        .iter()
+        .enumerate()
+        .map(|(index, hit)| find_result_row(index, hit, selected_index))
+        .collect();
+    let result_count = app.find_hits.len();
+    let find_status = app.find_status.trim().to_string();
+
+    let mut open = true;
+    let mut close_clicked = false;
+    let mut action: Option<FindDialogAction> = None;
+    let mut jump_to: Option<usize> = None;
+
+    let _ = ui_kit::dialog_window(
+        ctx,
+        FIND_REPLACE_WINDOW_ID,
+        icons::SEARCH,
+        "Find & Replace",
+        FIND_DIALOG_WIDTH,
+        false,
+        &mut open,
+        |ui| {
+            // ---- Query fields ------------------------------------------------------------
+            // Consume the one-shot focus request first (Ctrl+F / Edit menu sets it on open).
+            let want_focus = app.find_focus_requested;
+            ui.label(ui_kit::text_label("Find").color(pal.text_main));
+            ui.add_space(SPACE_1);
+            let find_resp = ui.add(
+                egui::TextEdit::singleline(&mut app.find_query)
+                    .id_source("oxide_find_query")
+                    .hint_text("Search text")
+                    .desired_width(f32::INFINITY),
+            );
+            if want_focus {
+                find_resp.request_focus();
+                app.find_focus_requested = false;
+            }
+            ui.add_space(SPACE_2);
+            ui.label(ui_kit::text_label("Replace with").color(pal.text_main));
+            ui.add_space(SPACE_1);
+            ui.add(
+                egui::TextEdit::singleline(&mut app.replace_query)
+                    .id_source("oxide_replace_query")
+                    .hint_text("Replacement text (leave empty to delete the match)")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(SPACE_2);
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut app.find_match_case, ui_kit::text_label("Match case"));
+                ui.checkbox(&mut app.find_whole_word, ui_kit::text_label("Whole words"));
+                ui.checkbox(
+                    &mut app.find_current_page_only,
+                    ui_kit::text_label("Current page only"),
+                );
+                ui.checkbox(
+                    &mut app.find_include_master,
+                    ui_kit::text_label("Include master page"),
+                );
+            });
+
+            // Buttons that operate on the query are disabled while the query is empty (the app
+            // also reports "Enter text to find." if called directly).
+            let can_find = !app.find_query.is_empty();
+            if can_find && find_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                action = Some(FindDialogAction::FindAll);
+            }
+
+            // ---- Results card ------------------------------------------------------------
+            ui.add_space(SPACE_3);
+            ui_kit::card(ui, &pal, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        ui_kit::text_section(format!("{}  Results", icons::SEARCH))
+                            .color(pal.text_main),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if result_count > 0 {
+                            ui_kit::badge(
+                                ui,
+                                &pal,
+                                &match_count_label(result_count),
+                                BadgeTone::Accent,
+                            );
+                        }
+                    });
+                });
+                ui.add_space(SPACE_1);
+                let status_text = if !find_status.is_empty() {
+                    find_status.as_str()
+                } else if result_count == 0 {
+                    "Enter a search term and press Enter or Find All."
+                } else {
+                    "Select a result to jump to it, or step through with Find Next and Find Previous."
+                };
+                status_line(ui, &pal, status_text);
+                if !result_rows.is_empty() {
+                    ui.add_space(SPACE_2);
+                    egui::ScrollArea::vertical()
+                        .id_source("oxide_find_results_scroll")
+                        .max_height(FIND_RESULTS_MAX_HEIGHT)
+                        .show(ui, |ui| {
+                            for row in &result_rows {
+                                if ui_kit::nav_row(ui, &pal, row.icon, &row.label, row.selected)
+                                    .on_hover_text(&row.tooltip)
+                                    .clicked()
+                                {
+                                    jump_to = Some(row.index);
+                                }
+                            }
+                        });
+                }
+            });
+
+            // ---- Footer actions ----------------------------------------------------------
+            ui_kit::dialog_footer(ui, |ui| {
+                // Right-to-left: Find All is primary/rightmost; Close is leftmost. Visual order:
+                // [Close] [Find Previous] [Find Next] [Replace] [Replace All] [Find All].
+                let find_all = ui
+                    .add_enabled_ui(can_find, |ui| {
+                        ui_kit::primary_button(ui, &pal, Some(icons::SEARCH), "Find All")
+                    })
+                    .inner;
+                let find_all = if can_find {
+                    find_all.on_hover_text("List every match in the document")
+                } else {
+                    find_all.on_disabled_hover_text("Enter text to find first")
+                };
+                if find_all.clicked() {
+                    action = Some(FindDialogAction::FindAll);
+                }
+                ui.add_space(SPACE_1);
+                let replace_all = ui
+                    .add_enabled_ui(can_find, |ui| {
+                        ui_kit::secondary_button(ui, &pal, Some(icons::CHECK), "Replace All")
+                    })
+                    .inner;
+                let replace_all = if can_find {
+                    replace_all.on_hover_text("Replace every match in the current scope")
+                } else {
+                    replace_all.on_disabled_hover_text("Enter text to find first")
+                };
+                if replace_all.clicked() {
+                    action = Some(FindDialogAction::ReplaceAll);
+                }
+                ui.add_space(SPACE_1);
+                let replace = ui
+                    .add_enabled_ui(can_find, |ui| {
+                        ui_kit::secondary_button(ui, &pal, Some(icons::RENAME), "Replace")
+                    })
+                    .inner;
+                let replace = if can_find {
+                    replace.on_hover_text("Replace the selected/current match")
+                } else {
+                    replace.on_disabled_hover_text("Enter text to find first")
+                };
+                if replace.clicked() {
+                    action = Some(FindDialogAction::Replace);
+                }
+                ui.add_space(SPACE_2);
+                let next = ui
+                    .add_enabled_ui(can_find, |ui| {
+                        ui_kit::secondary_button(ui, &pal, Some(icons::ARROW_RIGHT), "Find Next")
+                    })
+                    .inner;
+                let next = if can_find {
+                    next.on_hover_text("Refresh matches and jump to the next one")
+                } else {
+                    next.on_disabled_hover_text("Enter text to find first")
+                };
+                if next.clicked() {
+                    action = Some(FindDialogAction::FindNext);
+                }
+                ui.add_space(SPACE_1);
+                let previous = ui
+                    .add_enabled_ui(can_find, |ui| {
+                        ui_kit::secondary_button(ui, &pal, Some(icons::ARROW_LEFT), "Find Previous")
+                    })
+                    .inner;
+                let previous = if can_find {
+                    previous.on_hover_text("Refresh matches and jump to the previous one")
+                } else {
+                    previous.on_disabled_hover_text("Enter text to find first")
+                };
+                if previous.clicked() {
+                    action = Some(FindDialogAction::FindPrevious);
+                }
+                ui.add_space(SPACE_2);
+                let close = ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close");
+                if close.on_hover_text("Close Find & Replace").clicked() {
+                    close_clicked = true;
+                }
+            });
+        },
+    );
+
+    // Apply deferred actions after the window closure. Closing via X/Close only clears the dialog
+    // flag; the app's Escape path (ui_update::cancel_top_dialog) additionally clears hits/status.
+    if !open || close_clicked {
+        app.show_find_replace_dialog = false;
+    }
+    if let Some(idx) = jump_to {
+        let _ = app.jump_to_find_hit(idx);
+    }
+    match action {
+        Some(FindDialogAction::FindAll) => {
+            let count = app.find_refresh();
+            if count > 0 {
+                let _ = app.jump_to_find_hit(0);
+            }
+        }
+        Some(FindDialogAction::FindNext) => {
+            let _ = app.find_next_hit(true);
+        }
+        Some(FindDialogAction::FindPrevious) => {
+            let _ = app.find_next_hit(false);
+        }
+        Some(FindDialogAction::Replace) => {
+            let _ = app.replace_current_find();
+        }
+        Some(FindDialogAction::ReplaceAll) => {
+            let _ = app.replace_all_find();
+        }
+        None => {}
+    }
+}
+
+/// Snippets & Templates library dialog (v1.5). Lists are re-read each frame (cheap) and cloned
+/// into locals before the window closure, so entry rows never hold a borrow into `app` while
+/// save/insert/delete/open actions mutate it. IDs: window `oxide_library_dialog`, inputs
+/// `oxide_snippet_name_input` / `oxide_template_name_input`, list scrolls
+/// `oxide_library_snippets_scroll` / `oxide_library_templates_scroll`.
+fn render_library_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    // Re-list each frame so saves/deletes show up immediately on the next frame.
+    let snippets = library::list_snippets();
+    let templates = library::list_templates();
+    let library_status = app.library_status.trim().to_string();
+
+    let mut open = true;
+    let mut close_clicked = false;
+    let mut save_snippet = false;
+    let mut insert_snippet: Option<String> = None;
+    let mut delete_snippet: Option<String> = None;
+    let mut save_template = false;
+    let mut open_template: Option<String> = None;
+    let mut delete_template: Option<String> = None;
+
+    let _ = ui_kit::dialog_window(
+        ctx,
+        LIBRARY_WINDOW_ID,
+        icons::FOLDER,
+        "Snippets & Templates",
+        LIBRARY_DIALOG_WIDTH,
+        false,
+        &mut open,
+        |ui| {
+            // ---- Snippets -----------------------------------------------------------------
+            ui_kit::card(ui, &pal, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        ui_kit::text_section(format!("{}  Snippets", icons::COPY))
+                            .color(pal.text_main),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !snippets.is_empty() {
+                            ui_kit::badge(
+                                ui,
+                                &pal,
+                                &format!("{} saved", snippets.len()),
+                                BadgeTone::Neutral,
+                            );
+                        }
+                    });
+                });
+                ui.add_space(SPACE_1);
+                ui.add(
+                    egui::Label::new(ui_kit::text_muted_body(
+                        &pal,
+                        "Save the selected objects (relative positions and groups are kept) as a reusable snippet, then insert a copy onto the current page.",
+                    ))
+                    .wrap(true),
+                );
+                ui.add_space(SPACE_2);
+                ui.horizontal(|ui| {
+                    let field_width =
+                        (ui.available_width() - LIBRARY_SAVE_BUTTON_RESERVE - SPACE_2)
+                            .max(LIBRARY_SAVE_FIELD_MIN_WIDTH);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.snippet_name_buffer)
+                            .id_source("oxide_snippet_name_input")
+                            .hint_text("Snippet name")
+                            .desired_width(field_width),
+                    );
+                    ui.add_space(SPACE_2);
+                    let save =
+                        ui_kit::secondary_button(ui, &pal, Some(icons::SAVE), "Save Selection");
+                    if save
+                        .on_hover_text("Save the current selection as a reusable snippet")
+                        .clicked()
+                    {
+                        save_snippet = true;
+                    }
+                });
+                ui.add_space(SPACE_2);
+                if snippets.is_empty() {
+                    ui_kit::empty_state(
+                        ui,
+                        &pal,
+                        icons::COPY,
+                        "No saved snippets",
+                        "Select objects on the page, enter a name above, and choose Save Selection to add one here.",
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_source("oxide_library_snippets_scroll")
+                        .max_height(LIBRARY_LIST_MAX_HEIGHT)
+                        .show(ui, |ui| {
+                            for (idx, entry) in snippets.iter().enumerate() {
+                                let name = entry.name.clone();
+                                if idx > 0 {
+                                    ui.add_space(SPACE_1);
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(icons::COPY)
+                                            .size(TYPE_LABEL)
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.add_space(SPACE_1);
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&name)
+                                                    .size(TYPE_LABEL)
+                                                    .font(semibold_font(TYPE_LABEL))
+                                                    .color(pal.text_main),
+                                            )
+                                            .wrap(false),
+                                        )
+                                        .on_hover_text(&name);
+                                        ui.label(ui_kit::text_muted(
+                                            &pal,
+                                            object_count_label(entry.element_count),
+                                        ));
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TRASH,
+                                                &format!("Delete snippet \"{}\"", name),
+                                                false,
+                                            ) {
+                                                delete_snippet = Some(name.clone());
+                                            }
+                                            ui.add_space(SPACE_1);
+                                            let insert = ui_kit::secondary_button(
+                                                ui,
+                                                &pal,
+                                                Some(icons::PLUS),
+                                                "Insert",
+                                            );
+                                            if insert
+                                                .on_hover_text(
+                                                    "Insert this snippet onto the current page",
+                                                )
+                                                .clicked()
+                                            {
+                                                insert_snippet = Some(name.clone());
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                }
+            });
+
+            ui.add_space(SPACE_3);
+
+            // ---- Custom templates ---------------------------------------------------------
+            ui_kit::card(ui, &pal, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        ui_kit::text_section(format!("{}  Custom Templates", icons::PAGES))
+                            .color(pal.text_main),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !templates.is_empty() {
+                            ui_kit::badge(
+                                ui,
+                                &pal,
+                                &format!("{} saved", templates.len()),
+                                BadgeTone::Neutral,
+                            );
+                        }
+                    });
+                });
+                ui.add_space(SPACE_1);
+                ui.add(
+                    egui::Label::new(ui_kit::text_muted_body(
+                        &pal,
+                        "Save the whole document as a custom template, then start a new document from it. Custom templates also appear under File ▸ New from Template.",
+                    ))
+                    .wrap(true),
+                );
+                ui.add_space(SPACE_2);
+                ui.horizontal(|ui| {
+                    let field_width =
+                        (ui.available_width() - LIBRARY_SAVE_BUTTON_RESERVE - SPACE_2)
+                            .max(LIBRARY_SAVE_FIELD_MIN_WIDTH);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.template_name_buffer)
+                            .id_source("oxide_template_name_input")
+                            .hint_text("Template name")
+                            .desired_width(field_width),
+                    );
+                    ui.add_space(SPACE_2);
+                    let save = ui_kit::secondary_button(
+                        ui,
+                        &pal,
+                        Some(icons::SAVE),
+                        "Save Current Document",
+                    );
+                    if save
+                        .on_hover_text("Save the current document as a custom template")
+                        .clicked()
+                    {
+                        save_template = true;
+                    }
+                });
+                ui.add_space(SPACE_2);
+                if templates.is_empty() {
+                    ui_kit::empty_state(
+                        ui,
+                        &pal,
+                        icons::PAGES,
+                        "No custom templates",
+                        "Name the current document above and choose Save Current Document; it will also appear under File ▸ New from Template.",
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_source("oxide_library_templates_scroll")
+                        .max_height(LIBRARY_LIST_MAX_HEIGHT)
+                        .show(ui, |ui| {
+                            for (idx, entry) in templates.iter().enumerate() {
+                                let name = entry.name.clone();
+                                if idx > 0 {
+                                    ui.add_space(SPACE_1);
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(icons::PAGES)
+                                            .size(TYPE_LABEL)
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.add_space(SPACE_1);
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&name)
+                                                    .size(TYPE_LABEL)
+                                                    .font(semibold_font(TYPE_LABEL))
+                                                    .color(pal.text_main),
+                                            )
+                                            .wrap(false),
+                                        )
+                                        .on_hover_text(&name);
+                                        ui.label(ui_kit::text_muted(
+                                            &pal,
+                                            page_count_label(entry.page_count),
+                                        ));
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TRASH,
+                                                &format!("Delete template \"{}\"", name),
+                                                false,
+                                            ) {
+                                                delete_template = Some(name.clone());
+                                            }
+                                            ui.add_space(SPACE_1);
+                                            let new_doc = ui_kit::secondary_button(
+                                                ui,
+                                                &pal,
+                                                Some(icons::NEW),
+                                                "New Document",
+                                            );
+                                            if new_doc
+                                                .on_hover_text(
+                                                    "Open this template as a new document tab",
+                                                )
+                                                .clicked()
+                                            {
+                                                open_template = Some(name.clone());
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                }
+            });
+
+            if !library_status.is_empty() {
+                ui.add_space(SPACE_3);
+                status_line(ui, &pal, &library_status);
+            }
+
+            ui_kit::dialog_footer(ui, |ui| {
+                let close = ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close");
+                if close
+                    .on_hover_text("Close the Snippets & Templates library")
+                    .clicked()
+                {
+                    close_clicked = true;
+                }
+            });
+        },
+    );
+
+    // Apply deferred actions after the window closure. Save/delete keep the dialog open (the
+    // status line and re-listed rows update next frame); insert/new-document close on success.
+    let mut close_dialog = close_clicked || !open;
+    if save_snippet {
+        let _ = app.save_selection_as_snippet();
+    }
+    if let Some(name) = insert_snippet {
+        if app.insert_snippet_named(&name).is_ok() {
+            close_dialog = true;
+        }
+    }
+    if let Some(name) = delete_snippet {
+        let _ = app.delete_snippet_named(&name);
+    }
+    if save_template {
+        let _ = app.save_current_as_template();
+    }
+    if let Some(name) = open_template {
+        if app.open_custom_template(&name).is_ok() {
+            close_dialog = true;
+        }
+    }
+    if let Some(name) = delete_template {
+        let _ = app.delete_template_named(&name);
+    }
+    if close_dialog {
+        app.show_library_dialog = false;
+    }
+}
+
 // ============================================================================
 // TESTS (pure helpers only; no egui window or rasterizer is exercised)
 // ============================================================================
@@ -1580,5 +2320,69 @@ mod tests {
         assert!(summary.contains("Saddle-stitch booklet"));
         assert!(summary.contains("PDF vector: on (experimental)"));
         assert!(summary.contains("JPEG quality: Auto (DPI-based)"));
+    }
+
+    #[test]
+    fn find_hit_tags_and_labels_cover_pages_master_and_table_cells() {
+        assert_eq!(find_hit_tag(0, false, None), "Page 1");
+        assert_eq!(find_hit_tag(2, false, None), "Page 3");
+        assert_eq!(find_hit_tag(0, true, None), "Master");
+        assert_eq!(find_hit_tag(0, false, Some((0, 0))), "Page 1  ·  Table 1,1");
+        assert_eq!(find_hit_tag(4, true, Some((4, 2))), "Master  ·  Table 5,3");
+
+        assert_eq!(
+            find_result_label("Page 1", "Hello world", 72),
+            "Page 1  ·  Hello world"
+        );
+        // Newlines/tabs are flattened and the preview is truncated with an ellipsis.
+        assert_eq!(
+            find_result_label("Page 1", "line1\nline2", 72),
+            "Page 1  ·  line1 line2"
+        );
+        assert_eq!(find_result_label("Page 1", "   ", 72), "Page 1");
+        let long = "x".repeat(100);
+        let label = find_result_label("Page 2", &long, 20);
+        assert!(label.starts_with("Page 2  ·  "));
+        assert!(label.ends_with('…'));
+        assert!(label.chars().count() <= "Page 2  ·  ".chars().count() + 20);
+    }
+
+    #[test]
+    fn library_and_match_count_labels_are_pluralized() {
+        assert_eq!(match_count_label(0), "0 matches");
+        assert_eq!(match_count_label(1), "1 match");
+        assert_eq!(match_count_label(7), "7 matches");
+        assert_eq!(object_count_label(1), "1 object");
+        assert_eq!(object_count_label(3), "3 objects");
+        assert_eq!(page_count_label(1), "1 page");
+        assert_eq!(page_count_label(12), "12 pages");
+    }
+
+    #[test]
+    fn status_warning_tone_distinguishes_errors_from_success() {
+        assert!(status_warning_tone("Enter text to find."));
+        assert!(status_warning_tone("No matches for \"foo\"."));
+        assert!(status_warning_tone(
+            "Match no longer valid; run Find again."
+        ));
+        assert!(status_warning_tone("No current match; run Find first."));
+        assert!(status_warning_tone("Snippet save failed: name is empty"));
+        assert!(status_warning_tone("Error: library folder missing"));
+        assert!(status_warning_tone(
+            "Select one or more objects to save as a snippet"
+        ));
+        assert!(status_warning_tone("Template load failed: corrupt file"));
+
+        assert!(!status_warning_tone("3 match(es)."));
+        assert!(!status_warning_tone("Match 1 of 3 · Page 2"));
+        assert!(!status_warning_tone("Replaced 2 match(es) · 1 remaining."));
+        assert!(!status_warning_tone(
+            "Saved snippet \"Header\" (3 objects)."
+        ));
+        assert!(!status_warning_tone(
+            "Inserted snippet \"Header\" (3 objects)."
+        ));
+        assert!(!status_warning_tone("Deleted template \"Brochure\"."));
+        assert!(!status_warning_tone("Opened custom template \"Brochure\"."));
     }
 }

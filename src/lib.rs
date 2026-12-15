@@ -5,14 +5,17 @@
 //! entry point (`src/main.rs`) is intentionally thin.
 
 pub mod app;
+pub mod find_replace;
 pub mod icons;
 pub mod imposition;
 pub mod jobs;
+pub mod library;
 pub mod model;
 pub mod multi_edit;
 pub mod pdf_export;
 pub mod print_diag;
 pub mod sample_page;
+pub mod table_csv;
 pub mod text_layout;
 pub mod theme;
 pub mod ui_canvas;

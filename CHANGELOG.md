@@ -1,5 +1,86 @@
 # Changelog
 
+## [1.5.0] — Productivity pass (2026-12-15)
+
+A workflow release focused on removing repetitive typing, selecting and rebuilding. All
+additions are native/offline and covered by unit tests; the existing canvas, print/PDF and
+recovery paths are unchanged.
+
+### Find & Replace
+- New **Edit → Find & Replace… (`Ctrl+F`)**, available even while typing/editing a text frame.
+  Searches text-frame text and table cells across all pages and the master page, with Match case,
+  Whole words, Current page only and Include master page options.
+- Results list with page/Master/table-cell context and click-to-jump; Find Next/Previous,
+  Replace (current match) and Replace All. Both replace actions are one undo step (verified with
+  `Ctrl+Z`); stale hits are validated before replacing.
+- Token-safe matching: `{#page}`, `{#serial}`, `{#column}` placeholders are never partially
+  rewritten by ordinary queries (e.g. replacing `PAGE` leaves `{#page}` intact); a query that is
+  exactly the whole token can still target it. Literal matching is Unicode-aware and
+  newline-safe; max 10,000 listed hits.
+
+### Named Text Styles
+- New **Text Styles** inspector section for text frames: save the primary frame's typography
+  under a name (same name updates it), apply a style to every selected text frame (multi-selection
+  supported, one undo step), and delete presets. Empty names fall back automatically; styles are
+  clamped/validated and capped at 128 per document.
+- `PublisherDocument.text_styles` travels with `.oxpub`, templates and packaged projects; older
+  documents load with an empty list (`serde(default)`). Styles are frame-level snapshots, not
+  linked paragraph/character styles.
+
+### Select All by type
+- New **Edit → Select All** submenu: All Objects (`Ctrl+A`), Images (`Ctrl+Shift+I`), Text Frames
+  (`Ctrl+Shift+T`), Shapes, Tables, Same Type as Primary and Active Layer. Group-safe; only
+  editable visible/unlocked objects on the active page (or master view) are selected.
+- Select all images then drag the combined selection handles to resize the whole image set; this
+  pairs with the 1.4.2 multi-selection resize.
+
+### Table CSV import
+- **Table Grid & Cell Geometry → Import CSV…** replaces the selected table with a CSV file,
+  including the header row as row 1. Rows/columns grow as needed (up to 512×512), the frame size
+  is preserved, old column/row tracks are reused as relative weights (4 pt floor), and existing
+  table styling (padding, borders, header/zebra fills) is kept. One undo step.
+
+### Snippets & Custom Templates
+- New **File/Insert → Templates & Snippets…** dialog and **File → New from Template → Custom
+  Templates** entries.
+- Save the current selection as a named snippet (relative positions, groups, fresh IDs and group
+  IDs on insert, centred on the active page, active usable layer); insert copies with one undo
+  step and selects the inserted objects. Save the current document as a named custom template and
+  open it as a new tab; delete either entry. Names are sanitized (Windows-safe, no traversal);
+  snippets are capped at 500 objects / 32 MiB, templates at 64 MiB; corrupt files are skipped.
+- Files live under app data (`snippets/*.snippet.json`, `templates/*.oxpub`).
+
+### Fixes / polish
+- CSV file picker title is now generic ("Load CSV File") since it serves both data merge and table
+  import.
+- Template saves validate the document before writing; text style saves/repairs are covered by
+  validation and content-fingerprint dirty tracking.
+- Find/Library dialogs are modal-gated, Escape/close-aware, focus the query on open, fit a
+  1400×900 window, and use the existing button/card/nav-row components.
+
+### Verification
+- **238 unit tests** pass (up from 192): find/replace (11 incl. tokens/Unicode/tables/master),
+  library (11), table CSV grid (15), text styles/model (6 new), dialog/UI helper tests.
+- `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` and
+  `cargo check --all-targets` are clean.
+- Live-verified in the debug build: Find All/Replace All/undo while editing (including `Ctrl+F`
+  during inline editing); save/apply text style (32 pt heading → 14 pt body style); select all
+  images (`Ctrl+Shift+I`) then combined-handle resize (1.7901 → 2.2189 in for all three, text
+  frames untouched); 3×3 table → CSV import (4×4 with header, weighted tracks); save snippet,
+  insert copy, save custom template, open it from File → New from Template, delete both entries,
+  and confirm library persistence across restart. The 1.5.0 release build was smoke-tested
+  (`Ctrl+F` dialog, Snippets & Templates dialog, `oxide-diag 1.5.0`) and the installer
+  silent-install/uninstall passed (`oxide-diag 1.5.0`).
+- Evidence screenshots: `target/release/ui-verification-v150/` including
+  `contact-sheet-v150.png`.
+
+### Not in this pass
+- Linked text frames/inline style runs/hyphenation, spellcheck, PDF/IDML/DOCX import,
+  CMYK/ICC/PDF-X/embedded fonts, comments/review, version history, command palette/shortcut
+  editor, batch background removal/relink/per-row merge images, multi-selection rotation,
+  alt-drag duplicate/step-and-repeat, and editable group-level numeric inspector transforms.
+  These are larger or platform-level items and were not bundled into this release.
+
 ## [1.4.2] — Multi-selection canvas resize (2026-12-15)
 
 - **Dragging a resize handle with multiple objects selected now resizes every selected object**,
