@@ -55,10 +55,11 @@
 - 189 tests: palette contrast targets, installed design tokens, icon glyph integrity, UI-kit
   headless layout (including fixed-width cards), workflow helper tests, plus all existing
   canvas/model/PDF/print/state tests.
-- Live-verified at 1900×1000, 1400×900 and 125% UI scale in light and dark mode: tool rail,
-  menus, topbar rows, More overflow menu, inspector sections/empty state, pages/layers/print
-  decks, Print Setup (light/dark, scrolled actions), mandatory recovery prompt and restore,
-  data merge empty/populated/export job progress, spread preview, and canvas selection chrome.
+- Live-verified at 1900×1000 in light and dark, at 1400×900 in dark, and at 125% UI scale in dark
+  (blank workspace): tool rail, menus, topbar rows, More overflow menu, inspector
+  sections/empty state, pages/layers/print decks, Print Setup (both themes, scrolled actions),
+  mandatory recovery prompt and restore, data merge empty/populated and export job progress,
+  spread preview, and canvas selection chrome.
 
 ## [1.3.0] — Production Workflow release (2026-12-15)
 
