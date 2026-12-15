@@ -1,5 +1,55 @@
 # Changelog
 
+## [1.16.0] — Opt-in tagged PDF (basic accessibility structure) (2026-12-16)
+
+Fifth phase of the in-process gap work. No new DLLs/dependencies/support files. Untagged raster and
+vector output remain unchanged; tagging is opt-in and vector-only.
+
+### Tagged PDF
+- `PdfExportOptions` gains `tagged` (default false) and `tagged_language`; `PrintSetupSettings` gains
+  persisted `pdf_tagged` and `pdf_language` (`en-US`) with serde defaults, included in content/dirty
+  fingerprints. UI adds **Tagged PDF (experimental, requires Vector PDF)** (checking it auto-enables
+  Vector PDF; clearing Vector PDF clears tagged) and a compact **PDF language** field in Print Setup.
+- Vector export emits a basic structure tree: `/StructTreeRoot` → `/Document` → one `/Sect` per
+  exported page → `/P` for text frames/tables and `/Figure` for pictures, with `/P`/`/Pg`/`/K` and
+  `/Alt` from the picture's Alt text. ParentTree `/Nums` maps page `/StructParents` to struct
+  element arrays by MCID; pages get `/Tabs /S`. Catalog adds `/MarkInfo << /Marked true >>`, `/Lang`,
+  `/ViewerPreferences << /DisplayDocTitle true >>`, and `/StructTreeRoot`. Decorative pictures,
+  shapes and crop marks become artifacts; master content is tagged per page in existing paint order.
+- Content streams wrap tagged elements in `/<Tag> << /MCID n >> BDC ... EMC`; raster, untagged
+  vector, default output and all prior rendering paths are unchanged. Structure objects are
+  appended after existing objects; Xref object IDs remain ascending.
+- Tagged exports are single-page vector only: N-up/Booklet tagged requests are rejected with a clear
+  message at app and builder level (rather than silently emitting untagged output). A tagged request
+  passed to the exporter with vector disabled fails validation. `oxide-diag` still emits untagged
+  PDFs; batch uses same forced-vector options and its settings summary does not mention the flag.
+- This is **not PDF/UA/PDF/A**: base-14 fonts are not embedded, no heading/list roles, tables are one
+  coarse `/P` (no Table/TR/TD), shapes are artifacts, reading order is paint order, and pictures with
+  empty alt are figures without `/Alt`. `/Lang` trims/falls back to en-US and is not BCP-47 validated.
+
+### Tests and verification
+- **527 tests passed, 0 failed** (+9 pdf_export +1 model; plus extended app fingerprint test; 517
+  baseline). fmt and clippy clean.
+- New tests cover tagged/non-vector validation, N-up tagged rejection, untagged default unchanged,
+  catalog/structure/ParentTree/StructParents chains, master/page reading order, text/table `/P`,
+  picture `/Figure` + `/Alt`, decorative/shape artifacts, language/alt escaping, blank pages,
+  raster never tagged, settings serde defaults and dirty tracking.
+- Python validation (pypdf 7.2.0 + PyMuPDF 1.28.2, strict) passed for blank, marks, described image
+  (including UTF-16 alt "Café graphic"), untagged vector and raster samples. Live GUI export of the
+  v16 demo with Tagged PDF + Vector PDF enabled produced a 1-page PDF with `/Marked true`, `/Lang
+  en-US`, `/StructTreeRoot`, 4 tags and 1 artifact; the same validator reported pypdf/pymupdf OK
+  (live sample under `target/tagged-validation/sample-tagged-live.pdf`).
+- Installer smoke: silent install → `oxide-diag 1.16.0` → silent uninstall.
+
+### Known residuals
+- Not PDF/UA or PDF/A; fonts remain base-14/non-embedded; no heading/list roles; tables coarsely
+  tagged; shapes are artifacts; no reading-order controls or accessibility checker; N-up/booklet
+  tagged rejected; language not BCP-47 validated and language/tag changes dirty even untagged
+  exports; CLI/batch behavior as above. Accessible-PDF phase remains open beyond basic tags.
+- Remaining structural phases: cross-page text flow/sections/spreads; automatic native table
+  pagination/true row growth; next-style/character styles/paragraph controls; full WYSIWYG; plus
+  named/persisted history, CMYK/ICC/PDF-X/embedded fonts, comments and advanced Find/paste.
+
 ## [1.15.0] — Based-on paragraph style inheritance (2026-12-16)
 
 Fourth phase of the in-process gap work. No DLLs/dependencies/support files. `.oxpub` gains only

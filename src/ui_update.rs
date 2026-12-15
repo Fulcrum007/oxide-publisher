@@ -6382,12 +6382,41 @@ impl eframe::App for OxidePublisherApp {
                                         }
                                     });
                             });
-                            ui.checkbox(
+                            let vector_toggle = ui.checkbox(
                                 &mut self.print_setup_settings.pdf_vector,
                                 "Vector PDF (experimental)",
                             )
                             .on_hover_text("Uses the vector PDF builder even on Windows. Experimental: complex effects may still rasterize. Applies to PDF exports, not to printer output.");
-                            ui.label(ui_kit::text_muted(&pal, "PDF options apply to single-page, N-up and booklet exports. Printing always uses the selected DPI."));
+                            if vector_toggle.changed() && !self.print_setup_settings.pdf_vector {
+                                // Vector PDF is a prerequisite for tagged PDF: clearing it also
+                                // clears the tagged option so the two can never disagree.
+                                self.print_setup_settings.pdf_tagged = false;
+                            }
+                            let tagged_toggle = ui.checkbox(
+                                &mut self.print_setup_settings.pdf_tagged,
+                                "Tagged PDF (experimental, requires Vector PDF)",
+                            )
+                            .on_hover_text("Adds a basic tagged-PDF structure tree and marked content for screen readers. Requires Vector PDF and single-page exports (One page per sheet). Not PDF/UA: fonts stay base-14/not embedded, tables are tagged coarsely and shapes are artifacts. Applies to PDF exports, not to printer output.");
+                            if tagged_toggle.changed() && self.print_setup_settings.pdf_tagged {
+                                // Checking Tagged PDF auto-enables Vector PDF.
+                                self.print_setup_settings.pdf_vector = true;
+                            }
+                            if self.print_setup_settings.pdf_tagged {
+                                // Repair an inconsistent loaded/crafted state: tagged always
+                                // implies vector, so the two options can never disagree.
+                                self.print_setup_settings.pdf_vector = true;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(ui_kit::text_label("PDF language:"));
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut self.print_setup_settings.pdf_language,
+                                    )
+                                    .desired_width(76.0_f32),
+                                )
+                                .on_hover_text("Language tag written to tagged PDF /Lang (for example en-US). Leave blank to use en-US.");
+                            });
+                            ui.label(ui_kit::text_muted(&pal, "PDF options apply to single-page, N-up and booklet exports; Tagged PDF applies to single-page vector exports only. Printing always uses the selected DPI."));
 
                             ui.add_space(SPACE_1);
 
@@ -9251,7 +9280,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.15.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.16.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -9408,7 +9437,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.15.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.16.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -9446,6 +9475,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("3. Place text, images, tables, and vector shapes using the left tool rail or Insert menu.");
                                         ui.label("4. Review the Print / Preflight deck in the right inspector to catch low-DPI images, overset text, bleed gaps, or missing image alt text (an informational accessibility advisory).");
                                         ui.label("5. Open File -> Print & Multi-Up Layout Setup (Ctrl+P) to tile onto your target paper and print or export PDF (Ctrl+E).");
+                                        ui.label("• Print Setup -> Tagged PDF (experimental) adds basic structure tags, image alt text and a document language for single-page Vector PDF exports. It is not PDF/UA: fonts are not embedded, tables are coarsely tagged, reading order is paint order, and N-up/booklet tagged exports are rejected.");
                                         ui.label("6. Bring in a Word document with File -> Import Word Document (.docx)... (or drop a .docx on the canvas); review the Word Import Report for approximations/skips and save the editable tab as a new .oxpub.");
                                         ui.label("• Long Word tables split by row at page/column boundaries with leading header rows repeated. For a native table, Properties -> Table -> Pagination -> Repeat header rows + Split Table Across Pages performs an explicit one-time split; later edits and other objects do not reflow automatically.");
                                     }

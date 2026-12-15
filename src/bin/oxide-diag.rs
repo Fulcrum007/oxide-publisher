@@ -325,6 +325,8 @@ fn build_options(
     PdfExportOptions {
         jpeg_quality: None,
         vector,
+        tagged: false,
+        tagged_language: None,
         page_indices,
         metadata_title: title.map(str::to_string),
         metadata_author: author.map(str::to_string),

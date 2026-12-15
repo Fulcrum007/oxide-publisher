@@ -2413,6 +2413,16 @@ pub struct PrintSetupSettings {
     /// Experimental: force the vector PDF builder even on Windows.
     #[serde(default)]
     pub pdf_vector: bool,
+    /// Experimental basic tagged/accessible PDF (structure tree + marked content).
+    /// Requires `pdf_vector`; the export path validates this. This is not a PDF/UA
+    /// claim: fonts remain base-14/not embedded and tables/shapes are only coarsely
+    /// tagged.
+    #[serde(default)]
+    pub pdf_tagged: bool,
+    /// Document language written to the PDF catalog `/Lang` entry (and used by
+    /// tagged PDF exports). Blank values fall back to `en-US` at export time.
+    #[serde(default = "default_pdf_language")]
+    pub pdf_language: String,
     /// Saddle-stitch creep compensation in points (only used by `PrintLayoutMode::Booklet`);
     /// maximum shift at the innermost physical sheet, linear from 0 at the outermost sheet.
     #[serde(default)]
@@ -2421,6 +2431,10 @@ pub struct PrintSetupSettings {
 
 fn default_print_dpi() -> f32 {
     300.0_f32
+}
+
+fn default_pdf_language() -> String {
+    "en-US".to_string()
 }
 
 impl Default for PrintSetupSettings {
@@ -2451,6 +2465,8 @@ impl Default for PrintSetupSettings {
             mirror_image: false,
             pdf_jpeg_quality: PdfJpegQuality::Auto,
             pdf_vector: false,
+            pdf_tagged: false,
+            pdf_language: default_pdf_language(),
             booklet_creep_pt: 0.0_f32,
         }
     }
@@ -10081,6 +10097,40 @@ mod tests {
         });
         doc.repair_loaded_document().unwrap();
         assert_eq!(doc.print_setup.as_ref().unwrap().booklet_creep_pt, 0.0);
+    }
+
+    #[test]
+    fn print_setup_tagged_pdf_fields_default_serialize_and_dirty() {
+        let defaults = PrintSetupSettings::default();
+        assert!(!defaults.pdf_tagged);
+        assert_eq!(defaults.pdf_language, "en-US");
+
+        // Older files without the tagged/language fields get the documented
+        // defaults (false / en-US), while unrelated fields still load.
+        let legacy: PrintSetupSettings = serde_json::from_str(r#"{"pdf_vector":true}"#).unwrap();
+        assert!(legacy.pdf_vector);
+        assert!(!legacy.pdf_tagged);
+        assert_eq!(legacy.pdf_language, "en-US");
+
+        let mut setup = defaults.clone();
+        setup.pdf_tagged = true;
+        setup.pdf_language = "de-DE".to_string();
+        let json = serde_json::to_string(&setup).unwrap();
+        assert!(json.contains("\"pdf_tagged\":true"), "json: {json}");
+        assert!(json.contains("\"pdf_language\":\"de-DE\""), "json: {json}");
+        let back: PrintSetupSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, setup);
+
+        // Both settings are document content, so either change the content
+        // baseline used for dirty tracking (content_json embeds the print setup).
+        let doc = blank_doc();
+        let base = doc.content_json(&defaults);
+        let mut tagged = defaults.clone();
+        tagged.pdf_tagged = true;
+        assert_ne!(doc.content_json(&tagged), base, "pdf_tagged must dirty");
+        let mut language = defaults.clone();
+        language.pdf_language = "de-DE".to_string();
+        assert_ne!(doc.content_json(&language), base, "pdf_language must dirty");
     }
 
     // ------------------------------------------------------------------

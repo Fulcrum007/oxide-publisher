@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.15.0
+# Oxide Studio Publisher Pro 1.16.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -33,7 +33,11 @@ and **rich-run previews in the inline text editor** (bold/italic/color/size/deco
 character run while editing). Version 1.15 adds **based-on paragraph style inheritance** (effective
 snapshots, per-field override masks, parent-change propagation to descendants and linked frames,
 cycle-safe base changes, and guarded delete/duplicate/load repair). Next-style, character
-styles and full WYSIWYG wrap fidelity remain future work. Version 1.5 "Productivity"
+styles and full WYSIWYG wrap fidelity remain future work. Version 1.16 adds an opt-in **Tagged PDF**
+export for the experimental vector path: basic structure tree/marked content, text/table paragraphs,
+picture figures with alt text, artifacts for decorative/shape content, document language and
+title display preference. It is not PDF/UA (fonts are not embedded; tables are coarsely tagged).
+Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -287,7 +291,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 517 unit tests at the time of writing
+cargo test                              # 527 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -369,6 +373,17 @@ configured. Without a certificate the artifacts are unsigned.
   (all/custom/current previewed page), crop marks, and an experimental **vector** builder
   (`Vector PDF` in Print Setup). Single-page export honors the page range; N-up/Booklet honor the
   side/sheet range.
+- **Tagged PDF (experimental)** (Print Setup; auto-enables Vector PDF): adds a basic structure tree
+  and marked content (`/StructTreeRoot` → `/Document` → per-page `/Sect` and `/P`/`/Figure`
+  elements), `/MarkInfo`, `/Tabs /S`, page `/StructParents` + `/ParentTree`, a PDF language
+  (`/Lang`; default `en-US`, editable in Print Setup) and `/ViewerPreferences /DisplayDocTitle`.
+  Text frames and tables are tagged as paragraphs, non-decorative pictures as figures with `/Alt`
+  from their Alt text, decorative pictures and shapes/crop marks as artifacts. Reading order is
+  the existing paint order (master content then page elements). Tagged output is single-page vector
+  only (N-up/Booklet rejected). It is a basic tagged PDF, **not PDF/UA**: fonts remain base-14 and
+  are not embedded, tables are one coarse paragraph (no `/Table`/`TR`/`TD`), shapes have no roles,
+  pictures with empty alt are tagged as figures without `/Alt`, and there are no heading/list roles
+  or user-controlled reading order. Default untagged raster/vector output is unchanged.
 - Crop marks reserve at least 18 pt bleed, fit that reserve, and interior N-up marks are limited
   by the available gutter. Zero-gutter sheets draw no interior marks.
 - Master-page content is always included in print/PDF/preview/thumbnails; the "Show Master Page
@@ -635,15 +650,28 @@ configured. Without a certificate the artifacts are unsigned.
       but not editable. The Style Manager's base/definition change is one undo transaction; there
       is no app-instance unit test of that wrapper (the underlying combined model path is tested),
       though it was live-verified.
-  - **Still external/backlog after v1.15:** next-style, character-style editing, paragraph
+  - **v1.16 tagged PDF limits**:
+    - Tagging is opt-in, vector-only and single-page/One-page-per-sheet only; N-up/Booklet tagged
+      exports are rejected with a clear error. It is a basic tagged structure, **not PDF/UA/PDF/A**:
+      base-14 fonts remain non-embedded, there are no heading/list roles, table tags are one coarse
+      `/P` per table (no `/Table`/`TR`/`TD` cell semantics), shapes are artifacts, and pictures
+      with empty alt are `/Figure` without `/Alt` (preflight still warns). Reading order is paint
+      order (master elements before page elements), with no user control or accessibility checker
+      beyond missing-alt/DPI advisories. `/Lang` defaults to `en-US`, is trimmed/blank-fallback and
+      not BCP-47 validated; language changes mark the document dirty even for untagged exports.
+      `/Lang` is emitted only when tagged; default untagged raster/vector output remains unchanged.
+      Batch uses the same forced-vector options, and the batch settings summary does not mention
+      the tagged flag; the CLI `oxide-diag` still emits untagged PDFs. A tagged request from code
+      with vector disabled fails validation rather than silently untagging.
+  - **Still external/backlog after v1.16:** next-style, character-style editing, paragraph
     controls (spacing/keep/tabs), table/cell/object styles, automatic native table pagination/
     reflow and persisted header metadata, multi-section page setups and first/even/odd headers,
     fields/TOC/cross-references/footnotes, comments/track changes, resize-handle snapping, advanced
-    formatting/regex Find & Replace, paste options, tagged/accessible PDF and document reading-order
-    checks, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version history,
-    command palette/custom shortcuts, batch background removal/batch relink, per-row merge image
-    tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level
-    numeric transforms in the inspector.
+    formatting/regex Find & Replace, paste options, PDF/UA features (embedded fonts, heading/table
+    roles, reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts,
+    named/persisted version history, command palette/custom shortcuts, batch background removal/batch
+    relink, per-row merge image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat,
+    and editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

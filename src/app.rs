@@ -7110,7 +7110,8 @@ impl OxidePublisherApp {
     }
 
     /// Build the PDF job options from the live print setup (JPEG quality,
-    /// experimental vector flag, metadata). Page selection is passed separately.
+    /// experimental vector/tagged flags, document language, metadata). Page
+    /// selection is passed separately.
     fn pdf_export_options(&self, page_indices: Option<Vec<usize>>) -> PdfExportOptions {
         let title = self
             .doc
@@ -7138,9 +7139,15 @@ impl OxidePublisherApp {
                     Some(a.to_string())
                 }
             });
+        let tagged = self.print_setup_settings.pdf_tagged;
         PdfExportOptions {
             jpeg_quality: self.print_setup_settings.pdf_jpeg_quality.jpeg_quality(),
-            vector: self.print_setup_settings.pdf_vector,
+            // Tagged PDF is only produced by the vector builder; forcing vector
+            // here makes a tagged request never fall back to an untagged raster
+            // file even if the persisted settings are inconsistent.
+            vector: self.print_setup_settings.pdf_vector || tagged,
+            tagged,
+            tagged_language: Some(self.print_setup_settings.pdf_language.clone()),
             page_indices,
             metadata_title: Some(title),
             metadata_author: author,
@@ -7179,6 +7186,12 @@ impl OxidePublisherApp {
             PdfExportMode::ForceNup => true,
             PdfExportMode::LayoutAware => layout != PrintLayoutMode::OnePagePerSheet,
         };
+        if self.print_setup_settings.pdf_tagged && use_nup {
+            self.notify(
+                "Tagged PDF is only supported for single-page vector exports (One page per sheet). Switch the layout or turn off Tagged PDF.",
+            );
+            return;
+        }
         let mut page_indices: Option<Vec<usize>> = None;
         let mut sheet_count: Option<usize> = None;
         if use_nup {
@@ -7382,6 +7395,12 @@ impl OxidePublisherApp {
         }
         let layout = self.print_setup_settings.layout_mode;
         let use_nup = layout != PrintLayoutMode::OnePagePerSheet;
+        if self.print_setup_settings.pdf_tagged && use_nup {
+            self.notify(
+                "Tagged PDF is only supported for single-page vector exports (One page per sheet). Switch the layout or turn off Tagged PDF.",
+            );
+            return;
+        }
         let mut page_indices: Option<Vec<usize>> = None;
         if use_nup {
             if !self.ensure_print_job_fits_document() {
@@ -13459,6 +13478,12 @@ mod app_tests {
         let mut ps_creep = ps.clone();
         ps_creep.booklet_creep_pt = 4.0_f32;
         assert_ne!(content_fingerprint(&doc, &ps_creep), base);
+        let mut ps_tagged = ps.clone();
+        ps_tagged.pdf_tagged = true;
+        assert_ne!(content_fingerprint(&doc, &ps_tagged), base);
+        let mut ps_language = ps.clone();
+        ps_language.pdf_language = "de-DE".to_string();
+        assert_ne!(content_fingerprint(&doc, &ps_language), base);
     }
 
     #[test]

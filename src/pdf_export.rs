@@ -24,6 +24,8 @@ const SHEET_CROP_MARK_GAP_PT: f32 = 4.0_f32;
 const SHEET_CROP_MARK_MAX_LEN_PT: f32 = 14.0_f32;
 /// Minimum bleed reserve added when commercial crop marks are requested.
 const MIN_CROP_MARK_BLEED_PT: f32 = 18.0_f32;
+/// Default document language written to the catalog `/Lang` entry of tagged PDFs.
+const DEFAULT_PDF_LANGUAGE: &str = "en-US";
 /// Cubic Bezier quadruple used by the cloud/heart outline helpers.
 type PdfBezier = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
 /// Refuse to allocate raster buffers beyond this many pixels. 200 MP covers
@@ -3514,6 +3516,15 @@ pub struct PdfExportOptions {
     /// Request the vector builder even on Windows (experimental; base-14 fonts,
     /// uncompressed images and reduced shape fidelity — see docs/NEXT_RELEASE.md).
     pub vector: bool,
+    /// Tagged/accessible PDF (basic structure tree + marked content). Requires
+    /// `vector`; the raster builder never emits tags. This is a basic tagged PDF,
+    /// not a PDF/UA claim: fonts stay base-14/not embedded and complex content
+    /// (tables, shapes) is only coarsely tagged.
+    pub tagged: bool,
+    /// Document language written to the catalog `/Lang` entry for tagged PDFs.
+    /// `None` or blank uses the default `en-US`. Non-ASCII values are emitted as
+    /// UTF-16BE text strings, exactly like metadata strings.
+    pub tagged_language: Option<String>,
     /// Single-page only: selected document page indices (0-based). `None` = all
     /// pages. Empty or out-of-range selections are rejected. The order supplied
     /// is preserved (duplicates are removed); page numbering/CSV token expansion
@@ -3529,6 +3540,8 @@ struct PdfMetadata {
     title: Option<String>,
     author: Option<String>,
     creator: Option<String>,
+    tagged: bool,
+    language: Option<String>,
 }
 
 impl PdfMetadata {
@@ -3537,11 +3550,24 @@ impl PdfMetadata {
             title: opts.metadata_title.clone(),
             author: opts.metadata_author.clone(),
             creator: opts.metadata_creator.clone(),
+            tagged: opts.tagged,
+            language: opts.tagged_language.clone(),
         }
     }
 
     fn is_present(&self) -> bool {
         self.title.is_some() || self.author.is_some() || self.creator.is_some()
+    }
+
+    /// Language tag for the catalog `/Lang` entry. Blank values fall back to
+    /// the documented default so a tagged PDF never gets an empty language.
+    fn effective_language(&self) -> &str {
+        let trimmed = self.language.as_deref().map(str::trim).unwrap_or("");
+        if trimmed.is_empty() {
+            DEFAULT_PDF_LANGUAGE
+        } else {
+            trimmed
+        }
     }
 
     /// Info strings stay literal PDFDocEncoding/WinAnsi text for ASCII metadata
@@ -3618,6 +3644,269 @@ fn finalize_pdf(mut out: Vec<u8>, mut obj_offsets: Vec<usize>, metadata: &PdfMet
     out
 }
 
+/// Structure role for a marked-content item emitted by the vector builder.
+///
+/// Deliberately tiny: text frames, tables and rich/threaded text are all `/P`,
+/// pictures are `/Figure`. Shapes, crop marks and decorative pictures are
+/// artifacts instead of structure elements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TagRole {
+    P,
+    Figure,
+}
+
+impl TagRole {
+    fn name(self) -> &'static str {
+        match self {
+            Self::P => "P",
+            Self::Figure => "Figure",
+        }
+    }
+}
+
+/// One tagged content item on a page. Its index in the page's record list is
+/// the MCID used by both the content stream and the structure tree.
+#[derive(Clone, Debug)]
+struct TagRecord {
+    role: TagRole,
+    alt_text: Option<String>,
+}
+
+/// Per-page tagging sink threaded through the vector renderer.
+///
+/// When `enabled` is false (untagged vector, N-up and raster paths) every
+/// method is a no-op, so the existing untagged content streams stay
+/// byte-for-byte unchanged.
+struct PageTagger {
+    enabled: bool,
+    records: Vec<TagRecord>,
+}
+
+impl PageTagger {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            records: Vec::new(),
+        }
+    }
+
+    /// Starts a structure element / marked-content sequence and returns its
+    /// page-local MCID. No-op when tagging is disabled.
+    fn begin(&mut self, out: &mut String, role: TagRole, alt_text: Option<String>) {
+        if !self.enabled {
+            return;
+        }
+        let mcid = self.records.len();
+        self.records.push(TagRecord { role, alt_text });
+        out.push_str(&format!("/{} << /MCID {} >> BDC\n", role.name(), mcid));
+    }
+
+    fn end(&mut self, out: &mut String) {
+        if self.enabled {
+            out.push_str("EMC\n");
+        }
+    }
+
+    /// Decorative/ink-only painting is wrapped in an artifact sequence so it
+    /// never becomes a structure element.
+    fn begin_artifact(&mut self, out: &mut String) {
+        if self.enabled {
+            out.push_str("/Artifact BMC\n");
+        }
+    }
+
+    fn end_artifact(&mut self, out: &mut String) {
+        self.end(out);
+    }
+}
+
+/// Object layout of the tagged-PDF structure tree. Objects are appended after
+/// the content streams, so every page/image/content object keeps the object id
+/// it already had in the untagged output.
+struct TaggedStructurePlan {
+    page_count: usize,
+    struct_tree_root_id: usize,
+    document_id: usize,
+    section_ids: Vec<usize>,
+    element_ids: Vec<Vec<usize>>,
+    parent_tree_id: usize,
+}
+
+impl TaggedStructurePlan {
+    /// Assigns consecutive object ids starting at `first_object_id`:
+    /// StructTreeRoot, Document, one Sect per exported page, one StructElem per
+    /// tagged content item, then the ParentTree number tree.
+    fn new(records: &[Vec<TagRecord>], first_object_id: usize) -> Self {
+        let page_count = records.len();
+        let struct_tree_root_id = first_object_id;
+        let document_id = first_object_id + 1;
+        let section_ids: Vec<usize> = (0..page_count)
+            .map(|page| first_object_id + 2 + page)
+            .collect();
+        let mut next_object_id = first_object_id + 2 + page_count;
+        let mut element_ids: Vec<Vec<usize>> = Vec::with_capacity(page_count);
+        for page_records in records {
+            let mut ids = Vec::with_capacity(page_records.len());
+            for _ in page_records {
+                ids.push(next_object_id);
+                next_object_id += 1;
+            }
+            element_ids.push(ids);
+        }
+        let parent_tree_id = next_object_id;
+        Self {
+            page_count,
+            struct_tree_root_id,
+            document_id,
+            section_ids,
+            element_ids,
+            parent_tree_id,
+        }
+    }
+
+    /// Object id the next object after the structure tree must use.
+    fn next_object_id(&self) -> usize {
+        self.parent_tree_id + 1
+    }
+}
+
+/// Emits one indirect object and records its offset. Callers must emit objects
+/// in ascending object-id order (the xref writer relies on offset index == id-1).
+fn append_pdf_object(
+    out: &mut Vec<u8>,
+    obj_offsets: &mut Vec<usize>,
+    object_id: usize,
+    body: &str,
+) {
+    debug_assert_eq!(
+        obj_offsets.len() + 1,
+        object_id,
+        "PDF objects must be emitted in ascending id order"
+    );
+    obj_offsets.push(out.len());
+    out.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", object_id, body).as_bytes());
+}
+
+/// Emits the complete tagged structure tree (StructTreeRoot, Document, one Sect
+/// per page, one StructElem per tagged content item, ParentTree number tree).
+///
+/// `records[page][mcid]` is written as `StructElem` `/K mcid` and referenced at
+/// the matching MCID index in the ParentTree page array; the page's
+/// `/StructParents` key is the exported page index. Readers therefore resolve
+/// every MCID in the content stream to exactly one structure element.
+fn append_tagged_structure(
+    out: &mut Vec<u8>,
+    obj_offsets: &mut Vec<usize>,
+    plan: &TaggedStructurePlan,
+    records: &[Vec<TagRecord>],
+    page_object_ids: &[usize],
+) {
+    debug_assert_eq!(records.len(), plan.page_count);
+    debug_assert_eq!(page_object_ids.len(), plan.page_count);
+
+    // StructTreeRoot
+    append_pdf_object(
+        out,
+        obj_offsets,
+        plan.struct_tree_root_id,
+        &format!(
+            "<< /Type /StructTreeRoot /K [ {} 0 R ] /ParentTree {} 0 R /ParentTreeNextKey {} >>",
+            plan.document_id, plan.parent_tree_id, plan.page_count
+        ),
+    );
+
+    // Document element with one Sect per exported page, in page reading order.
+    let section_refs = plan
+        .section_ids
+        .iter()
+        .map(|id| format!("{} 0 R", id))
+        .collect::<Vec<_>>()
+        .join(" ");
+    append_pdf_object(
+        out,
+        obj_offsets,
+        plan.document_id,
+        &format!(
+            "<< /Type /StructElem /S /Document /P {} 0 R /K [ {} ] >>",
+            plan.struct_tree_root_id, section_refs
+        ),
+    );
+
+    // One Sect per page.
+    for (page, &section_id) in plan.section_ids.iter().enumerate() {
+        let element_refs = plan.element_ids[page]
+            .iter()
+            .map(|id| format!("{} 0 R", id))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let kids = if element_refs.is_empty() {
+            String::new()
+        } else {
+            format!(" /K [ {} ]", element_refs)
+        };
+        append_pdf_object(
+            out,
+            obj_offsets,
+            section_id,
+            &format!(
+                "<< /Type /StructElem /S /Sect /P {} 0 R /Pg {} 0 R{} >>",
+                plan.document_id, page_object_ids[page], kids
+            ),
+        );
+    }
+
+    // One StructElem per tagged content item. /P, /Pg, /K and (for figures)
+    // /Alt are all resolvable: /P is the owning Sect, /Pg is the page object
+    // carrying /StructParents, and /K is an integer MCID.
+    for (page, page_records) in records.iter().enumerate() {
+        for (mcid, record) in page_records.iter().enumerate() {
+            let alt = record
+                .alt_text
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| format!(" /Alt {}", PdfMetadata::pdf_string(text)))
+                .unwrap_or_default();
+            append_pdf_object(
+                out,
+                obj_offsets,
+                plan.element_ids[page][mcid],
+                &format!(
+                    "<< /Type /StructElem /S /{} /P {} 0 R /Pg {} 0 R /K {}{} >>",
+                    record.role.name(),
+                    plan.section_ids[page],
+                    page_object_ids[page],
+                    mcid,
+                    alt
+                ),
+            );
+        }
+    }
+
+    // ParentTree number tree: key = page's /StructParents value, value = array
+    // indexed by MCID. Keys are the exported page indices, emitted in order.
+    let mut nums = String::new();
+    for (page, element_ids) in plan.element_ids.iter().enumerate() {
+        let refs = element_ids
+            .iter()
+            .map(|id| format!("{} 0 R", id))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if refs.is_empty() {
+            nums.push_str(&format!("{} [] ", page));
+        } else {
+            nums.push_str(&format!("{} [ {} ] ", page, refs));
+        }
+    }
+    append_pdf_object(
+        out,
+        obj_offsets,
+        plan.parent_tree_id,
+        &format!("<< /Nums [ {}] >>", nums.trim_end()),
+    );
+
+    debug_assert_eq!(obj_offsets.len() + 1, plan.next_object_id());
+}
+
 fn is_cancelled(cancel: &AtomicBool) -> bool {
     cancel.load(Ordering::Relaxed)
 }
@@ -3634,6 +3923,12 @@ fn validate_export_options(opts: &PdfExportOptions) -> Result<(), String> {
                 q
             ));
         }
+    }
+    if opts.tagged && !opts.vector {
+        return Err(
+            "Tagged PDF requires the experimental Vector PDF option. Enable Vector PDF (or turn off Tagged PDF)."
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -4229,9 +4524,8 @@ impl NativePdfExport {
         out.extend_from_slice(&[b'%', 0xE2, 0xE3, 0xCF, 0xD3, b'\n']);
         let mut obj_offsets = Vec::new();
 
-        // 1: Catalog
-        obj_offsets.push(out.len());
-        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        // Object 1 (the catalog) is emitted after the page contents have been
+        // rendered, so a tagged build can reference its StructTreeRoot id.
 
         let mut next_obj_id = 3 + page_count;
 
@@ -4272,58 +4566,12 @@ impl NativePdfExport {
             next_obj_id += 1;
         }
 
-        // 2: Pages tree
-        let mut kids_refs = String::new();
-        for p in 0..page_count {
-            kids_refs.push_str(&format!("{} 0 R ", 3 + p));
-        }
-        obj_offsets.push(out.len());
-        out.extend_from_slice(
-            format!(
-                "2 0 obj\n<< /Type /Pages /Kids [ {}] /Count {} >>\nendobj\n",
-                kids_refs, page_count
-            )
-            .as_bytes(),
-        );
-
-        // Emit Page objects (3 .. 3 + page_count)
-        for (idx, content_obj_id) in page_content_obj_ids.iter().enumerate() {
-            let page_obj_id = 3 + idx;
-            let content_obj_id = *content_obj_id;
-
-            obj_offsets.push(out.len());
-            out.extend_from_slice(format!(
-                "{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media_w:.2} {media_h:.2}] /CropBox [0 0 {media_w:.2} {media_h:.2}] /TrimBox [{trim_x0:.2} {trim_y0:.2} {trim_x1:.2} {trim_y1:.2}] /BleedBox [0 0 {media_w:.2} {media_h:.2}] /Resources << /Font <<
-  /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
-  /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
-  /F3 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>
-  /F4 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding >>
-  /F5 << /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>
-  /F6 << /Type /Font /Subtype /Type1 /BaseFont /Times-Bold /Encoding /WinAnsiEncoding >>
-  /F7 << /Type /Font /Subtype /Type1 /BaseFont /Times-Italic /Encoding /WinAnsiEncoding >>
-  /F8 << /Type /Font /Subtype /Type1 /BaseFont /Times-BoldItalic /Encoding /WinAnsiEncoding >>
-  /F9 << /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
-  /F10 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>
-  /F11 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Oblique /Encoding /WinAnsiEncoding >>
-  /F12 << /Type /Font /Subtype /Type1 /BaseFont /Courier-BoldOblique /Encoding /WinAnsiEncoding >>
->> {xobject_dict}>> /Contents {} 0 R >>\nendobj\n",
-                page_obj_id, content_obj_id
-            ).as_bytes());
-        }
-
-        // Emit Image XObjects
-        for img in &images {
-            obj_offsets.push(out.len());
-            let header = format!(
-                "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
-                img.obj_id, img.width_px, img.height_px, img.rgb_bytes.len()
-            );
-            out.extend_from_slice(header.as_bytes());
-            out.extend_from_slice(&img.rgb_bytes);
-            out.extend_from_slice(b"\nendstream\nendobj\n");
-        }
-
-        // Emit Page Content Streams
+        // Render every selected page's content first. Tagged builds need the
+        // exact per-page MCID list before they can assign structure-tree object
+        // ids; untagged builds stay identical because PageTagger is a no-op.
+        let tagging = metadata.tagged;
+        let mut page_contents: Vec<String> = Vec::with_capacity(page_count);
+        let mut page_tag_records: Vec<Vec<TagRecord>> = Vec::with_capacity(page_count);
         for (out_idx, &p_idx) in page_indices.iter().enumerate() {
             if is_cancelled(cancel) {
                 return Err(cancelled_error());
@@ -4332,11 +4580,13 @@ impl NativePdfExport {
                 .pages
                 .get(p_idx)
                 .ok_or_else(|| format!("Selected page {} is out of range", p_idx + 1))?;
-            let content_obj_id = page_content_obj_ids[out_idx];
 
             let mut stream_ops = String::new();
             stream_ops.push_str("q\n");
             if include_crop_marks && bleed > 0.0_f32 {
+                if tagging {
+                    stream_ops.push_str("/Artifact BMC\n");
+                }
                 stream_ops.push_str(&format!("1 0 0 1 {:.2} {:.2} cm\n", bleed, bleed));
                 let tl = single_page_crop_mark_len(bleed);
                 if tl > 0.0_f32 {
@@ -4362,8 +4612,12 @@ impl NativePdfExport {
                          {rx0:.2} {py:.2} m {rx1:.2} {py:.2} l s {px:.2} {ty0:.2} m {px:.2} {ty1:.2} l s\n"
                     ));
                 }
+                if tagging {
+                    stream_ops.push_str("EMC\n");
+                }
             }
 
+            let mut tagger = PageTagger::new(tagging);
             // Keep the original document page index for {#page}/{#total}/CSV
             // token expansion even when only a subset/order is exported.
             Self::render_page_elements_to_pdf(
@@ -4373,9 +4627,98 @@ impl NativePdfExport {
                 page_dim,
                 &image_by_elem,
                 &mut stream_ops,
+                &mut tagger,
             );
             stream_ops.push_str("Q\n");
+            page_contents.push(stream_ops);
+            page_tag_records.push(tagger.records);
+            progress(out_idx + 1, page_count, "Rendering pages");
+        }
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
+        }
+        progress(page_count, page_count, "Finalizing PDF");
 
+        // Tagged builds append the structure tree after the content streams, so
+        // image and content object ids stay identical to the untagged build.
+        let structure_plan = if tagging {
+            Some(TaggedStructurePlan::new(&page_tag_records, next_obj_id))
+        } else {
+            None
+        };
+
+        // 1: Catalog
+        obj_offsets.push(out.len());
+        let catalog_body = match &structure_plan {
+            Some(plan) => format!(
+                "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /Lang {} /ViewerPreferences << /DisplayDocTitle true >> /StructTreeRoot {} 0 R >>",
+                PdfMetadata::pdf_string(metadata.effective_language()),
+                plan.struct_tree_root_id
+            ),
+            None => "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        };
+        out.extend_from_slice(format!("1 0 obj\n{}\nendobj\n", catalog_body).as_bytes());
+
+        // 2: Pages tree
+        let mut kids_refs = String::new();
+        for p in 0..page_count {
+            kids_refs.push_str(&format!("{} 0 R ", 3 + p));
+        }
+        obj_offsets.push(out.len());
+        out.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Pages /Kids [ {}] /Count {} >>\nendobj\n",
+                kids_refs, page_count
+            )
+            .as_bytes(),
+        );
+
+        // Emit Page objects (3 .. 3 + page_count). Tagged pages declare their
+        // ParentTree key (/StructParents) and use structure-order tab order.
+        for (idx, content_obj_id) in page_content_obj_ids.iter().enumerate() {
+            let page_obj_id = 3 + idx;
+            let content_obj_id = *content_obj_id;
+            let tagging_attrs = if structure_plan.is_some() {
+                format!(" /StructParents {idx} /Tabs /S")
+            } else {
+                String::new()
+            };
+
+            obj_offsets.push(out.len());
+            out.extend_from_slice(format!(
+                "{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media_w:.2} {media_h:.2}] /CropBox [0 0 {media_w:.2} {media_h:.2}] /TrimBox [{trim_x0:.2} {trim_y0:.2} {trim_x1:.2} {trim_y1:.2}] /BleedBox [0 0 {media_w:.2} {media_h:.2}] /Resources << /Font <<
+  /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+  /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+  /F3 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>
+  /F4 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding >>
+  /F5 << /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>
+  /F6 << /Type /Font /Subtype /Type1 /BaseFont /Times-Bold /Encoding /WinAnsiEncoding >>
+  /F7 << /Type /Font /Subtype /Type1 /BaseFont /Times-Italic /Encoding /WinAnsiEncoding >>
+  /F8 << /Type /Font /Subtype /Type1 /BaseFont /Times-BoldItalic /Encoding /WinAnsiEncoding >>
+  /F9 << /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+  /F10 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>
+  /F11 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Oblique /Encoding /WinAnsiEncoding >>
+  /F12 << /Type /Font /Subtype /Type1 /BaseFont /Courier-BoldOblique /Encoding /WinAnsiEncoding >>
+>> {xobject_dict}>> /Contents {} 0 R{} >>\nendobj\n",
+                page_obj_id, content_obj_id, tagging_attrs
+            ).as_bytes());
+        }
+
+        // Emit Image XObjects
+        for img in &images {
+            obj_offsets.push(out.len());
+            let header = format!(
+                "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+                img.obj_id, img.width_px, img.height_px, img.rgb_bytes.len()
+            );
+            out.extend_from_slice(header.as_bytes());
+            out.extend_from_slice(&img.rgb_bytes);
+            out.extend_from_slice(b"\nendstream\nendobj\n");
+        }
+
+        // Emit Page Content Streams (rendered above, in page order).
+        for (out_idx, content_obj_id) in page_content_obj_ids.iter().enumerate() {
+            let stream_ops = &page_contents[out_idx];
             obj_offsets.push(out.len());
             out.extend_from_slice(
                 format!(
@@ -4386,12 +4729,19 @@ impl NativePdfExport {
                 )
                 .as_bytes(),
             );
-            progress(out_idx + 1, page_count, "Rendering pages");
         }
-        if is_cancelled(cancel) {
-            return Err(cancelled_error());
+
+        // Tagged only: structure tree and ParentTree after the content objects.
+        if let Some(plan) = &structure_plan {
+            let page_object_ids: Vec<usize> = (0..page_count).map(|p| 3 + p).collect();
+            append_tagged_structure(
+                &mut out,
+                &mut obj_offsets,
+                plan,
+                &page_tag_records,
+                &page_object_ids,
+            );
         }
-        progress(page_count, page_count, "Finalizing PDF");
 
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
@@ -4402,6 +4752,7 @@ impl NativePdfExport {
         page_dim: egui::Vec2,
         images_by_elem: &HashMap<ElementId, usize>,
         stream_ops: &mut String,
+        tags: &mut PageTagger,
     ) {
         // The master page is always part of the printed output; the UI's
         // "show master" toggle is view-only.
@@ -4456,7 +4807,9 @@ impl NativePdfExport {
                 if let Some(story) =
                     layout_story_for_frame(doc, elements_map, idx, elem.id, &measurer)
                 {
+                    tags.begin(stream_ops, TagRole::P, None);
                     append_rich_text_frame_pdf(stream_ops, elem, &story, pdf_y);
+                    tags.end(stream_ops);
                     if is_rotated {
                         stream_ops.push_str("Q\n");
                     }
@@ -4471,6 +4824,9 @@ impl NativePdfExport {
                     stroke,
                     shadow,
                 } => {
+                    // Shapes (and their drop shadows) are painting-only; they are
+                    // artifacts so they never become structure elements.
+                    tags.begin_artifact(stream_ops);
                     // Shape Drop Shadow in PDF
                     if shadow.enabled {
                         let sx = elem.x + shadow.offset_x;
@@ -4995,6 +5351,7 @@ impl NativePdfExport {
                     if !pdf_dash.is_empty() {
                         stream_ops.push_str("[] 0 d\n");
                     }
+                    tags.end_artifact(stream_ops);
                 }
                 ElementPayload::TextFrame {
                     text,
@@ -5007,6 +5364,7 @@ impl NativePdfExport {
                 } => {
                     let display_text = doc.format_text_for_page(text, idx);
                     if !display_text.trim().is_empty() {
+                        tags.begin(stream_ops, TagRole::P, None);
                         // Clip text to the frame so overset text cannot spill
                         // outside the frame in the vector fallback either.
                         stream_ops.push_str(&format!(
@@ -5103,6 +5461,7 @@ impl NativePdfExport {
                             }
                         }
                         stream_ops.push_str("Q\n");
+                        tags.end(stream_ops);
                     }
                 }
                 ElementPayload::Table {
@@ -5120,6 +5479,9 @@ impl NativePdfExport {
                     cell_formats,
                     ..
                 } => {
+                    // Basic table tagging: the whole table is one /P structure
+                    // element in paint order. Cells keep no per-cell semantics.
+                    tags.begin(stream_ops, TagRole::P, None);
                     let sw = border_width.max(0.5_f32);
                     let sr = border_color[0] as f32 / 255.0_f32;
                     let sg = border_color[1] as f32 / 255.0_f32;
@@ -5326,8 +5688,33 @@ impl NativePdfExport {
                             }
                         }
                     }
+                    tags.end(stream_ops);
                 }
-                ElementPayload::PictureFrame { stroke, fill, .. } => {
+                ElementPayload::PictureFrame {
+                    stroke,
+                    fill,
+                    alt_text,
+                    decorative,
+                    ..
+                } => {
+                    let has_image = images_by_elem.contains_key(&elem.id);
+                    let has_solid_fill = matches!(fill, FillStyle::Solid(_));
+                    let has_border = stroke.width > 0.0_f32;
+                    let paints = has_image || has_solid_fill || has_border;
+                    let mut tagged_picture = false;
+                    if paints {
+                        if *decorative {
+                            tags.begin_artifact(stream_ops);
+                        } else {
+                            let alt = if alt_text.trim().is_empty() {
+                                None
+                            } else {
+                                Some(alt_text.clone())
+                            };
+                            tags.begin(stream_ops, TagRole::Figure, alt);
+                            tagged_picture = true;
+                        }
+                    }
                     // Background fill if any (fill only; the border is drawn
                     // later so `re B` cannot inherit a stale pen from a
                     // previous element).
@@ -5369,6 +5756,13 @@ impl NativePdfExport {
                         ));
                         if !pdf_dash.is_empty() {
                             stream_ops.push_str("[] 0 d\n");
+                        }
+                    }
+                    if paints {
+                        if tagged_picture {
+                            tags.end(stream_ops);
+                        } else {
+                            tags.end_artifact(stream_ops);
                         }
                     }
                 }
@@ -5600,6 +5994,8 @@ impl NativePdfExport {
                         ));
                         // Booklet uses the actual document page index; other modes
                         // keep the running tile index for serial numbering.
+                        // N-up/booklet never emit tags (tagged exports reject N-up).
+                        let mut tile_tags = PageTagger::new(false);
                         Self::render_page_elements_to_pdf(
                             doc,
                             target_page,
@@ -5607,6 +6003,7 @@ impl NativePdfExport {
                             grid.page_dim,
                             &image_by_elem,
                             &mut stream_ops,
+                            &mut tile_tags,
                         );
                         stream_ops.push_str("Q\n");
                     }
@@ -5886,6 +6283,12 @@ pub fn build_nup_pdf_stream_with_options(
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<Vec<u8>, String> {
     validate_export_options(opts)?;
+    if opts.tagged {
+        return Err(
+            "Tagged PDF is only supported for single-page vector exports (layout: One page per sheet). Switch the print layout or turn off Tagged PDF."
+                .to_string(),
+        );
+    }
     if doc.pages.is_empty() {
         return Err("No pages to print".to_string());
     }
@@ -7173,6 +7576,7 @@ mod tests {
             title: Some("Smoke (Test) & Co".to_string()),
             author: Some("Oxide QA".to_string()),
             creator: Some("Oxide Studio Publisher".to_string()),
+            ..Default::default()
         };
         let pdf = NativePdfExport::make_multi_image_pdf_with_info(&pages, boxes, &metadata)
             .expect("metadata raster PDF");
@@ -7198,6 +7602,7 @@ mod tests {
             title: Some("Café".to_string()),
             author: None,
             creator: None,
+            ..Default::default()
         };
         let unicode_pdf = NativePdfExport::make_multi_image_pdf_with_info(&pages, boxes, &unicode)
             .expect("unicode metadata PDF");
@@ -9066,5 +9471,394 @@ mod tests {
             count_non_white_rect(&rgb, w, h, 50, 170, 100, 140) > 0,
             "continuation frame must render its own story slice, not a placeholder"
         );
+    }
+
+    // ---------------------------------------------------------------------
+    // Tagged/accessible PDF (basic structure tree + marked content).
+    // ---------------------------------------------------------------------
+
+    fn layout_element_from_json(value: serde_json::Value) -> LayoutElement {
+        serde_json::from_value(value).expect("layout element json")
+    }
+
+    /// Vector PDF with tagging enabled. `language = None` exercises the
+    /// exporter's `en-US` default.
+    fn tagged_vector_pdf_with_language(doc: &PublisherDocument, language: Option<&str>) -> Vec<u8> {
+        let opts = PdfExportOptions {
+            vector: true,
+            tagged: true,
+            tagged_language: language.map(str::to_string),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        build_pdf_stream_with_options(doc, false, 300.0, &opts, &cancel, &mut noop)
+            .expect("tagged vector PDF")
+    }
+
+    #[test]
+    fn tagged_pdf_requires_vector_and_is_rejected_for_nup() {
+        assert!(!PdfExportOptions::default().tagged);
+        assert!(PdfExportOptions::default().tagged_language.is_none());
+
+        let doc = text_page_doc(PageFormat::LetterPortrait, 1, "PAGE {#page}");
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+
+        // A tagged request without the vector builder must error, never fall
+        // back to an untagged raster file.
+        let raster_tagged = PdfExportOptions {
+            tagged: true,
+            ..Default::default()
+        };
+        let err =
+            build_pdf_stream_with_options(&doc, false, 150.0, &raster_tagged, &cancel, &mut noop)
+                .expect_err("tagged + non-vector must be rejected");
+        assert!(
+            err.contains("Tagged PDF requires the experimental Vector PDF option"),
+            "unexpected error: {err}"
+        );
+
+        // N-up/booklet imposition is not tagged; the request must be explicit
+        // rather than silently producing an untagged imposed file.
+        let nup_tagged = PdfExportOptions {
+            vector: true,
+            tagged: true,
+            ..Default::default()
+        };
+        let settings = PrintSetupSettings::default();
+        let err =
+            build_nup_pdf_stream_with_options(&doc, &settings, &nup_tagged, &cancel, &mut noop)
+                .expect_err("tagged + N-up must be rejected");
+        assert!(
+            err.contains("only supported for single-page vector exports"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn tag_off_vector_output_has_no_tagging_artifacts() {
+        let doc = text_page_doc(PageFormat::LetterPortrait, 1, "PAGE {#page}");
+        let untagged = build_vector_pdf(&doc);
+        assert_valid_pdf(&untagged);
+        let untagged_text = String::from_utf8_lossy(&untagged);
+        assert!(
+            untagged_text.contains("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"),
+            "default catalog must stay unchanged when tagging is off"
+        );
+        for marker in [
+            "/MarkInfo",
+            "/StructTreeRoot",
+            "/StructParents",
+            "/MCID",
+            "/Artifact BMC",
+            "/Lang",
+            "/ViewerPreferences",
+        ] {
+            assert!(
+                !untagged_text.contains(marker),
+                "untagged vector output unexpectedly contains {marker}"
+            );
+        }
+
+        // The language option alone must not alter the untagged output.
+        let opts = PdfExportOptions {
+            vector: true,
+            tagged_language: Some("de-DE".to_string()),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let with_language =
+            build_pdf_stream_with_options(&doc, false, 300.0, &opts, &cancel, &mut noop)
+                .expect("untagged vector PDF with unused language");
+        assert_eq!(
+            untagged, with_language,
+            "tagged_language must not affect output unless tagged is enabled"
+        );
+    }
+
+    #[test]
+    fn tagged_vector_pdf_catalog_structure_tree_and_parent_tree_match_pages() {
+        // Two pages, each with the same master text frame plus its own page
+        // text frame: every exported page has two MCIDs (master in paint order
+        // first, then the page element).
+        let mut doc = text_page_doc(PageFormat::LetterPortrait, 2, "PAGE {#page}");
+        let master = layout_element_from_json(serde_json::json!({
+            "id": 9000u64,
+            "name": "Master footer",
+            "x": 24.0,
+            "y": 700.0,
+            "width": 200.0,
+            "height": 30.0,
+            "payload": { "TextFrame": { "text": "MASTER" } }
+        }));
+        doc.master_page.elements.insert(9000, master);
+
+        let pdf = tagged_vector_pdf_with_language(&doc, Some("fr-CA"));
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+
+        // Catalog.
+        assert!(text.contains("/MarkInfo << /Marked true >>"), "{text}");
+        assert!(text.contains("/Lang (fr-CA)"), "{text}");
+        assert!(
+            text.contains("/ViewerPreferences << /DisplayDocTitle true >>"),
+            "{text}"
+        );
+        assert!(text.contains("/StructTreeRoot "), "{text}");
+
+        // Document -> Sect -> StructElem chain and page keys.
+        assert!(text.contains("/Type /StructTreeRoot"), "{text}");
+        assert!(text.contains("/S /Document"), "{text}");
+        assert_eq!(
+            text.matches("/Type /StructElem /S /Sect").count(),
+            2,
+            "one Sect per exported page"
+        );
+        assert_eq!(
+            text.matches("/StructElem /S /P").count(),
+            4,
+            "two text frames per page (master + page content)"
+        );
+        assert_eq!(text.matches("/StructParents 0").count(), 1);
+        assert_eq!(text.matches("/StructParents 1").count(), 1);
+        assert_eq!(text.matches("/Tabs /S").count(), 2);
+
+        // Content streams use page-local MCIDs and paint master content before
+        // the page content (the existing paint order).
+        assert_eq!(text.matches("/P << /MCID 0 >> BDC").count(), 2);
+        assert_eq!(text.matches("/P << /MCID 1 >> BDC").count(), 2);
+        let master_pos = text.find("(MASTER) Tj").expect("master text");
+        let page_one_pos = text.find("(PAGE 1) Tj").expect("page 1 text");
+        let page_two_pos = text.find("(PAGE 2) Tj").expect("page 2 text");
+        assert!(
+            master_pos < page_one_pos,
+            "master content must be painted before page content"
+        );
+        // Page 2 has its own copy of the master content, tagged on that page.
+        assert!(master_pos < page_two_pos);
+        assert_eq!(text.matches("(MASTER) Tj").count(), 2);
+
+        // ParentTree: key 0 and key 1 each map to a two-entry element array.
+        let nums_start = text.find("/Nums [ ").expect("ParentTree /Nums");
+        let nums_end = text[nums_start..]
+            .find("] >>")
+            .map(|offset| nums_start + offset)
+            .expect("ParentTree /Nums end");
+        let nums = &text[nums_start..nums_end];
+        assert!(nums.contains("0 [ "), "ParentTree key 0 missing: {nums}");
+        assert!(nums.contains(" ] 1 [ "), "ParentTree key 1 missing: {nums}");
+        assert_eq!(
+            nums.matches(" 0 R").count(),
+            4,
+            "two structure elements per page in the ParentTree: {nums}"
+        );
+        assert!(
+            text.contains("/ParentTreeNextKey 2"),
+            "ParentTreeNextKey must cover both pages: {text}"
+        );
+    }
+
+    #[test]
+    fn tagged_vector_pdf_tags_text_table_and_figures_and_artifacts_decoration() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let text = layout_element_from_json(serde_json::json!({
+            "id": 10u64, "name": "Tagged text",
+            "x": 40.0, "y": 40.0, "width": 300.0, "height": 40.0,
+            "payload": { "TextFrame": { "text": "Hello tagged" } }
+        }));
+        let table = layout_element_from_json(serde_json::json!({
+            "id": 11u64, "name": "Tagged table",
+            "x": 40.0, "y": 100.0, "width": 260.0, "height": 80.0,
+            "payload": { "Table": { "rows": 1, "cols": 1, "cells": [["cell"]] } }
+        }));
+        let figure = layout_element_from_json(serde_json::json!({
+            "id": 12u64, "name": "Described picture",
+            "x": 40.0, "y": 200.0, "width": 120.0, "height": 80.0,
+            "payload": { "PictureFrame": {
+                "fill": { "Solid": [255, 0, 0, 255] },
+                "alt_text": "A red bicycle (test)",
+                "decorative": false
+            } }
+        }));
+        let decorative = layout_element_from_json(serde_json::json!({
+            "id": 13u64, "name": "Decorative picture",
+            "x": 180.0, "y": 200.0, "width": 120.0, "height": 80.0,
+            "payload": { "PictureFrame": {
+                "fill": { "Solid": [0, 0, 255, 255] },
+                "alt_text": "ignored decorative alt",
+                "decorative": true
+            } }
+        }));
+        let shape = layout_element_from_json(serde_json::json!({
+            "id": 14u64, "name": "Decorative shape",
+            "x": 40.0, "y": 300.0, "width": 120.0, "height": 80.0,
+            "payload": { "Shape": { "fill": { "Solid": [0, 200, 0, 255] } } }
+        }));
+        for elem in [text, table, figure, decorative, shape] {
+            doc.pages[0].elements.insert(elem.id, elem);
+        }
+
+        let pdf = tagged_vector_pdf_with_language(&doc, None);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+
+        // Default language when none is configured.
+        assert!(text.contains("/Lang (en-US)"), "{text}");
+
+        // Text frame and table are basic /P structure elements.
+        assert_eq!(
+            text.matches("/StructElem /S /P").count(),
+            2,
+            "text frame + one coarse table tag"
+        );
+        // Non-decorative picture is a Figure with escaped Alt text.
+        assert_eq!(text.matches("/StructElem /S /Figure").count(), 1);
+        assert!(text.contains("/Alt (A red bicycle \\(test\\))"), "{text}");
+        assert!(
+            !text.contains("ignored decorative alt"),
+            "decorative picture alt text must not be emitted"
+        );
+        // Decorative picture and shape are artifacts, not structure elements.
+        assert_eq!(
+            text.matches("/Artifact BMC").count(),
+            2,
+            "shape + decorative picture are artifacts"
+        );
+        assert_eq!(
+            text.matches("/Figure << /MCID").count(),
+            1,
+            "only the described picture gets a Figure marked-content item"
+        );
+    }
+
+    #[test]
+    fn tagged_language_and_alt_text_escape_and_encode_pdf_strings() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let ascii_alt = layout_element_from_json(serde_json::json!({
+            "id": 20u64, "name": "ASCII alt picture",
+            "x": 40.0, "y": 40.0, "width": 120.0, "height": 80.0,
+            "payload": { "PictureFrame": {
+                "fill": { "Solid": [255, 0, 0, 255] },
+                "alt_text": "A (plain) photo",
+                "decorative": false
+            } }
+        }));
+        let unicode_alt = layout_element_from_json(serde_json::json!({
+            "id": 21u64, "name": "Unicode alt picture",
+            "x": 40.0, "y": 140.0, "width": 120.0, "height": 80.0,
+            "payload": { "PictureFrame": {
+                "fill": { "Solid": [0, 0, 255, 255] },
+                "alt_text": "Café",
+                "decorative": false
+            } }
+        }));
+        doc.pages[0].elements.insert(20, ascii_alt);
+        doc.pages[0].elements.insert(21, unicode_alt);
+
+        // Parentheses in the language tag must be escaped as a PDF literal
+        // string; non-ASCII alt text uses the project's UTF-16BE + BOM scheme.
+        let pdf = tagged_vector_pdf_with_language(&doc, Some("en-US (test)"));
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Lang (en-US \\(test\\))"), "{text}");
+        assert!(text.contains("/Alt (A \\(plain\\) photo)"), "{text}");
+        assert!(
+            text.contains("/Alt <FEFF00430061006600E9>"),
+            "non-ASCII alt text must be UTF-16BE: {text}"
+        );
+    }
+
+    #[test]
+    fn tagged_pdf_default_language_falls_back_when_setting_is_blank() {
+        let doc = text_page_doc(PageFormat::LetterPortrait, 1, "PAGE {#page}");
+        for language in [None, Some(""), Some("   ")] {
+            let pdf = tagged_vector_pdf_with_language(&doc, language);
+            let text = String::from_utf8_lossy(&pdf);
+            assert!(
+                text.contains("/Lang (en-US)"),
+                "blank language must fall back to en-US: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn tagged_vector_pdf_tags_rich_text_and_marks_crop_marks_as_artifacts() {
+        let doc = rich_span_doc();
+        let opts = PdfExportOptions {
+            vector: true,
+            tagged: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_pdf_stream_with_options(&doc, true, 300.0, &opts, &cancel, &mut noop)
+            .expect("tagged rich-text PDF with crop marks");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        // The rich/threaded render path bypasses the legacy TextFrame branch; it
+        // still gets exactly one /P structure element and matching MCID.
+        assert_eq!(text.matches("/StructElem /S /P").count(), 1);
+        assert_eq!(text.matches("/P << /MCID 0 >> BDC").count(), 1);
+        // The crop-mark tick group is wrapped as an artifact, not a structure
+        // element (18 pt bleed reserve is the existing crop-mark geometry).
+        assert_eq!(text.matches("/Artifact BMC").count(), 1);
+        assert!(
+            text.contains("/Artifact BMC\n1 0 0 1 18.00 18.00 cm\n"),
+            "crop marks must be an artifact sequence: {text}"
+        );
+    }
+
+    #[test]
+    fn tagged_vector_pdf_handles_blank_page_with_empty_parent_tree_entry() {
+        // A clean document page has no elements: it still gets a Sect and a
+        // ParentTree key, but an empty element array and no MCIDs.
+        let doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let pdf = tagged_vector_pdf_with_language(&doc, None);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/StructParents 0"), "{text}");
+        assert_eq!(text.matches("/Type /StructElem /S /Sect").count(), 1);
+        assert!(text.contains("/S /Sect"), "{text}");
+        assert!(
+            text.contains("/Nums [ 0 []"),
+            "blank page must map to an empty ParentTree array: {text}"
+        );
+        assert_eq!(text.matches("/StructElem /S /P").count(), 0);
+        assert_eq!(text.matches("/StructElem /S /Figure").count(), 0);
+        assert!(!text.contains("/MCID"), "blank page has no marked content");
+        assert!(!text.contains("BDC"), "blank page has no marked content");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_raster_output_is_never_tagged() {
+        let doc = text_page_doc(PageFormat::LetterPortrait, 2, "PAGE {#page}");
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_pdf_stream_with_options(
+            &doc,
+            false,
+            150.0,
+            &PdfExportOptions::default(),
+            &cancel,
+            &mut noop,
+        )
+        .expect("default Windows raster PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Filter /DCTDecode"));
+        for marker in [
+            "/MarkInfo",
+            "/StructTreeRoot",
+            "/StructParents",
+            "/MCID",
+            "/Lang",
+        ] {
+            assert!(
+                !text.contains(marker),
+                "raster pages must stay untagged, found {marker}"
+            );
+        }
     }
 }
