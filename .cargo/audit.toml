@@ -1,0 +1,10 @@
+# cargo-audit configuration.
+#
+# RUSTSEC-2026-0257 (webbrowser 0.8.15): Unix `BROWSER` environment handling allows argument
+# injection. `webbrowser` is a transitive dependency of eframe 0.27 -> egui-winit `links`
+# (hard-wired by eframe, not a feature this project enables directly). The affected code is
+# Unix-only (`cfg(unix)`), while Oxide Studio Publisher and oxide-diag are Windows-only binaries;
+# the app does not expose an "open URL" action. Upgrading webbrowser to >=1.2.2 would require a
+# major eframe/winit upgrade, which is tracked separately. Re-evaluate on the next eframe upgrade.
+[advisories]
+ignore = ["RUSTSEC-2026-0257"]

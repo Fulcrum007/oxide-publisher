@@ -57,6 +57,7 @@ preview, printer diagnostics, and CI/release/installer tooling.
 cargo check --all-targets
 cargo test                              # 179 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
+cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
 cargo run --release --bin oxide-diag -- version
 ```

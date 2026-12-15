@@ -55,6 +55,11 @@
   diagnostics binary `oxide-diag`.
 - CI: formatting, clippy `-D warnings`, unit/integration tests, dependency audit, coverage
   workflow (optional), release workflow with optional signing and Inno Setup installer.
+- Security/dependencies: updated `serde_json` to 1.0.157 (RUSTSEC-2026-0649/0650/0659) and
+  `url` to 2.5.9 (RUSTSEC-2026-0592). `.cargo/audit.toml` documents the single remaining
+  advisory, a Unix-only `BROWSER` issue in `webbrowser` 0.8 pulled transitively by eframe 0.27;
+  the Windows app does not expose URL opening and upgrading would require a major eframe
+  upgrade. `cargo audit` exits 0 (unmaintained/yanked dependency warnings remain).
 - Release packaging includes README, CHANGELOG and the print test matrix; zero-byte DirectML
   placeholders are removed and never shipped.
 
