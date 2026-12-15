@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.24.0
+# Oxide Studio Publisher Pro 1.25.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -66,7 +66,11 @@ on paragraph styles (a style-definition property, not inherited through Based on
 Next-Style Paragraph (new frame)**: after the selected frame's story it creates a new independent
 text frame with the next style (same style if none), selects it and starts inline editing; it reuses
 the story-head style and creates one page if the frame does not fit. True per-paragraph styles and
-Enter-based next-style inside one frame remain future work. Version 1.5 "Productivity"
+Enter-based next-style inside one frame remain future work. Version 1.25 adds a session-only
+**Facing Pages** view in the main canvas: the active page and its facing page are shown side by
+side at one scale, the active page stays editable, and clicking the facing preview activates that
+page in place. Fit commands fit both pages while the view is on. Cross-page object editing and
+editable shared spread objects remain future work. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -349,6 +353,14 @@ and the HIG/Fluent rationale.
 - Data merge: `{#column}` tokens, CSV preview with `Data Merge & Batch Export`, one PDF per row.
 - Startup recovery prompt for an auto-saved multi-tab session (mandatory Recover/Discard).
 - Read-only facing-page Spread Preview.
+- **Facing Pages** main-canvas view (View menu; session-only): shows the active page and its facing
+  page side by side at the same zoom (pages pair 1&2, 3&4, … using the Spread Preview pairing), with
+  a 24 pt gap and a cached 96-DPI preview of the facing page. The active page remains fully
+  editable; clicking the facing page activates it in place (pan compensation keeps the pair
+  visually stable) and clears selection/editors. Fit Page/Fit to Window becomes **Fit Spread**
+  while on and centers both pages plus the gap; an unpaired final page shows a "No facing page"
+  placeholder. Hidden while editing the master page; preview textures refresh by page-content hash
+  and are pruned/cleared when unused.
 - Print Diagnostics and crash-log/app-data shortcuts, plus a console `oxide-diag` utility
   (`print-diagnostics`, `print-sample`, `export-pdf`).
 - PNG/JPEG/WebP/SVG/TIFF/BMP/GIF input, HEIC through the installed Windows codec, EXIF orientation
@@ -376,7 +388,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 604 unit tests at the time of writing
+cargo test                              # 611 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -883,10 +895,24 @@ configured. Without a certificate the artifacts are unsigned.
       and new paragraph frames are not part of the source story. Next refs allow self; missing refs
       are cleared on repair/delete and not inherited through Based on; duplicate copies the
       reference as-is. One-undo is app-level/live-verified, not app-instance unit-tested.
-  - **Still external/backlog after v1.24:** true per-paragraph styles/Enter-based next-style,
+  - **v1.25 Facing Pages limits**:
+    - Preview-assisted single-page editing only: the active page is fully editable, the facing page
+      is a read-only 96-DPI raster (soft above ~133% zoom); no simultaneous cross-page object
+      editing, no shared spread objects, no cross-page selections/drags, and no implicit spread
+      models or page insertion. Pages pair 1&2, 3&4, … using the existing Spread Preview pairing; a
+      single page or unpaired trailing page has no facing page (placeholder). Fit Spread reserves the
+      facing slot even when unpaired. A click on the facing preview activates that page and clears
+      selection/editors; pan compensation keeps the pair visually stable, but double-clicking the
+      facing page activates on the first click and the second click is an ordinary active-page
+      click. The view is hidden/disabled while editing the master page (session flag retained; refit
+      on return), and content overflow from active-page elements can paint above the facing preview.
+      Preview textures use the shared 96-DPI rasterizer/hash invalidation and one-page cache; not
+      persisted in `.oxpub`; app-level event/drawing/cache behavior is live-verified only.
+  - **Still external/backlog after v1.25:** true per-paragraph styles/Enter-based next-style,
     keep-with-next/together, widow/orphan control, custom tab stops, table/cell/object styles,
     continuous table
-    reflow/merge, editable spreads, automatic page flow on overflow, per-section headers/footers
+    reflow/merge, true/editable spread objects and simultaneous cross-page editing, automatic page
+    flow on overflow, per-section headers/footers
     and page setups/odd-even/first-page variants, multiple master pages, fields/TOC/cross-
     references/footnotes, comments/track changes, resize-handle snapping, advanced formatting/
     regex Find & Replace, paste options, PDF/UA compliance features (embedded fonts, list roles,
@@ -908,7 +934,11 @@ configured. Without a certificate the artifacts are unsigned.
   fill/crop/table-border/padding; text content, table cells/dimensions, image paths and identities
   are never copied. Any selection containing grouped objects stays primary-only to preserve the
   group's relative layout. Canvas drags and Arrange still transform the whole group.
-- **Spread Preview is read-only**; editing is still single-page.
+- **Facing Pages view is a preview-assisted single-page editor**, not true editable spreads: only
+  the active page is editable, the facing page is a read-only 96-DPI raster, and there are no
+  shared/cross-page objects or simultaneous editing of both pages. Clicking the facing preview
+  activates it; Fit Spread includes the facing slot even when unpaired and, in master mode, the
+  view is hidden while the session flag is retained. Spread Preview itself remains read-only.
 - **Preflight** flags unassigned/missing/unreadable picture frames, so placeholder templates show
   errors until filled. Master text is checked per page; non-text master issues once. Rich/threaded
   frames are preflighted with the same story engine as canvas/export (only the final frame of a

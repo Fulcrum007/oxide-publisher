@@ -1772,6 +1772,11 @@ impl eframe::App for OxidePublisherApp {
                 self.editing_table_cell = None;
                 self.eyedropper_page_buffer = None;
                 self.clear_transient_modes();
+                // Facing Pages hides in master-page editing; refit so the canvas re-centers for
+                // the single master page and again for the spread on returning to normal view.
+                if self.show_facing_pages {
+                    self.first_frame_fit = true;
+                }
                 self.notify(if self.doc.editing_master_page {
                     "Entered Master Page View"
                 } else {
@@ -2331,6 +2336,27 @@ impl eframe::App for OxidePublisherApp {
                     ui.checkbox(&mut self.doc.guides.show_baseline_guides, "Typographic Baseline Grid");
                     ui.checkbox(&mut self.doc.guides.show_user_guides, "Ruler Guidelines (Ctrl+;)");
                     ui.checkbox(&mut self.doc.show_master_items, "Show Master Page Items");
+                    // Facing Pages view (session-only, never saved to .oxpub). It is disabled while
+                    // editing the master page (which has no facing page); the flag is kept so the
+                    // view returns when leaving master-page editing.
+                    let facing_available = !self.doc.editing_master_page;
+                    let mut show_facing = self.show_facing_pages;
+                    let facing_resp = ui.add_enabled(
+                        facing_available,
+                        egui::Checkbox::new(&mut show_facing, "Facing Pages"),
+                    );
+                    let facing_resp = if facing_available {
+                        facing_resp.on_hover_text(
+                            "Show the active page beside its facing page at the same scale. Click the facing page to make it the active page; the master page has no facing page.",
+                        )
+                    } else {
+                        facing_resp.on_disabled_hover_text(
+                            "Facing Pages is hidden while editing the master page (leave Master Page Mode to use it)",
+                        )
+                    };
+                    if facing_resp.changed() {
+                        self.set_facing_pages_view(show_facing);
+                    }
                     if ui
                         .checkbox(&mut self.studio_settings.magnetic_snapping, "Magnetic Snapping")
                         .changed()
@@ -2411,6 +2437,11 @@ impl eframe::App for OxidePublisherApp {
                         self.editing_table_cell = None;
                         self.eyedropper_page_buffer = None;
                         self.clear_transient_modes();
+                        // Facing Pages hides in master-page editing; refit the now single-page
+                        // canvas, and refit the spread again when returning to normal view.
+                        if self.show_facing_pages {
+                            self.first_frame_fit = true;
+                        }
                         self.notify(if !is_master { "Entered Master Page View" } else { "Returned to Normal View" });
                         ui.close_menu();
                     }
@@ -2419,7 +2450,12 @@ impl eframe::App for OxidePublisherApp {
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui_kit::menu_item(ui, icons::FIT_PAGE, "Fit Page to Window", Some("Ctrl+0")).clicked() {
+                    let fit_label = if self.facing_pages_visible() {
+                        "Fit Spread to Window"
+                    } else {
+                        "Fit Page to Window"
+                    };
+                    if ui_kit::menu_item(ui, icons::FIT_PAGE, fit_label, Some("Ctrl+0")).clicked() {
                         self.first_frame_fit = true;
                         ui.close_menu();
                     }
@@ -3366,7 +3402,14 @@ impl eframe::App for OxidePublisherApp {
                     if ui_kit::toolbar_button(ui, &pal, icons::ADD_PAGE, "Add Page", "Add a blank page at the end", false).clicked() {
                         topbar_add_page = true;
                     }
-                    if ui_kit::toolbar_button(ui, &pal, icons::FIT_PAGE, "Fit Page", "Fit Page to Window (Ctrl+0)", false).clicked() {
+                    let fit_spread = self.facing_pages_visible();
+                    let fit_label = if fit_spread { "Fit Spread" } else { "Fit Page" };
+                    let fit_tip = if fit_spread {
+                        "Fit the facing-page spread into the window (Ctrl+0)"
+                    } else {
+                        "Fit Page to Window (Ctrl+0)"
+                    };
+                    if ui_kit::toolbar_button(ui, &pal, icons::FIT_PAGE, fit_label, fit_tip, false).clicked() {
                         self.first_frame_fit = true;
                     }
                 }
@@ -5306,6 +5349,11 @@ impl eframe::App for OxidePublisherApp {
                                         self.editing_table_cell = None;
                                         self.eyedropper_page_buffer = None;
                                         self.clear_transient_modes();
+                                        // Facing Pages hides in master-page editing; refit the
+                                        // canvas for the master page and the spread on return.
+                                        if self.show_facing_pages {
+                                            self.first_frame_fit = true;
+                                        }
                                         self.notify(if !is_master { "Entered Master Page View" } else { "Returned to Normal View" });
                                     }
                                     ui.checkbox(&mut self.doc.show_master_items, "Show");
@@ -6324,9 +6372,16 @@ impl eframe::App for OxidePublisherApp {
                         }
 
                         ui.separator();
+                        let fit_spread = self.facing_pages_visible();
+                        let fit_label = if fit_spread { "Fit Spread" } else { "Fit Page" };
+                        let fit_tip = if fit_spread {
+                            "Fit the facing-page spread into the window (Ctrl+0)"
+                        } else {
+                            "Fit page into window (Ctrl+0)"
+                        };
                         if ui
-                            .button(format!("{}  Fit Page", icons::FIT_PAGE))
-                            .on_hover_text("Fit page into window (Ctrl+0)")
+                            .button(format!("{}  {}", icons::FIT_PAGE, fit_label))
+                            .on_hover_text(fit_tip)
                             .clicked()
                         {
                             self.first_frame_fit = true;
@@ -10293,7 +10348,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.24.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.25.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10450,7 +10505,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.24.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.25.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10506,7 +10561,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label(egui::RichText::new("• Left Tool Rail:").strong());
                                         ui.label("  Pointer (V), Hand (H), Eyedropper (I), Content Frames (Text, Picture, Table), Vector Shapes, and Lines/Connectors. Click once to draw on canvas, or double-click any tool icon to insert immediately at page center.");
                                         ui.label(egui::RichText::new("• Central Pasteboard & Drafting Rulers:").strong());
-                                        ui.label("  Pan with Space + Drag, Middle-Click Drag, or Hand (H). Zoom with Ctrl + Scroll, Ctrl+0 (Fit Page), or Ctrl+1 (100%).");
+                                        ui.label("  Pan with Space + Drag, Middle-Click Drag, or Hand (H). Zoom with Ctrl + Scroll, Ctrl+0 (Fit Page / Fit Spread), or Ctrl+1 (100%). View > Facing Pages shows the facing page beside the active page at the same scale; click that page to make it active and editable.");
                                         ui.label(egui::RichText::new("• Right Studio Inspector (Ctrl+\\):").strong());
                                         ui.label("  Four switchable decks: Props (detailed object/page settings), Pages (thumbnail sorter & Master Page), Layers (4-tier prepress layers & object list), and Print (Preflight audit & PDF/Imposition summary).");
                                         ui.label(egui::RichText::new("• Bottom Color Palette & Status Bar:").strong());
@@ -10663,7 +10718,7 @@ impl eframe::App for OxidePublisherApp {
                                             ui.label("Ctrl + M"); ui.label("Toggle Master Page Editing View"); ui.end_row();
                                             ui.label("Ctrl + ;"); ui.label("Toggle Ruler Guidelines Visibility"); ui.end_row();
                                             ui.label("Ctrl + \\"); ui.label("Toggle Right Studio Inspector"); ui.end_row();
-                                            ui.label("Ctrl + 0 / Ctrl + 1"); ui.label("Fit Page to Window / 100% Zoom"); ui.end_row();
+                                             ui.label("Ctrl + 0 / Ctrl + 1"); ui.label("Fit Page or Fit Spread to Window / 100% Zoom"); ui.end_row();
                                             ui.label("Ctrl + N / O"); ui.label("New Blank Document / Open Project"); ui.end_row();
                                             ui.label("Ctrl + S / Ctrl + Shift + S"); ui.label("Save Project / Save Project As (.oxpub)"); ui.end_row();
                                             ui.label("Ctrl + E / Ctrl + P"); ui.label("Export PDF / Print & Multi-Up Setup"); ui.end_row();

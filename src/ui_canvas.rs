@@ -293,6 +293,129 @@ impl OxidePublisherApp {
         let page_doc_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, page_dim);
         let page_screen_rect = self.viewport.doc_rect_to_screen(page_doc_rect);
 
+        // Facing Pages view (View menu toggle; off by default). The facing page is drawn from a
+        // cached 96-DPI raster beside the active paper, before the active page itself. It is a
+        // read-only preview: no element rendering, handles or hit-testing run for it. A primary
+        // click on the facing page only activates that page (handled below); it never reaches the
+        // active page's tools. The spread pairing comes from the shared `spread_pairs` rules.
+        let facing_layout = self.facing_layout();
+        let facing_slot_screen_rect =
+            facing_layout.map(|layout| self.viewport.doc_rect_to_screen(layout.facing_rect));
+        match (facing_layout, facing_slot_screen_rect) {
+            (Some(layout), Some(slot_rect)) if canvas_rect.intersects(slot_rect) => {
+                match layout.neighbor {
+                    Some(neighbor) => {
+                        // Heading above the sheet and a drop shadow make the preview read as the
+                        // separate facing page rather than as part of the active page's paper.
+                        painter.text(
+                            egui::pos2(slot_rect.left(), slot_rect.top() - 5.0_f32),
+                            egui::Align2::LEFT_BOTTOM,
+                            format!("Facing page · Page {}", neighbor.page_idx + 1),
+                            egui::FontId::proportional(TYPE_CAPTION),
+                            pal.text_muted,
+                        );
+                        let facing_shadow = slot_rect.translate(egui::vec2(5.0_f32, 6.0_f32));
+                        painter.rect_filled(
+                            facing_shadow,
+                            0.0_f32,
+                            egui::Color32::from_black_alpha(32),
+                        );
+                        painter.rect_filled(slot_rect, 0.0_f32, pal.paper_fill);
+                        if let Some(texture) = crate::ui_workflow::facing_page_texture(
+                            self,
+                            ui.ctx(),
+                            neighbor.page_idx,
+                        ) {
+                            painter.image(
+                                texture.id(),
+                                slot_rect,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0_f32, 0.0_f32),
+                                    egui::pos2(1.0_f32, 1.0_f32),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                        } else {
+                            // The GDI+ rasterizer is unavailable (non-Windows) or failed: keep
+                            // the sheet and state the preview shortage instead of an empty page.
+                            painter.text(
+                                slot_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Preview unavailable",
+                                egui::FontId::proportional(TYPE_LABEL),
+                                pal.text_muted,
+                            );
+                        }
+                        painter.rect_stroke(
+                            slot_rect,
+                            0.0_f32,
+                            egui::Stroke::new(1.0_f32, pal.paper_border),
+                        );
+                    }
+                    None => {
+                        // Last unpaired left page (odd page count) or a single-page document:
+                        // reserve the facing slot and show a clear no-image status.
+                        painter.rect_filled(slot_rect, 0.0_f32, pal.surface);
+                        painter.rect_stroke(
+                            slot_rect,
+                            0.0_f32,
+                            egui::Stroke::new(1.0_f32, pal.border),
+                        );
+                        let (title, detail) = if self.doc.pages.len() <= 1 {
+                            ("Single page", "No facing page in this document")
+                        } else {
+                            ("No facing page", "This is the last, unpaired page")
+                        };
+                        painter.text(
+                            slot_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            title,
+                            egui::FontId::proportional(TYPE_LABEL),
+                            pal.text_muted,
+                        );
+                        painter.text(
+                            slot_rect.center() + egui::vec2(0.0_f32, 18.0_f32),
+                            egui::Align2::CENTER_CENTER,
+                            detail,
+                            egui::FontId::proportional(TYPE_CAPTION),
+                            pal.text_muted,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        // Release the facing texture whenever no real facing page is shown, so GPU memory stays
+        // bounded to the single page currently on screen. (No-op while the view is off.)
+        if facing_layout.and_then(|layout| layout.neighbor).is_none() {
+            crate::ui_workflow::clear_facing_page_cache(ui.ctx());
+        }
+
+        // Remember whether the current primary press started on the facing preview. egui clears
+        // `press_origin` on release, so this survives to the click frame and stops that click from
+        // falling through to the active page's tools. It is cleared at the end of the release
+        // frame (see the end of this function).
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            let press_origin = ui.input(|i| i.pointer.press_origin());
+            self.facing_press_origin = match (facing_layout, press_origin) {
+                (Some(layout), Some(origin))
+                    if !in_ruler_zone
+                        && facing_page_at_screen_pos(&self.viewport, &layout, origin).is_some() =>
+                {
+                    Some(origin)
+                }
+                _ => None,
+            };
+        }
+        let facing_press_started = facing_layout.is_some_and(|layout| layout.neighbor.is_some())
+            && self.facing_press_origin.is_some();
+        let facing_hover = facing_layout.is_some_and(|layout| {
+            !in_ruler_zone
+                && response.hover_pos().is_some_and(|pos| {
+                    facing_page_at_screen_pos(&self.viewport, &layout, pos).is_some()
+                })
+        });
+
         // Paper Drop Shadow
         let shadow_rect = page_screen_rect.translate(egui::vec2(5.0_f32, 6.0_f32));
         painter.rect_filled(shadow_rect, 0.0_f32, egui::Color32::from_black_alpha(45));
@@ -4507,7 +4630,7 @@ impl OxidePublisherApp {
         // not also be interpreted as a transform-handle drag on the brand-new element (the release
         // point is exactly where its end handle now lives).
         let mut created_element_this_frame = false;
-        if is_creating && !in_ruler_zone {
+        if is_creating && !in_ruler_zone && !facing_press_started {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             let mut spawn_bounds: Option<CreationGeometry> = None;
             let is_line_tool = matches!(
@@ -4813,6 +4936,18 @@ impl OxidePublisherApp {
             }
         }
 
+        // Facing Pages: a primary click whose press started on the read-only facing preview only
+        // activates that page. It is consumed here, before any active-page tool sees the click;
+        // the pan compensation keeps the clicked page under the pointer and the old active page
+        // becomes the facing page in its previous screen position.
+        if response.clicked() && facing_press_started {
+            if let Some(neighbor) = facing_layout.and_then(|layout| layout.neighbor) {
+                if self.activate_facing_neighbor(neighbor) {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+
         // Selection, Handle Hit-Testing & Interactive Transformations. Skip the creation frame:
         // the drag that just drew the shape must not also start/stop a resize handle on it.
         if self.active_tool == ToolKind::Pointer && !is_space_drag && !created_element_this_frame {
@@ -4822,7 +4957,9 @@ impl OxidePublisherApp {
             let mut hover_text_interior = false;
             let mut hover_text_border_frame: Option<ElementId> = None;
             let mut alt_cycle_hover: Option<ElementId> = None;
-            if let Some(hover_pos) = response.hover_pos() {
+            // Hover feedback (I-beam, border outline, handle cursor) belongs to the editable active
+            // page only; skip it while the pointer is over the read-only facing preview.
+            if let Some(hover_pos) = response.hover_pos().filter(|_| !facing_hover) {
                 let doc_pos = self.viewport.screen_to_doc(hover_pos);
                 // Handles/crop brackets of the selected editable element (crop mode uses the same points).
                 if let Some(h) = self.selected_handle_at(hover_pos, !self.is_crop_mode) {
@@ -4932,6 +5069,7 @@ impl OxidePublisherApp {
             if response.drag_started_by(egui::PointerButton::Primary)
                 && !is_middle_drag
                 && !in_ruler_zone
+                && !facing_press_started
             {
                 let press_pos = ui
                     .input(|i| i.pointer.press_origin())
@@ -5254,7 +5392,7 @@ impl OxidePublisherApp {
                         self.marquee_start = Some(mouse_doc);
                     }
                 }
-            } else if response.double_clicked() && !in_ruler_zone {
+            } else if response.double_clicked() && !in_ruler_zone && !facing_press_started {
                 if let Some(pos) = response.hover_pos() {
                     let doc_pos = self.viewport.screen_to_doc(pos);
                     // Resolve the target while borrowing the page, then mutate self. Double-clicks go
@@ -5351,7 +5489,11 @@ impl OxidePublisherApp {
                         }
                     }
                 }
-            } else if response.clicked() && self.active_drag.is_none() && !in_ruler_zone {
+            } else if response.clicked()
+                && self.active_drag.is_none()
+                && !in_ruler_zone
+                && !facing_press_started
+            {
                 if let Some(pos) = response.hover_pos() {
                     let doc_pos = self.viewport.screen_to_doc(pos);
 
@@ -6240,7 +6382,7 @@ impl OxidePublisherApp {
         // Right Click Context Menu Interaction (Active ONLY in Pointer tool mode so Eyedropper can use right-click for outlines)
         let mut ctx_action: Option<DtpAction> = None;
         if self.active_tool == ToolKind::Pointer {
-            if response.secondary_clicked() && !in_ruler_zone {
+            if response.secondary_clicked() && !in_ruler_zone && !facing_hover {
                 if let Some(pos) = response.hover_pos() {
                     let doc_pos = self.viewport.screen_to_doc(pos);
                     if let Some((id, _rect, _rot)) = self.editable_element_at(doc_pos) {
@@ -6254,347 +6396,384 @@ impl OxidePublisherApp {
                 }
             }
 
-            response.context_menu(|ui| {
-                ui.set_min_width(200.0_f32);
-                if let Some(id) = self.selected_id {
-                    let page = if self.doc.editing_master_page {
-                        &self.doc.master_page
-                    } else {
-                        &self.doc.pages[self.doc.active_page_idx]
-                    };
-                    let elem_name = page
-                        .elements
-                        .get(&id)
-                        .map(|e| e.name.clone())
-                        .unwrap_or_else(|| "Object".into());
-                    ui.label(ui_kit::text_accent(&pal, &elem_name));
-                    ui.separator();
-                    if ui_kit::menu_item(ui, icons::TRIM, "Cut", Some("Ctrl+X")).clicked() {
-                        ctx_action = Some(DtpAction::Cut);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::COPY, "Copy", Some("Ctrl+C")).clicked() {
-                        ctx_action = Some(DtpAction::Copy);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::PASTE, "Paste", Some("Ctrl+V")).clicked() {
-                        ctx_action = Some(DtpAction::Paste);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::COPY, "Duplicate", Some("Ctrl+D")).clicked() {
-                        ctx_action = Some(DtpAction::Duplicate);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::TRASH, "Delete", Some("Del")).clicked() {
-                        ctx_action = Some(DtpAction::Delete);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    let is_locked = page.elements.get(&id).map(|e| e.locked).unwrap_or(false);
-                    if ui_kit::menu_item(
-                        ui,
-                        if is_locked {
-                            icons::UNLOCK
+            // Right-clicking the facing preview must not open the active page's object menu.
+            if !facing_hover {
+                response.context_menu(|ui| {
+                    ui.set_min_width(200.0_f32);
+                    if let Some(id) = self.selected_id {
+                        let page = if self.doc.editing_master_page {
+                            &self.doc.master_page
                         } else {
-                            icons::LOCK
-                        },
-                        if is_locked {
-                            "Unlock Object"
-                        } else {
-                            "Lock Object"
-                        },
-                        None,
-                    )
-                    .clicked()
-                    {
-                        ctx_action = Some(DtpAction::ToggleLock);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::FRONT, "Bring to Front", Some("Home")).clicked()
-                    {
-                        ctx_action = Some(DtpAction::BringToFront);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::BACK, "Send to Back", Some("End")).clicked() {
-                        ctx_action = Some(DtpAction::SendToBack);
-                        ui.close_menu();
-                    }
-                    let ctx_has_grp = self.selection_has_any_group();
-                    let ctx_all_one_grp = self.is_selection_single_group();
-                    if self.selected_ids.len() > 1
-                        && !ctx_all_one_grp
-                        && ui_kit::menu_item(ui, icons::GROUP, "Group Selected", Some("Ctrl+G"))
-                            .clicked()
-                    {
-                        ctx_action = Some(DtpAction::GroupSelected);
-                        ui.close_menu();
-                    }
-                    if ctx_has_grp
-                        && ui_kit::menu_item(ui, icons::UNGROUP, "Ungroup", Some("Ctrl+Shift+G"))
-                            .clicked()
-                    {
-                        ctx_action = Some(DtpAction::UngroupSelected);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui_kit::menu_item(ui, icons::FLIP_H, "Flip Horizontal", Some("Shift+H"))
+                            &self.doc.pages[self.doc.active_page_idx]
+                        };
+                        let elem_name = page
+                            .elements
+                            .get(&id)
+                            .map(|e| e.name.clone())
+                            .unwrap_or_else(|| "Object".into());
+                        ui.label(ui_kit::text_accent(&pal, &elem_name));
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::TRIM, "Cut", Some("Ctrl+X")).clicked() {
+                            ctx_action = Some(DtpAction::Cut);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::COPY, "Copy", Some("Ctrl+C")).clicked() {
+                            ctx_action = Some(DtpAction::Copy);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::PASTE, "Paste", Some("Ctrl+V")).clicked() {
+                            ctx_action = Some(DtpAction::Paste);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::COPY, "Duplicate", Some("Ctrl+D")).clicked()
+                        {
+                            ctx_action = Some(DtpAction::Duplicate);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::TRASH, "Delete", Some("Del")).clicked() {
+                            ctx_action = Some(DtpAction::Delete);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        let is_locked = page.elements.get(&id).map(|e| e.locked).unwrap_or(false);
+                        if ui_kit::menu_item(
+                            ui,
+                            if is_locked {
+                                icons::UNLOCK
+                            } else {
+                                icons::LOCK
+                            },
+                            if is_locked {
+                                "Unlock Object"
+                            } else {
+                                "Lock Object"
+                            },
+                            None,
+                        )
                         .clicked()
-                    {
-                        ctx_action = Some(DtpAction::FlipH);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::FLIP_V, "Flip Vertical", Some("Shift+V"))
-                        .clicked()
-                    {
-                        ctx_action = Some(DtpAction::FlipV);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Rotate 90Â° CCW", None).clicked()
-                    {
-                        ctx_action = Some(DtpAction::RotCcw);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::ROTATE_CW, "Rotate 90Â° CW", None).clicked() {
-                        ctx_action = Some(DtpAction::RotCw);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::ROTATE_180, "Invert 180Â°", None).clicked() {
-                        ctx_action = Some(DtpAction::Rot180);
-                        ui.close_menu();
-                    }
+                        {
+                            ctx_action = Some(DtpAction::ToggleLock);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::FRONT, "Bring to Front", Some("Home"))
+                            .clicked()
+                        {
+                            ctx_action = Some(DtpAction::BringToFront);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::BACK, "Send to Back", Some("End")).clicked()
+                        {
+                            ctx_action = Some(DtpAction::SendToBack);
+                            ui.close_menu();
+                        }
+                        let ctx_has_grp = self.selection_has_any_group();
+                        let ctx_all_one_grp = self.is_selection_single_group();
+                        if self.selected_ids.len() > 1
+                            && !ctx_all_one_grp
+                            && ui_kit::menu_item(ui, icons::GROUP, "Group Selected", Some("Ctrl+G"))
+                                .clicked()
+                        {
+                            ctx_action = Some(DtpAction::GroupSelected);
+                            ui.close_menu();
+                        }
+                        if ctx_has_grp
+                            && ui_kit::menu_item(
+                                ui,
+                                icons::UNGROUP,
+                                "Ungroup",
+                                Some("Ctrl+Shift+G"),
+                            )
+                            .clicked()
+                        {
+                            ctx_action = Some(DtpAction::UngroupSelected);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::FLIP_H, "Flip Horizontal", Some("Shift+H"))
+                            .clicked()
+                        {
+                            ctx_action = Some(DtpAction::FlipH);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::FLIP_V, "Flip Vertical", Some("Shift+V"))
+                            .clicked()
+                        {
+                            ctx_action = Some(DtpAction::FlipV);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Rotate 90Â° CCW", None)
+                            .clicked()
+                        {
+                            ctx_action = Some(DtpAction::RotCcw);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::ROTATE_CW, "Rotate 90Â° CW", None).clicked()
+                        {
+                            ctx_action = Some(DtpAction::RotCw);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::ROTATE_180, "Invert 180Â°", None).clicked()
+                        {
+                            ctx_action = Some(DtpAction::Rot180);
+                            ui.close_menu();
+                        }
 
-                    // Element-specific context items
-                    if let Some(elem) = page.elements.get(&id) {
-                        match &elem.payload {
-                            ElementPayload::PictureFrame {
-                                lock_aspect_ratio, ..
-                            } => {
-                                ui.separator();
-                                if ui_kit::menu_item(
-                                    ui,
-                                    icons::CROP,
-                                    if self.is_crop_mode {
-                                        "Done Cropping"
-                                    } else {
-                                        "Crop Image"
-                                    },
-                                    None,
-                                )
-                                .clicked()
-                                {
-                                    ctx_action = Some(DtpAction::ToggleCropMode);
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(
-                                    ui,
-                                    if *lock_aspect_ratio {
-                                        icons::UNLOCK
-                                    } else {
-                                        icons::LOCK
-                                    },
-                                    if *lock_aspect_ratio {
-                                        "Unlock Aspect Ratio"
-                                    } else {
-                                        "Lock Aspect Ratio"
-                                    },
-                                    None,
-                                )
-                                .clicked()
-                                {
-                                    ctx_action = Some(DtpAction::ToggleLockAspect);
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(
-                                    ui,
-                                    icons::RESET_ROTATION,
-                                    "Reset Aspect Ratio",
-                                    None,
-                                )
-                                .clicked()
-                                {
-                                    ctx_action = Some(DtpAction::ResetAspect);
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(
-                                    ui,
-                                    icons::NATURAL_SIZE,
-                                    "1:1 Natural Size",
-                                    None,
-                                )
-                                .clicked()
-                                {
-                                    ctx_action = Some(DtpAction::ResetOriginalSize);
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(ui, icons::IMAGE_FILE, "Choose Image...", None)
+                        // Element-specific context items
+                        if let Some(elem) = page.elements.get(&id) {
+                            match &elem.payload {
+                                ElementPayload::PictureFrame {
+                                    lock_aspect_ratio, ..
+                                } => {
+                                    ui.separator();
+                                    if ui_kit::menu_item(
+                                        ui,
+                                        icons::CROP,
+                                        if self.is_crop_mode {
+                                            "Done Cropping"
+                                        } else {
+                                            "Crop Image"
+                                        },
+                                        None,
+                                    )
                                     .clicked()
-                                {
-                                    ctx_action = Some(DtpAction::ChooseImage);
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(
-                                    ui,
-                                    icons::RESET_ROTATION,
-                                    "Reset All Cropping",
-                                    None,
-                                )
-                                .clicked()
-                                {
-                                    ctx_action = Some(DtpAction::ResetCrop);
-                                    ui.close_menu();
-                                }
-                                ui.menu_button(
-                                    format!(
-                                        "{}  Remove BG (AI)  {}",
-                                        icons::MAGIC,
-                                        icons::CHEVRON_RIGHT
-                                    ),
-                                    |ui| {
-                                        if ui_kit::menu_item(
-                                            ui,
-                                            icons::TRANSPARENT,
-                                            "Transparent (PNG)",
-                                            None,
-                                        )
-                                        .clicked()
-                                        {
-                                            ctx_action =
-                                                Some(DtpAction::RemoveBg(IdBackdrop::Transparent));
-                                            ui.close_menu();
-                                        }
-                                        if ui_kit::menu_item(
-                                            ui,
-                                            icons::SWATCHES,
-                                            "Pure White (ID)",
-                                            None,
-                                        )
-                                        .clicked()
-                                        {
-                                            ctx_action =
-                                                Some(DtpAction::RemoveBg(IdBackdrop::White));
-                                            ui.close_menu();
-                                        }
-                                        if ui_kit::menu_item(
-                                            ui,
-                                            icons::SWATCHES,
-                                            "Studio Blue (ID)",
-                                            None,
-                                        )
-                                        .clicked()
-                                        {
-                                            ctx_action =
-                                                Some(DtpAction::RemoveBg(IdBackdrop::Blue));
-                                            ui.close_menu();
-                                        }
-                                        if ui_kit::menu_item(ui, icons::SWATCHES, "ID Red", None)
+                                    {
+                                        ctx_action = Some(DtpAction::ToggleCropMode);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(
+                                        ui,
+                                        if *lock_aspect_ratio {
+                                            icons::UNLOCK
+                                        } else {
+                                            icons::LOCK
+                                        },
+                                        if *lock_aspect_ratio {
+                                            "Unlock Aspect Ratio"
+                                        } else {
+                                            "Lock Aspect Ratio"
+                                        },
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::ToggleLockAspect);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(
+                                        ui,
+                                        icons::RESET_ROTATION,
+                                        "Reset Aspect Ratio",
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::ResetAspect);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(
+                                        ui,
+                                        icons::NATURAL_SIZE,
+                                        "1:1 Natural Size",
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::ResetOriginalSize);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(
+                                        ui,
+                                        icons::IMAGE_FILE,
+                                        "Choose Image...",
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::ChooseImage);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(
+                                        ui,
+                                        icons::RESET_ROTATION,
+                                        "Reset All Cropping",
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::ResetCrop);
+                                        ui.close_menu();
+                                    }
+                                    ui.menu_button(
+                                        format!(
+                                            "{}  Remove BG (AI)  {}",
+                                            icons::MAGIC,
+                                            icons::CHEVRON_RIGHT
+                                        ),
+                                        |ui| {
+                                            if ui_kit::menu_item(
+                                                ui,
+                                                icons::TRANSPARENT,
+                                                "Transparent (PNG)",
+                                                None,
+                                            )
                                             .clicked()
-                                        {
-                                            ctx_action = Some(DtpAction::RemoveBg(IdBackdrop::Red));
+                                            {
+                                                ctx_action = Some(DtpAction::RemoveBg(
+                                                    IdBackdrop::Transparent,
+                                                ));
+                                                ui.close_menu();
+                                            }
+                                            if ui_kit::menu_item(
+                                                ui,
+                                                icons::SWATCHES,
+                                                "Pure White (ID)",
+                                                None,
+                                            )
+                                            .clicked()
+                                            {
+                                                ctx_action =
+                                                    Some(DtpAction::RemoveBg(IdBackdrop::White));
+                                                ui.close_menu();
+                                            }
+                                            if ui_kit::menu_item(
+                                                ui,
+                                                icons::SWATCHES,
+                                                "Studio Blue (ID)",
+                                                None,
+                                            )
+                                            .clicked()
+                                            {
+                                                ctx_action =
+                                                    Some(DtpAction::RemoveBg(IdBackdrop::Blue));
+                                                ui.close_menu();
+                                            }
+                                            if ui_kit::menu_item(
+                                                ui,
+                                                icons::SWATCHES,
+                                                "ID Red",
+                                                None,
+                                            )
+                                            .clicked()
+                                            {
+                                                ctx_action =
+                                                    Some(DtpAction::RemoveBg(IdBackdrop::Red));
+                                                ui.close_menu();
+                                            }
+                                        },
+                                    );
+                                }
+                                ElementPayload::TextFrame { style, .. } => {
+                                    ui.separator();
+                                    ui.label(ui_kit::text_muted(&pal, "Text Alignment:"));
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = SPACE_1;
+                                        if ui_kit::icon_button(
+                                            ui,
+                                            &pal,
+                                            icons::TEXT_LEFT,
+                                            "Align Text Left",
+                                            style.align == HorizontalAlign::Left,
+                                        ) {
+                                            ctx_action = Some(DtpAction::SetTextAlign(
+                                                HorizontalAlign::Left,
+                                            ));
                                             ui.close_menu();
                                         }
-                                    },
-                                );
-                            }
-                            ElementPayload::TextFrame { style, .. } => {
-                                ui.separator();
-                                ui.label(ui_kit::text_muted(&pal, "Text Alignment:"));
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = SPACE_1;
-                                    if ui_kit::icon_button(
-                                        ui,
-                                        &pal,
-                                        icons::TEXT_LEFT,
-                                        "Align Text Left",
-                                        style.align == HorizontalAlign::Left,
-                                    ) {
-                                        ctx_action =
-                                            Some(DtpAction::SetTextAlign(HorizontalAlign::Left));
+                                        if ui_kit::icon_button(
+                                            ui,
+                                            &pal,
+                                            icons::TEXT_CENTER,
+                                            "Align Text Center",
+                                            style.align == HorizontalAlign::Center,
+                                        ) {
+                                            ctx_action = Some(DtpAction::SetTextAlign(
+                                                HorizontalAlign::Center,
+                                            ));
+                                            ui.close_menu();
+                                        }
+                                        if ui_kit::icon_button(
+                                            ui,
+                                            &pal,
+                                            icons::TEXT_RIGHT,
+                                            "Align Text Right",
+                                            style.align == HorizontalAlign::Right,
+                                        ) {
+                                            ctx_action = Some(DtpAction::SetTextAlign(
+                                                HorizontalAlign::Right,
+                                            ));
+                                            ui.close_menu();
+                                        }
+                                    });
+                                }
+                                ElementPayload::Table { .. } => {
+                                    ui.separator();
+                                    if ui_kit::menu_item(ui, icons::PLUS, "Add Row Below", None)
+                                        .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::AddTableRow);
                                         ui.close_menu();
                                     }
-                                    if ui_kit::icon_button(
-                                        ui,
-                                        &pal,
-                                        icons::TEXT_CENTER,
-                                        "Align Text Center",
-                                        style.align == HorizontalAlign::Center,
-                                    ) {
-                                        ctx_action =
-                                            Some(DtpAction::SetTextAlign(HorizontalAlign::Center));
+                                    if ui_kit::menu_item(ui, icons::MINUS, "Delete Row", None)
+                                        .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::DelTableRow);
                                         ui.close_menu();
                                     }
-                                    if ui_kit::icon_button(
-                                        ui,
-                                        &pal,
-                                        icons::TEXT_RIGHT,
-                                        "Align Text Right",
-                                        style.align == HorizontalAlign::Right,
-                                    ) {
-                                        ctx_action =
-                                            Some(DtpAction::SetTextAlign(HorizontalAlign::Right));
+                                    if ui_kit::menu_item(ui, icons::PLUS, "Add Column Right", None)
+                                        .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::AddTableCol);
                                         ui.close_menu();
                                     }
-                                });
+                                    if ui_kit::menu_item(ui, icons::MINUS, "Delete Column", None)
+                                        .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::DelTableCol);
+                                        ui.close_menu();
+                                    }
+                                }
+                                _ => {}
                             }
-                            ElementPayload::Table { .. } => {
-                                ui.separator();
-                                if ui_kit::menu_item(ui, icons::PLUS, "Add Row Below", None)
-                                    .clicked()
-                                {
-                                    ctx_action = Some(DtpAction::AddTableRow);
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(ui, icons::MINUS, "Delete Row", None).clicked()
-                                {
-                                    ctx_action = Some(DtpAction::DelTableRow);
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(ui, icons::PLUS, "Add Column Right", None)
-                                    .clicked()
-                                {
-                                    ctx_action = Some(DtpAction::AddTableCol);
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(ui, icons::MINUS, "Delete Column", None)
-                                    .clicked()
-                                {
-                                    ctx_action = Some(DtpAction::DelTableCol);
-                                    ui.close_menu();
-                                }
-                            }
-                            _ => {}
+                        }
+                    } else {
+                        // Canvas empty context menu
+                        if ui_kit::menu_item(ui, icons::PASTE, "Paste", Some("Ctrl+V")).clicked() {
+                            ctx_action = Some(DtpAction::Paste);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        let fit_label = if self.facing_pages_visible() {
+                            "Fit Spread to Window"
+                        } else {
+                            "Fit Page to Window"
+                        };
+                        if ui_kit::menu_item(ui, icons::FIT_PAGE, fit_label, Some("Ctrl+0"))
+                            .clicked()
+                        {
+                            self.first_frame_fit = true;
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::SEARCH, "1:1 Zoom (100%)", Some("Ctrl+1"))
+                            .clicked()
+                        {
+                            self.viewport.zoom = 1.0_f32;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::SAVE, "Save Project", Some("Ctrl+S"))
+                            .clicked()
+                        {
+                            self.save_project();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::PDF, "Export PDF", Some("Ctrl+E")).clicked()
+                        {
+                            self.export_pdf_to_file(true);
+                            ui.close_menu();
                         }
                     }
-                } else {
-                    // Canvas empty context menu
-                    if ui_kit::menu_item(ui, icons::PASTE, "Paste", Some("Ctrl+V")).clicked() {
-                        ctx_action = Some(DtpAction::Paste);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui_kit::menu_item(ui, icons::FIT_PAGE, "Fit Page to Window", Some("Ctrl+0"))
-                        .clicked()
-                    {
-                        self.first_frame_fit = true;
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::SEARCH, "1:1 Zoom (100%)", Some("Ctrl+1"))
-                        .clicked()
-                    {
-                        self.viewport.zoom = 1.0_f32;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui_kit::menu_item(ui, icons::SAVE, "Save Project", Some("Ctrl+S")).clicked()
-                    {
-                        self.save_project();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::PDF, "Export PDF", Some("Ctrl+E")).clicked() {
-                        self.export_pdf_to_file(true);
-                        ui.close_menu();
-                    }
-                }
-            });
+                });
+            }
         } // End if self.active_tool == ToolKind::Pointer
 
         if let Some(action) = ctx_action {
@@ -7204,7 +7383,10 @@ impl OxidePublisherApp {
                     );
 
                     // Click detection: strictly on canvas click, preventing button-click leak from outside
-                    if response.clicked() || response.secondary_clicked() {
+                    if (response.clicked() || response.secondary_clicked())
+                        && !facing_press_started
+                        && !facing_hover
+                    {
                         let is_outline =
                             response.secondary_clicked() || ui.input(|i| i.modifiers.shift);
                         self.apply_eyedropper_color(sample_c, is_outline);
@@ -7212,6 +7394,12 @@ impl OxidePublisherApp {
                     }
                 }
             }
+        }
+
+        // The release frame has now consumed any facing-page click; forget the press origin so a
+        // later click on the active page behaves normally.
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.facing_press_origin = None;
         }
     }
 }
@@ -7254,7 +7442,7 @@ impl OxidePublisherApp {
         self.crop_initial_full_rect = None;
     }
 
-    fn clear_inline_editors(&mut self) {
+    pub(crate) fn clear_inline_editors(&mut self) {
         self.editing_text_id = None;
         self.editing_table_cell = None;
         self.just_started_text_edit = false;

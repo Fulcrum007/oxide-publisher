@@ -40,6 +40,11 @@ const SPELLCHECK_WINDOW_ID: &str = "oxide_spellcheck_dialog";
 /// egui temp-data key for the spread-preview texture cache.
 const SPREAD_CACHE_TEMP_ID: &str = "oxide_spread_preview_cache";
 
+/// egui temp-data key for the main-canvas Facing Pages preview cache. Kept separate from the
+/// Spread Preview dialog cache so its open/close/prune logic can never evict the facing texture
+/// (and the canvas can keep only the single facing page on the GPU).
+const FACING_PAGES_CACHE_TEMP_ID: &str = "oxide_facing_pages_cache";
+
 /// Facing-page previews are rasterized at screen resolution (96 DPI) and scaled by egui.
 #[cfg(target_os = "windows")]
 const SPREAD_PREVIEW_DPI: f32 = 96.0;
@@ -542,9 +547,58 @@ fn clamp_spell_suggestion_index(suggestion_count: usize, requested: usize) -> us
 // SPREAD PREVIEW TEXTURE CACHE
 // ============================================================================
 
-/// Rasterizes one page at 96 DPI and caches the egui texture in temp data. The cache key is the
-/// page index + `compute_page_thumbnail_hash` (page + master content, layers, CSV row, page
-/// numbering). `NativePageRasterizer` always includes master-page content.
+/// Rasterizes one page at 96 DPI and caches the egui texture in temp data under `cache_id`. The
+/// cache key is the page index + `compute_page_thumbnail_hash` (page + master content, layers,
+/// CSV row, page numbering). `NativePageRasterizer` always includes master-page content.
+#[cfg(target_os = "windows")]
+fn cached_page_preview_texture(
+    app: &OxidePublisherApp,
+    ctx: &egui::Context,
+    page_idx: usize,
+    cache_id: egui::Id,
+    texture_name: String,
+) -> Option<egui::TextureHandle> {
+    // Validate the page index before doing any hash/raster work.
+    app.doc.pages.get(page_idx)?;
+    let content_hash = app.compute_page_thumbnail_hash(page_idx);
+
+    // Fast path: a matching cached texture for this page index.
+    let cached = ctx.data(|d| {
+        d.get_temp::<SpreadPreviewCache>(cache_id)
+            .and_then(|cache| {
+                cache
+                    .entries
+                    .get(&page_idx)
+                    .filter(|(hash, _)| *hash == content_hash)
+                    .map(|(_, tex)| tex.clone())
+            })
+    });
+    if cached.is_some() {
+        return cached;
+    }
+
+    let (w_px, h_px, rgb) =
+        NativePageRasterizer::render_page_layout_to_rgb(&app.doc, page_idx, SPREAD_PREVIEW_DPI)?;
+    if w_px == 0 || h_px == 0 {
+        return None;
+    }
+    let expected_len = (w_px as usize)
+        .checked_mul(h_px as usize)
+        .and_then(|pixels| pixels.checked_mul(3))?;
+    if rgb.len() != expected_len {
+        return None;
+    }
+    let color_img = egui::ColorImage::from_rgb([w_px as usize, h_px as usize], &rgb);
+    let texture = ctx.load_texture(texture_name, color_img, egui::TextureOptions::LINEAR);
+    let handle = texture.clone();
+    ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<SpreadPreviewCache>(cache_id);
+        cache.entries.insert(page_idx, (content_hash, texture));
+    });
+    Some(handle)
+}
+
+/// Returns the cached 96-DPI preview texture for one page of the Spread Preview dialog.
 fn spread_page_texture(
     app: &OxidePublisherApp,
     ctx: &egui::Context,
@@ -560,53 +614,55 @@ fn spread_page_texture(
 
     #[cfg(target_os = "windows")]
     {
-        // Validate the page index before doing any hash/raster work.
-        app.doc.pages.get(page_idx)?;
-        let cache_id = egui::Id::new(SPREAD_CACHE_TEMP_ID);
-        let content_hash = app.compute_page_thumbnail_hash(page_idx);
-
-        // Fast path: a matching cached texture for this page index.
-        let cached = ctx.data(|d| {
-            d.get_temp::<SpreadPreviewCache>(cache_id)
-                .and_then(|cache| {
-                    cache
-                        .entries
-                        .get(&page_idx)
-                        .filter(|(hash, _)| *hash == content_hash)
-                        .map(|(_, tex)| tex.clone())
-                })
-        });
-        if cached.is_some() {
-            return cached;
-        }
-
-        let (w_px, h_px, rgb) = NativePageRasterizer::render_page_layout_to_rgb(
-            &app.doc,
+        cached_page_preview_texture(
+            app,
+            ctx,
             page_idx,
-            SPREAD_PREVIEW_DPI,
-        )?;
-        if w_px == 0 || h_px == 0 {
-            return None;
-        }
-        let expected_len = (w_px as usize)
-            .checked_mul(h_px as usize)
-            .and_then(|pixels| pixels.checked_mul(3))?;
-        if rgb.len() != expected_len {
-            return None;
-        }
-        let color_img = egui::ColorImage::from_rgb([w_px as usize, h_px as usize], &rgb);
-        let texture = ctx.load_texture(
+            egui::Id::new(SPREAD_CACHE_TEMP_ID),
             format!("oxide_spread_preview_page_{}", page_idx),
-            color_img,
-            egui::TextureOptions::LINEAR,
-        );
-        let handle = texture.clone();
+        )
+    }
+}
+
+/// Returns the 96-DPI preview texture for the facing page shown in the main canvas. It shares the
+/// rasterizer and content-hash invalidation with Spread Preview but uses a dedicated cache that is
+/// pruned to this one page, keeping GPU memory bounded to a single facing page. On non-Windows
+/// platforms (no GDI+ rasterizer) this returns `None` and the canvas draws a status placeholder.
+pub(crate) fn facing_page_texture(
+    app: &OxidePublisherApp,
+    ctx: &egui::Context,
+    page_idx: usize,
+) -> Option<egui::TextureHandle> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, ctx, page_idx);
+        None
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let cache_id = egui::Id::new(FACING_PAGES_CACHE_TEMP_ID);
+        let texture = cached_page_preview_texture(
+            app,
+            ctx,
+            page_idx,
+            cache_id,
+            format!("oxide_facing_page_{}", page_idx),
+        )?;
         ctx.data_mut(|d| {
             let cache = d.get_temp_mut_or_default::<SpreadPreviewCache>(cache_id);
-            cache.entries.insert(page_idx, (content_hash, texture));
+            cache.entries.retain(|idx, _| *idx == page_idx);
         });
-        Some(handle)
+        Some(texture)
     }
+}
+
+/// Releases the main-canvas facing-page preview texture (view off, master-page editing, or an
+/// unpaired last page). The Spread Preview dialog cache is untouched.
+pub(crate) fn clear_facing_page_cache(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove::<SpreadPreviewCache>(egui::Id::new(FACING_PAGES_CACHE_TEMP_ID));
+    });
 }
 
 /// Drops cached preview textures for pages that are no longer part of the visible spread, keeping

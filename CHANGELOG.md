@@ -1,5 +1,59 @@
 # Changelog
 
+## [1.25.0] — Facing Pages view in the main canvas (2026-12-16)
+
+Fourteenth phase of the in-process gap work. No DLLs/dependencies/support files; no `.oxpub`
+model/schema changes. Session-only UI view; existing canvas behavior unchanged when off.
+
+### Facing Pages
+- New session-only `show_facing_pages` (default off) with View → Facing Pages. Shows the active
+  page and its facing page side by side at the same zoom, with a 24 pt gap; pages pair 1&2, 3&4,
+  … per `imposition::spread_pairs`. Active even index faces next page on the right; active odd
+  index faces previous page on the left. Single page or unpaired trailing left page shows a
+  "No facing page" placeholder; Fit Spread reserves the facing slot even when unpaired.
+- Facing page is drawn from a cached 96-DPI preview (GDI+ rasterizer, same hash invalidation as
+  Spread Preview; separate `oxide_facing_pages_cache`, pruned to one page and cleared when off,
+  in master mode, or when no real neighbor). No element rendering/handles/hit-testing runs for the
+  neighbor; master content is included in the raster.
+- Active page remains fully editable. A primary click whose press starts on the facing preview
+  activates that page via existing page-selection semantics (clears selection, inline/table
+  editors, guides, marquee/drag/tool state), adjusts pan so the clicked page stays at its screen
+  position and the old active page becomes the facing page in place. Facing-page clicks/presses are
+  intercepted so creation tools, element drag/click/double-click, hover/context menus and
+  eyedropper do not fall through; pan/zoom still work. Double-click activates on the first click;
+  the second is an ordinary active-page click.
+- Fit Page/Fit to Window becomes **Fit Spread** while on (View menu, topbar/button, status bar):
+  `fit_content_in_canvas` centers active+facing pages plus gap using the existing 50 px margin and
+  0.15..=4.0 zoom clamp; when off, old fit behavior is preserved by test. Toggling the view requests
+  a fit (spread on, page off); entering/leaving master mode refits. View is hidden/disabled in
+  master-page editing (flag retained). Canvas context menu and status/labels reflect Fit Spread.
+- 7 new tests (611 total): neighbor/pair mapping for 1..8 pages, active left/right, out-of-range,
+  fit-spread geometry/center, no-facing placeholder, and page-position-preserving pan switch.
+  fmt/clippy clean. Shared page-preview texture helper extracted from Spread Preview without
+  changing its dialog/cache behavior.
+
+### Live verification
+- Opened a two-page fixture, enabled View → Facing Pages, and saw Page 1 active on the left with a
+  cached "Facing page · Page 2" preview on the right at the same scale; Fit Page became **Fit
+  Spread** and the status read "Fit Spread (83%)".
+- Clicked the facing Page 2 preview: the status changed to "Switched to Page 2 (Facing Pages)", the
+  pair remained in place with Page 2 active on the right and Page 1 preview on the left, and page 2
+  content was editable.
+- Installer smoke: silent install → `oxide-diag 1.25.0` → silent uninstall.
+
+### Known residuals
+- Preview-assisted single-page editing only: no simultaneous/cross-page object editing, shared
+  spread objects, cross-page selection/drag, implicit spread model or page insertion. Facing
+  preview is read-only 96-DPI raster (soft above ~133% zoom); active-page element overflow can
+  paint above the preview. Master mode hides/disables the view (flag retained/refit on return).
+  Single/unpaired final page has a placeholder; Fit Spread reserves the slot. Pairing follows
+  Spread Preview (1&2, 3&4, …), not a separate binding/section-based spread model. View state is
+  session-only, not saved in `.oxpub`; app-level event/drawing/cache behavior is live-verified only.
+- Remaining phases: true per-paragraph styles/Enter-based next-style, keep/widow/tabs; true editable
+  spreads/full sections; full WYSIWYG; PDF/UA (embedded fonts, lists, table thead/Scope/Headers/
+  Summary, outlines, reading-order controls); continuous table reflow; named history, comments and
+  advanced Find/paste.
+
 ## [1.24.0] — Next style metadata and next-style paragraph workflow (2026-12-16)
 
 Thirteenth phase of the in-process gap work. No DLLs/dependencies/support files. No schema bump;

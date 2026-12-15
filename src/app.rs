@@ -815,6 +815,162 @@ impl CanvasViewport {
     }
 }
 
+/// Gap between the active page and its facing page in the main canvas, in document points. It is
+/// part of the "spread" used for Fit Spread and is scaled together with the pages.
+pub const FACING_PAGE_GAP_PT: f32 = 24.0_f32;
+
+/// Which side of the active page a facing page sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FacingSide {
+    Left,
+    Right,
+}
+
+/// The facing page of the active page and the side it occupies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FacingNeighbor {
+    pub page_idx: usize,
+    pub side: FacingSide,
+}
+
+/// Document-space geometry of the active page and its facing slot. `facing_rect` is always the
+/// slot on the correct side for the active page's parity, even when `neighbor` is `None` (the last
+/// unpaired left page or a single-page document): callers draw a "no facing page" status instead
+/// of a page image, and Fit Spread reserves that slot too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FacingSpreadLayout {
+    pub page_size: egui::Vec2,
+    pub active_rect: egui::Rect,
+    pub facing_rect: egui::Rect,
+    /// Bounding rect of the active page, the facing slot and the gap between them.
+    pub spread_rect: egui::Rect,
+    pub neighbor: Option<FacingNeighbor>,
+}
+
+/// Returns the facing page of `active_idx` under the shared Spread Preview pairing rules
+/// (`imposition::spread_pairs`: pages 1&2, 3&4, ...). Even active indices are left pages, so their
+/// facing page is the next page on the right; odd active indices are right pages, so their facing
+/// page is the previous page on the left. A single page, an empty document, and an unpaired final
+/// left page (odd page count) have no facing page (`None`). An out-of-range active index has none.
+pub fn facing_neighbor(active_idx: usize, page_count: usize) -> Option<FacingNeighbor> {
+    for (left, right) in crate::imposition::spread_pairs(page_count) {
+        if left == active_idx {
+            return right.map(|page_idx| FacingNeighbor {
+                page_idx,
+                side: FacingSide::Right,
+            });
+        }
+        if right == Some(active_idx) {
+            return Some(FacingNeighbor {
+                page_idx: left,
+                side: FacingSide::Left,
+            });
+        }
+    }
+    None
+}
+
+/// Whether the Facing Pages view is actually shown: the session toggle is on, the master page is
+/// not being edited (it has no facing page) and the document has at least one page. The toggle
+/// itself is left untouched so the view returns when leaving master-page editing.
+pub fn facing_view_active(
+    show_facing_pages: bool,
+    editing_master_page: bool,
+    page_count: usize,
+) -> bool {
+    show_facing_pages && !editing_master_page && page_count > 0
+}
+
+/// Builds the document-space spread geometry for the active page. Page 0 is the left page of the
+/// first spread (pages 1&2), page 1 the right page, and so on. The facing slot is placed on the
+/// right for even active indices and on the left for odd active indices, with
+/// [`FACING_PAGE_GAP_PT`] between the sheets. `spread_rect` includes the gap and any blank facing
+/// slot, so fitting it keeps both pages plus the spine gap centered.
+pub fn facing_spread_layout(
+    active_idx: usize,
+    page_count: usize,
+    page_size: egui::Vec2,
+) -> FacingSpreadLayout {
+    let page_size = egui::vec2(page_size.x.max(0.0_f32), page_size.y.max(0.0_f32));
+    let active_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, page_size);
+    let neighbor = facing_neighbor(active_idx, page_count);
+    let facing_rect = if active_idx.is_multiple_of(2) {
+        egui::Rect::from_min_size(
+            egui::pos2(page_size.x + FACING_PAGE_GAP_PT, 0.0_f32),
+            page_size,
+        )
+    } else {
+        egui::Rect::from_min_size(
+            egui::pos2(-(page_size.x + FACING_PAGE_GAP_PT), 0.0_f32),
+            page_size,
+        )
+    };
+    FacingSpreadLayout {
+        page_size,
+        active_rect,
+        facing_rect,
+        spread_rect: active_rect.union(facing_rect),
+        neighbor,
+    }
+}
+
+/// Returns the page that a primary click at `screen_pos` targets when it lands on the facing
+/// preview, or `None` for the active page, the spine gap, the pasteboard or any blank facing slot.
+/// The caller is responsible for excluding ruler/UI zones and for not activating when no facing
+/// page exists.
+pub fn facing_page_at_screen_pos(
+    viewport: &CanvasViewport,
+    layout: &FacingSpreadLayout,
+    screen_pos: egui::Pos2,
+) -> Option<usize> {
+    let neighbor = layout.neighbor?;
+    viewport
+        .doc_rect_to_screen(layout.facing_rect)
+        .contains(screen_pos)
+        .then_some(neighbor.page_idx)
+}
+
+/// Zoom/pan result of fitting a document-space rect into a canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasFit {
+    pub zoom: f32,
+    pub pan: egui::Vec2,
+}
+
+/// Fits `content` (document-space rect) into `canvas_size` using the historical Fit Page rules:
+/// 50 px margin on every side, at least 100 px of available space per axis and a zoom clamp of
+/// 0.15..=4.0. The content is centered, including any document-space offset (the left facing page
+/// of a spread has a negative `min.x`), and the returned pan maps document origin to
+/// `canvas_origin + pan`. With `content = (0,0)..page_dim` this reproduces the original single-page
+/// fit exactly.
+pub fn fit_content_in_canvas(canvas_size: egui::Vec2, content: egui::Rect) -> CanvasFit {
+    let margin = 50.0_f32;
+    let avail_w = (canvas_size.x - margin * 2.0_f32).max(100.0_f32);
+    let avail_h = (canvas_size.y - margin * 2.0_f32).max(100.0_f32);
+    let width = content.width().max(1.0_f32);
+    let height = content.height().max(1.0_f32);
+    let zoom = (avail_w / width)
+        .min(avail_h / height)
+        .clamp(0.15_f32, 4.0_f32);
+    let pan = egui::vec2(
+        (canvas_size.x - width * zoom) * 0.5_f32 - content.min.x * zoom,
+        (canvas_size.y - height * zoom) * 0.5_f32 - content.min.y * zoom,
+    );
+    CanvasFit { zoom, pan }
+}
+
+/// Pan that keeps a clicked facing page at its screen position after it becomes the active page.
+/// The clicked page moves from `facing_rect.min` in document space to the origin, so adding that
+/// offset (times zoom) to the pan leaves both pages exactly where they were: the clicked page
+/// becomes the active page in place and the old active page becomes the facing page on the other
+/// side without a jump. Only X changes for the side-by-side layouts; Y is preserved.
+pub fn facing_switch_pan(pan: egui::Vec2, zoom: f32, facing_rect: egui::Rect) -> egui::Vec2 {
+    egui::vec2(
+        pan.x + facing_rect.min.x * zoom,
+        pan.y + facing_rect.min.y * zoom,
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResizeHandle {
     TopLeft,
@@ -1186,6 +1342,13 @@ pub struct OxidePublisherApp {
     pub(crate) show_right_sidebar: bool,
     pub(crate) show_rulers: bool,
     pub(crate) show_grid: bool,
+    /// Session-only Facing Pages view (never serialized into .oxpub): show the active page and its
+    /// facing page side by side in the main canvas. Hidden while editing the master page.
+    pub show_facing_pages: bool,
+    /// Screen position where the current primary press started when it began on the facing
+    /// preview page. Kept for the release frame (egui clears `press_origin` on release) so the
+    /// click activates the facing page and cannot fall through to the active-page tools.
+    pub(crate) facing_press_origin: Option<egui::Pos2>,
     /// Interaction & snapping preferences window.
     pub(crate) show_snap_manager: bool,
     /// Word-style document navigation (headings) and statistics windows.
@@ -2038,6 +2201,8 @@ impl OxidePublisherApp {
             show_right_sidebar: true,
             show_rulers: true,
             show_grid: false,
+            show_facing_pages: false,
+            facing_press_origin: None,
             show_snap_manager: false,
             show_navigation_window: false,
             show_document_stats: false,
@@ -3681,18 +3846,95 @@ impl OxidePublisherApp {
         }
     }
 
+    /// True when the Facing Pages view is logically shown: the toggle is on, the master page is
+    /// not being edited (the master page has no facing page) and the document has at least one
+    /// page. When this is false the canvas, fit and click handling behave exactly as before.
+    pub fn facing_pages_visible(&self) -> bool {
+        facing_view_active(
+            self.show_facing_pages,
+            self.doc.editing_master_page,
+            self.doc.pages.len(),
+        )
+    }
+
+    /// Document-space spread layout for the active page when Facing Pages is visible, else `None`.
+    pub fn facing_layout(&self) -> Option<FacingSpreadLayout> {
+        self.facing_pages_visible().then(|| {
+            facing_spread_layout(
+                self.doc.active_page_idx,
+                self.doc.pages.len(),
+                self.doc.format.dimensions_pt(),
+            )
+        })
+    }
+
+    /// Turns the session-only Facing Pages view on or off and schedules a fit on the next canvas
+    /// frame, so turning it on fits the spread and turning it off fits the active page again.
+    /// The flag is UI/session state only and is never written to the document or .oxpub.
+    pub fn set_facing_pages_view(&mut self, show: bool) {
+        if self.show_facing_pages == show {
+            return;
+        }
+        self.show_facing_pages = show;
+        self.first_frame_fit = true;
+        let message = if show {
+            if self.doc.editing_master_page {
+                "Facing Pages On (hidden while editing the master page)"
+            } else {
+                "Facing Pages On — Fit Spread"
+            }
+        } else {
+            "Facing Pages Off — Fit Page"
+        };
+        self.notify(message);
+    }
+
+    /// Activates the current facing page because it was clicked in the Facing Pages view. Uses the
+    /// existing page-activation semantics (`select_page_with_modifiers`, which clears element
+    /// selection, inline text/table editors, guides, marquee and drag state and selects the page
+    /// in the Pages deck), then compensates the pan so the clicked page stays on its screen
+    /// position and the old active page becomes the facing page without a visual jump. Returns
+    /// true when the switch happened.
+    pub fn activate_facing_neighbor(&mut self, neighbor: FacingNeighbor) -> bool {
+        let Some(layout) = self.facing_layout() else {
+            return false;
+        };
+        if layout.neighbor != Some(neighbor) || neighbor.page_idx >= self.doc.pages.len() {
+            return false;
+        }
+        let new_pan = facing_switch_pan(self.viewport.pan, self.viewport.zoom, layout.facing_rect);
+        self.clear_inline_editors();
+        self.select_page_with_modifiers(neighbor.page_idx, false, false);
+        // A facing-page click is never a creation drag; drop any stray draw state defensively.
+        self.active_draw = None;
+        self.viewport.pan = new_pan;
+        self.scroll_to_page_idx = Some(neighbor.page_idx);
+        self.notify(format!(
+            "Switched to Page {} (Facing Pages)",
+            neighbor.page_idx + 1
+        ));
+        true
+    }
+
+    /// Fit to Window (Ctrl+0). With Facing Pages visible the **spread** is fitted: the active page,
+    /// the facing slot and the gap between them are centered together. With the view off (or
+    /// hidden in master-page editing) the original single-page fit is used unchanged.
     pub fn fit_page_to_window(&mut self, canvas_rect: egui::Rect) {
         let page_dim = self.doc.format.dimensions_pt();
-        let margin = 50.0_f32;
-        let avail_w = (canvas_rect.width() - margin * 2.0_f32).max(100.0_f32);
-        let avail_h = (canvas_rect.height() - margin * 2.0_f32).max(100.0_f32);
-        let zoom = (avail_w / page_dim.x)
-            .min(avail_h / page_dim.y)
-            .clamp(0.15_f32, 4.0_f32);
-        self.viewport.zoom = zoom;
-        self.viewport.pan.x = (canvas_rect.width() - page_dim.x * zoom) * 0.5_f32;
-        self.viewport.pan.y = (canvas_rect.height() - page_dim.y * zoom) * 0.5_f32;
-        self.notify(format!("Fit Page ({:.0}%)", zoom * 100.0_f32));
+        let spread_layout = self.facing_layout();
+        let content = match spread_layout {
+            Some(layout) => layout.spread_rect,
+            None => egui::Rect::from_min_size(egui::Pos2::ZERO, page_dim),
+        };
+        let fit = fit_content_in_canvas(canvas_rect.size(), content);
+        self.viewport.zoom = fit.zoom;
+        self.viewport.pan = fit.pan;
+        let label = if spread_layout.is_some() {
+            "Fit Spread"
+        } else {
+            "Fit Page"
+        };
+        self.notify(format!("{} ({:.0}%)", label, fit.zoom * 100.0_f32));
     }
 
     pub fn duplicate_selected(&mut self) {
@@ -16030,6 +16272,325 @@ mod app_tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn facing_view_is_hidden_while_editing_the_master_or_with_no_pages() {
+        // Off by default: the flag alone controls whether anything is drawn.
+        assert!(!facing_view_active(false, false, 3));
+        // On for normal pages (even a single page shows the "no facing page" slot status).
+        assert!(facing_view_active(true, false, 1));
+        assert!(facing_view_active(true, false, 3));
+        // Hidden while editing the master page; the flag itself stays on for the return.
+        assert!(!facing_view_active(true, true, 3));
+        // Nothing to show in a document without pages.
+        assert!(!facing_view_active(true, false, 0));
+    }
+
+    #[test]
+    fn facing_neighbor_follows_spread_pairing_rules() {
+        // Empty and single-page documents have no facing page.
+        assert_eq!(facing_neighbor(0, 0), None);
+        assert_eq!(facing_neighbor(0, 1), None);
+        // Two pages: index 0 is the left page, index 1 the right page.
+        assert_eq!(
+            facing_neighbor(0, 2),
+            Some(FacingNeighbor {
+                page_idx: 1,
+                side: FacingSide::Right
+            })
+        );
+        assert_eq!(
+            facing_neighbor(1, 2),
+            Some(FacingNeighbor {
+                page_idx: 0,
+                side: FacingSide::Left
+            })
+        );
+        // Odd page count: the final left page (index 2 of 3) is unpaired.
+        assert_eq!(
+            facing_neighbor(0, 3),
+            Some(FacingNeighbor {
+                page_idx: 1,
+                side: FacingSide::Right
+            })
+        );
+        assert_eq!(facing_neighbor(2, 3), None);
+        // Pages 3&4 (indices 2 and 3) form the second spread.
+        assert_eq!(
+            facing_neighbor(2, 4),
+            Some(FacingNeighbor {
+                page_idx: 3,
+                side: FacingSide::Right
+            })
+        );
+        assert_eq!(
+            facing_neighbor(3, 4),
+            Some(FacingNeighbor {
+                page_idx: 2,
+                side: FacingSide::Left
+            })
+        );
+        // Five pages: index 4 is the unpaired left page. Out-of-range indices have no neighbor.
+        assert_eq!(facing_neighbor(4, 5), None);
+        assert_eq!(facing_neighbor(99, 4), None);
+        // Every pair from the shared pairing helper maps back and forth consistently.
+        for page_count in 1..=8 {
+            for (left, right) in crate::imposition::spread_pairs(page_count) {
+                assert_eq!(facing_neighbor(left, page_count).map(|n| n.page_idx), right);
+                if let Some(right) = right {
+                    assert_eq!(
+                        facing_neighbor(right, page_count),
+                        Some(FacingNeighbor {
+                            page_idx: left,
+                            side: FacingSide::Left
+                        })
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn facing_spread_layout_places_pages_and_gap_by_active_side() {
+        let page = egui::vec2(100.0_f32, 140.0_f32);
+        // Active index 0 (left page of pages 1&2): the facing page sits to the right.
+        let right = facing_spread_layout(0, 4, page);
+        assert_eq!(right.page_size, page);
+        assert_eq!(
+            right.neighbor.map(|n| (n.page_idx, n.side)),
+            Some((1, FacingSide::Right))
+        );
+        assert_eq!(
+            right.active_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 140.0))
+        );
+        assert_eq!(
+            right.facing_rect,
+            egui::Rect::from_min_max(egui::pos2(124.0, 0.0), egui::pos2(224.0, 140.0))
+        );
+        assert_eq!(
+            right.spread_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(224.0, 140.0))
+        );
+        assert_eq!(
+            right.facing_rect.left() - right.active_rect.right(),
+            FACING_PAGE_GAP_PT
+        );
+
+        // Active index 1 (right page of pages 1&2): the facing page sits to the left.
+        let left = facing_spread_layout(1, 4, page);
+        assert_eq!(
+            left.neighbor.map(|n| (n.page_idx, n.side)),
+            Some((0, FacingSide::Left))
+        );
+        assert_eq!(
+            left.facing_rect,
+            egui::Rect::from_min_max(egui::pos2(-124.0, 0.0), egui::pos2(-24.0, 140.0))
+        );
+        assert_eq!(
+            left.spread_rect,
+            egui::Rect::from_min_max(egui::pos2(-124.0, 0.0), egui::pos2(100.0, 140.0))
+        );
+        assert_eq!(
+            left.active_rect.left() - left.facing_rect.right(),
+            FACING_PAGE_GAP_PT
+        );
+
+        // Second spread: active 2 faces 3 on the right; active 3 faces 2 on the left.
+        assert_eq!(
+            facing_spread_layout(2, 4, page)
+                .neighbor
+                .map(|n| (n.page_idx, n.side)),
+            Some((3, FacingSide::Right))
+        );
+        assert_eq!(
+            facing_spread_layout(3, 4, page)
+                .neighbor
+                .map(|n| (n.page_idx, n.side)),
+            Some((2, FacingSide::Left))
+        );
+        // Active 4 would be the unpaired final left page of a 5-page document.
+        assert_eq!(facing_spread_layout(4, 5, page).neighbor, None);
+
+        // Unpaired last left page (3 pages, index 2) and single-page document: no neighbor, but the
+        // facing slot is still reserved on the right with the same gap.
+        let unpaired = facing_spread_layout(2, 3, page);
+        assert_eq!(unpaired.neighbor, None);
+        assert_eq!(unpaired.facing_rect, right.facing_rect);
+        assert_eq!(unpaired.spread_rect, right.spread_rect);
+        let single = facing_spread_layout(0, 1, page);
+        assert_eq!(single.neighbor, None);
+        assert_eq!(single.facing_rect, right.facing_rect);
+    }
+
+    #[test]
+    fn facing_fit_centers_the_whole_spread_including_gap() {
+        let canvas = egui::vec2(800.0_f32, 800.0_f32);
+        let page = egui::vec2(100.0_f32, 140.0_f32);
+        // Spread = 2*100 + 24 = 224 wide, 140 tall. Available = 700x700, so
+        // zoom = min(700/224, 700/140) = 3.125.
+        let expected_zoom = 700.0_f32 / 224.0_f32;
+        let left_active = facing_spread_layout(0, 2, page);
+        let fit = fit_content_in_canvas(canvas, left_active.spread_rect);
+        assert!((fit.zoom - expected_zoom).abs() < 1e-6_f32);
+        let screen_spread = egui::Rect::from_min_size(
+            egui::pos2(fit.pan.x, fit.pan.y),
+            left_active.spread_rect.size() * fit.zoom,
+        );
+        // The spread is centered with equal 50 px margins, gap included.
+        assert!((screen_spread.left() - 50.0_f32).abs() < 1e-4_f32);
+        assert!((screen_spread.right() - 750.0_f32).abs() < 1e-4_f32);
+        let expected_top = (800.0_f32 - 140.0_f32 * expected_zoom) * 0.5_f32;
+        assert!((screen_spread.top() - expected_top).abs() < 1e-4_f32);
+        // Active page on the left, facing page on the right, separated by the scaled gap.
+        let active_screen =
+            egui::Rect::from_min_size(egui::pos2(fit.pan.x, fit.pan.y), page * fit.zoom);
+        let facing_screen = egui::Rect::from_min_size(
+            egui::pos2(
+                fit.pan.x + left_active.facing_rect.min.x * fit.zoom,
+                fit.pan.y,
+            ),
+            page * fit.zoom,
+        );
+        assert!(
+            (facing_screen.left() - active_screen.right() - FACING_PAGE_GAP_PT * fit.zoom).abs()
+                < 1e-4_f32
+        );
+
+        // With active index 1 the spread still occupies the same centered screen rect and the
+        // active page lands exactly where the facing page was before the switch.
+        let right_active = facing_spread_layout(1, 2, page);
+        let fit2 = fit_content_in_canvas(canvas, right_active.spread_rect);
+        assert!((fit2.zoom - expected_zoom).abs() < 1e-6_f32);
+        let screen_spread2 = egui::Rect::from_min_size(
+            egui::pos2(
+                fit2.pan.x + right_active.spread_rect.min.x * fit2.zoom,
+                fit2.pan.y + right_active.spread_rect.min.y * fit2.zoom,
+            ),
+            right_active.spread_rect.size() * fit2.zoom,
+        );
+        assert!((screen_spread2.left() - 50.0_f32).abs() < 1e-4_f32);
+        assert!((screen_spread2.right() - 750.0_f32).abs() < 1e-4_f32);
+        assert!((screen_spread2.top() - expected_top).abs() < 1e-4_f32);
+        let active_screen2 =
+            egui::Rect::from_min_size(egui::pos2(fit2.pan.x, fit2.pan.y), page * fit2.zoom);
+        assert!((active_screen2.left() - facing_screen.left()).abs() < 1e-4_f32);
+        assert!((active_screen2.right() - facing_screen.right()).abs() < 1e-4_f32);
+    }
+
+    #[test]
+    fn facing_off_fit_preserves_the_original_single_page_math() {
+        let canvas = egui::vec2(800.0_f32, 800.0_f32);
+        let page = egui::vec2(100.0_f32, 140.0_f32);
+        let fit = fit_content_in_canvas(canvas, egui::Rect::from_min_size(egui::Pos2::ZERO, page));
+        // Original Fit Page: avail 700x700; zoom=min(7,5)=5 clamped to 4.0;
+        // pan=((800-400)/2, (800-560)/2).
+        assert_eq!(fit.zoom, 4.0_f32);
+        assert_eq!(fit.pan, egui::vec2(200.0, 120.0));
+    }
+
+    #[test]
+    fn facing_click_switch_keeps_both_pages_at_their_screen_positions() {
+        let page = egui::vec2(100.0_f32, 140.0_f32);
+        let viewport = CanvasViewport {
+            pan: egui::vec2(12.0, -18.0),
+            zoom: 1.5_f32,
+            canvas_origin: egui::pos2(30.0, 40.0),
+        };
+        for active in [0usize, 1, 2, 3] {
+            let before = facing_spread_layout(active, 4, page);
+            let neighbor = before.neighbor.expect("paired spread has a neighbor");
+            let old_active_screen = viewport.doc_rect_to_screen(before.active_rect);
+            let old_facing_screen = viewport.doc_rect_to_screen(before.facing_rect);
+            let after_view = CanvasViewport {
+                pan: facing_switch_pan(viewport.pan, viewport.zoom, before.facing_rect),
+                ..viewport
+            };
+            let after = facing_spread_layout(neighbor.page_idx, 4, page);
+            // The clicked page becomes active at its previous screen position.
+            assert_eq!(
+                after_view.doc_rect_to_screen(after.active_rect),
+                old_facing_screen
+            );
+            // The old active page becomes the facing page at its previous screen position.
+            assert_eq!(
+                after_view.doc_rect_to_screen(after.facing_rect),
+                old_active_screen
+            );
+            // The opposite page now faces the newly active page on the other side.
+            let opposite_side = if neighbor.side == FacingSide::Right {
+                FacingSide::Left
+            } else {
+                FacingSide::Right
+            };
+            assert_eq!(
+                after.neighbor,
+                Some(FacingNeighbor {
+                    page_idx: active,
+                    side: opposite_side
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn facing_hit_test_targets_only_the_facing_page_image() {
+        let page = egui::vec2(100.0_f32, 140.0_f32);
+        let viewport = CanvasViewport {
+            pan: egui::vec2(10.0, 20.0),
+            zoom: 2.0_f32,
+            canvas_origin: egui::pos2(5.0, 6.0),
+        };
+        let layout = facing_spread_layout(0, 4, page);
+        let facing_screen = viewport.doc_rect_to_screen(layout.facing_rect);
+        let active_screen = viewport.doc_rect_to_screen(layout.active_rect);
+        assert_eq!(
+            facing_page_at_screen_pos(&viewport, &layout, facing_screen.center()),
+            Some(1)
+        );
+        assert_eq!(
+            facing_page_at_screen_pos(
+                &viewport,
+                &layout,
+                facing_screen.center() - egui::vec2(1.0, 1.0)
+            ),
+            Some(1)
+        );
+        // The active page and the spine gap between the pages are not facing-page hits.
+        assert_eq!(
+            facing_page_at_screen_pos(&viewport, &layout, active_screen.center()),
+            None
+        );
+        let gap_screen = egui::Rect::from_min_max(
+            egui::pos2(active_screen.right() + 1.0, active_screen.top()),
+            egui::pos2(facing_screen.left() - 1.0, active_screen.bottom()),
+        );
+        assert_eq!(
+            facing_page_at_screen_pos(&viewport, &layout, gap_screen.center()),
+            None
+        );
+        // Points outside both sheets (pasteboard) do not hit the facing page.
+        assert_eq!(
+            facing_page_at_screen_pos(
+                &viewport,
+                &layout,
+                facing_screen.right_top() + egui::vec2(5.0, 5.0)
+            ),
+            None
+        );
+        // A single page or an unpaired final left page has no facing hit target, even though the
+        // blank facing slot is drawn there.
+        for layout in [
+            facing_spread_layout(0, 1, page),
+            facing_spread_layout(2, 3, page),
+        ] {
+            let slot = viewport.doc_rect_to_screen(layout.facing_rect);
+            assert_eq!(
+                facing_page_at_screen_pos(&viewport, &layout, slot.center()),
+                None
+            );
+        }
     }
 }
 
