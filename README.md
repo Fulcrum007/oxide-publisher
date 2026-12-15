@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.21.0
+# Oxide Studio Publisher Pro 1.22.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -53,7 +53,11 @@ work. Version 1.21 adds opt-in **content-driven table row auto-fit** (`auto_row_
 heights/frame height follow wrapped 11 pt cell text, merge-aware, refreshed on cell edits, structure
 changes, column widths, CSV/paste, Find/Replace and Auto-Paginate; manual row heights are disabled
 while on. Existing tables stay on stored heights unless the Table inspector checkbox is enabled.
-Version 1.5 "Productivity"
+Version 1.22 adds native **paragraph spacing before/after** on text styles: per-transition vertical
+gaps (after + before) in the shared rich/threaded layout, suppressed before the story's first
+paragraph/after its last and at new frame/column tops; counted in overflow/auto-size; editable in
+Text & Typography and the Paragraph Style Manager, with based-on inheritance overrides. Zero spacing
+keeps prior layouts unchanged. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -264,8 +268,13 @@ and the HIG/Fluent rationale.
   Apply to Selection reuses the existing text-selection path. Runs reference style IDs, so editing
   a definition refreshes all uses without rewriting frames. No Update from Selection for character
   styles; name collisions, empty names, the 64-style cap and no-ops are rejected without changing
-  the document. Next-style, paragraph spacing/keep/tabs and table/object styles are not implemented.
-  Word DOCX `basedOn` chains are still flattened at import rather than mapped onto this model.
+  the document. **Paragraph spacing** (`space_before_pt`/`space_after_pt` on TextStyle, default 0)
+  adds after+next-before vertical gaps at paragraph transitions inside a story; enabled in the
+  Text & Typography inspector and Paragraph Style Manager; gaps count toward overflow, columns,
+  frames and auto-size, but are suppressed before the first paragraph, after the last and at
+  frame/column tops. Next-style, keep-with-next/together, widows/orphans, custom tab stops and
+  table/object styles are not implemented yet. Word DOCX `basedOn` chains and Word paragraph
+  spacing mapping remain flattened/frame-placement-based rather than mapped onto these fields.
 - **Hyphenation**: optional English hyphenation per story (embedded en-US Knuth–Liang patterns,
   offline). Soft hyphens in text are always honoured. Canvas, preflight and both export paths use
   the same rich/threaded layout engine.
@@ -352,7 +361,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 574 unit tests at the time of writing
+cargo test                              # 590 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -489,8 +498,9 @@ configured. Without a certificate the artifacts are unsigned.
     clears/invalidates it. The Character Style Manager can rename/edit tri-state overrides/
     duplicate/delete/apply existing character styles; there is no character-style Update from
     Selection, and runs are repaired (clipped/last-wins) rather than rejected. Paragraph styles can
-    be renamed/edited/duplicated/inherited via the Style Manager; shadow blur is preserved rather
-    than editable; paragraph spacing/keep/tabs and table/object styles remain future work.
+    be renamed/edited/duplicated/inherited via the Style Manager; native paragraph spacing exists
+    (v1.22); shadow blur is preserved rather than editable; keep-with-next/together, widow/orphan
+    control, tab stops and table/object styles remain future work.
   - **Threaded frames** can link explicit continuation frames across normal pages (v1.18) or be
     created same-page by selecting frames in top-to-bottom/left-to-right order; the story lives on
     the head frame. A continuation frame must have empty text/runs. Flow links may join normal-page
@@ -612,9 +622,11 @@ configured. Without a certificate the artifacts are unsigned.
         own left edge, so a hanging line cannot enter the gutter). Continuation lines use the
         normal column left. Threaded stories use each frame's own value (a paragraph whose first
         line lands in a continuation frame uses that frame's indent, not the head's). The model
-        clamps the stored value to ±1,000 pt; the rich engine sanitizes non-finite values. Tab
-        stops, keep-with-next/keep-together, widow/orphan control and paragraph spacing rules
-        remain unimplemented because frames are independent objects, not a paginated Word flow.
+        clamps the stored value to ±1,000 pt; the rich engine sanitizes non-finite values. Native
+        paragraph Space before/Space after exist (v1.22) between paragraphs of a story; tab stops,
+        keep-with-next/keep-together, widow/orphan control and per-paragraph styles remain
+        unimplemented because frames are independent objects, not a fully paginated Word paragraph
+        flow.
         The inline editor's Tab inserts a literal `\t` which the layout treats as whitespace with a
         measured width; it is not a smart tab that jumps to the next custom/default tab stop, and
         Shift+Tab/backtab and the Inspector's Content multiline field keep normal focus behavior.
@@ -803,15 +815,28 @@ configured. Without a certificate the artifacts are unsigned.
       programmatic model mutation bypasses triggers until the next trigger/repair/paginate. Master
       tables auto-fit on edit paths but Auto-Paginate never refreshes/paginates them. Continuous
       page reflow/merge fragments after later edits remains out of scope.
-  - **Still external/backlog after v1.21:** next-style, paragraph controls (spacing/keep/tabs),
-    table/cell/object styles, continuous table reflow/merge, editable spreads, automatic page flow
-    on overflow, per-section headers/footers and page setups/odd-even/first-page variants, multiple
-    master pages, fields/TOC/cross-references/footnotes, comments/track changes, resize-handle
-    snapping, advanced formatting/regex Find & Replace, paste options, PDF/UA features (embedded
-    fonts, heading/table roles, reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/
-    PDF-X/embedded fonts, named/persisted version history, command palette/custom shortcuts, batch
-    background removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
-    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
+  - **v1.22 paragraph spacing limits**:
+    - Spacing is **style/story-level** (`space_before_pt`/`space_after_pt` on TextStyle), so every
+      paragraph in a story shares it; per-paragraph styles/next-style are not implemented. The gap
+      is `after(previous) + before(next)` at each paragraph transition; no gap before the first/after
+      the last paragraph, and none at the top of a new frame/column. It is not scaled by auto-shrink
+      and counts toward flow/overflow/auto-size as vertical distance only (no extra spans or source
+      offsets). Clicking in a gap maps to the nearer line; the inline editor overlay does not
+      preview spacing (same limitation as hyphenation/wrap obstacles/columns/indent). Word DOCX
+      paragraph spacing is still handled by frame placement offsets and is not mapped into these
+      style fields, so imported Word paragraph styles keep spacing 0 (no double spacing, but no
+      style-level spacing value to edit). Zero spacing retains prior layouts. No keep-with-next/
+      together, widow/orphan controls or custom tab stops.
+  - **Still external/backlog after v1.22:** next-style, per-paragraph styles, keep-with-next/
+    together, widow/orphan control, custom tab stops, table/cell/object styles, continuous table
+    reflow/merge, editable spreads, automatic page flow on overflow, per-section headers/footers
+    and page setups/odd-even/first-page variants, multiple master pages, fields/TOC/cross-
+    references/footnotes, comments/track changes, resize-handle snapping, advanced formatting/
+    regex Find & Replace, paste options, PDF/UA features (embedded fonts, heading/table roles,
+    reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/
+    persisted version history, command palette/custom shortcuts, batch background removal/batch
+    relink, per-row merge image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat,
+    and editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

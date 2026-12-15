@@ -58,6 +58,10 @@ const MAX_TEXT_PADDING_PT: f32 = 500.0;
 /// first wrapped line of each paragraph to the right of the frame's normal content-left; negative
 /// values are hanging indents. Also used by the rich layout engine to sanitize its frame spec.
 pub(crate) const MAX_TEXT_FIRST_LINE_INDENT_PT: f32 = 1_000.0;
+/// Upper bound for the paragraph `space_before_pt` / `space_after_pt` style fields (points).
+/// Values are non-negative; the paragraph transition gap is the sum of the two fields (see
+/// `rich_text::paragraph_spacing_gap_pt`).
+pub(crate) const MAX_TEXT_PARAGRAPH_SPACE_PT: f32 = 1_000.0;
 const MAX_TABLE_PADDING_PT: f32 = 200.0;
 const MAX_TABLE_BORDER_PT: f32 = 100.0;
 const MAX_TABLE_TRACK_PT: f32 = 10_000.0;
@@ -387,6 +391,14 @@ pub struct TextStyle {
     pub font_family: String,
     pub font_size: f32,
     pub line_height_factor: f32,
+    /// Vertical gap added after this paragraph's last line when another paragraph follows in the
+    /// same story (points, non-negative). Suppressed after the story's final paragraph.
+    #[serde(default)]
+    pub space_after_pt: f32,
+    /// Vertical gap added before this paragraph's first line when a previous paragraph precedes it
+    /// in the same story (points, non-negative). Suppressed before the story's first paragraph.
+    #[serde(default)]
+    pub space_before_pt: f32,
     pub color: [u8; 4],
     pub align: HorizontalAlign,
     pub bold: bool,
@@ -414,6 +426,8 @@ impl Default for TextStyle {
             font_family: "Segoe UI".to_string(),
             font_size: 14.0_f32,
             line_height_factor: 1.25_f32,
+            space_after_pt: 0.0_f32,
+            space_before_pt: 0.0_f32,
             color: [30, 35, 45, 255],
             align: HorizontalAlign::Left,
             bold: false,
@@ -446,6 +460,8 @@ pub struct TextStyleOverrides {
     pub font_family: bool,
     pub font_size: bool,
     pub line_height_factor: bool,
+    pub space_after_pt: bool,
+    pub space_before_pt: bool,
     pub color: bool,
     pub align: bool,
     pub bold: bool,
@@ -469,6 +485,8 @@ impl TextStyleOverrides {
             font_family: parent.font_family != child.font_family,
             font_size: parent.font_size != child.font_size,
             line_height_factor: parent.line_height_factor != child.line_height_factor,
+            space_after_pt: parent.space_after_pt != child.space_after_pt,
+            space_before_pt: parent.space_before_pt != child.space_before_pt,
             color: parent.color != child.color,
             align: parent.align != child.align,
             bold: parent.bold != child.bold,
@@ -488,6 +506,8 @@ impl TextStyleOverrides {
             self.font_family,
             self.font_size,
             self.line_height_factor,
+            self.space_after_pt,
+            self.space_before_pt,
             self.color,
             self.align,
             self.bold,
@@ -534,6 +554,16 @@ fn overlay_text_style(
             child.line_height_factor
         } else {
             parent.line_height_factor
+        },
+        space_after_pt: if overrides.space_after_pt {
+            child.space_after_pt
+        } else {
+            parent.space_after_pt
+        },
+        space_before_pt: if overrides.space_before_pt {
+            child.space_before_pt
+        } else {
+            parent.space_before_pt
         },
         color: if overrides.color {
             child.color
@@ -723,7 +753,8 @@ impl TextStyleDefinitionUpdate {
 /// Every field is optional: `None` inherits the base value, `Some` overrides it (see
 /// [`resolve_character_style`]). Overrides deliberately cover only character-level attributes
 /// (font family/size/colour, bold/italic/underline/strikethrough); paragraph-level attributes
-/// (alignment, line height, outline, shadow, auto-shrink, columns) always come from the base style.
+/// (alignment, line height, paragraph space before/after, outline, shadow, auto-shrink, columns)
+/// always come from the base style.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CharacterStyleOverrides {
@@ -5101,6 +5132,8 @@ fn check_fill_finite(fill: &FillStyle, context: &str) -> Result<(), String> {
 fn check_text_style_finite(style: &TextStyle, context: &str) -> Result<(), String> {
     require_finite(style.font_size, context, "text font_size")?;
     require_finite(style.line_height_factor, context, "text line_height_factor")?;
+    require_finite(style.space_after_pt, context, "text space_after_pt")?;
+    require_finite(style.space_before_pt, context, "text space_before_pt")?;
     require_finite(style.outline_width, context, "text outline_width")?;
     check_shadow_finite(&style.shadow, context, "text shadow ")?;
     Ok(())
@@ -5603,6 +5636,8 @@ fn clamp_text_style(style: &mut TextStyle) {
         MIN_LINE_HEIGHT_FACTOR,
         MAX_LINE_HEIGHT_FACTOR,
     );
+    style.space_after_pt = clamp_num(style.space_after_pt, 0.0, MAX_TEXT_PARAGRAPH_SPACE_PT);
+    style.space_before_pt = clamp_num(style.space_before_pt, 0.0, MAX_TEXT_PARAGRAPH_SPACE_PT);
     style.outline_width = clamp_num(style.outline_width, 0.0, MAX_OUTLINE_WIDTH_PT);
     clamp_shadow(&mut style.shadow);
     if style.font_family.trim().is_empty() {
@@ -6049,8 +6084,9 @@ pub fn resolve_text_runs(
 
 /// Apply a reusable [`TextStyle`] to a text frame element. Returns `true` when `elem` is a
 /// `TextFrame` (its whole `TextStyle` — font, colour, alignment, decoration, outline, shadow and
-/// auto-shrink — is replaced with a sanitized copy); returns `false` and leaves `elem` untouched
-/// for shapes, tables and picture frames. Text content, columns, padding and geometry are kept.
+/// auto-shrink, paragraph spacing — is replaced with a sanitized copy); returns `false` and leaves
+/// `elem` untouched for shapes, tables and picture frames. Text content, columns, padding and
+/// geometry are kept.
 pub fn apply_text_style_to_element(elem: &mut LayoutElement, style: &TextStyle) -> bool {
     if let ElementPayload::TextFrame {
         style: target_style,
@@ -12244,6 +12280,8 @@ mod tests {
             font_family: "Georgia".to_string(),
             font_size: 24.0,
             line_height_factor: 1.15,
+            space_after_pt: 0.0,
+            space_before_pt: 0.0,
             color: [9, 8, 7, 255],
             align: HorizontalAlign::Center,
             bold: true,
@@ -15762,6 +15800,8 @@ mod tests {
             font_family: "Segoe UI".to_string(),
             font_size: 14.0,
             line_height_factor: 1.5,
+            space_after_pt: 5.0,
+            space_before_pt: 7.0,
             color: [10, 20, 30, 255],
             align: HorizontalAlign::Center,
             bold: false,
@@ -15796,6 +15836,8 @@ mod tests {
         // Paragraph-level fields not present in CharacterStyleOverrides inherit the base style.
         assert_eq!(resolved.align, HorizontalAlign::Center);
         assert_eq!(resolved.line_height_factor, 1.5);
+        assert_eq!(resolved.space_after_pt, 5.0);
+        assert_eq!(resolved.space_before_pt, 7.0);
         assert_eq!(resolved.outline_width, 2.0);
         assert_eq!(resolved.outline_color, [1, 2, 3, 255]);
         assert!(resolved.shadow.enabled);
@@ -18100,6 +18142,171 @@ mod tests {
         invalid.text_wrap.top_pt = f32::NAN;
         doc.pages[0].elements.insert(3, invalid);
         assert!(doc.validate_for_save().is_err());
+    }
+
+    // ------------------------------------------------------------------
+    // Paragraph spacing style fields
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn paragraph_spacing_style_serde_defaults_roundtrip_and_overrides() {
+        // Older files omit both fields: they load as zero and keep the legacy layout.
+        let legacy: TextStyle = serde_json::from_str(r#"{"font_size": 14.0}"#).unwrap();
+        assert_eq!(legacy.space_before_pt, 0.0);
+        assert_eq!(legacy.space_after_pt, 0.0);
+        let default = TextStyle::default();
+        assert_eq!(default.space_before_pt, 0.0);
+        assert_eq!(default.space_after_pt, 0.0);
+
+        let parsed: TextStyle =
+            serde_json::from_str(r#"{"space_before_pt": 8.5, "space_after_pt": 3.25}"#).unwrap();
+        assert_eq!(parsed.space_before_pt, 8.5);
+        assert_eq!(parsed.space_after_pt, 3.25);
+        let value = serde_json::to_value(&parsed).unwrap();
+        let roundtrip: TextStyle = serde_json::from_value(value).unwrap();
+        assert_eq!(roundtrip, parsed);
+        assert_eq!(
+            serde_json::to_value(&roundtrip).unwrap()["space_after_pt"],
+            serde_json::json!(3.25)
+        );
+
+        // Older override masks have no spacing bits, which default to inherited (false).
+        let legacy_mask: TextStyleOverrides = serde_json::from_str("{}").unwrap();
+        assert!(!legacy_mask.space_before_pt);
+        assert!(!legacy_mask.space_after_pt);
+
+        // The mask is derived from effective values: differing spacing fields become overrides.
+        let mut parent = TextStyle::default();
+        parent.space_before_pt = 6.0;
+        parent.space_after_pt = 12.0;
+        let mut child = parent.clone();
+        child.space_after_pt = 24.0;
+        let mask = TextStyleOverrides::overrides_from(&parent, &child);
+        assert!(!mask.space_before_pt);
+        assert!(mask.space_after_pt);
+        assert_eq!(mask.count(), 1);
+        let mut rounded = serde_json::to_value(mask).unwrap();
+        rounded["space_before_pt"] = serde_json::json!(true);
+        let mask_back: TextStyleOverrides = serde_json::from_value(rounded).unwrap();
+        assert!(mask_back.space_before_pt && mask_back.space_after_pt);
+    }
+
+    #[test]
+    fn paragraph_spacing_inherits_propagates_and_refreshes_linked_frames() {
+        let mut doc = blank_doc();
+        let mut parent_style = TextStyle::default();
+        parent_style.space_before_pt = 6.0;
+        parent_style.space_after_pt = 12.0;
+        let parent_id = doc.upsert_text_style("Body", &parent_style);
+        let mut child_style = parent_style.clone();
+        child_style.space_after_pt = 24.0;
+        child_style.italic = true;
+        let child_id = doc.upsert_text_style("Quote", &child_style);
+
+        // Linking the child to the parent derives override bits from the effective look: equal
+        // space-before inherits, differing space-after stays an override.
+        let report = doc
+            .set_text_style_based_on(child_id, Some(parent_id))
+            .unwrap();
+        assert!(report.definition_changed);
+        let child = doc.text_style_by_id(child_id).unwrap();
+        assert!(!child.overrides.space_before_pt);
+        assert!(child.overrides.space_after_pt);
+        assert_eq!(child.style.space_before_pt, 6.0);
+        assert_eq!(child.style.space_after_pt, 24.0);
+
+        // A frame linked to the child style follows both its own override and inherited changes.
+        let mut frame = text_element(10, "Hello", 100.0, 50.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut frame.payload
+        {
+            *paragraph_style_id = Some(child_id);
+        }
+        doc.pages[0].elements.insert(10, frame);
+
+        let mut updated_parent = parent_style.clone();
+        updated_parent.space_before_pt = 18.0;
+        let report = doc
+            .update_text_style_definition(parent_id, &updated_parent)
+            .unwrap();
+        assert!(report.definition_changed);
+        assert!(report.frames_changed >= 1);
+
+        let parent = doc.text_style_by_id(parent_id).unwrap();
+        assert_eq!(parent.style.space_before_pt, 18.0);
+        let parent_space_after = parent.style.space_after_pt;
+        let child = doc.text_style_by_id(child_id).unwrap();
+        assert_eq!(child.style.space_before_pt, 18.0, "inherited field updates");
+        assert_eq!(child.style.space_after_pt, 24.0, "override field is kept");
+        assert!(!child.overrides.space_before_pt);
+        assert!(child.overrides.space_after_pt);
+        let ElementPayload::TextFrame { style, .. } = &doc.pages[0].elements[&10].payload else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(style.space_before_pt, 18.0);
+        assert_eq!(style.space_after_pt, 24.0);
+
+        // Setting the child's space-after back to the parent value clears that override bit.
+        let mut back_to_parent = child.style.clone();
+        back_to_parent.space_after_pt = parent_space_after;
+        let report = doc
+            .update_text_style_definition(child_id, &back_to_parent)
+            .unwrap();
+        assert!(report.definition_changed);
+        let child = doc.text_style_by_id(child_id).unwrap();
+        assert!(!child.overrides.space_after_pt);
+        assert_eq!(child.style.space_after_pt, parent_space_after);
+    }
+
+    #[test]
+    fn paragraph_spacing_style_repair_clamps_and_validation_rejects_nonfinite() {
+        let mut wild = TextStyle::default();
+        wild.space_before_pt = 1.0e9;
+        wild.space_after_pt = -5.0;
+        let mut doc = blank_doc();
+        let id = doc.upsert_text_style("Wild", &wild);
+        let stored = doc.text_style_by_id(id).unwrap();
+        assert_eq!(stored.style.space_before_pt, MAX_TEXT_PARAGRAPH_SPACE_PT);
+        assert_eq!(stored.style.space_after_pt, 0.0);
+
+        // Non-finite spacing is rejected up front, exactly like the other TextStyle numeric
+        // fields (font size, line height, outline width); it is not silently repaired.
+        let mut frame = text_element(1, "Hello", 20.0, 20.0);
+        if let ElementPayload::TextFrame { style, .. } = &mut frame.payload {
+            style.space_before_pt = f32::NAN;
+            style.space_after_pt = f32::INFINITY;
+        }
+        doc.pages[0].elements.insert(1, frame);
+        assert!(doc.validate_for_save().is_err());
+        assert!(doc.repair_loaded_document().is_err());
+
+        // Finite out-of-range values are clamped by the repair pass.
+        let mut frame = text_element(1, "Hello", 20.0, 20.0);
+        if let ElementPayload::TextFrame { style, .. } = &mut frame.payload {
+            style.space_before_pt = -5.0;
+            style.space_after_pt = 1.0e9;
+        }
+        doc.pages[0].elements.insert(1, frame);
+        doc.repair_loaded_document().unwrap();
+        let ElementPayload::TextFrame { style, .. } = &doc.pages[0].elements[&1].payload else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(style.space_before_pt, 0.0);
+        assert_eq!(style.space_after_pt, MAX_TEXT_PARAGRAPH_SPACE_PT);
+        assert!(doc.validate_for_save().is_ok());
+
+        // apply_text_style_to_element sanitizes the spacing fields too.
+        let mut clean = TextStyle::default();
+        clean.space_before_pt = -1.0;
+        clean.space_after_pt = 2_000.0;
+        let mut target = text_element(2, "Target", 20.0, 20.0);
+        assert!(apply_text_style_to_element(&mut target, &clean));
+        let ElementPayload::TextFrame { style, .. } = &target.payload else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(style.space_before_pt, 0.0);
+        assert_eq!(style.space_after_pt, MAX_TEXT_PARAGRAPH_SPACE_PT);
     }
 }
 

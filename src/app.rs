@@ -188,6 +188,8 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             style.font_family.hash(h);
             style.font_size.to_bits().hash(h);
             style.line_height_factor.to_bits().hash(h);
+            style.space_after_pt.to_bits().hash(h);
+            style.space_before_pt.to_bits().hash(h);
             style.color.hash(h);
             std::mem::discriminant(&style.align).hash(h);
             style.bold.hash(h);
@@ -3128,6 +3130,8 @@ impl OxidePublisherApp {
                         style.font_family.hash(hasher);
                         style.font_size.to_bits().hash(hasher);
                         style.line_height_factor.to_bits().hash(hasher);
+                        style.space_after_pt.to_bits().hash(hasher);
+                        style.space_before_pt.to_bits().hash(hasher);
                         style.color.hash(hasher);
                         (style.align as u8).hash(hasher);
                         style.bold.hash(hasher);
@@ -11125,6 +11129,8 @@ impl OxidePublisherApp {
         merged.font_family = edited.font_family.clone();
         merged.font_size = edited.font_size;
         merged.line_height_factor = edited.line_height_factor;
+        merged.space_after_pt = edited.space_after_pt;
+        merged.space_before_pt = edited.space_before_pt;
         merged.color = edited.color;
         merged.align = edited.align;
         merged.bold = edited.bold;
@@ -14430,6 +14436,49 @@ mod app_tests {
     }
 
     #[test]
+    fn content_fingerprint_tracks_paragraph_spacing_style_fields() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "aa\nbb"));
+        doc.next_element_id = 2;
+        let ps = PrintSetupSettings::default();
+        let base = content_fingerprint(&doc, &ps);
+        let ElementPayload::TextFrame { style, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        else {
+            panic!("expected TextFrame");
+        };
+        style.space_after_pt = 12.0;
+        let with_after = content_fingerprint(&doc, &ps);
+        assert_ne!(
+            with_after, base,
+            "paragraph space after must dirty the document"
+        );
+        let ElementPayload::TextFrame { style, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        else {
+            panic!("expected TextFrame");
+        };
+        style.space_before_pt = 4.0;
+        let with_before = content_fingerprint(&doc, &ps);
+        assert_ne!(
+            with_before, with_after,
+            "paragraph space before must dirty the document"
+        );
+
+        // Returning both fields to zero restores the original content fingerprint.
+        let ElementPayload::TextFrame { style, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        else {
+            panic!("expected TextFrame");
+        };
+        style.space_after_pt = 0.0;
+        style.space_before_pt = 0.0;
+        assert_eq!(content_fingerprint(&doc, &ps), base);
+    }
+
+    #[test]
     fn content_cache_recomputes_only_on_fingerprint_or_baseline_change() {
         let mut cache = ContentCache::default();
         let mut calls = 0usize;
@@ -14551,6 +14600,40 @@ mod app_tests {
     }
 
     // ---- native table pagination -------------------------------------------
+
+    fn text_element_for_test(id: ElementId, text: &str) -> LayoutElement {
+        LayoutElement {
+            id,
+            name: format!("Text {id}"),
+            x: 50.0,
+            y: 50.0,
+            width: 200.0,
+            height: 100.0,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::TextFrame {
+                text: text.to_string(),
+                style: TextStyle::default(),
+                columns: 1,
+                column_gutter_pt: 0.0,
+                padding_pt: [0.0; 4],
+                vertical_align: VerticalAlign::Top,
+                is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
+            },
+        }
+    }
 
     fn table_element_for_test(
         id: ElementId,
@@ -15349,6 +15432,8 @@ mod app_tests {
             font_family: "Georgia".to_string(),
             font_size: 30.0,
             line_height_factor: 1.4,
+            space_after_pt: 18.0,
+            space_before_pt: 9.0,
             color: [9, 8, 7, 255],
             align: HorizontalAlign::Center,
             bold: true,
@@ -15370,6 +15455,8 @@ mod app_tests {
         assert_eq!(merged.font_family, "Georgia");
         assert_eq!(merged.font_size, 30.0);
         assert_eq!(merged.line_height_factor, 1.4);
+        assert_eq!(merged.space_after_pt, 18.0);
+        assert_eq!(merged.space_before_pt, 9.0);
         assert_eq!(merged.color, [9, 8, 7, 255]);
         assert_eq!(merged.align, HorizontalAlign::Center);
         assert!(merged.bold && merged.italic && merged.underline && merged.strikethrough);

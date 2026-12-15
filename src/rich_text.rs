@@ -36,8 +36,8 @@
 //! style: `font_family`, `font_size`, `color`, `bold`, `italic`, `underline`, `strikethrough`
 //! (the seven character attributes). Paragraph-level fields are always copied from the base style
 //! into every emitted span: `align`, `line_height_factor`, `outline_width`, `outline_color`,
-//! `shadow`, `auto_shrink_to_fit`. This matches [`crate::model::resolve_character_style`], which
-//! callers use to resolve named character styles.
+//! `shadow`, `auto_shrink_to_fit`, `space_before_pt`, `space_after_pt`. This matches
+//! [`crate::model::resolve_character_style`], which callers use to resolve named character styles.
 //!
 //! `RichSpan::style` is the full effective style (base + character overrides) with the final
 //! rendered `font_size` already applied (auto-shrink scales base and run font sizes by the same
@@ -97,6 +97,46 @@
 //! from the shifted interval. If a paragraph's first line lands in a later linked frame or column,
 //! that line receives the indent of the frame it is laid out in; a continuation line never does.
 //! Layouts with every frame's indent sanitizing to `0.0` take the historical, bit-identical path.
+//!
+//! # Paragraph spacing
+//!
+//! Every paragraph in a story currently shares the story's base [`TextStyle`], so the vertical gap
+//! at each paragraph transition is one value: `space_after_pt` of the preceding paragraph plus
+//! `space_before_pt` of the next paragraph (see [`paragraph_spacing_gap_pt`], which clamps both
+//! fields to `0..=MAX_TEXT_PARAGRAPH_SPACE_PT` and treats non-finite values as `0`). The gap is
+//! **not** a line: it adds no spans, no source offsets and no entry to `lines`. It is represented
+//! purely as extra vertical distance between line bands: the next paragraph's first line gets a
+//! larger `RichLine::y`, while its `height` remains the glyph line-box height. A click inside the
+//! gap therefore uses the normal nearest-line-band rule (vertically nearest line; ties prefer the
+//! later line in reading order), and selection/caret mapping is unchanged because source offsets
+//! and the line sequence are unchanged. Tests that inspect line boxes should use `line.y` (and the
+//! gap is the difference between consecutive bands) rather than expecting a separate gap span.
+//!
+//! Exact placement rules:
+//!
+//! * `gap = prev.space_after_pt + next.space_before_pt` is inserted **only** at a real paragraph
+//!   transition (the previous wrapped line's `is_last_in_paragraph` is true). A paragraph split
+//!   across a frame or column boundary continues with no gap at that frame/column boundary.
+//! * There is no gap before the story's first paragraph and none after its last paragraph. Empty
+//!   paragraphs are paragraphs like any other: they emit one empty line (height = base line
+//!   height) and participate in transitions on both sides.
+//! * The gap counts toward the current column's used height and capacity: `used + gap + height`
+//!   must fit for the next paragraph's first line to stay in that column. It is included in
+//!   overflow/unplaced-line decisions, auto-shrink fit checks and single-frame overflow stacking
+//!   below the frame. It also counts toward vertical alignment because it is part of the column's
+//!   used height.
+//! * When the next paragraph's first line cannot fit with the gap, it moves to the next column (or
+//!   the next linked frame, or the last column's overflow area on a single frame). The gap is
+//!   **dropped at the top of a new column/frame** (spacing before a column's first line is
+//!   suppressed); it is kept for overflow lines that continue the last column below the frame.
+//!   Consequently paragraph spacing may force a break earlier than without it, and the line that
+//!   starts the new column/frame begins at `y = padding top` (plus vertical alignment). This is the
+//!   documented top-of-column suppression rule; it applies regardless of whether the line is a
+//!   real paragraph start or a split-paragraph continuation.
+//! * With zero spacing every placement path takes the historical arithmetic unchanged, so existing
+//!   layouts are bit-identical. Wrapped lines are not re-shaped by spacing: break opportunities,
+//!   hyphenation, first-line indents and wrap-obstacle intervals are decided by horizontal
+//!   geometry, and only the vertical position/fit of each line band changes.
 //!
 //! # Columns, alignment and overflow
 //!
@@ -179,7 +219,7 @@
 
 use crate::model::{
     HorizontalAlign, TextStyle, TextWrapMode, TextWrapSettings, TextWrapSide, VerticalAlign,
-    MAX_TEXT_FIRST_LINE_INDENT_PT,
+    MAX_TEXT_FIRST_LINE_INDENT_PT, MAX_TEXT_PARAGRAPH_SPACE_PT,
 };
 use hyphenation::{Hyphenator, Language, Load, Standard};
 use std::borrow::Cow;
@@ -195,6 +235,27 @@ pub const MAX_RICH_TOTAL_LINES: usize = 20_000;
 /// Largest magnitude accepted for [`FlowFrameSpec::first_line_indent_pt`] (points). Non-finite
 /// values sanitize to `0.0`.
 pub const MAX_FIRST_LINE_INDENT_PT: f32 = MAX_TEXT_FIRST_LINE_INDENT_PT;
+
+/// Vertical gap (points) inserted at every paragraph transition in a story: the sanitized
+/// `space_after_pt` of the preceding paragraph plus the sanitized `space_before_pt` of the next
+/// paragraph. Every paragraph in a story currently shares the story head's base [`TextStyle`], so
+/// this single value applies at every transition. Each field is finite and clamped to
+/// `0..=MAX_TEXT_PARAGRAPH_SPACE_PT`; non-finite or negative values contribute `0`.
+pub fn paragraph_spacing_gap_pt(style: &TextStyle) -> f32 {
+    let positive = |value: f32| {
+        if value.is_finite() {
+            value.clamp(0.0, MAX_TEXT_PARAGRAPH_SPACE_PT)
+        } else {
+            0.0
+        }
+    };
+    let gap = positive(style.space_after_pt) + positive(style.space_before_pt);
+    if gap.is_finite() {
+        gap
+    } else {
+        0.0
+    }
+}
 
 /// Tolerance for width/height fit comparisons (points).
 const EPS: f32 = 0.001;
@@ -251,6 +312,9 @@ pub struct StyledRange {
 }
 
 /// Geometry and options of one flow frame (a text frame or one link in a threaded story).
+///
+/// Paragraph spacing is not a frame option: it comes from the layout's base [`TextStyle`]
+/// (`space_before_pt` / `space_after_pt`). See the module docs for the exact gap semantics.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlowFrameSpec {
     /// Frame width in points (non-finite/negative values are sanitized to `0`).
@@ -465,7 +529,8 @@ pub struct RichSpan {
     /// Visible text (soft hyphens removed; a used break's `-` is appended to the last span).
     pub text: String,
     /// Full effective style including the final (auto-shrink-scaled) `font_size`; paragraph-level
-    /// fields (`align`, `line_height_factor`, outline, shadow, `auto_shrink_to_fit`) come from base.
+    /// fields (`align`, `line_height_factor`, outline, shadow, `auto_shrink_to_fit`, paragraph
+    /// `space_before_pt`/`space_after_pt`) come from base.
     pub style: TextStyle,
     /// Left edge of the span, absolute within the frame (padding/column/alignment/justify applied).
     pub x: f32,
@@ -1154,6 +1219,8 @@ fn styles_equal(a: &TextStyle, b: &TextStyle) -> bool {
     a.font_family == b.font_family
         && a.font_size == b.font_size
         && a.line_height_factor == b.line_height_factor
+        && a.space_after_pt == b.space_after_pt
+        && a.space_before_pt == b.space_before_pt
         && a.color == b.color
         && a.align == b.align
         && a.bold == b.bold
@@ -1393,6 +1460,8 @@ struct StyleCtx<'a> {
     base_font: f32,
     /// Sanitized base line-height factor (paragraph-level; run factors are ignored).
     base_factor: f32,
+    /// Paragraph transition gap in points (`space_after + space_before` of the base style).
+    paragraph_gap: f32,
     /// Font scale applied to base and run sizes (`1.0` for unsized layouts / flow).
     scale: f32,
     /// Whether English (US) dictionary hyphenation is enabled for the frame being laid out.
@@ -2012,8 +2081,30 @@ struct FullPlacement {
     overflow: bool,
 }
 
+/// Per-wrapped-line vertical gap before the line (0 for continuation lines and for the first line
+/// of a frame chunk). A gap applies at a paragraph transition: the previous wrapped line must be
+/// the last line of its paragraph. Placement drops the gap when the new line starts a new column
+/// (see [`place_full`] / [`place_flow_prefix`]).
+fn paragraph_gaps(wrapped: &[WrappedLine], paragraph_gap: f32) -> Vec<f32> {
+    let mut gaps = vec![0.0_f32; wrapped.len()];
+    if paragraph_gap > 0.0 && paragraph_gap.is_finite() {
+        for index in 1..wrapped.len() {
+            if wrapped[index - 1].is_last_in_paragraph {
+                gaps[index] = paragraph_gap;
+            }
+        }
+    }
+    gaps
+}
+
 /// Place all wrapped lines, allowing overflow to continue in the last column.
-fn place_full(heights: &[f32], content_h: f32, columns: usize) -> FullPlacement {
+///
+/// `gaps[index]` is the paragraph transition gap immediately above line `index`. A gap is consumed
+/// only when the line continues a column that already holds content; when the line instead starts
+/// a new column (or a new frame) the gap is dropped, matching the non-rendered top-of-column rule.
+/// Overflow lines below the frame keep the gap because they continue the last column. For
+/// zero-gap input this is the historical placement algorithm, unchanged.
+fn place_full(heights: &[f32], gaps: &[f32], content_h: f32, columns: usize) -> FullPlacement {
     let cols = resolved_columns(columns);
     let mut slots: Vec<Option<(usize, f32)>> = vec![None; heights.len()];
     let mut overflow = false;
@@ -2021,16 +2112,20 @@ fn place_full(heights: &[f32], content_h: f32, columns: usize) -> FullPlacement 
     let mut used = 0.0_f32;
     // Once overflow starts, all remaining lines are stacked in the last column.
     let mut overflow_cursor: Option<f32> = None;
+    let gap_at = |index: usize| gaps.get(index).copied().unwrap_or(0.0).max(0.0);
 
     for (index, &height) in heights.iter().enumerate() {
         if let Some(y) = overflow_cursor {
-            slots[index] = Some((cols - 1, y));
-            overflow_cursor = Some(y + height);
+            let gap = if y > 0.0 { gap_at(index) } else { 0.0 };
+            let start = y + gap;
+            slots[index] = Some((cols - 1, start));
+            overflow_cursor = Some(start + height);
             continue;
         }
-        if used + height <= content_h + EPS {
-            slots[index] = Some((column, used));
-            used += height;
+        let gap = if used > 0.0 { gap_at(index) } else { 0.0 };
+        if used + gap + height <= content_h + EPS {
+            slots[index] = Some((column, used + gap));
+            used += gap + height;
         } else if column + 1 < cols && height <= content_h + EPS {
             // Start the next column; the current column keeps its unused bottom space.
             column += 1;
@@ -2041,7 +2136,11 @@ fn place_full(heights: &[f32], content_h: f32, columns: usize) -> FullPlacement 
             // full. Overflow continues in the last column, below whatever fits there (the last
             // column is empty when jumping over columns, so the cursor starts at 0).
             overflow = true;
-            let start_y = if column + 1 == cols { used } else { 0.0 };
+            let start_y = if column + 1 == cols && used > 0.0 {
+                used + gap
+            } else {
+                0.0
+            };
             slots[index] = Some((cols - 1, start_y));
             overflow_cursor = Some(start_y + height);
         }
@@ -2058,15 +2157,26 @@ struct FlowPlacement {
 }
 
 /// Place as many leading wrapped lines as fit; stop at the first line that cannot be placed.
-fn place_flow_prefix(heights: &[f32], content_h: f32, columns: usize) -> FlowPlacement {
+///
+/// `gaps` has the same meaning as in [`place_full`]: a paragraph gap counts toward the capacity of
+/// the column the line is already in, and is dropped when the line moves to a new column or flows
+/// to the next frame.
+fn place_flow_prefix(
+    heights: &[f32],
+    gaps: &[f32],
+    content_h: f32,
+    columns: usize,
+) -> FlowPlacement {
     let cols = resolved_columns(columns);
     let mut slots: Vec<(usize, usize, f32)> = Vec::new();
     let mut column = 0usize;
     let mut used = 0.0_f32;
+    let gap_at = |index: usize| gaps.get(index).copied().unwrap_or(0.0).max(0.0);
     for (index, &height) in heights.iter().enumerate() {
-        if used + height <= content_h + EPS {
-            slots.push((index, column, used));
-            used += height;
+        let gap = if used > 0.0 { gap_at(index) } else { 0.0 };
+        if used + gap + height <= content_h + EPS {
+            slots.push((index, column, used + gap));
+            used += gap + height;
         } else if column + 1 < cols && height <= content_h + EPS {
             // Move to the next column when the line fits an empty one; otherwise it cannot be
             // placed in this frame at all (a taller frame may still take it) and flow stops.
@@ -2279,7 +2389,10 @@ fn build_frame_lines(
     for line in emitted {
         let column = line.column.min(geo.cols - 1);
         if let Some(&height) = heights.get(line.wrapped_index) {
-            column_used[column] += height;
+            // A line's top already includes any paragraph transition gap consumed above it, so the
+            // column's used height is its deepest bottom. With zero spacing (and no vertical
+            // skips) this equals the historical sum of line heights bit-for-bit.
+            column_used[column] = column_used[column].max(line.y_within + height);
         }
     }
     let shifts: Vec<f32> = column_used
@@ -3158,6 +3271,13 @@ fn single_frame_wrap_pass(
     while !cursor.finished && emitted.len() < MAX_RICH_TOTAL_LINES {
         if overflow_mode {
             let last = cols - 1;
+            // Overflow lines continue the last column, so a paragraph transition keeps its gap
+            // (unless the last column is still empty).
+            let gap = if overflow_cursor > 0.0 && cursor.first_line {
+                ctx.paragraph_gap
+            } else {
+                0.0
+            };
             let result = wrap_line_in_column(
                 ctx,
                 &mut cursor,
@@ -3165,7 +3285,7 @@ fn single_frame_wrap_pass(
                 geo,
                 frame,
                 last,
-                overflow_cursor,
+                overflow_cursor + gap,
                 shift_for(last),
                 align,
                 story_max_h,
@@ -3200,7 +3320,15 @@ fn single_frame_wrap_pass(
         let mut exhausted = false;
         let mut index = column;
         while index < cols {
-            let start_y = if index == column { used } else { 0.0 };
+            // A paragraph transition gap counts toward the current column's remaining capacity.
+            // When the line moves to the next column the gap is dropped (top-of-column spacing is
+            // suppressed), so the retry starts at the top of the new column.
+            let gap = if index == column && used > 0.0 && cursor.first_line {
+                ctx.paragraph_gap
+            } else {
+                0.0
+            };
+            let start_y = if index == column { used + gap } else { 0.0 };
             let before = cursor;
             let result = wrap_line_in_column(
                 ctx,
@@ -3381,6 +3509,7 @@ fn multi_frame_wrap_pass(
             segments,
             base_font: base.font_size,
             base_factor: base.line_height_factor,
+            paragraph_gap: paragraph_spacing_gap_pt(base),
             scale: 1.0,
             hyphenate: frame.hyphenate,
             measurer,
@@ -3408,7 +3537,14 @@ fn multi_frame_wrap_pass(
                 let mut exhausted = false;
                 let mut index = column;
                 while index < geo.cols {
-                    let start_y = if index == column { used } else { 0.0 };
+                    // Gap counts only while continuing the current column; a line retried in the
+                    // next column (or the next frame) starts at the top without it.
+                    let gap = if index == column && used > 0.0 && cursor.first_line {
+                        ctx.paragraph_gap
+                    } else {
+                        0.0
+                    };
+                    let start_y = if index == column { used + gap } else { 0.0 };
                     let before = cursor;
                     let result = wrap_line_in_column(
                         &ctx,
@@ -3578,6 +3714,7 @@ fn single_frame_ctx<'a>(
         segments,
         base_font: base.font_size,
         base_factor: base.line_height_factor,
+        paragraph_gap: paragraph_spacing_gap_pt(base),
         scale: font_size / base.font_size,
         hyphenate: frame.hyphenate,
         measurer,
@@ -3603,7 +3740,8 @@ fn single_frame_overflow_at(
         .iter()
         .map(|line| line_height_for(&ctx, line.raw_start, line.raw_end))
         .collect();
-    let placement = place_full(&heights, geo.content_h, geo.cols);
+    let gaps = paragraph_gaps(&outcome.lines, ctx.paragraph_gap);
+    let placement = place_full(&heights, &gaps, geo.content_h, geo.cols);
     placement.overflow || outcome.truncated
 }
 
@@ -3626,7 +3764,8 @@ fn single_frame_layout_at(
         .iter()
         .map(|line| line_height_for(&ctx, line.raw_start, line.raw_end))
         .collect();
-    let placement = place_full(&heights, geo.content_h, geo.cols);
+    let gaps = paragraph_gaps(&outcome.lines, ctx.paragraph_gap);
+    let placement = place_full(&heights, &gaps, geo.content_h, geo.cols);
     let emitted: Vec<EmittedLine> = outcome
         .lines
         .iter()
@@ -3751,6 +3890,7 @@ fn layout_multi_frame(
             segments,
             base_font: base.font_size,
             base_factor: base.line_height_factor,
+            paragraph_gap: paragraph_spacing_gap_pt(base),
             scale: 1.0,
             hyphenate: frame.hyphenate,
             measurer,
@@ -3785,7 +3925,8 @@ fn layout_multi_frame(
             .iter()
             .map(|line| line_height_for(&ctx, line.raw_start, line.raw_end))
             .collect();
-        let placement = place_flow_prefix(&heights, geo.content_h, geo.cols);
+        let gaps = paragraph_gaps(&wrapped, ctx.paragraph_gap);
+        let placement = place_flow_prefix(&heights, &gaps, geo.content_h, geo.cols);
         let mut emitted: Vec<EmittedLine> = placement
             .slots
             .iter()
@@ -7754,5 +7895,301 @@ mod tests {
         assert_finite_layout(&layout);
         close(layout.lines[0].x, 0.0);
         assert_eq!(small.first_line_indent(), -MAX_FIRST_LINE_INDENT_PT);
+    }
+
+    // -----------------------------------------------------------------------
+    // Paragraph spacing
+    // -----------------------------------------------------------------------
+
+    fn paragraph_base(before: f32, after: f32) -> TextStyle {
+        let mut base = base_style();
+        base.space_before_pt = before;
+        base.space_after_pt = after;
+        base
+    }
+
+    fn line_ys(layout: &RichFrameLayout) -> Vec<f32> {
+        layout.lines.iter().map(|line| line.y).collect()
+    }
+
+    #[test]
+    fn paragraph_spacing_adds_gap_only_between_paragraphs() {
+        // 6pt after + 4pt before = a 10pt gap; line boxes stay 10pt tall.
+        let base = paragraph_base(4.0, 6.0);
+        let spec = frame(100.0, 100.0);
+        let layouts = layout_with_base("aa\nbb\ncc", &base, &[], std::slice::from_ref(&spec));
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["aa", "bb", "cc"]);
+        for (line, expected) in layout.lines.iter().zip([0.0, 20.0, 40.0]) {
+            close(line.y, expected);
+            close(line.height, 10.0);
+        }
+        assert!(!layout.overflow);
+        assert_finite_layout(layout);
+
+        // Bottom alignment uses the gap-inclusive block height (10 + 20 + 20 = 50), so there is no
+        // leading gap before the first paragraph and no trailing gap after the last one.
+        let mut bottom = spec;
+        bottom.vertical_align = VerticalAlign::Bottom;
+        let layouts = layout_with_base("aa\nbb\ncc", &base, &[], &[bottom]);
+        for (line, expected) in layouts[0].lines.iter().zip([50.0, 70.0, 90.0]) {
+            close(line.y, expected);
+        }
+
+        // No spacing means the historical line positions (no accidental leading/trailing gap).
+        let plain = layout_with_base("aa\nbb\ncc", &base_style(), &[], &[frame(100.0, 100.0)]);
+        assert_eq!(line_ys(&plain[0]), vec![0.0, 10.0, 20.0]);
+    }
+
+    #[test]
+    fn paragraph_spacing_default_zero_is_identical_to_explicit_zero() {
+        // Old documents omit both fields. A style with the serde default and a style that spells
+        // out zero spacing must produce byte-identical layouts (no hidden gap, no path change).
+        let text = "aa\n\nbb\ncc";
+        let frames = [frame(100.0, 25.0), frame(100.0, 100.0)];
+        let default_layouts = layout_with_base(text, &base_style(), &[], &frames);
+        let mut explicit_zero = base_style();
+        explicit_zero.space_before_pt = 0.0;
+        explicit_zero.space_after_pt = 0.0;
+        let zero_layouts = layout_with_base(text, &explicit_zero, &[], &frames);
+        assert_eq!(default_layouts, zero_layouts);
+        // Lines follow one another directly when no paragraph spacing is configured.
+        let single = layout_with_base(text, &explicit_zero, &[], &[frame(100.0, 100.0)]);
+        for pair in single[0].lines.windows(2) {
+            close(pair[1].y, pair[0].y + pair[0].height);
+        }
+    }
+
+    #[test]
+    fn paragraph_spacing_handles_empty_and_trailing_paragraphs() {
+        let base = paragraph_base(4.0, 6.0);
+        let layout = &layout_with_base("aa\n\nbb", &base, &[], &[frame(100.0, 100.0)])[0];
+        // The empty paragraph is a real paragraph with one 10pt line and gaps on both sides.
+        assert_eq!(texts(layout), vec!["aa", "", "bb"]);
+        for (line, expected) in layout.lines.iter().zip([0.0, 20.0, 40.0]) {
+            close(line.y, expected);
+            close(line.height, 10.0);
+        }
+        assert_eq!(layout.lines[1].source_start, 3);
+        assert_eq!(layout.lines[1].source_end, 3);
+        assert!(layout.lines[1].spans.is_empty());
+
+        // A final newline creates a trailing empty paragraph. The gap precedes that paragraph and
+        // no gap follows it.
+        let layout = &layout_with_base("aa\n", &base, &[], &[frame(100.0, 100.0)])[0];
+        assert_eq!(texts(layout), vec!["aa", ""]);
+        close(layout.lines[0].y, 0.0);
+        close(layout.lines[1].y, 20.0);
+        assert_eq!(layout.lines[1].source_start, 3);
+    }
+
+    #[test]
+    fn paragraph_spacing_keeps_the_transition_at_the_real_paragraph_boundary() {
+        // 5pt/char with a 50pt column: paragraph 1 wraps as "aaaa bbbb" / "cccc"; paragraph 2 is
+        // "dddd". Frame 1 holds only the first line, so the split paragraph continues at the top
+        // of frame 2 with no gap there; the 10pt gap appears before "dddd" inside frame 2.
+        let base = paragraph_base(0.0, 10.0);
+        let first = frame(50.0, 10.0);
+        let second = frame(50.0, 30.0);
+        let layouts = layout_with_base("aaaa bbbb cccc\ndddd", &base, &[], &[first, second]);
+        assert_eq!(texts(&layouts[0]), vec!["aaaa bbbb"]);
+        assert_eq!(texts(&layouts[1]), vec!["cccc", "dddd"]);
+        // Continuation of the split paragraph starts at the frame top, not after a gap.
+        close(layouts[1].lines[0].y, 0.0);
+        // The transition between paragraph 1's last line and paragraph 2's first line keeps its gap.
+        close(layouts[1].lines[1].y, 20.0);
+        assert!(!layouts[0].overflow && layouts[0].has_more);
+        assert!(!layouts[1].overflow && !layouts[1].has_more);
+        assert_finite_layout(&layouts[0]);
+        assert_finite_layout(&layouts[1]);
+    }
+
+    #[test]
+    fn paragraph_spacing_counts_toward_capacity_and_is_dropped_at_column_and_frame_tops() {
+        // Two 10pt lines plus a 10pt gap need 30pt; without the gap they fit in 25pt.
+        let base = paragraph_base(0.0, 10.0);
+        let layouts = layout_with_base("aa\nbb", &base, &[], &[frame(100.0, 25.0)]);
+        let layout = &layouts[0];
+        assert!(layout.overflow);
+        assert_eq!(texts(layout), vec!["aa", "bb"]);
+        close(layout.lines[1].y, 20.0);
+
+        // Linked frames: frame 1 cannot fit the second paragraph with its gap, so it flows to
+        // frame 2, where the top-of-frame gap is dropped and the line starts at y = 0.
+        let layouts = layout_with_base(
+            "aa\nbb",
+            &base,
+            &[],
+            &[frame(100.0, 25.0), frame(100.0, 20.0)],
+        );
+        assert!(layouts[0].has_more);
+        assert_eq!(texts(&layouts[0]), vec!["aa"]);
+        assert_eq!(texts(&layouts[1]), vec!["bb"]);
+        close(layouts[1].lines[0].y, 0.0);
+        assert!(!layouts[1].overflow && !layouts[1].has_more);
+
+        // Two columns: the first two paragraphs fit column 0 with a gap; the third cannot fit
+        // column 0 with its gap, moves to column 1 at the top (gap dropped), and the fourth
+        // paragraph inside column 1 keeps its gap.
+        let mut columns = frame(100.0, 30.0);
+        columns.columns = 2;
+        let layout = &layout_with_base("aa\nbb\ncc\ndd", &base, &[], &[columns])[0];
+        let geometry: Vec<(usize, f32)> = layout
+            .lines
+            .iter()
+            .map(|line| (line.column, line.y))
+            .collect();
+        assert_eq!(geometry.len(), 4);
+        assert_eq!(geometry[0].0, 0);
+        close(geometry[0].1, 0.0);
+        assert_eq!(geometry[1].0, 0);
+        close(geometry[1].1, 20.0);
+        assert_eq!(geometry[2].0, 1);
+        close(geometry[2].1, 0.0);
+        assert_eq!(geometry[3].0, 1);
+        close(geometry[3].1, 20.0);
+        assert!(!layout.overflow);
+        assert_finite_layout(layout);
+    }
+
+    #[test]
+    fn paragraph_spacing_wrap_engine_with_indent_obstacle_and_linked_frames() {
+        // The nonzero indent/obstacle select the wrap-aware engine. The 10pt gap pushes the second
+        // paragraph's line band into the obstacle band, so it must wrap beside the obstacle.
+        let base = paragraph_base(0.0, 10.0);
+        let mut spec = indented_frame(100.0, 100.0, 10.0);
+        spec.wrap_obstacles = vec![obstacle(
+            0.0,
+            20.0,
+            50.0,
+            10.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let layout = &layout_with_base("aa\nbb", &base, &[], &[spec])[0];
+        assert_eq!(texts(layout), vec!["aa", "bb"]);
+        close(layout.lines[0].y, 0.0);
+        close(layout.lines[0].x, 10.0);
+        close(layout.lines[1].y, 20.0);
+        assert!(
+            layout.lines[1].x >= 50.0,
+            "the second line must avoid the obstacle band: x={}",
+            layout.lines[1].x
+        );
+        assert_finite_layout(layout);
+
+        // Wrap-aware linked frames: the gap counts toward frame 1 capacity, then is dropped at the
+        // top of frame 2.
+        let first = indented_frame(100.0, 25.0, 10.0);
+        let second = indented_frame(100.0, 20.0, 10.0);
+        let layouts = layout_with_base("aa\nbb", &base, &[], &[first, second]);
+        assert_eq!(texts(&layouts[0]), vec!["aa"]);
+        assert_eq!(texts(&layouts[1]), vec!["bb"]);
+        close(layouts[1].lines[0].y, 0.0);
+        close(layouts[1].lines[0].x, 10.0);
+        assert!(!layouts[1].overflow && !layouts[1].has_more);
+    }
+
+    #[test]
+    fn paragraph_spacing_sanitizes_values_and_runs_do_not_override_it() {
+        assert_eq!(paragraph_spacing_gap_pt(&TextStyle::default()), 0.0);
+        let mut base = base_style();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            base.space_before_pt = bad;
+            base.space_after_pt = bad;
+            assert_eq!(paragraph_spacing_gap_pt(&base), 0.0, "bad value {bad}");
+        }
+        base.space_before_pt = -5.0;
+        base.space_after_pt = 4.0;
+        assert_eq!(paragraph_spacing_gap_pt(&base), 4.0);
+        base.space_before_pt = 1.0e9;
+        base.space_after_pt = 1.0e9;
+        assert_eq!(
+            paragraph_spacing_gap_pt(&base),
+            2.0 * MAX_TEXT_PARAGRAPH_SPACE_PT
+        );
+
+        let plain = layout_with_base("aa\nbb", &base_style(), &[], &[frame(100.0, 100.0)]);
+        let mut nan_base = base_style();
+        nan_base.space_before_pt = f32::NAN;
+        nan_base.space_after_pt = f32::INFINITY;
+        let nan_layout = layout_with_base("aa\nbb", &nan_base, &[], &[frame(100.0, 100.0)]);
+        // The base style is carried verbatim into spans, but non-finite spacing contributes no gap
+        // and leaves the layout geometry identical.
+        assert_eq!(texts(&nan_layout[0]), texts(&plain[0]));
+        assert_eq!(line_ys(&nan_layout[0]), line_ys(&plain[0]));
+
+        let huge = layout_with_base(
+            "aa\nbb",
+            &paragraph_base(1.0e9, 1.0e9),
+            &[],
+            &[frame(100.0, 100.0)],
+        );
+        assert_finite_layout(&huge[0]);
+        close(huge[0].lines[1].y, 10.0 + 2.0 * MAX_TEXT_PARAGRAPH_SPACE_PT);
+
+        // A run may carry spacing fields, but paragraph-level fields always come from the base.
+        let spaced = paragraph_base(0.0, 10.0);
+        let mut run = base_style();
+        run.bold = true;
+        run.space_before_pt = 999.0;
+        run.space_after_pt = 0.0;
+        let run_layout = layout_with_base(
+            "aa\nbb",
+            &spaced,
+            &[run_of(0, 2, &run)],
+            &[frame(100.0, 100.0)],
+        );
+        close(run_layout[0].lines[1].y, 20.0);
+        assert_eq!(run_layout[0].lines[0].spans[0].style.space_after_pt, 10.0);
+        assert_eq!(run_layout[0].lines[0].spans[0].style.space_before_pt, 0.0);
+    }
+
+    #[test]
+    fn paragraph_spacing_click_mapping_crosses_gaps_without_fake_lines() {
+        let base = paragraph_base(0.0, 10.0);
+        let layout = &layout_with_base("aa\nbb", &base, &[], &[frame(100.0, 100.0)])[0];
+        assert_eq!(texts(layout), vec!["aa", "bb"]);
+        close(layout.lines[0].y, 0.0);
+        close(layout.lines[1].y, 20.0);
+        let m = measurer();
+        // Above the gap midpoint the click belongs to paragraph 1; below it, to paragraph 2.
+        assert_eq!(
+            source_offset_at_point(&layout.lines, 100.0, 12.0, &m),
+            Some(2)
+        );
+        assert_eq!(
+            source_offset_at_point(&layout.lines, 0.0, 18.0, &m),
+            Some(3)
+        );
+        // Exactly in the middle the tie prefers the later line (start of paragraph 2).
+        assert_eq!(
+            source_offset_at_point(&layout.lines, 0.0, 15.0, &m),
+            Some(3)
+        );
+        // Below all lines still maps to the end of the story.
+        assert_eq!(
+            source_offset_at_point(&layout.lines, 0.0, 100.0, &m),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn paragraph_spacing_auto_shrink_accounts_for_the_gap() {
+        // 10pt lines with a fixed 10pt gap need 30pt at the base size; the 25pt frame must shrink
+        // the font so 2 * font_size + 10 <= 25. Without spacing autoshrink keeps the base size.
+        let mut spec = frame(100.0, 25.0);
+        spec.auto_shrink = true;
+        let spaced = layout_with_base("aa\nbb", &paragraph_base(0.0, 10.0), &[], &[spec.clone()]);
+        let layout = &spaced[0];
+        assert!(!layout.overflow);
+        assert!(layout.font_size < 10.0);
+        close(layout.lines[1].y, layout.lines[0].height + 10.0);
+        assert_finite_layout(layout);
+
+        let plain = layout_with_base("aa\nbb", &base_style(), &[], &[spec]);
+        assert_eq!(plain[0].font_size, 10.0);
+        assert_eq!(plain[0].lines.len(), 2);
+        assert!(!plain[0].overflow);
     }
 }

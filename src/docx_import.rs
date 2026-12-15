@@ -43,6 +43,15 @@
 //! Style "artistic/auto-size" text is intentionally left at [`TextAutoSize::Fixed`]; paragraph
 //! heights are computed by [`paragraph_frame_height`] so the lead can switch paragraph frames to
 //! `TextAutoSize::FitHeight` later without touching the rest of this module.
+//!
+//! Word paragraph spacing is preserved as vertical gaps between the imported one-paragraph text
+//! frames (placement `y` offsets in the flow), exactly as before native paragraph spacing existed.
+//! The importer deliberately leaves [`TextStyle::space_before_pt`] and
+//! [`TextStyle::space_after_pt`] at `0` for every captured paragraph style and frame style, so
+//! the spacing is never applied a second time inside a frame (no double spacing). Word `spacing`
+//! values captured into named styles therefore stay at 0; mapping them into the new style fields
+//! would duplicate the frame offsets. This mirrors the existing first-line-indent geometry mapping
+//! rather than setting a second spacing mechanism.
 
 use crate::model::*;
 use crate::table_ops::{
@@ -1173,6 +1182,9 @@ fn line_height_factor(para: &ParaProps, font_size: f32) -> f32 {
 }
 
 fn text_style_from_resolved(run: &ResolvedRun, para: &ParaProps) -> TextStyle {
+    // `space_before_pt` / `space_after_pt` intentionally keep their default 0: Word paragraph
+    // spacing is already represented by the importer's frame placement offsets. Setting these
+    // fields too would apply spacing twice (see the module docs).
     TextStyle {
         font_family: run.font_family.clone(),
         font_size: run.font_size,

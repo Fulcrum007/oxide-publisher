@@ -4231,9 +4231,41 @@ impl eframe::App for OxidePublisherApp {
                                                             sizing_changed = true;
                                                         }
                                                     });
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(ui_kit::text_label("Space before:"));
+                                                        if ui
+                                                            .add(
+                                                                egui::DragValue::new(&mut style.space_before_pt)
+                                                                    .speed(0.5_f32)
+                                                                    .clamp_range(0.0_f32..=crate::model::MAX_TEXT_PARAGRAPH_SPACE_PT)
+                                                                    .suffix(" pt"),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Space before each paragraph. It is added between paragraphs (after the previous paragraph's Space after) and is suppressed at the top of a frame/column and before the story's first paragraph. 0 = none.",
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            sizing_changed = true;
+                                                        }
+                                                        ui.label(ui_kit::text_label("Space after:"));
+                                                        if ui
+                                                            .add(
+                                                                egui::DragValue::new(&mut style.space_after_pt)
+                                                                    .speed(0.5_f32)
+                                                                    .clamp_range(0.0_f32..=crate::model::MAX_TEXT_PARAGRAPH_SPACE_PT)
+                                                                    .suffix(" pt"),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Space after each paragraph. It is added before the next paragraph's Space before and is suppressed at the bottom of the story and at a frame/column break. 0 = none.",
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            sizing_changed = true;
+                                                        }
+                                                    });
                                                     ui.label(ui_kit::text_muted(
                                                         &pal,
-                                                        "Fit frame height keeps the width and grows/shrinks height to all lines. Fit frame text (W & H) uses the natural unwrapped size. Auto-size and Artistic apply to standalone frames; linked stories keep their frame geometry. First-line indent applies to each paragraph in this story (negative = hanging) and is used by the Word importer. Ctrl+Z restores geometry changes.",
+                                                        "Fit frame height keeps the width and grows/shrinks height to all lines. Fit frame text (W & H) uses the natural unwrapped size. Auto-size and Artistic apply to standalone frames; linked stories keep their frame geometry. First-line indent applies to each paragraph in this story (negative = hanging) and is used by the Word importer. Paragraph spacing is the sum of Space after + Space before between paragraphs; it applies only between paragraphs of this story (no gap before the first or after the last, and none at the top of a new frame/column). Ctrl+Z restores geometry changes.",
                                                     ));
                                                     if sizing_changed {
                                                         clear_editing_text_id = true;
@@ -4576,12 +4608,14 @@ impl eframe::App for OxidePublisherApp {
                                                         ui.label("No paragraph style linked — all typography here is direct formatting.");
                                                     }
                                                     ui.label(format!(
-                                                        "Inline runs: {}  •  Columns: {}  •  Gutter {:.1} pt  •  Padding T{:.1}/R{:.1}/B{:.1}/L{:.1} pt  •  First-line indent {:.1} pt",
+                                                        "Inline runs: {}  •  Columns: {}  •  Gutter {:.1} pt  •  Padding T{:.1}/R{:.1}/B{:.1}/L{:.1} pt  •  First-line indent {:.1} pt  •  Paragraph space before/after {:.1}/{:.1} pt",
                                                         runs.len(),
                                                         columns,
                                                         column_gutter_pt,
                                                         padding_pt[0], padding_pt[1], padding_pt[2], padding_pt[3],
-                                                        first_line_indent_pt
+                                                        first_line_indent_pt,
+                                                        style.space_before_pt,
+                                                        style.space_after_pt
                                                     ));
                                                     ui.label(format!(
                                                         "Auto-size: {}  •  Artistic: {}  •  Hyphenate: {}  •  Wrap: {}/{}",
@@ -8953,7 +8987,7 @@ impl eframe::App for OxidePublisherApp {
                 .show(ctx, |ui| {
                     ui.label(ui_kit::text_muted(
                         &pal,
-                        "Named paragraph styles. Edits (including Based on) are staged in this window and applied only when you click Rename or Apply Changes; the definition, inheritance and every linked frame update in one undo step. Based-on paragraph style inheritance is supported; next-style and paragraph spacing/keep/tabs controls are not part of this window. Character styles have their own Character Style Manager (Character Styles inspector or View menu).",
+                        "Named paragraph styles. Edits (including Based on) are staged in this window and applied only when you click Rename or Apply Changes; the definition, inheritance and every linked frame update in one undo step. Based-on paragraph style inheritance and paragraph Space before/Space after are supported; next-style and keep/tabs controls are not part of this window. Character styles have their own Character Style Manager (Character Styles inspector or View menu).",
                     ));
                     ui.separator();
                     ui.horizontal_top(|ui| {
@@ -9238,6 +9272,34 @@ impl eframe::App for OxidePublisherApp {
                                                 &pal,
                                                 "Multiple of font size",
                                             ));
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label(ui_kit::text_label("Space before:"));
+                                            ui.add(
+                                                egui::DragValue::new(&mut style.space_before_pt)
+                                                    .speed(0.5_f32)
+                                                    .clamp_range(
+                                                        0.0_f32
+                                                            ..=crate::model::MAX_TEXT_PARAGRAPH_SPACE_PT,
+                                                    )
+                                                    .suffix(" pt"),
+                                            )
+                                            .on_hover_text(
+                                                "Gap before each paragraph, added between paragraphs and suppressed at the top of a frame/column and before the first paragraph",
+                                            );
+                                            ui.label(ui_kit::text_label("Space after:"));
+                                            ui.add(
+                                                egui::DragValue::new(&mut style.space_after_pt)
+                                                    .speed(0.5_f32)
+                                                    .clamp_range(
+                                                        0.0_f32
+                                                            ..=crate::model::MAX_TEXT_PARAGRAPH_SPACE_PT,
+                                                    )
+                                                    .suffix(" pt"),
+                                            )
+                                            .on_hover_text(
+                                                "Gap after each paragraph, added between paragraphs and suppressed after the last paragraph",
+                                            );
                                         });
                                         ui.checkbox(
                                             &mut style.auto_shrink_to_fit,
@@ -10146,7 +10208,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.21.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.22.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10303,7 +10365,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.21.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.22.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10393,10 +10455,11 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Fit text to frame (shrink font)'.");
                                         ui.label("• Text type: Frame text wraps to the frame; Artistic text never wraps and grows/shrinks with its content. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H). These apply to standalone frames; Insert -> Artistic Text creates one immediately.");
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
-                                        ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
-                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography, choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override), duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next-style and paragraph spacing/keep/tabs are not implemented yet.");
-                                        ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the seven tri-state override fields (Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, next-style, paragraph spacing/keep/tabs and table/object styles are not implemented yet.");
-                                        ui.label("• While inline editing a text frame, inline character runs preview their family/size/color/bold/italic/underline/strike styling. The editor still uses egui wrapping and a fixed line height, so hyphenation, wrap obstacles, columns and first-line/hanging indent are not previewed until editing ends.");
+                                        ui.label("• Paragraph spacing (Inspector -> Text & Typography and the Style Manager): Space before and Space after add a vertical gap of after + before at every paragraph transition in a story. The gap counts toward line/frame/column flow, overflow and auto-size, but is suppressed before the story's first paragraph, after its last paragraph and at the top of a new frame/column; it is not extra lines and does not change caret source offsets.");
+                                        ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
+                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography (including Space before/Space after), choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override), duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next-style and keep/widow/tab controls are not implemented yet.");
+                                        ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the seven tri-state override fields (Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, next-style, keep/widow/tabs and table/object styles are not implemented yet.");
+                                        ui.label("• While inline editing a text frame, inline character runs preview their family/size/color/bold/italic/underline/strike styling. The editor still uses egui wrapping and a fixed line height, so hyphenation, wrap obstacles, columns, first-line/hanging indent and paragraph spacing are not previewed until editing ends.");
                                         ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; the inline editor overlay does not preview the wrap (the committed page and exports show it).");
                                         ui.label("• Two-Tone Typography: Add a Text Outline (rendered cleanly behind glyph fills with rounded joints) and Text Drop Shadow.");
@@ -10728,6 +10791,12 @@ fn direct_format_overrides_summary(frame: &TextStyle, named: &TextStyle) -> Stri
     }
     if (frame.line_height_factor - named.line_height_factor).abs() > 0.001_f32 {
         parts.push("line height");
+    }
+    if (frame.space_before_pt - named.space_before_pt).abs() > 0.01_f32 {
+        parts.push("space before");
+    }
+    if (frame.space_after_pt - named.space_after_pt).abs() > 0.01_f32 {
+        parts.push("space after");
     }
     if frame.color != named.color {
         parts.push("colour");
@@ -11454,9 +11523,12 @@ mod ui_helper_tests {
         let frame = TextStyle {
             font_size: 21.0,
             bold: true,
+            space_before_pt: 3.0,
+            space_after_pt: 7.0,
             ..TextStyle::default()
         };
         let summary = direct_format_overrides_summary(&frame, &named);
         assert!(summary.contains("size") && summary.contains("bold"));
+        assert!(summary.contains("space before") && summary.contains("space after"));
     }
 }

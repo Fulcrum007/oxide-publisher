@@ -1,8 +1,9 @@
 //! Story resolution and rich-text layout glue shared by canvas, PDF/raster export and preflight.
 //!
-//! Plain single-frame text without inline runs, hyphenation or flow links keeps using the legacy
-//! `text_layout` path in callers. Any frame with character runs, hyphenation, or a previous/next
-//! flow frame is laid out here with [`crate::rich_text`]:
+//! Plain single-frame text without inline runs, hyphenation, non-zero paragraph spacing or flow
+//! links keeps using the legacy `text_layout` path in callers. Any frame with character runs,
+//! hyphenation, non-zero `TextStyle::space_before_pt`/`space_after_pt`, or a previous/next flow
+//! frame is laid out here with [`crate::rich_text`]:
 //!
 //! 1. Find the story head and frame chain (`flow_prev` / `flow_next`).
 //! 2. Expand `{#token}` placeholders for the story page and map inline runs through the expansion.
@@ -50,6 +51,7 @@ pub fn renders_with_rich_path(elem: &LayoutElement) -> bool {
     match &elem.payload {
         ElementPayload::TextFrame {
             text,
+            style,
             runs,
             hyphenate,
             flow_prev,
@@ -72,6 +74,9 @@ pub fn renders_with_rich_path(elem: &LayoutElement) -> bool {
                 || *auto_size != TextAutoSize::Fixed
                 // A non-zero first-line/hanging indent needs the rich first-line interval logic.
                 || *first_line_indent_pt != 0.0
+                // Paragraph spacing needs the rich flow engine so legacy `text_layout` (which has
+                // no paragraph-gap concept) is never used for a story that renders gaps.
+                || crate::rich_text::paragraph_spacing_gap_pt(style) != 0.0
         }
         _ => false,
     }
@@ -1562,18 +1567,31 @@ fn auto_size_dims_differ(old: f32, new: f32) -> bool {
 }
 
 /// Minimal content height that fits all `heights` (in reading order) into `columns` columns using
-/// the same greedy column-fill rule as the rich engine. The result is finite and at least the
-/// tallest line.
-fn auto_size_content_height(heights: &[f32], columns: usize) -> f32 {
+/// the same greedy column-fill rule as the rich engine. `gaps[i]` is the paragraph transition gap
+/// above line `i`; it counts only when the line continues a column that already holds content and
+/// is dropped when the line starts a new column (matching placement in `rich_text`). The result is
+/// finite and at least the tallest line.
+fn auto_size_content_height(heights: &[f32], gaps: &[f32], columns: usize) -> f32 {
     let cols = auto_size_columns(columns);
     let heights: Vec<f32> = heights
         .iter()
         .map(|height| auto_size_finite_nonneg(*height))
         .collect();
+    let gap_at = |index: usize| {
+        gaps.get(index)
+            .copied()
+            .filter(|gap| gap.is_finite())
+            .unwrap_or(0.0)
+            .max(0.0)
+    };
     if heights.is_empty() {
         return 0.0;
     }
-    let total: f32 = heights.iter().sum();
+    let total: f32 = heights
+        .iter()
+        .enumerate()
+        .map(|(index, height)| *height + if index > 0 { gap_at(index) } else { 0.0 })
+        .sum();
     if cols == 1 {
         return auto_size_finite_nonneg(total);
     }
@@ -1581,9 +1599,10 @@ fn auto_size_content_height(heights: &[f32], columns: usize) -> f32 {
     let fits = |cap: f32| -> bool {
         let mut column = 0usize;
         let mut used = 0.0_f32;
-        for &height in &heights {
-            if used + height <= cap + 0.001 {
-                used += height;
+        for (index, &height) in heights.iter().enumerate() {
+            let gap = if used > 0.0 { gap_at(index) } else { 0.0 };
+            if used + gap + height <= cap + 0.001 {
+                used += gap + height;
             } else if column + 1 < cols && height <= cap + 0.001 {
                 column += 1;
                 used = height;
@@ -1702,10 +1721,21 @@ pub fn text_frame_natural_size(
     );
     let layout = layouts.first()?;
     let line_heights: Vec<f32> = layout.lines.iter().map(|line| line.height).collect();
+    // Paragraph spacing is part of the required height: build the same per-line gap list the
+    // layout uses (a gap follows every paragraph whose last line is not the story's last line).
+    let paragraph_gap = rich_text::paragraph_spacing_gap_pt(head.style);
+    let mut line_gaps = vec![0.0_f32; line_heights.len()];
+    if paragraph_gap > 0.0 {
+        for (index, gap) in line_gaps.iter_mut().enumerate().skip(1) {
+            if layout.lines[index - 1].is_last_in_paragraph {
+                *gap = paragraph_gap;
+            }
+        }
+    }
     let mut content_height = if line_heights.is_empty() {
         base_line_height
     } else {
-        auto_size_content_height(&line_heights, cols)
+        auto_size_content_height(&line_heights, &line_gaps, cols)
     };
     // Wrapped text can skip obstacle bands, leaving vertical gaps that a sum of line heights does
     // not see. For the single-column case the measured layout's line bottoms already include those
@@ -2682,6 +2712,13 @@ mod tests {
         } = &mut elem.payload
         {
             *first_line_indent_pt = indent;
+        }
+    }
+
+    fn set_paragraph_spacing(elem: &mut LayoutElement, before: f32, after: f32) {
+        if let ElementPayload::TextFrame { style, .. } = &mut elem.payload {
+            style.space_before_pt = before;
+            style.space_after_pt = after;
         }
     }
 
@@ -4124,5 +4161,132 @@ mod tests {
             assert_eq!(global.chain_len, local.chain_len);
             assert_eq!(global.head_id, local.head_id);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Paragraph spacing (phase 4)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn paragraph_spacing_routes_plain_frames_through_rich_path_and_layout() {
+        let m = click_measurer();
+        let mut frame = text_frame(1, "aa\nbb\ncc", 0.0, 0.0, 120.0, 100.0);
+        assert!(!renders_with_rich_path(&frame));
+        set_paragraph_spacing(&mut frame, 5.0, 10.0);
+        assert!(renders_with_rich_path(&frame));
+        let (doc, map) = doc_with_elems(vec![frame.clone()]);
+        let layout = layout_story_for_frame(&doc, &map, 0, 1, &m).expect("spaced layout");
+        assert_eq!(layout.lines.len(), 3);
+        // 14pt @ 1.25 line height = 17.5pt lines; 10pt after + 5pt before = a 15pt gap.
+        for (line, expected_y) in layout.lines.iter().zip([0.0, 32.5, 65.0]) {
+            assert!(
+                (line.y - expected_y).abs() < 0.001_f32,
+                "line y {} != {}",
+                line.y,
+                expected_y
+            );
+            assert!((line.height - 17.5_f32).abs() < 0.001_f32);
+        }
+        assert!(!layout.overflow && !layout.has_more);
+        // The head base style is what every frame of the story uses.
+        assert_eq!(layout.base_style.space_before_pt, 5.0);
+        assert_eq!(layout.base_style.space_after_pt, 10.0);
+
+        // Resetting spacing to zero returns the frame to the legacy path (no behavior change).
+        set_paragraph_spacing(&mut frame, 0.0, 0.0);
+        assert!(!renders_with_rich_path(&frame));
+    }
+
+    #[test]
+    fn paragraph_spacing_is_kept_at_the_true_boundary_in_a_threaded_story() {
+        let m = click_measurer();
+        // 7pt/char in a 70pt column: "aaaa bbbb" fits; "cccc" wraps and is the paragraph's last
+        // line. Frame 1 holds the first line, so "cccc" continues at the top of frame 2 (no gap at
+        // the frame boundary) and the second paragraph's "dddd" follows it with the 15pt gap.
+        let mut head = text_frame(1, "aaaa bbbb cccc\ndddd", 0.0, 0.0, 70.0, 17.5);
+        let mut cont = text_frame(2, "", 0.0, 0.0, 70.0, 52.5);
+        set_paragraph_spacing(&mut head, 5.0, 10.0);
+        link_frames(&mut head, &mut cont);
+        let (doc, map) = doc_with_elems(vec![head, cont]);
+        let first = layout_story_for_frame(&doc, &map, 0, 1, &m).expect("head layout");
+        let second = layout_story_for_frame(&doc, &map, 0, 2, &m).expect("continuation layout");
+        let line_text = |layout: &StoryFrameLayout| -> Vec<String> {
+            layout
+                .lines
+                .iter()
+                .map(|line| line.spans.iter().map(|span| span.text.as_str()).collect())
+                .collect()
+        };
+        assert_eq!(line_text(&first), vec!["aaaa bbbb"]);
+        assert_eq!(line_text(&second), vec!["cccc", "dddd"]);
+        assert!(
+            (second.lines[0].y - 0.0_f32).abs() < 0.001,
+            "no gap at the frame boundary"
+        );
+        assert!(
+            (second.lines[1].y - 32.5_f32).abs() < 0.001,
+            "gap at the paragraph boundary"
+        );
+        assert!(first.has_more && !first.overflow);
+        assert!(!second.has_more && !second.overflow);
+    }
+
+    #[test]
+    fn fit_height_autosize_accounts_for_paragraph_spacing() {
+        let m = click_measurer();
+        let mut plain = text_frame(1, "aa\nbb", 0.0, 0.0, 120.0, 10.0);
+        set_auto_size(&mut plain, TextAutoSize::FitHeight);
+        let (doc_plain, map_plain) = doc_with_elems(vec![plain.clone()]);
+        assert_eq!(
+            text_frame_natural_size(&doc_plain, &map_plain, 0, 1, &m),
+            Some((120.0, 35.0))
+        );
+
+        let mut spaced = plain.clone();
+        set_paragraph_spacing(&mut spaced, 5.0, 10.0);
+        let (mut doc, map) = doc_with_elems(vec![spaced]);
+        assert_eq!(
+            text_frame_natural_size(&doc, &map, 0, 1, &m),
+            Some((120.0, 50.0)),
+            "two 17.5pt lines plus the 15pt gap"
+        );
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_geometry(&doc, 1), (0.0, 0.0, 120.0, 50.0));
+        let layout = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m)
+            .expect("after fit-height");
+        assert!(!layout.overflow);
+        assert!((layout.lines[1].y - 32.5_f32).abs() < 0.001);
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+
+        // Multi-column FitHeight: four 17.5pt lines with a 17.5pt gap need 52.5pt per column pair
+        // instead of the 35pt they need without spacing.
+        let mut columns = text_frame(1, "aa\nbb\ncc\ndd", 0.0, 0.0, 120.0, 10.0);
+        set_auto_size(&mut columns, TextAutoSize::FitHeight);
+        if let ElementPayload::TextFrame {
+            columns: column_count,
+            column_gutter_pt,
+            ..
+        } = &mut columns.payload
+        {
+            *column_count = 2;
+            *column_gutter_pt = 0.0;
+        }
+        let (doc_columns, map_columns) = doc_with_elems(vec![columns.clone()]);
+        let plain_size = text_frame_natural_size(&doc_columns, &map_columns, 0, 1, &m)
+            .expect("multi-column plain size");
+        assert_eq!(plain_size.0, 120.0);
+        assert!(
+            (plain_size.1 - 35.0_f32).abs() < 0.002,
+            "multi-column FitHeight without spacing: {plain_size:?}"
+        );
+        set_paragraph_spacing(&mut columns, 0.0, 17.5);
+        let (doc_columns, map_columns) = doc_with_elems(vec![columns]);
+        let spaced_size = text_frame_natural_size(&doc_columns, &map_columns, 0, 1, &m)
+            .expect("multi-column spaced size");
+        assert_eq!(spaced_size.0, 120.0);
+        assert!(
+            (spaced_size.1 - 52.5_f32).abs() < 0.001,
+            "multi-column FitHeight must include paragraph spacing: {spaced_size:?}"
+        );
     }
 }

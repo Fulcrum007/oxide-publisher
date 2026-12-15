@@ -1,5 +1,52 @@
 # Changelog
 
+## [1.22.0] — Native paragraph space before/after (2026-12-16)
+
+Eleventh phase of the in-process gap work. No DLLs/dependencies/support files. TextStyle gains
+optional `space_before_pt`/`space_after_pt` with serde defaults 0 (zero spacing preserves layouts).
+
+### Paragraph spacing
+- TextStyle fields `space_after_pt`/`space_before_pt` (points, default 0, clamped 0..=1000;
+  non-finite rejected/known sanitization); added to TextStyleOverrides, based-on inheritance,
+  linked-frame refresh, style Manager/Inspector fields, content fingerprints and thumbnail hashes.
+  Character styles remain character-only.
+- Shared rich layout applies `space_after(previous) + space_before(next)` at each paragraph
+  transition in a story. No gap before the first paragraph/after the last; gaps are suppressed at
+  the top of a new frame/column. Empty paragraphs count as paragraphs. Gaps are vertical distance
+  (line y shifts, no extra spans/source offsets); clicks in a gap map to the nearer line. Gap
+  counts toward frame/column capacity, overflow, vertical alignment and auto-shrink; not scaled by
+  auto-shrink. Paragraph split across frames keeps its transition at the real paragraph boundary.
+  Plain frames with nonzero spacing route through the rich layout; zero spacing is the historical
+  path (bit-identical tests).
+- UI: Text & Typography inspector Space before/Space after (0..=1000 pt, existing undo session);
+  Paragraph Style Manager staged Space before/after with Apply Changes; Reveal Formatting and
+  direct-override summary report them. Style Manager/help text updated.
+- DOCX: no double application. The importer still represents Word paragraph spacing as frame
+  placement offsets; new style fields stay 0 for imported styles/frames (mapping to style spacing
+  is a documented residual).
+- 16 new tests (590 total): TextStyle serde/inheritance/override/clamp, gap-only-between-paragraphs,
+  no leading/trailing, empty/trailing paragraph, split paragraph across frames, capacity/overflow/
+  linked/two-column top suppression, wrap-aware indent+obstacle, sanitize/run-field-ignored, click
+  mapping, auto-shrink, default-zero equality, plain-frame rich routing, threaded split boundary,
+  auto-size height, content fingerprint. fmt/clippy clean.
+
+### Live verification
+- Opened a fixture with a single story containing two paragraphs, selected the frame, and set
+  **Space before** from 0 to 40 pt in Text & Typography. The second paragraph moved down by the
+  gap (text then overflowed the 250 pt test frame, demonstrating gap-aware flow/overflow). The
+  inspector tooltip explains suppression at story/frame tops and the gap formula.
+- Installer smoke: silent install → `oxide-diag 1.22.0` → silent uninstall.
+
+### Known residuals
+- Style/story-level only: every paragraph in a story shares spacing; no per-paragraph style,
+  next-style, keep-with-next/together, widow/orphan control or custom tab stops.
+- Gap suppressed at top of a new frame/column; no leading/trailing gap; fixed points not
+  auto-shrink-scaled; inline editor does not preview spacing; DOCX style spacing remains
+  frame-placement-based and not mapped into style fields. Clicking gaps maps to the nearer line.
+- Remaining phases: next-style/per-paragraph controls and keep/widow/tabs; editable spreads/full
+  sections; full WYSIWYG; PDF/UA semantics/embedded fonts; named history, comments and advanced
+  Find/paste.
+
 ## [1.21.0] — Content-driven table row auto-fit (2026-12-16)
 
 Tenth phase of the in-process gap work. No DLLs/dependencies/support files. Table JSON gains an
