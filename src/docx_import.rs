@@ -2196,6 +2196,8 @@ struct ImageSpec {
     height_pt: Option<f32>,
     name: String,
     descr: String,
+    /// `wp:docPr/@title` (Word's Alt Text "Title" field), when present.
+    title: String,
     /// Anchored images only; boxed to keep `Piece` small (the wrap metadata made `AnchorSpec`
     /// large enough to trip `clippy::large_enum_variant`).
     anchor: Option<Box<AnchorSpec>>,
@@ -2507,6 +2509,11 @@ fn parse_image_container(container: &XmlNode, anchored: bool) -> Option<ImageSpe
         .map(str::trim)
         .unwrap_or("")
         .to_string();
+    let title = doc_pr
+        .and_then(|node| node.attr("title"))
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
     let xfrm = find_descendant(container, "xfrm");
     let flip_h = xfrm
         .and_then(|node| node.attr("flipH"))
@@ -2527,6 +2534,7 @@ fn parse_image_container(container: &XmlNode, anchored: bool) -> Option<ImageSpe
         height_pt,
         name,
         descr,
+        title,
         anchor,
         flip_h,
         flip_v,
@@ -2834,6 +2842,7 @@ impl<'a, 's, 'w> PieceExtractor<'a, 's, 'w> {
                     height_pt,
                     name: "VML Picture".to_string(),
                     descr: String::new(),
+                    title: String::new(),
                     anchor: None,
                     flip_h: false,
                     flip_v: false,
@@ -3008,6 +3017,15 @@ fn make_picture_element(
     } else {
         asset.display_name.clone()
     };
+    // Only Word's real Alt Text fields become alt text: the Description (`wp:docPr/@descr`)
+    // first, else the Title (`wp:docPr/@title`). The picture name, asset filename and caption
+    // fallbacks above are NOT accessibility descriptions, so an image with neither imports with
+    // empty alt text (and preflight can prompt the author).
+    let alt_text = if !spec.descr.trim().is_empty() {
+        spec.descr.trim().to_string()
+    } else {
+        spec.title.trim().to_string()
+    };
     LayoutElement {
         id,
         name,
@@ -3026,6 +3044,8 @@ fn make_picture_element(
             image_path: Some(asset.path_string.clone()),
             effective_dpi: dpi,
             caption,
+            alt_text,
+            decorative: false,
             fill: FillStyle::None,
             stroke: StrokeStyle {
                 color: [175, 185, 200, 255],
@@ -5968,6 +5988,8 @@ mod tests {
             image_path,
             effective_dpi,
             caption,
+            alt_text,
+            decorative,
             asset_name,
             ..
         } = &inline.payload
@@ -5978,7 +6000,21 @@ mod tests {
         assert!(Path::new(path).exists());
         assert_eq!(*effective_dpi, 4);
         assert_eq!(caption, "Inline image");
+        // Word's real Alt Text description (`wp:docPr/@descr`) maps to alt text, not the
+        // picture name or asset filename; imports are never marked decorative automatically.
+        assert_eq!(alt_text, "Inline image");
+        assert!(!*decorative);
         assert!(asset_name.ends_with(".png"));
+        let ElementPayload::PictureFrame {
+            alt_text,
+            decorative,
+            ..
+        } = &anchored.payload
+        else {
+            panic!("anchored picture");
+        };
+        assert_eq!(alt_text, "Anchored image");
+        assert!(!*decorative);
         assert_eq!(result.asset_paths.len(), 1);
         assert!(result.asset_paths[0].exists());
         // wrapSquare is now mapped into the native obstacle settings rather than warned about.
@@ -5989,6 +6025,70 @@ mod tests {
         assert_eq!(anchored.text_wrap.mode, TextWrapMode::Square);
         assert_eq!(anchored.text_wrap.side, TextWrapSide::BothSides);
         assert_eq!(inline.text_wrap, TextWrapSettings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn docx_alt_text_uses_description_only_and_never_falls_back() {
+        // A real Word Alt Text description becomes alt text; the picture name/filename and the
+        // existing caption fallback are not accessibility descriptions.
+        let (with_descr, dir) = import_anchored_body(&inline_drawing("rIdImg1", 914_400, 457_200));
+        let picture = anchored_picture(&with_descr);
+        let ElementPayload::PictureFrame {
+            alt_text,
+            decorative,
+            caption,
+            ..
+        } = &picture.payload
+        else {
+            panic!("inline picture");
+        };
+        assert_eq!(alt_text, "Inline image");
+        assert!(!*decorative);
+        assert_eq!(caption, "Inline image");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Without `wp:docPr/@descr` the importer leaves alt text empty: no filename, picture-name
+        // or caption fallback, and pictures are never auto-marked decorative.
+        let body =
+            inline_drawing("rIdImg1", 914_400, 457_200).replace(" descr=\"Inline image\"", "");
+        assert!(!body.contains("descr="), "fixture must omit descr");
+        let (without_descr, dir) = import_anchored_body(&body);
+        let picture = anchored_picture(&without_descr);
+        let ElementPayload::PictureFrame {
+            alt_text,
+            decorative,
+            caption,
+            ..
+        } = &picture.payload
+        else {
+            panic!("inline picture");
+        };
+        assert!(
+            alt_text.is_empty(),
+            "missing description must import as empty alt text, got {alt_text:?}"
+        );
+        assert!(!*decorative);
+        // Existing caption fallback behavior is unchanged by the accessibility mapping.
+        assert_eq!(caption, "InlinePic");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Word's Alt Text "Title" (`wp:docPr/@title`) is used when no Description is present.
+        let body = inline_drawing("rIdImg1", 914_400, 457_200)
+            .replace(" descr=\"Inline image\"", " title=\"Bicycle\"");
+        assert!(!body.contains("descr="), "fixture must omit descr");
+        let (title_only, dir) = import_anchored_body(&body);
+        let picture = anchored_picture(&title_only);
+        let ElementPayload::PictureFrame {
+            alt_text,
+            decorative,
+            ..
+        } = &picture.payload
+        else {
+            panic!("inline picture");
+        };
+        assert_eq!(alt_text, "Bicycle");
+        assert!(!*decorative);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

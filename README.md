@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.11.0
+# Oxide Studio Publisher Pro 1.12.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -21,7 +21,10 @@ hanging indentation**, **Reveal Formatting**, a heading **Navigation** window, *
 Statistics** and **Formatting Marks (¶)**; the DOCX importer now maps first-line/hanging indents,
 anchored-image wrap settings and body PAGE/NUMPAGES fields. Version 1.11 adds document-asset
 reliability (missing image links and font-family diagnostics with auto-relink/locate/replace),
-vector-PDF table cell wrapping, and a user-visible Undo/Redo History window. Version 1.5 "Productivity"
+vector-PDF table cell wrapping, and a user-visible Undo/Redo History window. Version 1.12 adds
+accessibility foundations for images: per-picture **Alt text** and **Decorative** fields, Word
+DrawingML `descr`/`title` alt-text import, and a non-blocking "Image Missing Alt Text" preflight
+advisory. PDF tagging remains future work. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -125,6 +128,16 @@ and the HIG/Fluent rationale.
   normal undo/redo path, so view state, preflight invalidation and selection cleanup stay
   consistent. Up to 40 states are retained; this is session/tab history, not persisted named
   versions and action names are not stored.
+- **Picture accessibility foundations**: the Picture Properties inspector has an **Accessibility**
+  section with **Alt text** and **Decorative image (no alt text required)**. Alt text is preserved
+  when an image is marked decorative (the field is disabled, not erased). The Word DOCX importer
+  maps DrawingML `wp:docPr/@descr` (Alt Text Description) or, when that is blank, `@title` to Alt
+  text; it never falls back to filenames/captions. Preflight adds an informational, non-blocking
+  **Image Missing Alt Text** advisory for real images (image path present, not decorative, alt
+  empty/whitespace) on pages and master. New `PictureFrame` fields `alt_text` and `decorative` are
+  optional JSON fields omitted at defaults, so a v1.11 document’s serialized baseline is unchanged.
+  Tagged PDF, PDF `/Alt`/`/Lang`, VML-picture alt mapping and multi-selection alt propagation are
+  not implemented yet.
 - **Overlapping objects & group selection**: **Alt+click** cycles through objects/overlapping
   objects under the pointer (groups count as one unit) and shows an outline of the next target;
   the status bar reports `n/total`. **Ctrl+click** a grouped object selects that member for
@@ -236,7 +249,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 464 unit tests at the time of writing
+cargo test                              # 471 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -519,14 +532,22 @@ configured. Without a certificate the artifacts are unsigned.
       multi-line block; canvas uses 11 pt Segoe UI and top alignment, and raster uses GDI+. Line
       breaks/vertical placement can therefore differ by backend, explicit newlines now render as
       multiple lines in vector PDF, and row heights still do not auto-grow or paginate.
-  - **Still external/backlog after v1.11:** style inheritance/next-style/edit-style UI, table
+  - **v1.12 accessibility foundations**:
+    - Alt text/decorative state are editing and preflight features only; **PDF output is not
+      tagged**, has no structure tree/reading order, no PDF `/Alt` or `/Lang`, and raster PDFs
+      remain page images. An accessibility advisory therefore does not make exported PDFs
+      accessible. DOCX alt mapping covers DrawingML `descr`/`title` only; legacy VML pictures get
+      empty alt. Alt/decorative edits are primary-only under multi-selection, and watermarks/new
+      images start non-decorative with empty alt. Preflight reports missing alt as Info and only
+      when the picture has a real image path, is not decorative, and its alt is empty/whitespace.
+  - **Still external/backlog after v1.12:** style inheritance/next-style/edit-style UI, table
     pagination/header-repeat and table/cell styles, multi-section page setups and
     first/even/odd headers, fields/TOC/cross-references/footnotes, comments/track changes,
-    resize-handle snapping, advanced formatting/regex Find & Replace, paste options, accessibility
-    checks/tagged PDF, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version
-    history, command palette/custom shortcuts, batch background removal/batch relink, per-row merge
-    image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable
-    group-level numeric transforms in the inspector.
+    resize-handle snapping, advanced formatting/regex Find & Replace, paste options, tagged/
+    accessible PDF and document reading-order checks, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded
+    fonts, named/persisted version history, command palette/custom shortcuts, batch background
+    removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
+    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

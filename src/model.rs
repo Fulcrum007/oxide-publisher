@@ -104,6 +104,9 @@ fn finite_or(value: f32, fallback: f32) -> f32 {
 fn default_true() -> bool {
     true
 }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 fn default_bleed_pt() -> f32 {
     DEFAULT_BLEED_PT
 }
@@ -1180,6 +1183,16 @@ pub enum ElementPayload {
         effective_dpi: u32,
         #[serde(default)]
         caption: String,
+        /// Accessible description announced by screen readers. Empty when the author has not
+        /// supplied one; DOCX import maps `wp:docPr/@descr` here (never a filename fallback).
+        /// Omitted from serialized JSON while empty so untouched legacy documents keep the
+        /// exact same content baseline (and dirty-tracking state) they had before this field.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        alt_text: String,
+        /// True when the image is purely decorative: assistive technology should skip it and
+        /// preflight does not require alt text. Omitted while false for the same reason.
+        #[serde(default, skip_serializing_if = "is_false")]
+        decorative: bool,
         #[serde(default)]
         fill: FillStyle,
         #[serde(default)]
@@ -1852,6 +1865,8 @@ impl PreflightEngine {
             if let ElementPayload::PictureFrame {
                 asset_name,
                 image_path,
+                alt_text,
+                decorative,
                 crop,
                 ..
             } = &elem.payload
@@ -1914,6 +1929,28 @@ impl PreflightEngine {
                             is_master,
                         });
                     }
+                }
+                // Accessibility is advisory, not a print blocker, and is listed after the print
+                // checks for the same picture. Only a placed image (`image_path` present) that is
+                // not marked decorative needs alt text; placeholder and decorative frames are
+                // skipped.
+                if path.is_some() && !*decorative && alt_text.trim().is_empty() {
+                    let frame_name = if elem.name.trim().is_empty() {
+                        "Image"
+                    } else {
+                        elem.name.as_str()
+                    };
+                    issues.push(PreflightIssue {
+                        severity: PreflightSeverity::Info,
+                        page_index,
+                        element_id: Some(elem_id),
+                        title: "Image Missing Alt Text".to_string(),
+                        detail: format!(
+                            "Image frame '{}' has no alt text. Add a description for screen readers in the Properties inspector's Accessibility section, or mark the image as decorative.",
+                            frame_name
+                        ),
+                        is_master,
+                    });
                 }
             }
 
@@ -6510,6 +6547,8 @@ impl PublisherDocument {
                     image_path: None,
                     effective_dpi: 300,
                     caption: "Official City Seals".into(),
+                    alt_text: String::new(),
+                    decorative: false,
                     stroke: StrokeStyle {
                         color: [200, 205, 215, 255],
                         width: 1.0_f32,
@@ -6796,6 +6835,10 @@ mod tests {
                 image_path: path.map(|p| p.to_string()),
                 effective_dpi: 300,
                 caption: String::new(),
+                // Preflight tests that are not about accessibility start with alt text so the
+                // advisory "Image Missing Alt Text" issue does not add noise to their fixtures.
+                alt_text: "Test image".to_string(),
+                decorative: false,
                 fill: FillStyle::None,
                 stroke: StrokeStyle::default(),
                 corner_radius: 0.0,
@@ -6806,6 +6849,18 @@ mod tests {
                 flip_v: false,
                 lock_aspect_ratio: true,
             },
+        }
+    }
+
+    fn set_picture_accessibility(elem: &mut LayoutElement, alt: &str, decorative: bool) {
+        if let ElementPayload::PictureFrame {
+            alt_text,
+            decorative: is_decorative,
+            ..
+        } = &mut elem.payload
+        {
+            *alt_text = alt.to_string();
+            *is_decorative = decorative;
         }
     }
 
@@ -7009,17 +7064,60 @@ mod tests {
                 color_mode,
                 lock_aspect_ratio,
                 corner_radius,
+                alt_text,
+                decorative,
                 ..
             } => {
                 assert_eq!(*crop, ImageCrop::default());
                 assert_eq!(*color_mode, ImageColorMode::Original);
                 assert!(*lock_aspect_ratio);
                 assert_eq!(*corner_radius, 0.0);
+                // Old PictureFrame JSON without the accessibility fields loads as "not described,
+                // not decorative"; existing documents keep their meaning.
+                assert!(alt_text.is_empty());
+                assert!(!*decorative);
             }
             _ => panic!("expected picture frame"),
         }
         doc.repair_loaded_document().unwrap();
         assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn picture_accessibility_fields_omit_defaults_and_roundtrip_values() {
+        // A picture with no accessibility metadata serializes exactly like a pre-feature file,
+        // so legacy documents keep their content baseline until alt text/decorative is edited.
+        let legacy: ElementPayload = serde_json::from_value(
+            serde_json::json!({ "PictureFrame": { "image_path": "legacy.png" } }),
+        )
+        .unwrap();
+        let legacy_value = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_value["PictureFrame"].get("alt_text").is_none());
+        assert!(legacy_value["PictureFrame"].get("decorative").is_none());
+
+        // Non-default values are serialized and survive a round trip.
+        let described: ElementPayload = serde_json::from_value(serde_json::json!({
+            "PictureFrame": { "alt_text": "A sunset over the harbor", "decorative": true }
+        }))
+        .unwrap();
+        let described_value = serde_json::to_value(&described).unwrap();
+        assert_eq!(
+            described_value["PictureFrame"]["alt_text"],
+            "A sunset over the harbor"
+        );
+        assert_eq!(described_value["PictureFrame"]["decorative"], true);
+        let roundtrip: ElementPayload = serde_json::from_value(described_value).unwrap();
+        match roundtrip {
+            ElementPayload::PictureFrame {
+                alt_text,
+                decorative,
+                ..
+            } => {
+                assert_eq!(alt_text, "A sunset over the harbor");
+                assert!(decorative);
+            }
+            _ => panic!("expected picture frame"),
+        }
     }
 
     #[test]
@@ -8592,6 +8690,194 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&path_hi);
+    }
+
+    #[test]
+    fn preflight_reports_empty_and_whitespace_alt_text_with_frame_name_and_guidance() {
+        for alt in ["", "   ", "\t\n"] {
+            let mut doc = blank_doc();
+            doc.next_element_id = 2;
+            let mut pic = picture_element(
+                1,
+                Some("C:/definitely/not/here/accessibility.png"),
+                100.0,
+                100.0,
+            );
+            pic.x = 20.0;
+            pic.y = 20.0;
+            set_picture_accessibility(&mut pic, alt, false);
+            doc.pages[0].elements.insert(1, pic);
+
+            let issues = PreflightEngine::audit(&doc);
+            let alt_issues: Vec<&PreflightIssue> = issues
+                .iter()
+                .filter(|i| i.title == "Image Missing Alt Text")
+                .collect();
+            assert_eq!(
+                alt_issues.len(),
+                1,
+                "alt {alt:?} should produce exactly one accessibility issue, got {:?}",
+                issues
+                    .iter()
+                    .map(|i| (&i.title, &i.detail))
+                    .collect::<Vec<_>>()
+            );
+            let issue = alt_issues[0];
+            // Advisory, not a print blocker: missing alt must never be an Error.
+            assert_eq!(issue.severity, PreflightSeverity::Info);
+            assert_eq!(issue.page_index, 0);
+            assert_eq!(issue.element_id, Some(1));
+            assert!(!issue.is_master);
+            assert!(
+                issue.detail.contains("Picture 1"),
+                "detail must name the frame: {}",
+                issue.detail
+            );
+            assert!(
+                issue.detail.contains("Accessibility"),
+                "detail must tell the author where to fix it: {}",
+                issue.detail
+            );
+        }
+
+        // A real description satisfies the check (the missing file is reported separately).
+        let mut doc = blank_doc();
+        doc.next_element_id = 2;
+        let mut pic = picture_element(
+            1,
+            Some("C:/definitely/not/here/accessibility.png"),
+            100.0,
+            100.0,
+        );
+        set_picture_accessibility(&mut pic, "Red city seal", false);
+        doc.pages[0].elements.insert(1, pic);
+        let issues = PreflightEngine::audit(&doc);
+        assert!(
+            issues.iter().all(|i| i.title != "Image Missing Alt Text"),
+            "described image must not be flagged, got {:?}",
+            issues.iter().map(|i| &i.title).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn preflight_skips_decorative_and_placeholder_images_for_alt_text() {
+        // Decorative image with a real path and no alt text: intentionally not flagged.
+        let mut doc = blank_doc();
+        doc.next_element_id = 2;
+        let mut decorative = picture_element(
+            1,
+            Some("C:/definitely/not/here/decorative.png"),
+            100.0,
+            100.0,
+        );
+        set_picture_accessibility(&mut decorative, "", true);
+        doc.pages[0].elements.insert(1, decorative);
+        let issues = PreflightEngine::audit(&doc);
+        assert!(
+            issues.iter().all(|i| i.title != "Image Missing Alt Text"),
+            "decorative images do not require alt text, got {:?}",
+            issues.iter().map(|i| &i.title).collect::<Vec<_>>()
+        );
+
+        // Empty placeholder frame (no image path): not a real image, so not an alt-text issue.
+        let mut doc = blank_doc();
+        doc.next_element_id = 2;
+        let mut placeholder = picture_element(1, None, 100.0, 100.0);
+        set_picture_accessibility(&mut placeholder, "", false);
+        doc.pages[0].elements.insert(1, placeholder);
+        let issues = PreflightEngine::audit(&doc);
+        assert!(
+            issues.iter().all(|i| i.title != "Image Missing Alt Text"),
+            "placeholder frames have no image to describe, got {:?}",
+            issues.iter().map(|i| &i.title).collect::<Vec<_>>()
+        );
+        // The placeholder itself is still reported by the existing missing-image check.
+        assert!(issues
+            .iter()
+            .any(|i| i.title == "Missing or Unreadable Image"));
+    }
+
+    #[test]
+    fn preflight_reports_missing_alt_on_pages_and_master_once() {
+        let mut doc = blank_doc();
+        doc.pages.push(DocumentPage::new(2, "Page 2".into()));
+        doc.next_element_id = 60;
+
+        let mut master_pic =
+            picture_element(50, Some("C:/definitely/not/here/master.png"), 100.0, 100.0);
+        set_picture_accessibility(&mut master_pic, "", false);
+        doc.master_page.elements.insert(50, master_pic);
+
+        let mut page_pic =
+            picture_element(1, Some("C:/definitely/not/here/page.png"), 100.0, 100.0);
+        set_picture_accessibility(&mut page_pic, "", false);
+        doc.pages[1].elements.insert(1, page_pic);
+
+        let issues = PreflightEngine::audit(&doc);
+        let master: Vec<&PreflightIssue> = issues
+            .iter()
+            .filter(|i| i.is_master && i.title == "Image Missing Alt Text")
+            .collect();
+        assert_eq!(
+            master.len(),
+            1,
+            "master alt issue should be reported once against page 0"
+        );
+        assert_eq!(master[0].page_index, 0);
+        assert_eq!(master[0].element_id, Some(50));
+        assert_eq!(master[0].severity, PreflightSeverity::Info);
+
+        let page: Vec<&PreflightIssue> = issues
+            .iter()
+            .filter(|i| !i.is_master && i.title == "Image Missing Alt Text")
+            .collect();
+        assert_eq!(
+            page.len(),
+            1,
+            "the page image should be reported on its page"
+        );
+        assert_eq!(page[0].page_index, 1);
+        assert_eq!(page[0].element_id, Some(1));
+    }
+
+    #[test]
+    fn picture_accessibility_fields_survive_roundtrip_and_affect_content_json() {
+        let mut doc = blank_doc();
+        doc.next_element_id = 2;
+        let mut pic = picture_element(1, Some("C:/images/photo.png"), 100.0, 100.0);
+        set_picture_accessibility(&mut pic, "A red bicycle", true);
+        doc.pages[0].elements.insert(1, pic);
+        let settings = PrintSetupSettings::default();
+        let baseline = doc.content_json(&settings);
+
+        let roundtrip: PublisherDocument = serde_json::from_str(&baseline).unwrap();
+        match &roundtrip.pages[0].elements[&1].payload {
+            ElementPayload::PictureFrame {
+                alt_text,
+                decorative,
+                ..
+            } => {
+                assert_eq!(alt_text, "A red bicycle");
+                assert!(*decorative);
+            }
+            _ => panic!("expected picture frame"),
+        }
+
+        let mut alt_changed = doc.clone();
+        set_picture_accessibility(
+            alt_changed.pages[0].elements.get_mut(&1).unwrap(),
+            "A blue bicycle",
+            true,
+        );
+        assert_ne!(alt_changed.content_json(&settings), baseline);
+
+        let mut decorative_changed = doc.clone();
+        set_picture_accessibility(
+            decorative_changed.pages[0].elements.get_mut(&1).unwrap(),
+            "A red bicycle",
+            false,
+        );
+        assert_ne!(decorative_changed.content_json(&settings), baseline);
     }
 
     #[test]

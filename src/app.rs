@@ -274,6 +274,8 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             image_path,
             effective_dpi,
             caption,
+            alt_text,
+            decorative,
             fill,
             stroke,
             corner_radius,
@@ -289,6 +291,8 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             image_path.hash(h);
             effective_dpi.hash(h);
             caption.hash(h);
+            alt_text.hash(h);
+            decorative.hash(h);
             hash_fill_content(h, fill);
             hash_stroke_content(h, stroke);
             corner_radius.to_bits().hash(h);
@@ -2605,6 +2609,8 @@ impl OxidePublisherApp {
                     }
                     ElementPayload::PictureFrame {
                         image_path,
+                        alt_text,
+                        decorative,
                         fill,
                         stroke,
                         corner_radius,
@@ -2617,6 +2623,10 @@ impl OxidePublisherApp {
                     } => {
                         3u8.hash(hasher);
                         image_path.hash(hasher);
+                        // Alt text/decorative do not change pixels, but they are document content:
+                        // including them keeps every content-keyed cache honest.
+                        alt_text.hash(hasher);
+                        decorative.hash(hasher);
                         hash_fill(fill, hasher);
                         stroke.color.hash(hasher);
                         stroke.width.to_bits().hash(hasher);
@@ -8327,6 +8337,8 @@ impl OxidePublisherApp {
                 image_path: Some(path.to_string()),
                 effective_dpi: real_dpi,
                 caption: fname.clone(),
+                alt_text: String::new(),
+                decorative: false,
                 stroke: StrokeStyle {
                     color: [175, 185, 200, 255],
                     width: 0.0_f32,
@@ -8548,6 +8560,8 @@ impl OxidePublisherApp {
                     image_path: Some(path_str),
                     effective_dpi: real_dpi,
                     caption: fname,
+                    alt_text: String::new(),
+                    decorative: false,
                     stroke: StrokeStyle {
                         color: [175, 185, 200, 255],
                         width: 0.0_f32,
@@ -8641,6 +8655,8 @@ impl OxidePublisherApp {
                 image_path: Some(path),
                 effective_dpi: real_dpi,
                 caption: fname.clone(),
+                alt_text: String::new(),
+                decorative: false,
                 stroke: StrokeStyle {
                     color: [175, 185, 200, 255],
                     width: 0.0_f32,
@@ -8782,6 +8798,8 @@ impl OxidePublisherApp {
                 image_path: Some(path),
                 effective_dpi: real_dpi,
                 caption: caption_default.clone(),
+                alt_text: String::new(),
+                decorative: false,
                 stroke: StrokeStyle {
                     color: [200, 205, 212, 255],
                     width: 0.5_f32,
@@ -12595,6 +12613,57 @@ mod app_tests {
         let mut ps_creep = ps.clone();
         ps_creep.booklet_creep_pt = 4.0_f32;
         assert_ne!(content_fingerprint(&doc, &ps_creep), base);
+    }
+
+    #[test]
+    fn content_fingerprint_tracks_picture_accessibility_metadata() {
+        // Built from JSON so this test does not depend on a picture-construction helper.
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        let elem: LayoutElement = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "name": "Photo",
+            "x": 20.0,
+            "y": 20.0,
+            "width": 100.0,
+            "height": 80.0,
+            "payload": {
+                "PictureFrame": {
+                    "image_path": "C:/images/photo.png",
+                    "alt_text": "",
+                    "decorative": false
+                }
+            }
+        }))
+        .unwrap();
+        doc.pages[0].elements.insert(1, elem);
+        doc.next_element_id = 2;
+        let ps = PrintSetupSettings::default();
+        let base = content_fingerprint(&doc, &ps);
+
+        // Alt text is document content even though it does not change rendered pixels:
+        // editing it must dirty the document.
+        if let ElementPayload::PictureFrame { alt_text, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            *alt_text = "A red bicycle".to_string();
+        }
+        let with_alt = content_fingerprint(&doc, &ps);
+        assert_ne!(
+            with_alt, base,
+            "editing alt text must change the content hash"
+        );
+
+        if let ElementPayload::PictureFrame { decorative, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            *decorative = true;
+        }
+        let with_decorative = content_fingerprint(&doc, &ps);
+        assert_ne!(
+            with_decorative, with_alt,
+            "toggling decorative must change the content hash"
+        );
+        assert_ne!(with_decorative, base);
     }
 
     #[test]

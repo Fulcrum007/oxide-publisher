@@ -784,6 +784,8 @@ mod tests {
                 image_path: path.map(str::to_string),
                 effective_dpi: 300,
                 caption: "Caption".to_string(),
+                alt_text: "Test image".to_string(),
+                decorative: false,
                 fill: FillStyle::None,
                 stroke: StrokeStyle::default(),
                 corner_radius: 0.0,

@@ -4664,6 +4664,8 @@ impl OxidePublisherApp {
                         image_path: None,
                         effective_dpi: 300,
                         caption: "Image Caption".into(),
+                        alt_text: String::new(),
+                        decorative: false,
                         fill: FillStyle::Solid([245, 246, 250, 255]),
                         stroke: StrokeStyle {
                             color: [175, 182, 195, 255],

@@ -1953,6 +1953,8 @@ impl eframe::App for OxidePublisherApp {
                                 image_path: None,
                                 effective_dpi: 300,
                                 caption: "Image Asset".into(),
+                                alt_text: String::new(),
+                                decorative: false,
                                 stroke: StrokeStyle { color: [175, 185, 200, 255], width: 1.5_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
                                 fill: FillStyle::Solid([245, 248, 252, 255]),
                                 corner_radius: 0.0_f32,
@@ -3174,6 +3176,8 @@ impl eframe::App for OxidePublisherApp {
                                 image_path: None,
                                 effective_dpi: 300,
                                 caption: "Image Asset".into(),
+                                alt_text: String::new(),
+                                decorative: false,
                                 stroke: StrokeStyle {
                                     color: [175, 185, 200, 255],
                                     width: 1.5_f32,
@@ -4161,6 +4165,8 @@ impl eframe::App for OxidePublisherApp {
                                                 asset_name,
                                                 image_path,
                                                 effective_dpi,
+                                                alt_text,
+                                                decorative,
                                                 stroke,
                                                 corner_radius,
                                                 shadow,
@@ -4181,6 +4187,45 @@ impl eframe::App for OxidePublisherApp {
                                                     }
                                                     ui.checkbox(lock_aspect_ratio, "Lock Aspect Ratio (Default)");
                                                     ui.label(ui_kit::text_muted(&pal, format!("Resolution: {} DPI", effective_dpi)));
+                                                });
+
+                                                let _ = ui_kit::section(ui, &pal, icons::INFO, "Accessibility", true, |ui| {
+                                                    ui.checkbox(
+                                                        decorative,
+                                                        "Decorative image (no alt text required)",
+                                                    )
+                                                    .on_hover_text(
+                                                        "Mark purely decorative pictures (backgrounds, flourishes) so assistive technology skips them and preflight does not ask for alt text.",
+                                                    );
+                                                    ui.add_enabled_ui(!*decorative, |ui| {
+                                                        ui.label(ui_kit::text_label("Alt text:"));
+                                                        ui.add(
+                                                            egui::TextEdit::multiline(&mut *alt_text)
+                                                                .desired_width(ui.available_width().max(80.0_f32))
+                                                                .desired_rows(2)
+                                                                .hint_text("Describe the image for screen readers"),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Short description of what the picture shows or conveys. It is stored with the image and is independent of the visual caption.",
+                                                        );
+                                                    });
+                                                    if *decorative {
+                                                        ui.label(ui_kit::text_muted(
+                                                            &pal,
+                                                            "Alt text is disabled for decorative images. The saved text is kept in case you turn this off.",
+                                                        ));
+                                                    } else if alt_text.trim().is_empty() {
+                                                        ui.label(ui_kit::text_muted(
+                                                            &pal,
+                                                            "No alt text yet — preflight reports this image as an accessibility reminder.",
+                                                        ));
+                                                    }
+                                                    if selected_count > 1 {
+                                                        ui.label(ui_kit::text_muted(
+                                                            &pal,
+                                                            "Accessibility applies to the primary image only; alt text describes this specific picture.",
+                                                        ));
+                                                    }
                                                 });
 
                                                 let _ = ui_kit::section(ui, &pal, icons::PALETTE, "Recolor & Adjustments", false, |ui| {
@@ -5196,7 +5241,7 @@ impl eframe::App for OxidePublisherApp {
                                 let mut jump_to_issue: Option<(usize, Option<ElementId>, String, bool)> = None;
                                 if self.preflight_issues.is_empty() {
                                     ui_kit::badge(ui, &pal, "No issues found", BadgeTone::Success);
-                                    ui.label(ui_kit::text_muted(&pal, "No overset, low-DPI/unavailable images, bleed or hairline issues in the current checks."));
+                                    ui.label(ui_kit::text_muted(&pal, "No overset, low-DPI/unavailable images, bleed, hairline or missing alt-text issues in the current checks."));
                                 } else {
                                     for issue in &self.preflight_issues {
                                         let (col, badge_icon) = match issue.severity {
@@ -8446,7 +8491,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.11.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.12.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -8603,7 +8648,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.11.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.12.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -8639,7 +8684,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("1. Start from File -> New Blank Document (Ctrl+N) or choose a starter template under File -> New from Template.");
                                         ui.label("2. Configure page dimensions, units, margins, and bleed in Page -> Page Setup.");
                                         ui.label("3. Place text, images, tables, and vector shapes using the left tool rail or Insert menu.");
-                                        ui.label("4. Review the Print / Preflight deck in the right inspector to catch low-DPI images, overset text, or bleed gaps.");
+                                        ui.label("4. Review the Print / Preflight deck in the right inspector to catch low-DPI images, overset text, bleed gaps, or missing image alt text (an informational accessibility advisory).");
                                         ui.label("5. Open File -> Print & Multi-Up Layout Setup (Ctrl+P) to tile onto your target paper and print or export PDF (Ctrl+E).");
                                         ui.label("6. Bring in a Word document with File -> Import Word Document (.docx)... (or drop a .docx on the canvas); review the Word Import Report for approximations/skips and save the editable tab as a new .oxpub.");
                                     }

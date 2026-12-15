@@ -1,5 +1,54 @@
 # Changelog
 
+## [1.12.0] — Accessibility foundations for images (2026-12-16)
+
+First phase of the in-process "close the DTP gap" work; no new DLLs, dependencies, external tools
+or support files. Existing painting/export behavior is unchanged; `.oxpub` remains compatible.
+
+### Picture accessibility
+- `PictureFrame` gains optional `alt_text: String` and `decorative: bool` fields (both
+  `#[serde(default)]`, omitted when at defaults, no schema bump). Content/dirty hashing and page
+  thumbnail hashes include them; existing v1.11 documents serialize their baseline identically.
+- Picture Properties inspector adds an **Accessibility** section: multiline Alt text field plus
+  "Decorative image (no alt text required)" checkbox. Checking decorative disables (but preserves)
+  alt text; unchecking restores editing. Uses the normal inspector undo-pre-edit session, so one
+  undo snapshots the pre-edit state; multi-selection applies accessibility to the primary image
+  only (with a visible note).
+- Preflight adds an **Info** "Image Missing Alt Text" advisory for real image frames with an image
+  path, non-decorative, and empty/whitespace alt text. Placeholders and decorative images are
+  skipped; page and master pictures report like other picture checks. It never becomes a print
+  blocker/error and sits beside the existing DPI/missing-image issues.
+- DOCX import maps DrawingML `wp:docPr/@descr` (Word Alt Text Description) to alt text, falling
+  back to `@title` when description is blank. It never uses filename/caption/name fallbacks.
+  VML pictures still import without alt mapping.
+- 7 new tests cover alt-text preflight policy, decorative/placeholder skipping, page/master
+  coverage, JSON round-trip/default omission, content fingerprint invalidation, and DOCX
+  description/title mapping; existing preflight fixtures were updated with alt text where their
+  checks are about DPI/missing images.
+
+### What this does NOT do
+- Tagged/accessible PDF is not implemented: no StructTreeRoot/MarkInfo/reading order, no PDF
+  `/Alt` or `/Lang`, and raster PDFs are still page images. Alt text is editing/preflight
+  metadata only. The DOCX importer does not map legacy VML image alt text. Watermarks/new images
+  start non-decorative with empty alt. These are explicit residuals for the tagged-PDF phase.
+
+### Verification
+- **471 tests passed, 0 failed**; fmt and clippy clean.
+- Live GUI: imported a DOCX containing two images, the first with Word Alt Text Description
+  "Blue rectangle used for accessibility testing" and the second with none. Selecting the first
+  showed the alt text in Properties → Accessibility; Print/Preflight listed "Image Missing Alt
+  Text" for Word Image 2 only (Info), alongside low-DPI errors for both images.
+- Installer smoke: silent install → `oxide-diag 1.12.0` → silent uninstall.
+
+### Remaining gap phases (active roadmap)
+- Tagged PDF and reading-order/accessibility checks beyond image alt text.
+- Native table pagination/header repeat, true row sizing, table/cell styles.
+- Cross-page text flow, sections/spreads, multiple masters, fields/TOC.
+- Style inheritance/next-style/edit-style UI and paragraph controls (tab stops, keep/widow).
+- WYSIWYG rich inline editor.
+- Other deferred items: CMYK/ICC/PDF-X/embedded fonts, comments/track changes, named persisted
+  history, advanced/regex Find & Replace, paste options, print matrix automation.
+
 ## [1.11.0] — Asset/font diagnostics, vector-table wrapping & History window (2026-12-15)
 
 A reliability-focused release. No `.oxpub`/`.oxdocx` format changes; all existing documents and
