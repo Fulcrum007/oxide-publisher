@@ -1130,6 +1130,22 @@ pub struct OxidePublisherApp {
     pub(crate) style_manager_base_based_on: Option<u64>,
     /// Last result/error message shown inside the Style Manager window.
     pub(crate) style_manager_status: String,
+    /// Non-modal Character Style Manager window (named character style editor).
+    pub(crate) show_character_style_manager: bool,
+    /// Character style id selected in the Character Style Manager list.
+    pub(crate) character_style_manager_selected_id: Option<u64>,
+    /// Staged character style name edited in the Character Style Manager (renamed on button click).
+    pub(crate) character_style_manager_name_buffer: String,
+    /// Staged character style overrides edited in the Character Style Manager (applied on click).
+    pub(crate) character_style_manager_overrides: CharacterStyleOverrides,
+    /// Character style id whose stored definition was loaded into the staged buffers.
+    pub(crate) character_style_manager_loaded_id: Option<u64>,
+    /// Stored name/overrides the staged buffers were loaded from, used to detect both unsaved
+    /// staged edits and changes made to the style elsewhere while the window is open.
+    pub(crate) character_style_manager_base_name: String,
+    pub(crate) character_style_manager_base_overrides: CharacterStyleOverrides,
+    /// Last result/error message shown inside the Character Style Manager window.
+    pub(crate) character_style_manager_status: String,
     /// Assets & Fonts window: missing image links and font availability diagnostics.
     pub(crate) show_assets_fonts_window: bool,
     pub(crate) assets_fonts_image_status: String,
@@ -1655,6 +1671,14 @@ impl OxidePublisherApp {
             style_manager_base_style: TextStyle::default(),
             style_manager_base_based_on: None,
             style_manager_status: String::new(),
+            show_character_style_manager: false,
+            character_style_manager_selected_id: None,
+            character_style_manager_name_buffer: String::new(),
+            character_style_manager_overrides: CharacterStyleOverrides::default(),
+            character_style_manager_loaded_id: None,
+            character_style_manager_base_name: String::new(),
+            character_style_manager_base_overrides: CharacterStyleOverrides::default(),
+            character_style_manager_status: String::new(),
             show_assets_fonts_window: false,
             assets_fonts_image_status: String::new(),
             assets_fonts_font_status: String::new(),
@@ -11402,14 +11426,17 @@ impl OxidePublisherApp {
         else {
             return false;
         };
+        let usage = self.doc.character_style_usage(style_id);
         self.snapshot_for_undo();
         let removed = self.doc.delete_character_style(style_id);
         if removed {
             self.invalidate_dirty_cache();
             self.preflight_dirty = true;
             self.notify(format!(
-                "Deleted character style: {} (ranges fall back to the base style)",
-                name
+                "Deleted character style: {} ({} inline run(s) in {} frame(s) cleared; ranges fall back to the base style)",
+                name,
+                usage.runs,
+                usage.frames()
             ));
         }
         removed
@@ -11480,6 +11507,237 @@ impl OxidePublisherApp {
             self.notify("Starter character styles are already present");
         }
         added
+    }
+
+    /// Run a Character Style Manager document operation against a clone of `doc`. On success
+    /// returns the updated clone and the operation result; on failure the original document is
+    /// untouched and no undo snapshot is needed. Callers decide whether a success is a real change
+    /// (rename to the same name and an identical override set are no-ops).
+    fn try_character_style_manager_document<T>(
+        doc: &PublisherDocument,
+        op: impl FnOnce(&mut PublisherDocument) -> Result<T, CharacterStyleManagerError>,
+    ) -> Result<(PublisherDocument, T), CharacterStyleManagerError> {
+        let mut updated = doc.clone();
+        let result = op(&mut updated)?;
+        Ok((updated, result))
+    }
+
+    /// Record a failed Character Style Manager operation in the window status and global status bar.
+    fn character_style_manager_error(&mut self, err: CharacterStyleManagerError) {
+        let message = err.message();
+        self.character_style_manager_status = message.clone();
+        self.notify(message);
+    }
+
+    /// Commit a document produced by a Character Style Manager operation that actually changed it:
+    /// push exactly one undo snapshot and use the same dirty/preflight invalidation as other style
+    /// actions. Called only after the operation succeeded on a clone.
+    fn commit_character_style_manager_change(&mut self, updated: PublisherDocument) {
+        self.text_edit_undo_pending = None;
+        let snapshot = std::mem::replace(&mut self.doc, updated);
+        self.push_undo_snapshot(snapshot);
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+    }
+
+    /// Load the selected character style's stored name and overrides into the Character Style
+    /// Manager's staged editor buffers. A missing selection clears the editor.
+    pub(crate) fn character_style_manager_load_editor(&mut self) {
+        let stored = self.character_style_manager_selected_id.and_then(|id| {
+            self.doc
+                .character_style_by_id(id)
+                .map(|style| (style.id, style.name.clone(), style.overrides.clone()))
+        });
+        match stored {
+            Some((id, name, overrides)) => {
+                self.character_style_manager_name_buffer = name.clone();
+                self.character_style_manager_overrides = overrides.clone();
+                self.character_style_manager_base_name = name;
+                self.character_style_manager_base_overrides = overrides;
+                self.character_style_manager_loaded_id = Some(id);
+            }
+            None => {
+                self.character_style_manager_selected_id = None;
+                self.character_style_manager_name_buffer.clear();
+                self.character_style_manager_overrides = CharacterStyleOverrides::default();
+                self.character_style_manager_base_name.clear();
+                self.character_style_manager_base_overrides = CharacterStyleOverrides::default();
+                self.character_style_manager_loaded_id = None;
+            }
+        }
+    }
+
+    /// Synchronize the Character Style Manager editor with the document before drawing the window.
+    ///
+    /// The selected id falls back to the first style when it vanishes (Delete/Undo). The editor is
+    /// reloaded when the selection changes. When the stored style changed elsewhere (Undo,
+    /// inspector Apply, Capture Selection) each unmodified staged field follows the stored value
+    /// and the baseline moves; edits that are still staged are kept.
+    pub(crate) fn character_style_manager_sync_editor(&mut self) {
+        let selection_exists = self
+            .character_style_manager_selected_id
+            .map(|id| self.doc.character_style_by_id(id).is_some())
+            .unwrap_or(false);
+        if !selection_exists {
+            self.character_style_manager_selected_id =
+                self.doc.character_styles.first().map(|style| style.id);
+        }
+        let Some(id) = self.character_style_manager_selected_id else {
+            self.character_style_manager_load_editor();
+            return;
+        };
+        if self.character_style_manager_loaded_id != Some(id) {
+            self.character_style_manager_load_editor();
+            return;
+        }
+        let Some(stored) = self.doc.character_style_by_id(id) else {
+            self.character_style_manager_load_editor();
+            return;
+        };
+        let stored_name = stored.name.clone();
+        let stored_overrides = stored.overrides.clone();
+        if stored_name != self.character_style_manager_base_name
+            || stored_overrides != self.character_style_manager_base_overrides
+        {
+            if self.character_style_manager_name_buffer == self.character_style_manager_base_name {
+                self.character_style_manager_name_buffer = stored_name.clone();
+            }
+            if self.character_style_manager_overrides == self.character_style_manager_base_overrides
+            {
+                self.character_style_manager_overrides = stored_overrides.clone();
+            }
+            self.character_style_manager_base_name = stored_name;
+            self.character_style_manager_base_overrides = stored_overrides;
+        }
+    }
+
+    /// Rename a named character style from the Character Style Manager. The style keeps its id,
+    /// overrides and all inline runs; trimmed/capped names must be non-empty and unique among
+    /// character styles. Returns the stored name, or the refusal reason. Renaming to the same
+    /// normalized name is a no-op (no snapshot).
+    pub fn rename_character_style(
+        &mut self,
+        style_id: u64,
+        new_name: &str,
+    ) -> Result<String, CharacterStyleManagerError> {
+        let Some(old_name) = self
+            .doc
+            .character_style_by_id(style_id)
+            .map(|style| style.name.clone())
+        else {
+            self.character_style_manager_error(CharacterStyleManagerError::NotFound);
+            return Err(CharacterStyleManagerError::NotFound);
+        };
+        // Work on a clone so a refused rename cannot leave a partial change or a stray undo step.
+        match Self::try_character_style_manager_document(&self.doc, |doc| {
+            doc.rename_character_style(style_id, new_name)
+        }) {
+            Ok((_updated, applied_name)) if applied_name == old_name => {
+                self.character_style_manager_status =
+                    format!("Style name is already \"{}\".", applied_name);
+                Ok(applied_name)
+            }
+            Ok((updated, applied_name)) => {
+                let usage = updated.character_style_usage(style_id);
+                self.commit_character_style_manager_change(updated);
+                let message = format!(
+                    "Renamed character style \"{}\" to \"{}\" (id and {} inline run(s) unchanged).",
+                    old_name, applied_name, usage.runs
+                );
+                self.character_style_manager_status = message.clone();
+                self.notify(message);
+                Ok(applied_name)
+            }
+            Err(err) => {
+                self.character_style_manager_error(err);
+                Err(err)
+            }
+        }
+    }
+
+    /// Apply the Character Style Manager's staged overrides to a named character style (one undo
+    /// snapshot). Every field is tri-state: `Some` overrides the base style, `None` inherits it, so
+    /// clearing a field is possible. Runs reference the style by ID and naturally pick up the new
+    /// definition; no frame or run is rewritten. Returns `true` when the stored definition changed;
+    /// a no-op does not create an undo snapshot.
+    pub fn update_character_style_overrides(
+        &mut self,
+        style_id: u64,
+        edited: &CharacterStyleOverrides,
+    ) -> Result<bool, CharacterStyleManagerError> {
+        let Some(name) = self
+            .doc
+            .character_style_by_id(style_id)
+            .map(|style| style.name.clone())
+        else {
+            self.character_style_manager_error(CharacterStyleManagerError::NotFound);
+            return Err(CharacterStyleManagerError::NotFound);
+        };
+        match Self::try_character_style_manager_document(&self.doc, |doc| {
+            doc.update_character_style_overrides(style_id, edited)
+        }) {
+            Ok((_updated, false)) => {
+                self.character_style_manager_status =
+                    format!("No changes: \"{}\" already matches.", name);
+                Ok(false)
+            }
+            Ok((updated, true)) => {
+                let usage = updated.character_style_usage(style_id);
+                self.commit_character_style_manager_change(updated);
+                let message = format!(
+                    "Updated character style \"{}\" (affects {} inline run(s) in {} frame(s)).",
+                    name,
+                    usage.runs,
+                    usage.frames()
+                );
+                self.character_style_manager_status = message.clone();
+                self.notify(message);
+                Ok(true)
+            }
+            Err(err) => {
+                self.character_style_manager_error(err);
+                Err(err)
+            }
+        }
+    }
+
+    /// Duplicate a named character style from the Character Style Manager under a unique
+    /// `"Copy of ..."` name with a new id. Existing runs keep their original style. Returns the new
+    /// id or the refusal reason (missing source, 64-style cap, exhausted id space).
+    pub fn duplicate_character_style(
+        &mut self,
+        style_id: u64,
+    ) -> Result<u64, CharacterStyleManagerError> {
+        let Some(source_name) = self
+            .doc
+            .character_style_by_id(style_id)
+            .map(|style| style.name.clone())
+        else {
+            self.character_style_manager_error(CharacterStyleManagerError::NotFound);
+            return Err(CharacterStyleManagerError::NotFound);
+        };
+        match Self::try_character_style_manager_document(&self.doc, |doc| {
+            doc.duplicate_character_style(style_id)
+        }) {
+            Ok((updated, new_id)) => {
+                let new_name = updated
+                    .character_style_by_id(new_id)
+                    .map(|style| style.name.clone())
+                    .unwrap_or_default();
+                self.commit_character_style_manager_change(updated);
+                let message = format!(
+                    "Duplicated character style \"{}\" as \"{}\" (existing runs keep their original style).",
+                    source_name, new_name
+                );
+                self.character_style_manager_status = message.clone();
+                self.notify(message);
+                Ok(new_id)
+            }
+            Err(err) => {
+                self.character_style_manager_error(err);
+                Err(err)
+            }
+        }
     }
 
     // =========================================================================
@@ -14042,6 +14300,78 @@ mod app_tests {
         // The draft changed, the original document was not touched.
         assert_eq!(updated.text_style_by_id(1).unwrap().name, "Display");
         assert_eq!(doc.text_style_by_id(1).unwrap().name, "Body");
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+    }
+
+    #[test]
+    fn character_style_manager_document_transaction_keeps_original_on_failure() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let id = doc.upsert_character_style(
+            "Strong",
+            &CharacterStyleOverrides {
+                bold: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(id, 1);
+        doc.upsert_character_style("Emphasis", &CharacterStyleOverrides::default());
+        let baseline = doc.content_json(&PrintSetupSettings::default());
+
+        let failed = OxidePublisherApp::try_character_style_manager_document(&doc, |draft| {
+            draft.rename_character_style(1, "   ")
+        });
+        assert_eq!(failed.unwrap_err(), CharacterStyleManagerError::EmptyName);
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+
+        let failed = OxidePublisherApp::try_character_style_manager_document(&doc, |draft| {
+            draft.rename_character_style(1, "Emphasis")
+        });
+        assert_eq!(failed.unwrap_err(), CharacterStyleManagerError::NameTaken);
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+
+        let failed = OxidePublisherApp::try_character_style_manager_document(&doc, |draft| {
+            draft.update_character_style_overrides(999, &CharacterStyleOverrides::default())
+        });
+        assert_eq!(failed.unwrap_err(), CharacterStyleManagerError::NotFound);
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+
+        let (updated, applied) =
+            OxidePublisherApp::try_character_style_manager_document(&doc, |draft| {
+                draft.rename_character_style(1, "  Stronger  ")
+            })
+            .expect("rename on a draft succeeds");
+        assert_eq!(applied, "Stronger");
+        assert_eq!(updated.character_style_by_id(1).unwrap().name, "Stronger");
+        // Draft-only changes never touch the original.
+        assert_eq!(doc.character_style_by_id(1).unwrap().name, "Strong");
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+
+        let (updated, changed) =
+            OxidePublisherApp::try_character_style_manager_document(&doc, |draft| {
+                draft.update_character_style_overrides(1, &CharacterStyleOverrides::default())
+            })
+            .expect("override update on a draft succeeds");
+        assert!(changed);
+        assert_eq!(
+            updated.character_style_by_id(1).unwrap().overrides,
+            CharacterStyleOverrides::default()
+        );
+        assert_eq!(
+            doc.character_style_by_id(1).unwrap().overrides.bold,
+            Some(true)
+        );
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+
+        let (updated_again, changed) =
+            OxidePublisherApp::try_character_style_manager_document(&updated, |draft| {
+                draft.update_character_style_overrides(1, &CharacterStyleOverrides::default())
+            })
+            .expect("no-op override update succeeds");
+        assert!(!changed);
+        assert_eq!(
+            updated_again.character_style_by_id(1).unwrap().overrides,
+            CharacterStyleOverrides::default()
+        );
         assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
     }
 }

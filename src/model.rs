@@ -757,6 +757,77 @@ impl Default for DocumentCharacterStyle {
     }
 }
 
+/// Why a character-style manager operation was refused.
+///
+/// The Character Style Manager reports these messages verbatim in its status line; the document
+/// is left unchanged (and no undo snapshot is needed) whenever one of them is returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterStyleManagerError {
+    /// The style ID does not name a stored character style.
+    NotFound,
+    /// A rename candidate was blank after trimming.
+    EmptyName,
+    /// Another character style already uses the normalized name.
+    NameTaken,
+    /// The document already holds [`MAX_CHARACTER_STYLES`] character styles.
+    StyleLimitReached,
+    /// No positive style ID below `u64::MAX` is available.
+    IdSpaceExhausted,
+}
+
+impl CharacterStyleManagerError {
+    /// Short user-facing explanation (shown by the Character Style Manager status line).
+    pub fn message(self) -> String {
+        match self {
+            Self::NotFound => "Character style not found.".to_string(),
+            Self::EmptyName => "Enter a character style name.".to_string(),
+            Self::NameTaken => "A character style with that name already exists.".to_string(),
+            Self::StyleLimitReached => {
+                format!(
+                    "Character style limit reached ({} styles).",
+                    MAX_CHARACTER_STYLES
+                )
+            }
+            Self::IdSpaceExhausted => "No free character style ID is available.".to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for CharacterStyleManagerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+/// Where a named character style is currently used by inline text runs.
+///
+/// Only valid current runs count: runs are normalized against their frame's current text (clipped
+/// to its length, character-boundary snapped, sorted/non-overlapping, empty/id-0/unknown-style runs
+/// dropped) before they are counted, so stale or malformed in-memory runs never inflate usage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CharacterStyleUsage {
+    /// Valid inline runs carrying this style across all text frames.
+    pub runs: usize,
+    /// Text frames on normal pages with at least one valid run of this style.
+    pub page_frames: usize,
+    /// Text frames on the master page with at least one valid run of this style.
+    pub master_frames: usize,
+    /// Number of distinct normal pages with at least one frame using this style.
+    pub pages: usize,
+}
+
+impl CharacterStyleUsage {
+    /// Total text frames using this style (normal pages + master page).
+    pub fn frames(&self) -> usize {
+        self.page_frames + self.master_frames
+    }
+
+    /// True when at least one valid inline run uses this style.
+    pub fn is_used(&self) -> bool {
+        self.runs > 0
+    }
+}
+
 /// A styled range of text inside an `ElementPayload::TextFrame`.
 ///
 /// `start..end` are UTF-8 **byte offsets** into the frame's `text` (half-open, start < end) and
@@ -3649,6 +3720,206 @@ impl PublisherDocument {
             }
         }
         true
+    }
+
+    /// Return `base` if no character style uses it, otherwise the first free `"base (n)"` variant.
+    ///
+    /// Names are never longer than [`MAX_TEXT_STYLE_NAME_CHARS`]; the numeric suffix is kept when
+    /// the stem has to be shortened.
+    fn unique_character_style_name(&self, base: &str) -> String {
+        let taken = |name: &str| self.character_styles.iter().any(|style| style.name == name);
+        if !base.is_empty() && !taken(base) {
+            return base.to_string();
+        }
+        let stem = if base.is_empty() {
+            "Character Style"
+        } else {
+            base
+        };
+        let mut suffix_no = 2u64;
+        loop {
+            let suffix = format!(" ({})", suffix_no);
+            let keep = MAX_TEXT_STYLE_NAME_CHARS.saturating_sub(suffix.chars().count());
+            let mut candidate: String = stem.chars().take(keep).collect();
+            let trimmed_len = candidate.trim_end().len();
+            candidate.truncate(trimmed_len);
+            candidate.push_str(&suffix);
+            if !taken(&candidate) {
+                return candidate;
+            }
+            suffix_no = suffix_no.saturating_add(1);
+        }
+    }
+
+    /// Rename the named character style `id` without changing its ID, overrides or inline runs.
+    ///
+    /// The name follows the same rules as paragraph style names: surrounding whitespace is trimmed
+    /// and names are capped at [`MAX_TEXT_STYLE_NAME_CHARS`]. A blank name is rejected
+    /// ([`CharacterStyleManagerError::EmptyName`]) and a name already used by another character
+    /// style is rejected ([`CharacterStyleManagerError::NameTaken`]). Renaming to the same
+    /// normalized name is allowed and changes nothing. Paragraph style names do not conflict.
+    pub fn rename_character_style(
+        &mut self,
+        id: u64,
+        raw_name: &str,
+    ) -> Result<String, CharacterStyleManagerError> {
+        let Some(position) = self
+            .character_styles
+            .iter()
+            .position(|style| style.id == id)
+        else {
+            return Err(CharacterStyleManagerError::NotFound);
+        };
+        let name = normalize_text_style_name(raw_name);
+        if name.is_empty() {
+            return Err(CharacterStyleManagerError::EmptyName);
+        }
+        if self
+            .character_styles
+            .iter()
+            .any(|style| style.id != id && style.name == name)
+        {
+            return Err(CharacterStyleManagerError::NameTaken);
+        }
+        self.character_styles[position].name = name.clone();
+        Ok(name)
+    }
+
+    /// Replace the character-style override set of `id` with a sanitized copy of `overrides`.
+    ///
+    /// Every field is tri-state: `Some` overrides the base style, `None` inherits it, so passing
+    /// `None` for a field explicitly clears that override. Unedited fields keep their staged value;
+    /// callers that only change some fields should clone the stored set and edit it. Runs reference
+    /// the style by ID, so every existing use picks up the new definition without touching frames
+    /// or runs. Returns `Ok(true)` when the stored definition changed, `Ok(false)` when it already
+    /// matched (a no-op that leaves the document untouched), or [`NotFound`].
+    ///
+    /// [`NotFound`]: CharacterStyleManagerError::NotFound
+    pub fn update_character_style_overrides(
+        &mut self,
+        id: u64,
+        overrides: &CharacterStyleOverrides,
+    ) -> Result<bool, CharacterStyleManagerError> {
+        let Some(style) = self
+            .character_styles
+            .iter_mut()
+            .find(|style| style.id == id)
+        else {
+            return Err(CharacterStyleManagerError::NotFound);
+        };
+        let clean = sanitize_character_overrides(overrides);
+        if style.overrides == clean {
+            return Ok(false);
+        }
+        style.overrides = clean;
+        Ok(true)
+    }
+
+    /// Duplicate the character style `id` under a unique `"Copy of ..."` name with a new ID.
+    ///
+    /// Overrides are copied (sanitized); existing runs are not relinked and the duplicate starts
+    /// unused. The [`MAX_CHARACTER_STYLES`] cap and the reserved top ID are respected; failures
+    /// leave the document unchanged.
+    pub fn duplicate_character_style(
+        &mut self,
+        id: u64,
+    ) -> Result<u64, CharacterStyleManagerError> {
+        let Some(source) = self.character_style_by_id(id) else {
+            return Err(CharacterStyleManagerError::NotFound);
+        };
+        let source_name = source.name.clone();
+        let source_overrides = source.overrides.clone();
+        if self.character_styles.len() >= MAX_CHARACTER_STYLES {
+            return Err(CharacterStyleManagerError::StyleLimitReached);
+        }
+        let max_id = self
+            .character_styles
+            .iter()
+            .map(|item| item.id)
+            .max()
+            .unwrap_or(0);
+        let new_id = max_id
+            .checked_add(1)
+            .filter(|candidate| *candidate < u64::MAX)
+            .ok_or(CharacterStyleManagerError::IdSpaceExhausted)?;
+        let base = normalize_text_style_name(&format!("Copy of {}", source_name));
+        let new_name = self.unique_character_style_name(&base);
+        self.character_styles.push(DocumentCharacterStyle {
+            id: new_id,
+            name: new_name,
+            overrides: sanitize_character_overrides(&source_overrides),
+        });
+        Ok(new_id)
+    }
+
+    /// Report where the character style `id` is used: valid inline runs, text frames on normal
+    /// pages, text frames on the master page, and distinct normal pages. Unknown IDs report no
+    /// usage.
+    pub fn character_style_usage(&self, id: u64) -> CharacterStyleUsage {
+        self.character_style_usages()
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Usage for every named character style in one pass over the document (same counts as
+    /// [`Self::character_style_usage`]). The Character Style Manager uses this to fill its list
+    /// without scanning every page once per style.
+    pub fn character_style_usages(&self) -> BTreeMap<u64, CharacterStyleUsage> {
+        let style_ids: HashSet<u64> = self.character_styles.iter().map(|style| style.id).collect();
+        let mut usages: BTreeMap<u64, CharacterStyleUsage> = self
+            .character_styles
+            .iter()
+            .map(|style| (style.id, CharacterStyleUsage::default()))
+            .collect();
+        for page in &self.pages {
+            let mut pages_used: BTreeSet<u64> = BTreeSet::new();
+            for elem in page.elements.values() {
+                let ElementPayload::TextFrame { text, runs, .. } = &elem.payload else {
+                    continue;
+                };
+                let valid =
+                    runs_sanitized_for_text(text, runs, &|style_id| style_ids.contains(&style_id));
+                let mut frame_ids: BTreeSet<u64> = BTreeSet::new();
+                for run in &valid {
+                    if let Some(usage) = usages.get_mut(&run.style_id) {
+                        usage.runs += 1;
+                        frame_ids.insert(run.style_id);
+                    }
+                }
+                for id in frame_ids {
+                    if let Some(usage) = usages.get_mut(&id) {
+                        usage.page_frames += 1;
+                        pages_used.insert(id);
+                    }
+                }
+            }
+            for id in pages_used {
+                if let Some(usage) = usages.get_mut(&id) {
+                    usage.pages += 1;
+                }
+            }
+        }
+        for elem in self.master_page.elements.values() {
+            let ElementPayload::TextFrame { text, runs, .. } = &elem.payload else {
+                continue;
+            };
+            let valid =
+                runs_sanitized_for_text(text, runs, &|style_id| style_ids.contains(&style_id));
+            let mut frame_ids: BTreeSet<u64> = BTreeSet::new();
+            for run in &valid {
+                if let Some(usage) = usages.get_mut(&run.style_id) {
+                    usage.runs += 1;
+                    frame_ids.insert(run.style_id);
+                }
+            }
+            for id in frame_ids {
+                if let Some(usage) = usages.get_mut(&id) {
+                    usage.master_frames += 1;
+                }
+            }
+        }
+        usages
     }
 
     /// Look up a named character style by ID (returns the full `DocumentCharacterStyle`: id, name
@@ -13577,6 +13848,609 @@ mod tests {
             u64::MAX - 1
         );
         assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn character_style_manager_rename_rules_preserve_id_and_runs() {
+        let mut doc = blank_doc();
+        let strong = doc.upsert_character_style(
+            "Strong",
+            &CharacterStyleOverrides {
+                bold: Some(true),
+                ..Default::default()
+            },
+        );
+        let emphasis = doc.upsert_character_style("Emphasis", &CharacterStyleOverrides::default());
+        assert_eq!((strong, emphasis), (1, 2));
+        let mut frame = text_element(1, "Hello world", 200.0, 80.0);
+        set_frame_extras(
+            &mut frame,
+            None,
+            vec![TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: strong,
+            }],
+            false,
+            None,
+            None,
+        );
+        doc.pages[0].elements.insert(1, frame);
+        sync_next_element_id(&mut doc);
+        let runs_before = runs_shape(frame_runs(&doc.pages[0].elements[&1]));
+
+        // Trimmed name, id/overrides/runs preserved, other styles untouched.
+        assert_eq!(
+            doc.rename_character_style(strong, "  Strongest  "),
+            Ok("Strongest".to_string())
+        );
+        let stored = doc.character_style_by_id(strong).unwrap();
+        assert_eq!(stored.name, "Strongest");
+        assert_eq!(stored.overrides.bold, Some(true));
+        assert_eq!(
+            doc.character_style_by_id(emphasis).unwrap().name,
+            "Emphasis"
+        );
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&1])),
+            runs_before
+        );
+        assert!(doc.validate_for_save().is_ok());
+
+        // Renaming to the same normalized name is a no-op that changes nothing.
+        let snapshot = serde_json::to_string(&doc).unwrap();
+        assert_eq!(
+            doc.rename_character_style(strong, " Strongest "),
+            Ok("Strongest".to_string())
+        );
+        assert_eq!(serde_json::to_string(&doc).unwrap(), snapshot);
+
+        // Blank, taken (after trimming), and missing ids are refused without touching the document.
+        assert_eq!(
+            doc.rename_character_style(strong, " \t "),
+            Err(CharacterStyleManagerError::EmptyName)
+        );
+        assert_eq!(
+            doc.rename_character_style(strong, " Emphasis "),
+            Err(CharacterStyleManagerError::NameTaken)
+        );
+        assert_eq!(
+            doc.rename_character_style(999, "Other"),
+            Err(CharacterStyleManagerError::NotFound)
+        );
+        assert_eq!(serde_json::to_string(&doc).unwrap(), snapshot);
+
+        // Names share the paragraph-style cap/trim rules, but uniqueness is per character style:
+        // a paragraph style with the same name does not block the rename.
+        assert!(doc.upsert_text_style("Body", &TextStyle::default()) > 0);
+        assert_eq!(
+            doc.rename_character_style(emphasis, "Body"),
+            Ok("Body".to_string())
+        );
+        assert_eq!(
+            doc.rename_character_style(emphasis, "  Body  "),
+            Ok("Body".to_string())
+        );
+        let long_name = "C".repeat(MAX_TEXT_STYLE_NAME_CHARS + 40);
+        let applied = doc.rename_character_style(emphasis, &long_name).unwrap();
+        assert_eq!(applied.chars().count(), MAX_TEXT_STYLE_NAME_CHARS);
+        assert_eq!(doc.character_style_by_id(emphasis).unwrap().name, applied);
+        // A second style cannot reuse the capped name.
+        assert_eq!(
+            doc.rename_character_style(strong, &long_name),
+            Err(CharacterStyleManagerError::NameTaken)
+        );
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn character_style_manager_override_update_keeps_other_fields_and_clears_to_inherit() {
+        let mut doc = blank_doc();
+        let id = doc.upsert_character_style(
+            "Strong",
+            &CharacterStyleOverrides {
+                font_family: Some("Georgia".to_string()),
+                font_size: Some(14.0),
+                color: Some([10, 20, 30, 255]),
+                bold: Some(true),
+                italic: Some(true),
+                underline: Some(true),
+                strikethrough: Some(true),
+            },
+        );
+        let mut frame = text_element(1, "Hello", 200.0, 80.0);
+        set_frame_extras(
+            &mut frame,
+            None,
+            vec![TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: id,
+            }],
+            false,
+            None,
+            None,
+        );
+        doc.pages[0].elements.insert(1, frame);
+        sync_next_element_id(&mut doc);
+
+        // Edit one field on a copy of the stored set: unedited fields keep their stored values.
+        let mut edited = doc.character_style_by_id(id).unwrap().overrides.clone();
+        edited.bold = Some(false);
+        assert_eq!(doc.update_character_style_overrides(id, &edited), Ok(true));
+        let stored = doc.character_style_by_id(id).unwrap().overrides.clone();
+        assert_eq!(stored.bold, Some(false));
+        assert_eq!(stored.font_family.as_deref(), Some("Georgia"));
+        assert_eq!(stored.font_size, Some(14.0));
+        assert_eq!(stored.color, Some([10, 20, 30, 255]));
+        assert_eq!(stored.italic, Some(true));
+        assert_eq!(stored.underline, Some(true));
+        assert_eq!(stored.strikethrough, Some(true));
+        // Runs still reference the same id; resolving them reflects the edited definition.
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&1])),
+            vec![(0, 5, id)]
+        );
+        let resolved = resolve_text_runs(
+            "Hello",
+            &TextStyle::default(),
+            frame_runs(&doc.pages[0].elements[&1]),
+            &doc.character_styles,
+        );
+        assert_eq!(resolved.len(), 1);
+        assert!(!resolved[0].2.bold);
+        assert!(resolved[0].2.italic);
+        assert_eq!(resolved[0].2.font_family, "Georgia");
+        assert!(doc.validate_for_save().is_ok());
+
+        // Identical overrides are a no-op.
+        let snapshot = serde_json::to_string(&doc).unwrap();
+        assert_eq!(doc.update_character_style_overrides(id, &stored), Ok(false));
+        assert_eq!(serde_json::to_string(&doc).unwrap(), snapshot);
+
+        // Each override can be cleared back to Inherit (None) while the other fields stay intact.
+        let mut current = stored;
+        current.font_family = None;
+        assert_eq!(doc.update_character_style_overrides(id, &current), Ok(true));
+        assert_eq!(
+            doc.character_style_by_id(id).unwrap().overrides.font_family,
+            None
+        );
+        assert_eq!(
+            doc.character_style_by_id(id)
+                .unwrap()
+                .overrides
+                .strikethrough,
+            Some(true)
+        );
+        current.italic = None;
+        assert_eq!(doc.update_character_style_overrides(id, &current), Ok(true));
+        let stored = doc.character_style_by_id(id).unwrap().overrides.clone();
+        assert_eq!(stored.italic, None);
+        assert_eq!(stored.strikethrough, Some(true));
+        // Clearing everything stores the default (all-inherit) set; repeating it is a no-op.
+        assert_eq!(
+            doc.update_character_style_overrides(id, &CharacterStyleOverrides::default()),
+            Ok(true)
+        );
+        assert_eq!(
+            doc.character_style_by_id(id).unwrap().overrides,
+            CharacterStyleOverrides::default()
+        );
+        assert_eq!(
+            doc.update_character_style_overrides(id, &CharacterStyleOverrides::default()),
+            Ok(false)
+        );
+
+        // Values are sanitized like every other character-style entry point.
+        let sanitized = CharacterStyleOverrides {
+            font_family: Some("   ".to_string()),
+            font_size: Some(f32::NAN),
+            color: Some([1, 2, 3, 255]),
+            bold: Some(true),
+            italic: None,
+            underline: None,
+            strikethrough: None,
+        };
+        assert_eq!(
+            doc.update_character_style_overrides(id, &sanitized),
+            Ok(true)
+        );
+        let stored = doc.character_style_by_id(id).unwrap().overrides.clone();
+        assert_eq!(stored.font_family, None);
+        assert_eq!(stored.font_size, None);
+        assert_eq!(stored.color, Some([1, 2, 3, 255]));
+        assert_eq!(stored.bold, Some(true));
+        assert!(doc.validate_for_save().is_ok());
+
+        // The updated definition and its runs round-trip without any .oxpub shape change.
+        let json = serde_json::to_string(&doc).unwrap();
+        let mut reloaded: PublisherDocument = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            reloaded.character_style_by_id(id).unwrap().overrides,
+            stored
+        );
+        assert_eq!(
+            runs_shape(frame_runs(&reloaded.pages[0].elements[&1])),
+            vec![(0, 5, id)]
+        );
+        reloaded.repair_loaded_document().unwrap();
+        assert!(reloaded.validate_for_save().is_ok());
+
+        // Unknown ids are refused and leave the document untouched.
+        let snapshot = serde_json::to_string(&doc).unwrap();
+        assert_eq!(
+            doc.update_character_style_overrides(999, &CharacterStyleOverrides::default()),
+            Err(CharacterStyleManagerError::NotFound)
+        );
+        assert_eq!(serde_json::to_string(&doc).unwrap(), snapshot);
+    }
+
+    #[test]
+    fn character_style_manager_duplicate_names_cap_and_id_exhaustion() {
+        let mut doc = blank_doc();
+        let strong = doc.upsert_character_style(
+            "Strong",
+            &CharacterStyleOverrides {
+                bold: Some(true),
+                color: Some([1, 2, 3, 255]),
+                ..Default::default()
+            },
+        );
+        let mut frame = text_element(1, "Hello", 200.0, 80.0);
+        set_frame_extras(
+            &mut frame,
+            None,
+            vec![TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: strong,
+            }],
+            false,
+            None,
+            None,
+        );
+        doc.pages[0].elements.insert(1, frame);
+        sync_next_element_id(&mut doc);
+
+        let copy = doc
+            .duplicate_character_style(strong)
+            .expect("copy succeeds");
+        assert_eq!(copy, 2);
+        let copy_style = doc.character_style_by_id(copy).unwrap();
+        assert_eq!(copy_style.name, "Copy of Strong");
+        assert_eq!(
+            copy_style.overrides,
+            doc.character_style_by_id(strong).unwrap().overrides
+        );
+        // The duplicate starts unused and existing runs stay on the source style (no relink).
+        assert_eq!(
+            doc.character_style_usage(copy),
+            CharacterStyleUsage::default()
+        );
+        assert_eq!(doc.character_style_usage(strong).runs, 1);
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&1])),
+            vec![(0, 5, strong)]
+        );
+
+        // Repeating a duplicate picks unique "(n)" names; copying a copy keeps its own name.
+        let copy_of_copy = doc.duplicate_character_style(copy).expect("copy of copy");
+        assert_eq!(copy_of_copy, 3);
+        assert_eq!(
+            doc.character_style_by_id(copy_of_copy).unwrap().name,
+            "Copy of Copy of Strong"
+        );
+        let second_copy = doc.duplicate_character_style(strong).expect("second copy");
+        assert_eq!(second_copy, 4);
+        assert_eq!(
+            doc.character_style_by_id(second_copy).unwrap().name,
+            "Copy of Strong (2)"
+        );
+        assert!(doc.validate_for_save().is_ok());
+
+        // Long source names stay within the shared char cap and remain unique.
+        let long_name = "L".repeat(MAX_TEXT_STYLE_NAME_CHARS);
+        let long_id = doc.upsert_character_style(&long_name, &CharacterStyleOverrides::default());
+        let long_copy = doc.duplicate_character_style(long_id).unwrap();
+        let long_copy_name = doc.character_style_by_id(long_copy).unwrap().name.clone();
+        assert!(long_copy_name.chars().count() <= MAX_TEXT_STYLE_NAME_CHARS);
+        let second_long_copy = doc.duplicate_character_style(long_id).unwrap();
+        let second_long_name = doc
+            .character_style_by_id(second_long_copy)
+            .unwrap()
+            .name
+            .clone();
+        assert_ne!(long_copy_name, second_long_name);
+        assert!(second_long_name.chars().count() <= MAX_TEXT_STYLE_NAME_CHARS);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Missing source and the 64-style cap are refused without changing the document.
+        let snapshot = serde_json::to_string(&doc).unwrap();
+        assert_eq!(
+            doc.duplicate_character_style(999),
+            Err(CharacterStyleManagerError::NotFound)
+        );
+        assert_eq!(serde_json::to_string(&doc).unwrap(), snapshot);
+
+        let mut full = blank_doc();
+        for index in 0..MAX_CHARACTER_STYLES {
+            full.upsert_character_style(
+                &format!("Style {index}"),
+                &CharacterStyleOverrides::default(),
+            );
+        }
+        let before_full = serde_json::to_string(&full).unwrap();
+        assert_eq!(full.character_styles.len(), MAX_CHARACTER_STYLES);
+        assert_eq!(
+            full.duplicate_character_style(1),
+            Err(CharacterStyleManagerError::StyleLimitReached)
+        );
+        assert_eq!(serde_json::to_string(&full).unwrap(), before_full);
+        // Renaming still works at the cap because it does not add a style.
+        assert_eq!(
+            full.rename_character_style(1, "Renamed"),
+            Ok("Renamed".to_string())
+        );
+        assert!(full.validate_for_save().is_ok());
+
+        // Exhausted ID space refuses the duplicate without changing anything.
+        let mut exhausted = blank_doc();
+        exhausted.character_styles.push(char_style(
+            u64::MAX - 1,
+            "Last",
+            CharacterStyleOverrides::default(),
+        ));
+        let before_exhausted = serde_json::to_string(&exhausted).unwrap();
+        assert_eq!(
+            exhausted.duplicate_character_style(u64::MAX - 1),
+            Err(CharacterStyleManagerError::IdSpaceExhausted)
+        );
+        assert_eq!(serde_json::to_string(&exhausted).unwrap(), before_exhausted);
+        assert_eq!(exhausted.character_styles.len(), 1);
+    }
+
+    #[test]
+    fn character_style_manager_usage_counts_valid_runs_frames_pages_master_and_delete() {
+        let mut doc = blank_doc();
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        let strong = doc.upsert_character_style(
+            "Strong",
+            &CharacterStyleOverrides {
+                bold: Some(true),
+                ..Default::default()
+            },
+        );
+        let emphasis = doc.upsert_character_style(
+            "Emphasis",
+            &CharacterStyleOverrides {
+                italic: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!((strong, emphasis), (1, 2));
+        let mut add_frame =
+            |page_idx: Option<usize>, elem_id: u64, text: &str, runs: Vec<TextStyleRun>| {
+                let mut elem = text_element(elem_id, text, 200.0, 80.0);
+                set_frame_extras(&mut elem, None, runs, false, None, None);
+                match page_idx {
+                    Some(idx) => {
+                        doc.pages[idx].elements.insert(elem_id, elem);
+                    }
+                    None => {
+                        doc.master_page.elements.insert(elem_id, elem);
+                    }
+                }
+            };
+        // Page 1: page 2 and master each use the styles in valid runs.
+        add_frame(
+            Some(0),
+            1,
+            "Hello world",
+            vec![
+                TextStyleRun {
+                    start: 0,
+                    end: 5,
+                    style_id: strong,
+                },
+                TextStyleRun {
+                    start: 6,
+                    end: 11,
+                    style_id: emphasis,
+                },
+            ],
+        );
+        add_frame(
+            Some(0),
+            2,
+            "abc",
+            vec![TextStyleRun {
+                start: 0,
+                end: 3,
+                style_id: strong,
+            }],
+        );
+        add_frame(
+            Some(0),
+            3,
+            "one two three",
+            vec![
+                TextStyleRun {
+                    start: 0,
+                    end: 3,
+                    style_id: emphasis,
+                },
+                TextStyleRun {
+                    start: 4,
+                    end: 7,
+                    style_id: emphasis,
+                },
+            ],
+        );
+        // Invalid runs (id 0, unknown style, empty range, fully out-of-range range) are dropped; a
+        // partially out-of-range run is clipped to the text and counts at that valid range.
+        add_frame(
+            Some(0),
+            4,
+            "xyz",
+            vec![
+                TextStyleRun {
+                    start: 0,
+                    end: 3,
+                    style_id: 0,
+                },
+                TextStyleRun {
+                    start: 0,
+                    end: 3,
+                    style_id: 999,
+                },
+                TextStyleRun {
+                    start: 1,
+                    end: 1,
+                    style_id: strong,
+                },
+                TextStyleRun {
+                    start: 50,
+                    end: 60,
+                    style_id: strong,
+                },
+                TextStyleRun {
+                    start: 2,
+                    end: 99,
+                    style_id: emphasis,
+                },
+            ],
+        );
+        add_frame(
+            Some(1),
+            5,
+            "Page two",
+            vec![
+                TextStyleRun {
+                    start: 0,
+                    end: 4,
+                    style_id: strong,
+                },
+                TextStyleRun {
+                    start: 5,
+                    end: 8,
+                    style_id: emphasis,
+                },
+            ],
+        );
+        add_frame(
+            None,
+            6,
+            "Master",
+            vec![TextStyleRun {
+                start: 0,
+                end: 6,
+                style_id: strong,
+            }],
+        );
+        add_frame(
+            None,
+            7,
+            "Master",
+            vec![TextStyleRun {
+                start: 0,
+                end: 6,
+                style_id: 999,
+            }],
+        );
+        sync_next_element_id(&mut doc);
+
+        let strong_usage = doc.character_style_usage(strong);
+        // Page1 frame1, page1 frame2, page2 frame5, master frame6.
+        assert_eq!(strong_usage.runs, 4);
+        assert_eq!(strong_usage.page_frames, 3);
+        assert_eq!(strong_usage.master_frames, 1);
+        assert_eq!(strong_usage.pages, 2);
+        assert_eq!(strong_usage.frames(), 4);
+        assert!(strong_usage.is_used());
+        let emphasis_usage = doc.character_style_usage(emphasis);
+        // Page1 frame1, two on frame3, clipped one on frame4, page2 frame5.
+        assert_eq!(emphasis_usage.runs, 5);
+        assert_eq!(emphasis_usage.page_frames, 4);
+        assert_eq!(emphasis_usage.master_frames, 0);
+        assert_eq!(emphasis_usage.pages, 2);
+        assert_eq!(
+            doc.character_style_usage(999),
+            CharacterStyleUsage::default()
+        );
+        let usages = doc.character_style_usages();
+        assert_eq!(usages.len(), 2);
+        assert_eq!(usages.get(&strong).copied(), Some(strong_usage));
+        assert_eq!(usages.get(&emphasis).copied(), Some(emphasis_usage));
+
+        // Delete strips only Strong runs; Emphasis runs and usage stay intact.
+        assert!(doc.delete_character_style(strong));
+        assert!(doc.character_style_by_id(strong).is_none());
+        assert_eq!(
+            doc.character_style_usage(strong),
+            CharacterStyleUsage::default()
+        );
+        let usages_after = doc.character_style_usages();
+        assert_eq!(usages_after.len(), 1);
+        assert_eq!(usages_after.get(&emphasis).copied(), Some(emphasis_usage));
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&1])),
+            vec![(6, 11, emphasis)]
+        );
+        assert!(frame_runs(&doc.pages[0].elements[&2]).is_empty());
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&3])),
+            vec![(0, 3, emphasis), (4, 7, emphasis)]
+        );
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&4])),
+            vec![(0, 2, 999), (2, 3, emphasis)]
+        );
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[1].elements[&5])),
+            vec![(5, 8, emphasis)]
+        );
+        assert!(frame_runs(&doc.master_page.elements[&6]).is_empty());
+        assert_eq!(
+            runs_shape(frame_runs(&doc.master_page.elements[&7])),
+            vec![(0, 6, 999)]
+        );
+        // Deleting Strong does not validate other style ids; a document repair drops the malformed
+        // unknown-style runs before saving while keeping the valid Emphasis run.
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&4])),
+            vec![(2, 3, emphasis)]
+        );
+        assert!(frame_runs(&doc.master_page.elements[&7]).is_empty());
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn character_style_manager_error_messages_are_specific() {
+        assert_eq!(
+            CharacterStyleManagerError::NotFound.message(),
+            "Character style not found."
+        );
+        assert_eq!(
+            CharacterStyleManagerError::EmptyName.message(),
+            "Enter a character style name."
+        );
+        assert_eq!(
+            CharacterStyleManagerError::NameTaken.message(),
+            "A character style with that name already exists."
+        );
+        assert_eq!(
+            CharacterStyleManagerError::StyleLimitReached.message(),
+            format!(
+                "Character style limit reached ({} styles).",
+                MAX_CHARACTER_STYLES
+            )
+        );
+        assert_eq!(
+            CharacterStyleManagerError::IdSpaceExhausted.to_string(),
+            "No free character style ID is available."
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.16.0
+# Oxide Studio Publisher Pro 1.17.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -37,7 +37,8 @@ styles and full WYSIWYG wrap fidelity remain future work. Version 1.16 adds an o
 export for the experimental vector path: basic structure tree/marked content, text/table paragraphs,
 picture figures with alt text, artifacts for decorative/shape content, document language and
 title display preference. It is not PDF/UA (fonts are not embedded; tables are coarsely tagged).
-Version 1.5 "Productivity"
+Version 1.17 adds the **Character Style Manager** (rename/edit tri-state overrides/duplicate/delete/
+apply character styles with usage and one undo per edit). Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -216,9 +217,16 @@ and the HIG/Fluent rationale.
   preserves the current look by marking differing fields as overrides; detaching clears the mask.
   Deleting a parent detaches direct children with their current effective look, grandchildren stay
   attached to those children, and Duplicate produces a standalone copy. `shadow` is one override
-  unit; Next-style, character-style editing, paragraph spacing/keep/tabs and table/object styles
-  are not implemented yet. Word DOCX `basedOn` chains are still flattened at import rather than
-  mapped onto this model.
+  unit. **Character Style Manager** (Character Styles → Manage Character Styles…, also View →
+  Character Style Manager…): lists character styles with run/frame/page/master usage; the selected
+  style has a staged name and tri-state overrides for font family/size/color/bold/italic/underline/
+  strikethrough (Inherit = no override, On/Off = explicit Some(true/false); clearing a checkbox
+  returns to inherit). Rename / Apply Changes / Duplicate / Delete use one undo per actual change;
+  Apply to Selection reuses the existing text-selection path. Runs reference style IDs, so editing
+  a definition refreshes all uses without rewriting frames. No Update from Selection for character
+  styles; name collisions, empty names, the 64-style cap and no-ops are rejected without changing
+  the document. Next-style, paragraph spacing/keep/tabs and table/object styles are not implemented.
+  Word DOCX `basedOn` chains are still flattened at import rather than mapped onto this model.
 - **Hyphenation**: optional English hyphenation per story (embedded en-US Knuth–Liang patterns,
   offline). Soft hyphens in text are always honoured. Canvas, preflight and both export paths use
   the same rich/threaded layout engine.
@@ -291,7 +299,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 527 unit tests at the time of writing
+cargo test                              # 535 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -416,16 +424,17 @@ configured. Without a certificate the artifacts are unsigned.
   - **Paragraph styles** are linked to story heads through `paragraph_style_id`. Saving a style
     updates linked frames; continuation frames always follow their head frame, so applying a
     paragraph style to a continuation is not offered (select the head). Style definitions are
-    whole-`TextStyle` snapshots (no inheritance, next-style or nested styles), and deleting a
-    style unlinks its frames. **Character styles** override the seven character fields (family,
-    size, colour, bold, italic, underline, strikethrough) and are stored as UTF-8 byte-range runs
-    on the story head; runs follow typing, Find/Replace and spellcheck edits. A text selection
-    remains usable for Inspector Apply/Capture after the inline editor closes; changing another
-    selection or the text clears/invalidates it. There is no character-style editor for existing
-    styles beyond capture/delete, and runs are repaired (clipped/last-wins) rather than rejected.
-    Paragraph styles can now be renamed/edited/duplicated via the Style Manager, but there is no
-    based-on/next-style inheritance; shadow blur is preserved rather than editable; paragraph
-    spacing/keep/tabs, character-style editing and table/object styles remain future work.
+    `TextStyle` snapshots with optional based-on inheritance and per-field override masks (v1.15);
+    next-style and nested/object styles are not implemented, and deleting a style unlinks its
+    frames. **Character styles** override the seven character fields (family, size, colour, bold,
+    italic, underline, strikethrough) and are stored as UTF-8 byte-range runs on the story head;
+    runs follow typing, Find/Replace and spellcheck edits. A text selection remains usable for
+    Inspector Apply/Capture after the inline editor closes; changing another selection or the text
+    clears/invalidates it. The Character Style Manager can rename/edit tri-state overrides/
+    duplicate/delete/apply existing character styles; there is no character-style Update from
+    Selection, and runs are repaired (clipped/last-wins) rather than rejected. Paragraph styles can
+    be renamed/edited/duplicated/inherited via the Style Manager; shadow blur is preserved rather
+    than editable; paragraph spacing/keep/tabs and table/object styles remain future work.
   - **Threaded frames** link only within one page (or the master page) and follow selection order
     top-to-bottom then left-to-right; the story lives on the head frame. A continuation frame must
     have empty text/runs. Unlink breaks links; **deleting the head frame discards the story text**
@@ -663,15 +672,24 @@ configured. Without a certificate the artifacts are unsigned.
       Batch uses the same forced-vector options, and the batch settings summary does not mention
       the tagged flag; the CLI `oxide-diag` still emits untagged PDFs. A tagged request from code
       with vector disabled fails validation rather than silently untagging.
-  - **Still external/backlog after v1.16:** next-style, character-style editing, paragraph
-    controls (spacing/keep/tabs), table/cell/object styles, automatic native table pagination/
-    reflow and persisted header metadata, multi-section page setups and first/even/odd headers,
-    fields/TOC/cross-references/footnotes, comments/track changes, resize-handle snapping, advanced
-    formatting/regex Find & Replace, paste options, PDF/UA features (embedded fonts, heading/table
-    roles, reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts,
-    named/persisted version history, command palette/custom shortcuts, batch background removal/batch
-    relink, per-row merge image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat,
-    and editable group-level numeric transforms in the inspector.
+  - **v1.17 character-style manager limits**:
+    - Character styles remain partial override sets over seven character fields; there is no
+      character-style inheritance, no "Update from Selection" button, and no table/object styles.
+      The manager's stale text-selection Apply action reuses the existing app method, which still
+      pushes an undo snapshot even when the selection already carries that exact style. Name
+      uniqueness is among character styles only; names are trimmed/capped at 128 chars and the cap
+      remains 64. Usage counts include only valid current runs. Editing a style updates all uses
+      through run IDs. Deleting a style runs the existing run-cleanup path. No `.oxpub` format
+      changes.
+  - **Still external/backlog after v1.17:** next-style, paragraph controls (spacing/keep/tabs),
+    table/cell/object styles, automatic native table pagination/reflow and persisted header
+    metadata, cross-page text flow and sections/spreads, multi-section page setups and first/even/
+    odd headers, fields/TOC/cross-references/footnotes, comments/track changes, resize-handle
+    snapping, advanced formatting/regex Find & Replace, paste options, PDF/UA features (embedded
+    fonts, heading/table roles, reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/
+    PDF-X/embedded fonts, named/persisted version history, command palette/custom shortcuts, batch
+    background removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
+    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

@@ -48,6 +48,72 @@ fn style_usage_label(usage: TextStyleUsage) -> String {
     label
 }
 
+/// One-shot action buttons in the non-modal Character Style Manager window (applied after the
+/// window closes its egui borrow so document mutations use the normal undo path).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CharacterStyleManagerAction {
+    Rename,
+    ApplyChanges,
+    Duplicate,
+    Delete,
+    ApplyToSelection,
+}
+
+/// Compact character-style usage text for the Character Style Manager list: valid inline runs and
+/// where they live (frames, distinct normal pages / master page).
+fn character_style_usage_label(usage: CharacterStyleUsage) -> String {
+    if usage.runs == 0 {
+        return "unused".to_string();
+    }
+    let mut label = format!(
+        "{} run{}",
+        usage.runs,
+        if usage.runs == 1 { "" } else { "s" }
+    );
+    let frames = usage.frames();
+    if frames > 0 {
+        label.push_str(&format!(
+            " · {} frame{}",
+            frames,
+            if frames == 1 { "" } else { "s" }
+        ));
+    }
+    if usage.pages > 0 {
+        label.push_str(&format!(
+            " · {} page{}",
+            usage.pages,
+            if usage.pages == 1 { "" } else { "s" }
+        ));
+    }
+    if usage.master_frames > 0 {
+        label.push_str(&format!(" · {} master", usage.master_frames));
+    }
+    label
+}
+
+/// Effect summary used when a character style is deleted: valid runs and frames whose runs will
+/// fall back to the base style.
+fn character_style_delete_effect_label(usage: CharacterStyleUsage) -> String {
+    if usage.runs == 0 {
+        return "no inline runs".to_string();
+    }
+    format!(
+        "{} inline run{} in {} frame{} cleared",
+        usage.runs,
+        if usage.runs == 1 { "" } else { "s" },
+        usage.frames(),
+        if usage.frames() == 1 { "" } else { "s" }
+    )
+}
+
+/// Tri-state Boolean override control (Inherit / On / Off) used for bold, italic, underline and
+/// strikethrough in the Character Style Manager. `None` inherits from the paragraph/base style.
+fn tri_state_bool_control(ui: &mut egui::Ui, value: &mut Option<bool>) {
+    ui.selectable_value(value, None, "Inherit");
+    ui.selectable_value(value, Some(true), "On");
+    ui.selectable_value(value, Some(false), "Off");
+}
+
 /// Shorten a label for the wrapping context toolbar while preserving its full text in a
 /// hover tooltip. Handles multi-byte characters safely.
 fn truncate_for_toolbar(text: &str, max_chars: usize) -> String {
@@ -994,6 +1060,80 @@ impl OxidePublisherApp {
             }
         }
     }
+
+    /// Execute one Character Style Manager button action after the window closure released its
+    /// borrow. Document mutations go through the normal app methods (one undo snapshot,
+    /// dirty/preflight invalidation, status notification).
+    fn run_character_style_manager_action(&mut self, action: CharacterStyleManagerAction) {
+        let Some(style_id) = self.character_style_manager_selected_id else {
+            return;
+        };
+        match action {
+            CharacterStyleManagerAction::Rename => {
+                let name = self.character_style_manager_name_buffer.clone();
+                if let Ok(applied) = self.rename_character_style(style_id, &name) {
+                    self.character_style_manager_name_buffer = applied.clone();
+                    self.character_style_manager_base_name = applied;
+                }
+            }
+            CharacterStyleManagerAction::ApplyChanges => {
+                let edited = self.character_style_manager_overrides.clone();
+                if self
+                    .update_character_style_overrides(style_id, &edited)
+                    .is_ok()
+                {
+                    self.character_style_manager_load_editor();
+                }
+            }
+            CharacterStyleManagerAction::Duplicate => {
+                if let Ok(new_id) = self.duplicate_character_style(style_id) {
+                    self.character_style_manager_selected_id = Some(new_id);
+                    self.character_style_manager_load_editor();
+                }
+            }
+            CharacterStyleManagerAction::Delete => {
+                let name = self
+                    .doc
+                    .character_style_by_id(style_id)
+                    .map(|style| style.name.clone());
+                let usage = self.doc.character_style_usage(style_id);
+                if self.delete_character_style(style_id) {
+                    self.character_style_manager_selected_id =
+                        self.doc.character_styles.first().map(|style| style.id);
+                    self.character_style_manager_load_editor();
+                    self.character_style_manager_status = format!(
+                        "Deleted character style \"{}\" ({}; ranges fall back to the base style).",
+                        name.unwrap_or_default(),
+                        character_style_delete_effect_label(usage)
+                    );
+                } else {
+                    self.character_style_manager_status =
+                        CharacterStyleManagerError::NotFound.message();
+                }
+            }
+            CharacterStyleManagerAction::ApplyToSelection => {
+                let Some(name) = self
+                    .doc
+                    .character_style_by_id(style_id)
+                    .map(|style| style.name.clone())
+                else {
+                    self.character_style_manager_status =
+                        CharacterStyleManagerError::NotFound.message();
+                    return;
+                };
+                if self.apply_character_style_to_text_selection(style_id) {
+                    let usage = self.doc.character_style_usage(style_id);
+                    self.character_style_manager_status = format!(
+                        "Applied character style \"{}\" to the selected text (now {}).",
+                        name,
+                        character_style_usage_label(usage)
+                    );
+                } else {
+                    self.character_style_manager_status = "No text is selected. Click a text frame, drag to select text, then click Apply to Selection.".to_string();
+                }
+            }
+        }
+    }
 }
 
 // 7. APPLICATION UI UPDATE LOOP & DUAL-TIER WORKSPACE
@@ -1132,6 +1272,13 @@ impl eframe::App for OxidePublisherApp {
             // Non-modal tool window: Esc closes only the Style Manager and never gates other
             // dialogs or global shortcuts.
             self.show_style_manager = false;
+        } else if self.show_character_style_manager
+            && !modal_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && !ctx.memory(|m| m.any_popup_open())
+        {
+            // Non-modal Character Style Manager: Esc closes only this window.
+            self.show_character_style_manager = false;
         }
 
         // 2c. On any modal transition release background keyboard focus and close leftover
@@ -2171,6 +2318,16 @@ impl eframe::App for OxidePublisherApp {
                     {
                         self.show_style_manager = true;
                         self.style_manager_status.clear();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::FADERS, "Character Style Manager...", None)
+                        .on_hover_text(
+                            "Rename, edit overrides, duplicate, delete and apply named character styles",
+                        )
+                        .clicked()
+                    {
+                        self.show_character_style_manager = true;
+                        self.character_style_manager_status.clear();
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::IMAGE_FILE, "Assets & Fonts...", None)
@@ -3369,6 +3526,7 @@ impl eframe::App for OxidePublisherApp {
         let mut sb_delete_text_style: Option<u64> = None;
         let mut sb_save_text_style = false;
         let mut sb_manage_styles = false;
+        let mut sb_manage_character_styles = false;
         let mut sb_detach_paragraph_style = false;
         let mut sb_save_character_style = false;
         let mut sb_add_starter_character_styles = false;
@@ -4254,6 +4412,20 @@ impl eframe::App for OxidePublisherApp {
                                                                     sb_add_starter_character_styles = true;
                                                                 }
                                                             });
+                                                        }
+                                                        ui.add_space(SPACE_1);
+                                                        if ui_kit::secondary_button(
+                                                            ui,
+                                                            &pal,
+                                                            Some(icons::FADERS),
+                                                            "Manage Character Styles...",
+                                                        )
+                                                        .on_hover_text(
+                                                            "Open the Character Style Manager to rename, edit overrides, duplicate, delete or apply character styles",
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            sb_manage_character_styles = true;
                                                         }
                                                     });
                                                 }
@@ -5598,6 +5770,10 @@ impl eframe::App for OxidePublisherApp {
         if sb_manage_styles {
             self.show_style_manager = true;
             self.style_manager_status.clear();
+        }
+        if sb_manage_character_styles {
+            self.show_character_style_manager = true;
+            self.character_style_manager_status.clear();
         }
         if sb_detach_paragraph_style {
             let _ = self.detach_selected_paragraph_style();
@@ -8468,7 +8644,7 @@ impl eframe::App for OxidePublisherApp {
                 .show(ctx, |ui| {
                     ui.label(ui_kit::text_muted(
                         &pal,
-                        "Named paragraph styles. Edits (including Based on) are staged in this window and applied only when you click Rename or Apply Changes; the definition, inheritance and every linked frame update in one undo step. Based-on paragraph style inheritance is supported; next-style, character styles and paragraph spacing/keep/tabs controls are not part of this phase.",
+                        "Named paragraph styles. Edits (including Based on) are staged in this window and applied only when you click Rename or Apply Changes; the definition, inheritance and every linked frame update in one undo step. Based-on paragraph style inheritance is supported; next-style and paragraph spacing/keep/tabs controls are not part of this window. Character styles have their own Character Style Manager (Character Styles inspector or View menu).",
                     ));
                     ui.separator();
                     ui.horizontal_top(|ui| {
@@ -9010,6 +9186,387 @@ impl eframe::App for OxidePublisherApp {
         }
 
         // ====================================================================
+        // CHARACTER STYLE MANAGER (NON-MODAL CHARACTER STYLE EDITOR)
+        // ====================================================================
+        if self.show_character_style_manager {
+            self.character_style_manager_sync_editor();
+            let mut open = true;
+            let mut select_style: Option<u64> = None;
+            let mut action: Option<CharacterStyleManagerAction> = None;
+            let selected_id = self.character_style_manager_selected_id;
+            let usages = self.doc.character_style_usages();
+            let style_rows: Vec<(u64, String, String, CharacterStyleUsage)> = self
+                .doc
+                .character_styles
+                .iter()
+                .map(|style| {
+                    (
+                        style.id,
+                        style.name.clone(),
+                        character_style_summary(&style.overrides),
+                        usages.get(&style.id).copied().unwrap_or_default(),
+                    )
+                })
+                .collect();
+            let font_families = self.system_font_list.clone();
+            let has_text_selection = self.text_edit_selection_available();
+            egui::Window::new(format!("{}  Character Style Manager", icons::FADERS))
+                .id(egui::Id::new("Oxide Character Style Manager"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(660.0_f32)
+                .default_height(520.0_f32)
+                .min_width(560.0_f32)
+                .max_width(760.0_f32)
+                .max_height(640.0_f32)
+                .show(ctx, |ui| {
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "Named character styles are partial overrides. Each field is tri-state: Inherit keeps None (uses the run's base style), On/Off sets Some. Edits are staged here and applied only when you click Rename or Apply Changes, each in one undo step. Runs reference styles by ID, so an edited definition affects every use; deleting a style clears its runs back to the base style.",
+                    ));
+                    ui.separator();
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(210.0_f32);
+                            ui.label(egui::RichText::new("Character styles").strong());
+                            ui.add_space(SPACE_1);
+                            egui::ScrollArea::vertical()
+                                .id_source("character_style_manager_list_scroll")
+                                .auto_shrink([false, false])
+                                .max_width(210.0_f32)
+                                .max_height(400.0_f32)
+                                .show(ui, |ui| {
+                                    if style_rows.is_empty() {
+                                        ui.label(ui_kit::text_muted(
+                                            &pal,
+                                            "No character styles yet. Select text and Capture Selection in the Character Styles inspector, or add starter styles.",
+                                        ));
+                                    } else {
+                                        for (id, name, summary, usage) in &style_rows {
+                                            let selected = selected_id == Some(*id);
+                                            let usage_text = character_style_usage_label(*usage);
+                                            let label = format!(
+                                                "{}  ·  {}",
+                                                truncate_for_toolbar(name, 16),
+                                                truncate_for_toolbar(&usage_text, 22)
+                                            );
+                                            if ui
+                                                .selectable_label(selected, label)
+                                                .on_hover_text(format!(
+                                                    "{}\n{}\n{}",
+                                                    name, summary, usage_text
+                                                ))
+                                                .clicked()
+                                            {
+                                                select_style = Some(*id);
+                                            }
+                                        }
+                                    }
+                                });
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            ui.set_width(370.0_f32);
+                            if let Some(id) = selected_id {
+                                let staged_dirty = self.character_style_manager_name_buffer
+                                    != self.character_style_manager_base_name
+                                    || self.character_style_manager_overrides
+                                        != self.character_style_manager_base_overrides;
+                                ui.horizontal(|ui| {
+                                    ui.label(ui_kit::text_label("Name:"));
+                                    let name_response = ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.character_style_manager_name_buffer,
+                                        )
+                                        .hint_text("Character style name")
+                                        .desired_width(170.0_f32),
+                                    );
+                                    let enter_rename = name_response.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    if enter_rename {
+                                        action = Some(CharacterStyleManagerAction::Rename);
+                                    }
+                                    if ui_kit::secondary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::SAVE),
+                                        "Rename",
+                                    )
+                                    .on_hover_text(format!(
+                                        "Rename style {id}; it keeps its id and all inline runs"
+                                    ))
+                                    .clicked()
+                                    {
+                                        action = Some(CharacterStyleManagerAction::Rename);
+                                    }
+                                });
+                                if staged_dirty {
+                                    ui.label(ui_kit::text_accent(
+                                        &pal,
+                                        "Staged changes — click Rename for the name and Apply Changes for the overrides.",
+                                    ));
+                                } else {
+                                    ui.label(ui_kit::text_muted(&pal, "No staged changes."));
+                                }
+                                ui.add_space(SPACE_1);
+                                let usage = usages.get(&id).copied().unwrap_or_default();
+                                let stored_summary = self
+                                    .doc
+                                    .character_style_by_id(id)
+                                    .map(|style| character_style_summary(&style.overrides))
+                                    .unwrap_or_default();
+                                ui.label(ui_kit::text_muted(
+                                    &pal,
+                                    format!(
+                                        "Stored: {} · {}",
+                                        character_style_usage_label(usage),
+                                        stored_summary
+                                    ),
+                                ));
+                                ui.add_space(SPACE_1);
+                                let overrides = &mut self.character_style_manager_overrides;
+                                egui::ScrollArea::vertical()
+                                    .id_source("character_style_manager_editor_scroll")
+                                    .auto_shrink([false, false])
+                                    .max_width(370.0_f32)
+                                    .max_height(280.0_f32)
+                                    .show(ui, |ui| {
+                                        ui.label(egui::RichText::new("Override fields").strong());
+                                        ui.horizontal(|ui| {
+                                            let mut enabled = overrides.font_family.is_some();
+                                            if ui
+                                                .checkbox(&mut enabled, "Font family")
+                                                .on_hover_text(
+                                                    "Override the font family; unchecked inherits it from the base style",
+                                                )
+                                                .changed()
+                                            {
+                                                if enabled {
+                                                    if overrides.font_family.is_none() {
+                                                        overrides.font_family = Some(
+                                                            font_families
+                                                                .first()
+                                                                .cloned()
+                                                                .unwrap_or_else(|| {
+                                                                    "Segoe UI".to_string()
+                                                                }),
+                                                        );
+                                                    }
+                                                } else {
+                                                    overrides.font_family = None;
+                                                }
+                                            }
+                                            if let Some(family) = &mut overrides.font_family {
+                                                egui::ComboBox::from_id_source(
+                                                    "character_style_manager_font_cb",
+                                                )
+                                                .selected_text(family.clone())
+                                                .width(180.0_f32)
+                                                .show_ui(ui, |ui| {
+                                                    egui::ScrollArea::vertical()
+                                                        .max_height(200.0_f32)
+                                                        .show(ui, |ui| {
+                                                            for installed in &font_families {
+                                                                ui.selectable_value(
+                                                                    family,
+                                                                    installed.clone(),
+                                                                    installed,
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                            } else {
+                                                ui.label(ui_kit::text_muted(&pal, "Inherit"));
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            let mut enabled = overrides.font_size.is_some();
+                                            if ui
+                                                .checkbox(&mut enabled, "Font size")
+                                                .on_hover_text(
+                                                    "Override the font size; unchecked inherits it from the base style",
+                                                )
+                                                .changed()
+                                            {
+                                                if enabled {
+                                                    if overrides.font_size.is_none() {
+                                                        overrides.font_size = Some(12.0_f32);
+                                                    }
+                                                } else {
+                                                    overrides.font_size = None;
+                                                }
+                                            }
+                                            if let Some(size) = &mut overrides.font_size {
+                                                ui.add(
+                                                    egui::DragValue::new(size)
+                                                        .speed(0.5_f32)
+                                                        .clamp_range(1.0_f32..=2000.0_f32)
+                                                        .suffix(" pt"),
+                                                );
+                                            } else {
+                                                ui.label(ui_kit::text_muted(&pal, "Inherit"));
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            let mut enabled = overrides.color.is_some();
+                                            if ui
+                                                .checkbox(&mut enabled, "Text color")
+                                                .on_hover_text(
+                                                    "Override the text color; unchecked inherits it from the base style",
+                                                )
+                                                .changed()
+                                            {
+                                                if enabled {
+                                                    if overrides.color.is_none() {
+                                                        overrides.color = Some([0, 0, 0, 255]);
+                                                    }
+                                                } else {
+                                                    overrides.color = None;
+                                                }
+                                            }
+                                            if let Some(rgba) = &mut overrides.color {
+                                                let mut color =
+                                                    egui::Color32::from_rgba_premultiplied(
+                                                        rgba[0], rgba[1], rgba[2], rgba[3],
+                                                    );
+                                                if egui::color_picker::color_edit_button_srgba(
+                                                    ui,
+                                                    &mut color,
+                                                    egui::color_picker::Alpha::Opaque,
+                                                )
+                                                .on_hover_text("Override text color")
+                                                .changed()
+                                                {
+                                                    *rgba = [
+                                                        color.r(),
+                                                        color.g(),
+                                                        color.b(),
+                                                        color.a(),
+                                                    ];
+                                                }
+                                            } else {
+                                                ui.label(ui_kit::text_muted(&pal, "Inherit"));
+                                            }
+                                        });
+                                        for (label, value) in [
+                                            ("Bold:", &mut overrides.bold),
+                                            ("Italic:", &mut overrides.italic),
+                                            ("Underline:", &mut overrides.underline),
+                                            ("Strikethrough:", &mut overrides.strikethrough),
+                                        ] {
+                                            ui.horizontal(|ui| {
+                                                ui.label(ui_kit::text_label(label));
+                                                tri_state_bool_control(ui, value);
+                                            });
+                                        }
+                                        ui.label(ui_kit::text_muted(
+                                            &pal,
+                                            "Inherit = no override; On/Off = explicit Some(true)/Some(false). Unchecking a field clears it back to Inherit.",
+                                        ));
+                                    });
+                                ui.add_space(SPACE_1);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui_kit::primary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::CHECK),
+                                        "Apply Changes",
+                                    )
+                                    .on_hover_text(
+                                        "Update this character style's overrides; every run using it updates in one undo step",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(CharacterStyleManagerAction::ApplyChanges);
+                                    }
+                                    if ui_kit::secondary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::COPY),
+                                        "Duplicate",
+                                    )
+                                    .on_hover_text(
+                                        "Create a copy under a unique \"Copy of ...\" name; existing runs stay on the original style",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(CharacterStyleManagerAction::Duplicate);
+                                    }
+                                    ui.add_enabled_ui(has_text_selection, |ui| {
+                                        if ui_kit::secondary_button(
+                                            ui,
+                                            &pal,
+                                            Some(icons::CHECK),
+                                            "Apply to Selection",
+                                        )
+                                        .on_hover_text(
+                                            "Apply this character style to the text selected in the active text frame",
+                                        )
+                                        .clicked()
+                                        {
+                                            action =
+                                                Some(CharacterStyleManagerAction::ApplyToSelection);
+                                        }
+                                    });
+                                    if ui_kit::danger_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::TRASH),
+                                        "Delete",
+                                    )
+                                    .on_hover_text(
+                                        "Delete this character style; its runs fall back to their base style. Undo restores the style.",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(CharacterStyleManagerAction::Delete);
+                                    }
+                                });
+                                if !has_text_selection {
+                                    ui.label(ui_kit::text_muted(
+                                        &pal,
+                                        "Select text in a frame to enable Apply to Selection.",
+                                    ));
+                                }
+                                if !self.character_style_manager_status.is_empty() {
+                                    ui.add_space(SPACE_1);
+                                    ui.label(ui_kit::text_accent(
+                                        &pal,
+                                        self.character_style_manager_status.clone(),
+                                    ));
+                                }
+                            } else {
+                                ui.label(ui_kit::text_muted(
+                                    &pal,
+                                    "Select a character style to edit it, or create one with Capture Selection in the Character Styles inspector.",
+                                ));
+                                if !self.character_style_manager_status.is_empty() {
+                                    ui.label(ui_kit::text_muted(
+                                        &pal,
+                                        self.character_style_manager_status.clone(),
+                                    ));
+                                }
+                            }
+                        });
+                    });
+                });
+            if let Some(id) = select_style {
+                if self.character_style_manager_selected_id != Some(id) {
+                    self.character_style_manager_selected_id = Some(id);
+                    self.character_style_manager_load_editor();
+                    self.character_style_manager_status.clear();
+                }
+            }
+            if !open {
+                self.show_character_style_manager = false;
+            }
+            if let Some(action) = action {
+                self.run_character_style_manager_action(action);
+            }
+        }
+
+        // ====================================================================
         // ASSETS & FONTS (NON-MODAL DIAGNOSTICS + REPAIR)
         // ====================================================================
         if self.show_assets_fonts_window {
@@ -9280,7 +9837,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.16.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.17.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -9437,7 +9994,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.16.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.17.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -9527,7 +10084,8 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• Text type: Frame text wraps to the frame; Artistic text never wraps and grows/shrinks with its content. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H). These apply to standalone frames; Insert -> Artistic Text creates one immediately.");
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
-                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography, choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override), duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next-style, character-style editing and paragraph spacing/keep/tabs are not implemented yet.");
+                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography, choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override), duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next-style and paragraph spacing/keep/tabs are not implemented yet.");
+                                        ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the seven tri-state override fields (Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, next-style, paragraph spacing/keep/tabs and table/object styles are not implemented yet.");
                                         ui.label("• While inline editing a text frame, inline character runs preview their family/size/color/bold/italic/underline/strike styling. The editor still uses egui wrapping and a fixed line height, so hyphenation, wrap obstacles, columns and first-line/hanging indent are not previewed until editing ends.");
                                         ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; the inline editor overlay does not preview the wrap (the committed page and exports show it).");
@@ -10131,6 +10689,67 @@ mod ui_helper_tests {
                 pages: 0,
             }),
             "2 frames · 2 master"
+        );
+    }
+
+    #[test]
+    fn character_style_usage_label_reports_runs_frames_pages_and_master() {
+        assert_eq!(
+            character_style_usage_label(CharacterStyleUsage::default()),
+            "unused"
+        );
+        assert_eq!(
+            character_style_usage_label(CharacterStyleUsage {
+                runs: 1,
+                page_frames: 1,
+                master_frames: 0,
+                pages: 1,
+            }),
+            "1 run · 1 frame · 1 page"
+        );
+        assert_eq!(
+            character_style_usage_label(CharacterStyleUsage {
+                runs: 4,
+                page_frames: 2,
+                master_frames: 1,
+                pages: 2,
+            }),
+            "4 runs · 3 frames · 2 pages · 1 master"
+        );
+        assert_eq!(
+            character_style_usage_label(CharacterStyleUsage {
+                runs: 2,
+                page_frames: 0,
+                master_frames: 2,
+                pages: 0,
+            }),
+            "2 runs · 2 frames · 2 master"
+        );
+    }
+
+    #[test]
+    fn character_style_delete_effect_label_reports_cleared_runs_and_frames() {
+        assert_eq!(
+            character_style_delete_effect_label(CharacterStyleUsage::default()),
+            "no inline runs"
+        );
+        assert_eq!(
+            character_style_delete_effect_label(CharacterStyleUsage {
+                runs: 1,
+                page_frames: 1,
+                master_frames: 0,
+                pages: 1,
+            }),
+            "1 inline run in 1 frame cleared"
+        );
+        assert_eq!(
+            character_style_delete_effect_label(CharacterStyleUsage {
+                runs: 3,
+                page_frames: 2,
+                master_frames: 1,
+                pages: 2,
+            }),
+            "3 inline runs in 3 frames cleared"
         );
     }
 

@@ -1,5 +1,55 @@
 # Changelog
 
+## [1.17.0] — Character Style Manager (2026-12-16)
+
+Sixth phase of the in-process gap work. No DLLs/dependencies/support files and no `.oxpub` format
+changes. This rounds out character styles on top of the v1.14 paragraph Style Manager and v1.15
+based-on inheritance.
+
+### Character Style Manager
+- New non-modal **Character Style Manager**, reachable from **Character Styles → Manage Character
+  Styles…** and **View → Character Style Manager…**; lists styles with valid-run and frame/page/
+  master usage counts. Existing paragraph Style Manager and inline style capture/apply/delete
+  behavior remain unchanged.
+- Selected style editor stages a name and tri-state overrides for all seven character fields:
+  - font family (installed-family combo with Inherit checkbox),
+  - font size (Inherit checkbox + numeric field),
+  - text color (Inherit checkbox + color picker),
+  - bold / italic / underline / strikethrough each as **Inherit / On / Off**.
+  Inherit/unchecked stores `None`; On/Off or a value stores `Some`. The model operation validates/
+  sanitizes the full override set, preserves untouched fields and returns no-op when nothing
+  changes.
+- Buttons: **Rename**, **Apply Changes**, **Duplicate**, **Apply to Selection** (disabled with a
+  visible hint when there is no text selection), and **Delete**. Each actual mutation uses one
+  undo snapshot and the app's dirty/preflight invalidation; failures/no-ops leave the document
+  untouched. Delete reuses the existing run-cleanup path and reports runs/frames cleared.
+  Runs reference style IDs, so editing a definition updates every use without rewriting frames.
+- Model APIs include character-style rename (trim/128-char/name-uniqueness), override updates,
+  duplicate with unique `Copy of …` names and 64-style cap, usage counts (valid current runs after
+  repair/clipping), and specific error messages. No serialization shape was added.
+- 8 new tests cover rename/id/run preservation, override update/clear/round-trip, duplicate/cap/id
+  exhaustion, usage counts with malformed/clipped runs, delete cleanup, error messages, clone
+  transaction immutability and usage/delete labels. **535 tests passed, 0 failed**; fmt and clippy
+  clean.
+
+### Live verification
+- Imported the rich-style DOCX, opened View → Character Style Manager, and verified the list
+  showed imported `DOCX Bold`, `DOCX Italic`, and one 18 pt colored character style with run/
+  frame usage counts. The selected style showed the seven tri-state override controls and all
+  actions; clicking Duplicate created an unused unique "Copy of DOCX Bold" and reported that the
+  original runs were unchanged. The window opened compactly and Escape/close paths are wired.
+- Installer smoke: silent install → `oxide-diag 1.17.0` → silent uninstall.
+
+### Known residuals
+- No character-style **Update from Selection** (optional item omitted); staged apply/edit and
+  tri-state fields are covered by tests/UI but deleting/renaming a style with runs is verified via
+  unit tests, not live.
+- `Apply to Selection` reuses the existing app method, which still pushes an undo snapshot even if
+  the selection already carries that exact style.
+- Still open: next-style, paragraph controls (spacing/keep/tabs), table/object styles, automatic
+  native table pagination and true row growth, cross-page text flow/sections/spreads, full WYSIWYG,
+  PDF/UA semantics/embedded fonts, named history, comments and advanced Find/paste.
+
 ## [1.16.0] — Opt-in tagged PDF (basic accessibility structure) (2026-12-16)
 
 Fifth phase of the in-process gap work. No new DLLs/dependencies/support files. Untagged raster and
