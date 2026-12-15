@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.10.1
+# Oxide Studio Publisher Pro 1.11.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -19,7 +19,9 @@ wrap (Square / Tight / Contour / Jump with side and distance controls), and edit
 import with a post-import warnings report. Version 1.10 adds Word-compatible **first-line and
 hanging indentation**, **Reveal Formatting**, a heading **Navigation** window, **Document
 Statistics** and **Formatting Marks (¶)**; the DOCX importer now maps first-line/hanging indents,
-anchored-image wrap settings and body PAGE/NUMPAGES fields. Version 1.5 "Productivity"
+anchored-image wrap settings and body PAGE/NUMPAGES fields. Version 1.11 adds document-asset
+reliability (missing image links and font-family diagnostics with auto-relink/locate/replace),
+vector-PDF table cell wrapping, and a user-visible Undo/Redo History window. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -108,6 +110,21 @@ and the HIG/Fluent rationale.
   inferred from Heading 1–6/Title/Subtitle paragraph styles (with a bold/large-type fallback) and
   jumps to the page/frame on click. **View → Document Statistics…** reports pages, frames, tables,
   pictures, shapes, words and characters for normal pages.
+- **Assets & Fonts diagnostics** (`View → Assets & Fonts…`): lists missing image files across
+  the master and all pages (placeholders without a path are skipped) and missing font families
+  used by frame base styles, paragraph style definitions and character-style overlays. Missing
+  images can be auto-relinked when a unique same-name file exists in the project folder,
+  `<stem>_assets`, or the app-data clipboard/processed/imported-DOCX asset folders; ambiguous
+  candidates are reported rather than guessed. A per-row **Locate…** updates one frame with an
+  undo step. Opening a project auto-relinks unique matches before the saved baseline is recorded
+  (so a successful repair does not make the file dirty). Missing fonts are replaced explicitly:
+  choose an installed family and Apply Replacement rewrites every affected frame paragraph style
+  and character-style override while preserving all other properties, with one undo step.
+- **History window** (`View → History…`): shows earlier undo states, the current state and later
+  redo states for the active tab with page/object summaries; clicking a state jumps through the
+  normal undo/redo path, so view state, preflight invalidation and selection cleanup stay
+  consistent. Up to 40 states are retained; this is session/tab history, not persisted named
+  versions and action names are not stored.
 - **Overlapping objects & group selection**: **Alt+click** cycles through objects/overlapping
   objects under the pointer (groups count as one unit) and shows an outline of the next target;
   the status bar reports `n/total`. **Ctrl+click** a grouped object selects that member for
@@ -219,7 +236,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 238 unit tests at the time of writing
+cargo test                              # 464 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -323,7 +340,10 @@ configured. Without a certificate the artifacts are unsigned.
   (egui, approx, GDI+, base-14), so line breaks and fitted sizes can differ near boundaries. Raster
   rich text is drawn span-by-span, so measured-versus-rendered word gaps can be wider than on
   canvas; vector export substitutes base-14 fonts and turns unsupported WinAnsi glyphs into `?`.
-  Table cell text is single-line (clipped) and uses its own wrapping estimate for auto-fit.
+  Table cell text wraps in canvas, raster PDF and (since v1.11) vector PDF. The vector path uses
+  a 10 pt base-14 estimate and centers multi-line blocks while canvas top-aligns, so line breaks
+  and vertical placement can differ; row heights do not auto-grow except via the estimated
+  Auto-fit rows command, and tables still do not paginate or repeat header rows.
 - **Typography & table scope (v1.6).** These are intentionally focused implementations:
   - **Paragraph styles** are linked to story heads through `paragraph_style_id`. Saving a style
     updates linked frames; continuation frames always follow their head frame, so applying a
@@ -480,14 +500,33 @@ configured. Without a certificate the artifacts are unsigned.
       nested fields stay cached. Source DOCX files are never modified; media extracts to
       `<stem>_docx_assets` beside the source. If that folder cannot be created, embedded images are
       skipped and reported as a warning rather than failing the import.
-  - **Still external/backlog after v1.10:** style inheritance/next-style/edit-style UI, table
+  - **v1.11 asset/history additions**:
+    - **Missing-image auto-relink** is filename-based and deliberately conservative: it scans the
+      project folder and `<stem>_assets` non-recursively plus the app-data clipboard/processed/
+      imported-DOCX asset roots (one level for DOCX imports). It does not walk arbitrary
+      subfolders, a unique same-name file can still be the wrong asset, and automatic relinking on
+      open has no undo entry because it primes the saved baseline. Manual Locate and font
+      replacement are single undo steps. Hidden/locked pictures are checked as references.
+      **Font availability** uses the installed family cache and exact trimmed names, so a case-only
+      mismatch can appear as missing; table cell formatting is intentionally not rewritten.
+      Neither fonts nor images are embedded by normal Save—the existing portable packaging command
+      copies images, and fonts remain external.
+    - **History** exposes the existing undo/redo snapshot stacks (up to 40 states) with page/object
+      summaries; action names are not stored, states are not persisted as named versions, and
+      snapshots are per-tab/session. Jumping replays the normal undo/redo path (so it can take a
+      moment for multi-step jumps) rather than restoring a named version.
+    - **Vector PDF table cells** now wrap using base-14 width estimates, 10 pt type and a centered
+      multi-line block; canvas uses 11 pt Segoe UI and top alignment, and raster uses GDI+. Line
+      breaks/vertical placement can therefore differ by backend, explicit newlines now render as
+      multiple lines in vector PDF, and row heights still do not auto-grow or paginate.
+  - **Still external/backlog after v1.11:** style inheritance/next-style/edit-style UI, table
     pagination/header-repeat and table/cell styles, multi-section page setups and
     first/even/odd headers, fields/TOC/cross-references/footnotes, comments/track changes,
     resize-handle snapping, advanced formatting/regex Find & Replace, paste options, accessibility
-    checks/tagged PDF, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, versioned undo history,
-    command palette/custom shortcuts, batch background removal/batch relink, per-row merge image
-    tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level
-    numeric transforms in the inspector.
+    checks/tagged PDF, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version
+    history, command palette/custom shortcuts, batch background removal/batch relink, per-row merge
+    image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable
+    group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

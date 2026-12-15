@@ -1,5 +1,74 @@
 # Changelog
 
+## [1.11.0] — Asset/font diagnostics, vector-table wrapping & History window (2026-12-15)
+
+A reliability-focused release. No `.oxpub`/`.oxdocx` format changes; all existing documents and
+render paths are unchanged unless a user invokes a new repair action.
+
+### Assets & Fonts diagnostics/repair
+- New `asset_manager` module with pure, tested helpers for image and font usage:
+  * Missing images: every non-empty PictureFrame `image_path` whose file does not exist (master +
+    all pages, including hidden/locked; empty placeholders skipped).
+  * Safe relinking: filename matching (case-insensitive on Windows), candidate directories are the
+    project folder, `<project-stem>_assets`, and the app-data `clipboard_assets`, `processed_assets`
+    and `imported_docx_assets` roots (plus one level of imported-DOCX subfolders). Only **unique**
+    filename matches are applied; ambiguous matches report full candidate paths and are never
+    guessed. Valid paths are never overwritten.
+  * Font usage from TextFrame base styles, paragraph style definitions and character-style font
+    overrides; availability uses the installed family registry; blank families skipped.
+  * Explicit font replacement updates every use of a missing family across frames, paragraph
+    styles and character overrides while preserving all other style fields; table payloads are not
+    touched.
+- **View → Assets & Fonts…** non-modal window: missing-image summary/list with per-row Locate… and
+  Auto-Relink Missing Images, missing-font summary/list with usage details and installed-family
+  replacement combo + Apply Replacement; status text; X/Close/Escape handling.
+- Opening a project now auto-relinks unique image matches after relative-path resolution and before
+  the saved-state baseline, so a successful repair does not mark the file dirty; notification reports
+  the relinked count. Manual relinks/replacements use one undo snapshot and mark preflight dirty.
+- 14 asset_manager unit tests cover pages/master, placeholders, hidden/locked refs, unique/ambiguous/
+  missing candidates, case handling, stale-path guards, font usage sources and replacement
+  preservation.
+
+### Vector PDF table wrapping
+- The experimental vector PDF table renderer now wraps multi-line cell text within the cell inner
+  width using the existing base-14 width estimator. Explicit newlines / CRLF / CR, whitespace
+  normalization, greedy word wrapping, character-boundary splitting of long words, CJK/emoji and
+  zero/odd widths are handled safely.
+- Wrapped lines are emitted as separate `Tj` operations inside the cell clip, with per-line
+  left/center/right alignment, bold/italic font tags and underline, including merged cells.
+  Single-line cells keep the legacy stream/placement; multi-line cells use a centered line block at
+  10 pt with 1.2× line height. Canvas/raster unchanged.
+- 3 new tests cover wrapping edge cases and vector PDF multi-line/merged-cell streams.
+
+### History window
+- **View → History…** lists earlier undo states, the current state and later redo states for the
+  active tab, with page/object summaries. Clicking a state replays the normal undo/redo path so view
+  state, selection cleanup/preflight invalidation and redo/undo ordering remain consistent. Controls
+  are disabled when no state exists; Escape/X/Close work. Undo stack remains capped at 40.
+- History helper math is unit-tested; the window is session/tab history and does not persist named
+  versions or action labels.
+
+### Verification
+- **464 tests passed, 0 failed**; fmt and clippy clean.
+- Live GUI: imported a DOCX using a missing font `FakeFontXYZ` and an image, deleted the extracted
+  image, opened View → Assets & Fonts (lists both missing references), applied the Segoe UI
+  replacement (missing fonts dropped to 0 with a clear status); History listed State 1/Current,
+  restored the earlier state, and Undo/Redo ordering remained valid.
+- Installer smoke: silent install → `oxide-diag 1.11.0` → silent uninstall; packaged docs hashes
+  verified.
+
+### Known residuals (also README)
+- Image relinking is shallow/candidate-based and auto-relink-on-open has no undo; same-name files
+  can be wrong. Font matching is exact; fonts/images remain external unless portable packaging is
+  used. History has no named/persisted versions or action labels and is limited to the 40-snapshot
+  undo cap.
+- Vector PDF table wrapping uses base-14 estimates (10 pt, centered multi-line) while canvas uses
+  11 pt Segoe UI/top alignment; line breaks/vertical placement can differ. Row heights still do not
+  auto-grow or paginate; table/header-repeat styles remain future work.
+- Deferred structural/high-risk recommendations: WYSIWYG rich inline editor, cross-page text flow/
+  sections/spreads, CMYK/ICC/PDF-X/embedded fonts, comments/track changes, full table pagination &
+  header repeat, advanced find/replace, accessibility/tagged PDF, style inheritance/edit-style UI.
+
 ## [1.10.1] — Tab indents in inline text editing (2026-12-15)
 
 - Pressing **Tab** while the inline text editor is active now inserts a tab/indent at the caret

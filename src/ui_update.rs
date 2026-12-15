@@ -998,6 +998,20 @@ impl eframe::App for OxidePublisherApp {
                 self.cancel_top_dialog();
                 modal_open = self.any_dialog_open();
             }
+        } else if self.show_assets_fonts_window
+            && !modal_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && !ctx.memory(|m| m.any_popup_open())
+        {
+            // Assets & Fonts is a non-modal tool window (like Navigation/Statistics), so give
+            // it the same Esc-to-close convenience without gating shortcuts or other dialogs.
+            self.show_assets_fonts_window = false;
+        } else if self.show_history_window
+            && !modal_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && !ctx.memory(|m| m.any_popup_open())
+        {
+            self.show_history_window = false;
         }
 
         // 2c. On any modal transition release background keyboard focus and close leftover
@@ -2018,6 +2032,20 @@ impl eframe::App for OxidePublisherApp {
                         .clicked()
                     {
                         self.show_document_stats = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::CLOCK, "History...", None)
+                        .on_hover_text("Browse undo/redo states and jump to one")
+                        .clicked()
+                    {
+                        self.show_history_window = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::IMAGE_FILE, "Assets & Fonts...", None)
+                        .on_hover_text("Check missing image links and font families; relink images or replace missing fonts")
+                        .clicked()
+                    {
+                        self.show_assets_fonts_window = true;
                         ui.close_menu();
                     }
                     ui.separator();
@@ -8064,6 +8092,327 @@ impl eframe::App for OxidePublisherApp {
         }
 
         // ====================================================================
+        // UNDO / REDO HISTORY WINDOW
+        // ====================================================================
+        if self.show_history_window {
+            let mut open = true;
+            let mut restore_past: Option<usize> = None;
+            let mut restore_future: Option<usize> = None;
+            let past: Vec<String> = self.undo_stack.iter().map(history_state_summary).collect();
+            let current = history_state_summary(&self.doc);
+            let future: Vec<String> = self
+                .redo_stack
+                .iter()
+                .rev()
+                .map(history_state_summary)
+                .collect();
+            egui::Window::new(format!("{}  History", icons::CLOCK))
+                .id(egui::Id::new("Oxide History Window"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(380.0_f32)
+                .default_height(440.0_f32)
+                .show(ctx, |ui| {
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "Undo snapshots for this tab (newest last). Jumping uses the normal undo/redo path; action names are not stored. Up to 40 states are kept.",
+                    ));
+                    ui.separator();
+                    if past.is_empty() && future.is_empty() {
+                        ui.label("No undo history yet. Edit something to create the first snapshot.");
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .max_height(340.0_f32)
+                            .show(ui, |ui| {
+                                if !past.is_empty() {
+                                    ui.label(egui::RichText::new("Earlier states").strong());
+                                    for (index, summary) in past.iter().enumerate() {
+                                        if ui
+                                            .selectable_label(
+                                                false,
+                                                format!("State {} — {}", index + 1, summary),
+                                            )
+                                            .clicked()
+                                        {
+                                            restore_past = Some(index);
+                                        }
+                                    }
+                                }
+                                ui.add_space(4.0_f32);
+                                ui.label(
+                                    egui::RichText::new(format!("Current — {}", current))
+                                        .strong()
+                                        .color(pal.accent),
+                                );
+                                if !future.is_empty() {
+                                    ui.add_space(4.0_f32);
+                                    ui.label(egui::RichText::new("Later states").strong());
+                                    for (offset, summary) in future.iter().enumerate() {
+                                        if ui
+                                            .selectable_label(
+                                                false,
+                                                format!("Redo {} — {}", offset + 1, summary),
+                                            )
+                                            .clicked()
+                                        {
+                                            restore_future = Some(offset);
+                                        }
+                                    }
+                                }
+                            });
+                    }
+                });
+            if let Some(index) = restore_past {
+                self.restore_history_past(index);
+            }
+            if let Some(offset) = restore_future {
+                self.restore_history_future(offset);
+            }
+            if !open {
+                self.show_history_window = false;
+            }
+        }
+
+        // ====================================================================
+        // ASSETS & FONTS (NON-MODAL DIAGNOSTICS + REPAIR)
+        // ====================================================================
+        if self.show_assets_fonts_window {
+            let mut open = true;
+            let mut close_requested = false;
+            let mut auto_relink_requested = false;
+            let mut locate_target: Option<(crate::asset_manager::AssetLocation, ElementId)> = None;
+            let mut replace_request: Option<(String, String)> = None;
+
+            let image_scan = crate::asset_manager::scan_images(&self.doc);
+            let available_families = self.system_font_list.clone();
+            let missing_fonts =
+                crate::asset_manager::collect_missing_fonts(&self.doc, &available_families);
+
+            // Keep the replacement combo valid as the document/font list changes. Missing
+            // families that were replaced disappear from `missing_fonts`; their stale choices
+            // are harmless and ignored.
+            for missing in &missing_fonts {
+                let current_valid = self
+                    .font_replacement_choices
+                    .get(&missing.family)
+                    .map(|choice| available_families.iter().any(|family| family == choice))
+                    .unwrap_or(false);
+                if !current_valid {
+                    let default = crate::asset_manager::default_replacement_family(
+                        &available_families,
+                        &missing.family,
+                    );
+                    self.font_replacement_choices
+                        .insert(missing.family.clone(), default);
+                }
+            }
+
+            let image_status = self.assets_fonts_image_status.clone();
+            let font_status = self.assets_fonts_font_status.clone();
+
+            egui::Window::new(format!("{}  Assets & Fonts", icons::IMAGE_FILE))
+                .id(egui::Id::new("Oxide Assets and Fonts"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(620.0_f32)
+                .default_height(540.0_f32)
+                .show(ctx, |ui| {
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "Fonts are not embedded in exported PDFs, and images stay external unless the project is packaged as portable.",
+                    ));
+                    ui.separator();
+
+                    ui.label(egui::RichText::new("Images").font(semibold_font(12.5_f32)));
+                    ui.label(format!(
+                        "Image references: {}  •  Missing: {}",
+                        image_scan.total_references,
+                        image_scan.missing.len()
+                    ));
+                    if image_scan.missing.is_empty() {
+                        ui.label(ui_kit::text_muted(&pal, "All image references resolve."));
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_source("assets_fonts_missing_images")
+                            .max_height(170.0_f32)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for missing in &image_scan.missing {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(missing.location_description())
+                                                .strong(),
+                                        );
+                                        ui.label(format!(
+                                            "{} — {}",
+                                            missing.element_name, missing.path
+                                        ));
+                                        if ui_kit::secondary_button(
+                                            ui,
+                                            &pal,
+                                            Some(icons::SEARCH),
+                                            "Locate...",
+                                        )
+                                        .on_hover_text(
+                                            "Choose the image file for this picture frame",
+                                        )
+                                        .clicked()
+                                        {
+                                            locate_target =
+                                                Some((missing.location, missing.element_id));
+                                        }
+                                    });
+                                }
+                            });
+                    }
+                    ui.add_space(4.0_f32);
+                    if ui
+                        .add_enabled_ui(!image_scan.missing.is_empty(), |ui| {
+                            ui_kit::secondary_button(
+                                ui,
+                                &pal,
+                                Some(icons::LINK),
+                                "Auto-Relink Missing Images",
+                            )
+                        })
+                        .inner
+                        .on_hover_text(
+                            "Relink images whose file name matches exactly one file in the project folder, <project-stem>_assets, or known app-data asset folders. Ambiguous names are reported, not guessed.",
+                        )
+                        .clicked()
+                    {
+                        auto_relink_requested = true;
+                    }
+                    if !image_status.is_empty() {
+                        ui.add_space(2.0_f32);
+                        ui.label(ui_kit::text_muted_body(&pal, image_status));
+                    }
+
+                    ui.add_space(6.0_f32);
+                    ui.separator();
+                    ui.label(egui::RichText::new("Fonts").font(semibold_font(12.5_f32)));
+                    ui.label(format!(
+                        "Available font families: {}  •  Missing: {}",
+                        available_families.len(),
+                        missing_fonts.len()
+                    ));
+                    if missing_fonts.is_empty() {
+                        ui.label(ui_kit::text_muted(
+                            &pal,
+                            "All font families used by text frames, paragraph styles and character styles are installed.",
+                        ));
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_source("assets_fonts_missing_fonts")
+                            .max_height(200.0_f32)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for missing in &missing_fonts {
+                                    let count = missing.usage_count();
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} — {} use{}",
+                                            missing.family,
+                                            count,
+                                            if count == 1 { "" } else { "s" }
+                                        ))
+                                        .strong(),
+                                    );
+                                    ui.label(ui_kit::text_muted(
+                                        &pal,
+                                        missing.usage_summary(),
+                                    ));
+                                    let current = self
+                                        .font_replacement_choices
+                                        .get(&missing.family)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    let mut chosen: Option<String> = None;
+                                    ui.horizontal(|ui| {
+                                        egui::ComboBox::from_id_source(format!(
+                                            "assets_fonts_replace_combo_{}",
+                                            missing.family
+                                        ))
+                                        .selected_text(if current.is_empty() {
+                                            "Choose installed family...".to_string()
+                                        } else {
+                                            current.clone()
+                                        })
+                                        .width(220.0_f32)
+                                        .show_ui(ui, |ui| {
+                                            egui::ScrollArea::vertical()
+                                                .max_height(240.0_f32)
+                                                .show(ui, |ui| {
+                                                    for family in &available_families {
+                                                        if ui
+                                                            .selectable_label(
+                                                                *family == current,
+                                                                family,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            chosen = Some(family.clone());
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                        let can_apply =
+                                            !current.is_empty() && current != missing.family;
+                                        if ui
+                                            .add_enabled_ui(can_apply, |ui| {
+                                                ui_kit::secondary_button(
+                                                    ui,
+                                                    &pal,
+                                                    Some(icons::CHECK),
+                                                    "Apply Replacement",
+                                                )
+                                            })
+                                            .inner
+                                            .clicked()
+                                        {
+                                            replace_request =
+                                                Some((missing.family.clone(), current.clone()));
+                                        }
+                                    });
+                                    if let Some(family) = chosen {
+                                        self.font_replacement_choices
+                                            .insert(missing.family.clone(), family);
+                                    }
+                                    ui.add_space(4.0_f32);
+                                }
+                            });
+                    }
+                    if !font_status.is_empty() {
+                        ui.add_space(2.0_f32);
+                        ui.label(ui_kit::text_muted_body(&pal, font_status));
+                    }
+                    ui.add_space(4.0_f32);
+                    if ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close").clicked() {
+                        close_requested = true;
+                    }
+                });
+
+            if close_requested || !open {
+                self.show_assets_fonts_window = false;
+            }
+            if auto_relink_requested {
+                self.auto_relink_missing_images();
+                ctx.request_repaint();
+            }
+            if let Some((location, element_id)) = locate_target {
+                self.locate_and_relink_image(location, element_id);
+                ctx.request_repaint();
+            }
+            if let Some((from, to)) = replace_request {
+                self.replace_missing_font_family(ctx, &from, &to);
+                ctx.request_repaint();
+            }
+        }
+
+        // ====================================================================
         // ABOUT OXIDE STUDIO PUBLISHER MODAL
         // ====================================================================
         if self.show_about_dialog {
@@ -8097,7 +8446,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.10.1  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.11.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -8254,7 +8603,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.10.1\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.11.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -8373,6 +8722,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• Magnetic Snapping aligns dragged objects and new guides to page edges, margins, page/object centres, ruler/layout guides, grid ticks, and neighboring objects.");
                                         ui.label("• Open View -> Interaction & Snapping... to toggle the master switch and each candidate (page edges/centres, margins, column/row guides, ruler guides, alignment grid, object edges/centres) and adjust the screen-pixel threshold. Guide candidates require the guide layer to be visible; grid snapping can be enabled even when the grid is hidden.");
                                         ui.label("• View -> Navigation... lists headings inferred from Heading 1-6/Title/Subtitle paragraph styles (or bold large text) and jumps to the page/frame on click. View -> Document Statistics... reports pages, objects, words and characters for normal pages.");
+                                        ui.label("• View -> Assets & Fonts... lists missing image links and missing font families; Auto-Relink uses unique same-name matches, Locate changes one image, and Apply Replacement rewrites every use of a missing family (one undo). View -> History... shows earlier/current/later undo states and jumps to one (up to 40 states, session-level, no action names).");
                                         ui.label("• Use the Arrange menu or top toolbar to align relative to Margin Guides or Other Objects, and to distribute 3+ objects evenly.");
                                         ui.add_space(6.0_f32);
 
@@ -8599,6 +8949,18 @@ fn navigation_headings(doc: &PublisherDocument) -> Vec<(usize, ElementId, u8, St
     hits.into_iter()
         .map(|(page, id, level, label, _, _)| (page, id, level, label))
         .collect()
+}
+
+/// Compact summary shown in the History window (pages and normal-page objects; master excluded).
+fn history_state_summary(doc: &PublisherDocument) -> String {
+    let objects: usize = doc.pages.iter().map(|page| page.elements.len()).sum();
+    format!(
+        "{} page{} · {} object{}",
+        doc.pages.len(),
+        if doc.pages.len() == 1 { "" } else { "s" },
+        objects,
+        if objects == 1 { "" } else { "s" }
+    )
 }
 
 #[derive(Default)]

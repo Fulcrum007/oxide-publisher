@@ -1100,6 +1100,14 @@ pub struct OxidePublisherApp {
     /// Word-style document navigation (headings) and statistics windows.
     pub(crate) show_navigation_window: bool,
     pub(crate) show_document_stats: bool,
+    /// User-visible Undo/Redo history window (session-level snapshots).
+    pub(crate) show_history_window: bool,
+    /// Assets & Fonts window: missing image links and font availability diagnostics.
+    pub(crate) show_assets_fonts_window: bool,
+    pub(crate) assets_fonts_image_status: String,
+    pub(crate) assets_fonts_font_status: String,
+    /// Last chosen replacement family per missing font family (Assets & Fonts window).
+    pub(crate) font_replacement_choices: HashMap<String, String>,
     /// Draw nonprinting marks (paragraph marks, space dots) on the pasteboard.
     pub(crate) show_formatting_marks: bool,
     /// Post-import report for the last Word DOCX import.
@@ -1407,6 +1415,11 @@ impl OxidePublisherApp {
             show_snap_manager: false,
             show_navigation_window: false,
             show_document_stats: false,
+            show_history_window: false,
+            show_assets_fonts_window: false,
+            assets_fonts_image_status: String::new(),
+            assets_fonts_font_status: String::new(),
+            font_replacement_choices: HashMap::new(),
             show_formatting_marks: false,
             show_docx_import_report: false,
             docx_import_summary: String::new(),
@@ -2351,6 +2364,8 @@ impl OxidePublisherApp {
         self.page_thumbnail_cache.clear();
         self.eyedropper_page_buffer = None;
         self.clear_transient_modes();
+        self.assets_fonts_image_status.clear();
+        self.assets_fonts_font_status.clear();
         self.preflight_issues = PreflightEngine::audit(&self.doc);
     }
 
@@ -2370,6 +2385,8 @@ impl OxidePublisherApp {
         self.last_saved_state_json = self.doc.content_json(&self.print_setup_settings);
         self.invalidate_dirty_cache();
         self.current_project_path = None;
+        self.assets_fonts_image_status.clear();
+        self.assets_fonts_font_status.clear();
         self.select_single(None);
         self.editing_text_id = None;
         self.editing_table_cell = None;
@@ -2427,6 +2444,8 @@ impl OxidePublisherApp {
             self.eyedropper_page_buffer = None;
             self.clear_transient_modes();
             self.first_frame_fit = true;
+            self.assets_fonts_image_status.clear();
+            self.assets_fonts_font_status.clear();
             self.preflight_issues = PreflightEngine::audit(&self.doc);
             self.optimize_memory();
             self.notify("Closed document");
@@ -2458,6 +2477,8 @@ impl OxidePublisherApp {
             self.page_thumbnail_cache.clear();
             self.eyedropper_page_buffer = None;
             self.clear_transient_modes();
+            self.assets_fonts_image_status.clear();
+            self.assets_fonts_font_status.clear();
             self.preflight_issues = PreflightEngine::audit(&self.doc);
         } else {
             self.tabs.remove(idx);
@@ -2809,6 +2830,42 @@ impl OxidePublisherApp {
         if restored > 0 {
             self.push_undo_snapshot(snapshot);
         }
+    }
+
+    /// Number of undo operations needed to reach the `state_index`-th stored undo snapshot
+    /// (`0` = oldest). `None` when the index does not identify a stored state.
+    fn history_past_undo_steps(state_index: usize, undo_len: usize) -> Option<usize> {
+        (state_index < undo_len).then_some(undo_len - state_index)
+    }
+
+    /// Number of redo operations needed to reach the `future_offset`-th future state counted from
+    /// the nearest one (`0` = the next redo). `None` when no such future state exists.
+    fn history_future_redo_steps(future_offset: usize, redo_len: usize) -> Option<usize> {
+        (future_offset < redo_len).then_some(future_offset + 1)
+    }
+
+    /// Jump to an earlier undo snapshot by repeatedly applying the normal undo path, so view state,
+    /// selection cleanup, preflight invalidation and the redo stack stay consistent with Ctrl+Z.
+    pub fn restore_history_past(&mut self, state_index: usize) {
+        let Some(steps) = Self::history_past_undo_steps(state_index, self.undo_stack.len()) else {
+            return;
+        };
+        for _ in 0..steps {
+            self.undo();
+        }
+        self.notify("History: restored an earlier state");
+    }
+
+    /// Jump to a future redo state counted from the nearest one by applying the normal redo path.
+    pub fn restore_history_future(&mut self, future_offset: usize) {
+        let Some(steps) = Self::history_future_redo_steps(future_offset, self.redo_stack.len())
+        else {
+            return;
+        };
+        for _ in 0..steps {
+            self.redo();
+        }
+        self.notify("History: restored a newer state");
     }
 
     pub fn undo(&mut self) {
@@ -5740,6 +5797,167 @@ impl OxidePublisherApp {
         }
     }
 
+    /// Picture frame `(name, current_path)` at a location, or `None` when the element is missing
+    /// or is not a picture frame.
+    fn picture_element_info(
+        &self,
+        location: crate::asset_manager::AssetLocation,
+        element_id: ElementId,
+    ) -> Option<(String, Option<String>)> {
+        let page = match location {
+            crate::asset_manager::AssetLocation::Master => &self.doc.master_page,
+            crate::asset_manager::AssetLocation::Page(index) => self.doc.pages.get(index)?,
+        };
+        let element = page.elements.get(&element_id)?;
+        match &element.payload {
+            ElementPayload::PictureFrame { image_path, .. } => {
+                Some((element.name.clone(), image_path.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Candidate directories searched by automatic image relinking for the active project.
+    fn image_candidate_dirs(&self) -> Vec<std::path::PathBuf> {
+        crate::asset_manager::image_candidate_directories(
+            self.current_project_path
+                .as_deref()
+                .map(std::path::Path::new),
+        )
+    }
+
+    /// Manual "Auto-Relink Missing Images": relink only unique file-name matches with one undo
+    /// snapshot. The returned plan is also stored as the Assets & Fonts image status.
+    pub fn auto_relink_missing_images(&mut self) -> crate::asset_manager::ImageRelinkPlan {
+        let dirs = self.image_candidate_dirs();
+        let missing = crate::asset_manager::collect_missing_images(&self.doc);
+        let plan = crate::asset_manager::plan_image_relinks(&missing, &dirs, cfg!(windows));
+        if !plan.relinked.is_empty() {
+            self.snapshot_for_undo();
+            let applied = crate::asset_manager::apply_image_relinks(&mut self.doc, &plan);
+            if applied > 0 {
+                self.invalidate_dirty_cache();
+                self.preflight_dirty = true;
+                self.print_preview_tex = None;
+            }
+        }
+        let status = plan.status_text();
+        self.assets_fonts_image_status = status.clone();
+        self.notify(status);
+        plan
+    }
+
+    /// Per-row "Locate..." action: update only the chosen picture frame's path using the existing
+    /// open-image dialog. Uses one undo snapshot and marks preflight dirty.
+    pub fn locate_and_relink_image(
+        &mut self,
+        location: crate::asset_manager::AssetLocation,
+        element_id: ElementId,
+    ) {
+        let Some((element_name, current_path)) = self.picture_element_info(location, element_id)
+        else {
+            let status = "That picture frame is no longer in the document.".to_string();
+            self.assets_fonts_image_status = status.clone();
+            self.notify(status);
+            return;
+        };
+        let Some(path) = open_image_file_dialog() else {
+            return;
+        };
+        if !std::path::Path::new(&path).is_file() {
+            let status = format!(
+                "Cannot relink '{}': the selected file no longer exists.",
+                element_name
+            );
+            self.assets_fonts_image_status = status.clone();
+            self.notify(status);
+            return;
+        }
+        if current_path.as_deref() == Some(path.as_str()) {
+            let status = format!("'{}' already points to {}.", element_name, path);
+            self.assets_fonts_image_status = status.clone();
+            self.notify(status);
+            return;
+        }
+        self.snapshot_for_undo();
+        if crate::asset_manager::relink_image_element(&mut self.doc, location, element_id, &path) {
+            self.invalidate_dirty_cache();
+            self.preflight_dirty = true;
+            self.print_preview_tex = None;
+            let status = format!("Relinked '{}' to {}.", element_name, path);
+            self.assets_fonts_image_status = status.clone();
+            self.notify(status);
+        } else {
+            let status = format!("Could not relink '{}'.", element_name);
+            self.assets_fonts_image_status = status.clone();
+            self.notify(status);
+        }
+    }
+
+    /// Replace all uses of one missing font family with an installed replacement. Updates text
+    /// frame base styles, paragraph style definitions and character-style overrides; uses one
+    /// undo snapshot, preserves every other style property, and marks preflight dirty.
+    pub fn replace_missing_font_family(
+        &mut self,
+        ctx: &egui::Context,
+        from: &str,
+        to: &str,
+    ) -> usize {
+        let from = from.trim();
+        let to = to.trim();
+        if from.is_empty() || to.is_empty() || from == to {
+            let status =
+                "Choose a different installed font family to replace all uses.".to_string();
+            self.assets_fonts_font_status = status.clone();
+            self.notify(status);
+            return 0;
+        }
+        if !self.system_font_list.iter().any(|family| family == to) {
+            let status = format!(
+                "'{}' is not an installed font family. Rebuild the font cache and try again.",
+                to
+            );
+            self.assets_fonts_font_status = status.clone();
+            self.notify(status);
+            return 0;
+        }
+        let usage_count = crate::asset_manager::collect_font_usages(&self.doc)
+            .get(from)
+            .map(Vec::len)
+            .unwrap_or(0);
+        if usage_count == 0 {
+            let status = format!("No remaining uses of '{}' were found.", from);
+            self.assets_fonts_font_status = status.clone();
+            self.notify(status);
+            return 0;
+        }
+        self.snapshot_for_undo();
+        let counts = crate::asset_manager::replace_font_family(&mut self.doc, from, to);
+        if counts.total() == 0 {
+            let status = format!("Could not replace '{}'.", from);
+            self.assets_fonts_font_status = status.clone();
+            self.notify(status);
+            return 0;
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        // Make the replacement available to the canvas immediately via the existing lazy loader.
+        self.ensure_font_loaded(ctx, to);
+        let status = format!(
+            "Replaced {} use(s) of '{}' with '{}' ({} text frame(s), {} paragraph style(s), {} character style(s)).",
+            counts.total(),
+            from,
+            to,
+            counts.frames,
+            counts.paragraph_styles,
+            counts.character_styles
+        );
+        self.assets_fonts_font_status = status.clone();
+        self.notify(status);
+        counts.total()
+    }
+
     pub fn open_project_from_path(&mut self, path: &str) {
         // If already open in a tab, switch directly to it
         if self
@@ -5804,6 +6022,21 @@ impl OxidePublisherApp {
                             }
                         }
 
+                        // Auto-relink missing images from local candidate folders. This runs
+                        // after relative-path resolution and before the saved-state baseline is
+                        // captured, so a successful relink on open is not an unsaved edit.
+                        let auto_relink_plan = {
+                            let dirs = crate::asset_manager::image_candidate_directories(Some(
+                                std::path::Path::new(path),
+                            ));
+                            let missing = crate::asset_manager::collect_missing_images(&loaded_doc);
+                            crate::asset_manager::plan_image_relinks(&missing, &dirs, cfg!(windows))
+                        };
+                        let auto_relinked = crate::asset_manager::apply_image_relinks(
+                            &mut loaded_doc,
+                            &auto_relink_plan,
+                        );
+
                         let cur_is_pristine_blank = self.current_project_path.is_none()
                             && !self.has_unsaved_changes()
                             && self.doc.pages.len() == 1
@@ -5846,6 +6079,13 @@ impl OxidePublisherApp {
                             self.doc.print_setup.clone().unwrap_or_default();
                         self.adapt_print_setup_for_document();
                         self.current_project_path = Some(path.to_string());
+                        self.assets_fonts_image_status = if auto_relink_plan.is_empty() {
+                            String::new()
+                        } else {
+                            auto_relink_plan.status_text()
+                        };
+                        self.assets_fonts_font_status.clear();
+                        self.font_replacement_choices.clear();
                         self.last_saved_state_json =
                             self.doc.content_json(&self.print_setup_settings);
                         self.invalidate_dirty_cache();
@@ -5867,7 +6107,14 @@ impl OxidePublisherApp {
                             .and_then(|n| n.to_str())
                             .unwrap_or("project.oxpub")
                             .to_string();
-                        self.notify(format!("Opened Project: {}", fname));
+                        if auto_relinked > 0 {
+                            self.notify(format!(
+                                "Opened Project: {} — auto-relinked {} missing image(s)",
+                                fname, auto_relinked
+                            ));
+                        } else {
+                            self.notify(format!("Opened Project: {}", fname));
+                        }
                     }
                     Err(e) => self.notify(format!("Project Parse Error: {}", e)),
                 }
@@ -12454,6 +12701,21 @@ mod app_tests {
         assert!(summary.contains("could not be read"), "{}", summary);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_jump_steps_follow_normal_undo_redo_order() {
+        // Undo stack is oldest..newest; reaching state 0 takes all undos, newest state one.
+        assert_eq!(OxidePublisherApp::history_past_undo_steps(0, 3), Some(3));
+        assert_eq!(OxidePublisherApp::history_past_undo_steps(1, 3), Some(2));
+        assert_eq!(OxidePublisherApp::history_past_undo_steps(2, 3), Some(1));
+        assert_eq!(OxidePublisherApp::history_past_undo_steps(3, 3), None);
+        assert_eq!(OxidePublisherApp::history_past_undo_steps(0, 0), None);
+        // Redo states are displayed nearest-first; each needs one more redo than its offset.
+        assert_eq!(OxidePublisherApp::history_future_redo_steps(0, 2), Some(1));
+        assert_eq!(OxidePublisherApp::history_future_redo_steps(1, 2), Some(2));
+        assert_eq!(OxidePublisherApp::history_future_redo_steps(2, 2), None);
+        assert_eq!(OxidePublisherApp::history_future_redo_steps(0, 0), None);
     }
 }
 

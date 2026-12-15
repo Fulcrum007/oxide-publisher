@@ -306,6 +306,109 @@ pub fn estimate_pdf_text_width(text: &str, font_size: f32, is_bold: bool) -> f32
     width_units * font_size
 }
 
+/// Wraps table-cell text for the vector PDF table renderer.
+///
+/// The width of each candidate line is measured with
+/// [`estimate_pdf_text_width`] (the base-14 Helvetica estimate the vector
+/// table renderer already used for single-line cells). Breaking rules:
+///
+/// * Explicit `\n`, `\r\n`, and `\r` always start a new line; empty paragraphs
+///   are preserved as empty lines so vertical centring stays stable.
+/// * Words are separated by Unicode whitespace runs, which collapse to a
+///   single space in the output (leading/trailing whitespace is dropped).
+/// * A word that is wider than `max_width` is split greedily at character
+///   boundaries so every chunk fits where possible; a single character that
+///   is still wider than `max_width` gets its own line and is left for the
+///   cell clip to crop (safe overflow, never a panic).
+/// * `max_width` that is non-finite or non-positive means "do not wrap":
+///   each explicit paragraph is returned as one line, which is the safe
+///   overflow policy for tiny/zero-width cells. Non-finite/non-positive font
+///   sizes measure as zero width, so they also leave paragraphs unbroken.
+///
+/// The function always returns at least one line (an empty cell yields
+/// `vec![String::new()]`) and never slices at byte offsets, so all Unicode
+/// input is handled on `char` boundaries.
+fn wrap_pdf_table_cell_text(
+    text: &str,
+    max_width: f32,
+    font_size: f32,
+    is_bold: bool,
+) -> Vec<String> {
+    let effective_font_size = if font_size.is_finite() && font_size > 0.0_f32 {
+        font_size
+    } else {
+        0.0_f32
+    };
+    let wrap_width = if max_width.is_finite() && max_width > 0.0_f32 {
+        max_width
+    } else {
+        f32::INFINITY
+    };
+    let measure = |s: &str| -> f32 {
+        let w = estimate_pdf_text_width(s, effective_font_size, is_bold);
+        if w.is_finite() {
+            w.max(0.0_f32)
+        } else {
+            f32::INFINITY
+        }
+    };
+
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<String> = Vec::new();
+    for paragraph in normalized.split('\n') {
+        let paragraph_start = lines.len();
+        let mut current = String::new();
+        let mut current_w = 0.0_f32;
+        for word in paragraph.split_whitespace() {
+            let word_w = measure(word);
+            if !current.is_empty() {
+                let space_w = measure(" ");
+                if current_w + space_w + word_w <= wrap_width {
+                    current.push(' ');
+                    current.push_str(word);
+                    current_w += space_w + word_w;
+                    continue;
+                }
+                lines.push(std::mem::take(&mut current));
+                current_w = 0.0_f32;
+            }
+            if word_w <= wrap_width {
+                current.push_str(word);
+                current_w = word_w;
+                continue;
+            }
+            // Overlong word: break on character boundaries. The accumulators
+            // are always at char boundaries because we append whole chars.
+            for ch in word.chars() {
+                let mut buf = [0u8; 4];
+                let piece = ch.encode_utf8(&mut buf);
+                let piece_w = measure(piece);
+                if !current.is_empty() && current_w + piece_w <= wrap_width {
+                    current.push(ch);
+                    current_w += piece_w;
+                    continue;
+                }
+                if !current.is_empty() {
+                    lines.push(std::mem::take(&mut current));
+                }
+                current.push(ch);
+                current_w = piece_w;
+                if current_w > wrap_width {
+                    // Even one character does not fit: emit it alone so the
+                    // loop always makes progress; the cell clip crops it.
+                    lines.push(std::mem::take(&mut current));
+                }
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        } else if lines.len() == paragraph_start {
+            lines.push(String::new());
+        }
+    }
+    lines
+}
+
 // ============================================================================
 // SHARED TEXT LAYOUT CONSUMER GLUE (v1.3)
 // ============================================================================
@@ -5101,8 +5204,14 @@ impl NativePdfExport {
 
                         if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
                             if !txt.trim().is_empty() {
-                                let s_txt = escape_pdf_string(txt);
-                                let pad = (*cell_padding_pt).max(0.0_f32);
+                                // Defensive padding: non-finite values would put
+                                // the text anchor at infinity and corrupt the
+                                // content stream.
+                                let pad = if (*cell_padding_pt).is_finite() {
+                                    (*cell_padding_pt).max(0.0_f32)
+                                } else {
+                                    0.0_f32
+                                };
                                 let font_size = 10.0_f32;
                                 let bold = r == 0 || fmt.bold;
                                 let italic = fmt.italic;
@@ -5112,50 +5221,106 @@ impl NativePdfExport {
                                     (false, true) => "/F3",
                                     (true, true) => "/F4",
                                 };
-                                let text_w = estimate_pdf_text_width(txt, font_size, bold);
                                 let avail_w = (cur_w - pad * 2.0_f32).max(1.0_f32);
-                                let (text_x, underline_w) = match fmt
-                                    .align
-                                    .unwrap_or(TableCellAlign::Left)
-                                {
-                                    TableCellAlign::Left => (cur_x + pad, (text_w).min(avail_w)),
-                                    TableCellAlign::Center => (
-                                        cur_x + pad + (avail_w - text_w).max(0.0_f32) * 0.5_f32,
-                                        (text_w).min(avail_w),
-                                    ),
-                                    TableCellAlign::Right => (
-                                        cur_x + pad + (avail_w - text_w).max(0.0_f32),
-                                        (text_w).min(avail_w),
-                                    ),
-                                };
-                                let baseline_y =
-                                    cur_y + (cur_h * 0.5_f32 - font_size * 0.35_f32).max(2.0_f32);
+                                let align = fmt.align.unwrap_or(TableCellAlign::Left);
                                 let tc = fmt.color.unwrap_or([30, 35, 45, 255]);
+                                // Every text/underline run below stays inside
+                                // this clip, including wrapped lines that
+                                // overflow the cell's height.
                                 stream_ops.push_str(&format!(
                                     "q\n{:.2} {:.2} {:.2} {:.2} re W n\n",
                                     cur_x, cur_y, cur_w, cur_h
                                 ));
-                                stream_ops.push_str(&format!(
-                                    "BT {} {:.2} Tf {:.3} {:.3} {:.3} rg {:.2} {:.2} Td ({}) Tj ET\n",
-                                    font_tag,
+                                // Emit one text run (plus optional underline)
+                                // with the existing per-cell alignment rules.
+                                let mut emit_line =
+                                    |line_text: &str, text_w: f32, baseline_y: f32| {
+                                        let (text_x, underline_w) = match align {
+                                            TableCellAlign::Left => {
+                                                (cur_x + pad, text_w.min(avail_w))
+                                            }
+                                            TableCellAlign::Center => (
+                                                cur_x
+                                                    + pad
+                                                    + (avail_w - text_w).max(0.0_f32) * 0.5_f32,
+                                                text_w.min(avail_w),
+                                            ),
+                                            TableCellAlign::Right => (
+                                                cur_x + pad + (avail_w - text_w).max(0.0_f32),
+                                                text_w.min(avail_w),
+                                            ),
+                                        };
+                                        let s_txt = escape_pdf_string(line_text);
+                                        stream_ops.push_str(&format!(
+                                            "BT {} {:.2} Tf {:.3} {:.3} {:.3} rg {:.2} {:.2} Td ({}) Tj ET\n",
+                                            font_tag,
+                                            font_size,
+                                            tc[0] as f32 / 255.0,
+                                            tc[1] as f32 / 255.0,
+                                            tc[2] as f32 / 255.0,
+                                            text_x,
+                                            baseline_y,
+                                            s_txt
+                                        ));
+                                        if fmt.underline && underline_w > 0.0_f32 {
+                                            stream_ops.push_str(&format!(
+                                                "{:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} 0.5 re f\n",
+                                                tc[0] as f32 / 255.0,
+                                                tc[1] as f32 / 255.0,
+                                                tc[2] as f32 / 255.0,
+                                                text_x,
+                                                baseline_y - 1.5_f32,
+                                                underline_w
+                                            ));
+                                        }
+                                    };
+                                // Wrap to the real inner width. A zero/negative
+                                // inner width is handled by the helper as safe
+                                // overflow (no character-by-character flood).
+                                let wrapped = wrap_pdf_table_cell_text(
+                                    txt,
+                                    cur_w - pad * 2.0_f32,
                                     font_size,
-                                    tc[0] as f32 / 255.0,
-                                    tc[1] as f32 / 255.0,
-                                    tc[2] as f32 / 255.0,
-                                    text_x,
-                                    baseline_y,
-                                    s_txt
-                                ));
-                                if fmt.underline && underline_w > 0.0_f32 {
-                                    stream_ops.push_str(&format!(
-                                        "{:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} 0.5 re f\n",
-                                        tc[0] as f32 / 255.0,
-                                        tc[1] as f32 / 255.0,
-                                        tc[2] as f32 / 255.0,
-                                        text_x,
-                                        baseline_y - 1.5_f32,
-                                        underline_w
-                                    ));
+                                    bold,
+                                );
+                                if wrapped.len() <= 1 {
+                                    // Preserve the legacy single-line output
+                                    // byte for byte: original text, original
+                                    // width estimate, original baseline.
+                                    let text_w = estimate_pdf_text_width(txt, font_size, bold);
+                                    let baseline_y = cur_y
+                                        + (cur_h * 0.5_f32 - font_size * 0.35_f32).max(2.0_f32);
+                                    emit_line(txt, text_w, baseline_y);
+                                } else {
+                                    // Multi-line policy: 1.2x font-size leading,
+                                    // the whole line block centred vertically on
+                                    // the cell centre, with the middle baseline
+                                    // using the legacy centre offset. Lines that
+                                    // fall outside the cell are clipped (and
+                                    // skipped when they cannot touch it).
+                                    let line_count = wrapped.len();
+                                    let line_height = font_size * 1.2_f32;
+                                    let center_y = cur_y + cur_h * 0.5_f32;
+                                    let first_baseline = center_y
+                                        - (line_count - 1) as f32 * line_height * 0.5_f32
+                                        - font_size * 0.35_f32;
+                                    for (line_idx, line) in wrapped.iter().enumerate() {
+                                        if line.is_empty() {
+                                            continue;
+                                        }
+                                        let baseline_y =
+                                            first_baseline + line_idx as f32 * line_height;
+                                        // The clip rectangle is authoritative;
+                                        // skipping far-away lines only bounds
+                                        // output for very long cell text.
+                                        if baseline_y + font_size * 0.5_f32 < cur_y
+                                            || baseline_y - font_size > cur_y + cur_h
+                                        {
+                                            continue;
+                                        }
+                                        let text_w = estimate_pdf_text_width(line, font_size, bold);
+                                        emit_line(line, text_w, baseline_y);
+                                    }
                                 }
                                 stream_ops.push_str("Q\n");
                             }
@@ -6193,6 +6358,231 @@ mod tests {
         doc.pages.clear();
         let boxes = PdfPageBoxes::full(612.0, 792.0);
         assert!(NativePdfExport::build_vector_pdf_stream(&doc, false, boxes).is_err());
+    }
+
+    fn table_element_doc(
+        cells: Vec<Vec<String>>,
+        col_widths: Vec<f32>,
+        row_heights: Vec<f32>,
+        padding: f32,
+        merged_cells: Vec<crate::table_ops::MergedCell>,
+        cell_formats: Vec<crate::table_ops::TableCellFormatEntry>,
+    ) -> PublisherDocument {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let rows = cells.len();
+        let cols = cells.first().map(Vec::len).unwrap_or(0);
+        let width: f32 = col_widths.iter().sum();
+        let height: f32 = row_heights.iter().sum();
+        let elem = LayoutElement {
+            id: 1,
+            name: "Table".to_string(),
+            x: 72.0,
+            y: 72.0,
+            width,
+            height,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::Table {
+                rows,
+                cols,
+                cells,
+                col_widths,
+                row_heights,
+                cell_padding_pt: padding,
+                border_color: [0, 0, 0, 255],
+                border_width: 1.0,
+                header_fill: None,
+                alt_row_fill: None,
+                merged_cells,
+                cell_formats,
+            },
+        };
+        doc.pages[0].elements.insert(elem.id, elem);
+        doc
+    }
+
+    #[test]
+    fn vector_pdf_table_wraps_multiline_cell_text_inside_cell_clip() {
+        let doc = table_element_doc(
+            vec![vec!["ALPHA BETA GAMMA".to_string()]],
+            vec![80.0],
+            vec![26.0],
+            5.0,
+            Vec::new(),
+            Vec::new(),
+        );
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        // 70 pt of inner width: "ALPHA BETA" (65.54 pt, bold header row) fits,
+        // adding "GAMMA" does not.
+        assert!(
+            text.contains("(ALPHA BETA) Tj"),
+            "wrapped first line missing:\n{}",
+            text
+        );
+        assert!(
+            text.contains("(GAMMA) Tj"),
+            "wrapped second line missing:\n{}",
+            text
+        );
+        assert!(
+            !text.contains("(ALPHA BETA GAMMA) Tj"),
+            "cell text must not be drawn as one unwrapped line:\n{}",
+            text
+        );
+        assert!(
+            text.contains("re W n"),
+            "wrapped table text must stay clipped to the cell"
+        );
+    }
+
+    #[test]
+    fn vector_pdf_table_merged_cell_preserves_formatting_and_newlines() {
+        let format = crate::table_ops::TableCellFormat {
+            underline: true,
+            align: Some(TableCellAlign::Center),
+            ..Default::default()
+        };
+        let doc = table_element_doc(
+            vec![
+                vec!["ONE\nTWO".to_string(), String::new()],
+                vec![String::new(), String::new()],
+            ],
+            vec![60.0, 60.0],
+            vec![26.0, 26.0],
+            5.0,
+            vec![crate::table_ops::MergedCell {
+                row: 0,
+                col: 0,
+                row_span: 1,
+                col_span: 2,
+            }],
+            vec![crate::table_ops::TableCellFormatEntry {
+                row: 0,
+                col: 0,
+                format,
+            }],
+        );
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        // Explicit newline yields two runs in the merged 120 pt-wide cell.
+        assert!(text.contains("(ONE) Tj"), "first explicit line missing");
+        assert!(text.contains("(TWO) Tj"), "second explicit line missing");
+        assert!(
+            text.contains("120.00 26.00 re W n"),
+            "merged cell clip must span both columns:\n{}",
+            text
+        );
+        // Underline is emitted once per non-empty wrapped line.
+        assert_eq!(
+            text.matches("0.5 re f").count(),
+            2,
+            "expected two per-line underlines in the merged cell"
+        );
+        // The header cell keeps the bold sans font tag.
+        assert!(
+            text.contains("BT /F2 10.00 Tf"),
+            "bold font tag must survive wrapping:\n{}",
+            text
+        );
+    }
+
+    #[test]
+    fn wrap_pdf_table_cell_text_fits_breaks_and_handles_edges() {
+        let font_size = 10.0_f32;
+        let bold = false;
+        let measure = |s: &str| estimate_pdf_text_width(s, font_size, bold);
+
+        // Fits without wrapping.
+        assert_eq!(
+            wrap_pdf_table_cell_text("hello", 100.0, font_size, bold),
+            vec!["hello"]
+        );
+        // Breaks at whitespace; every line fits the requested width.
+        let lines = wrap_pdf_table_cell_text("ALPHA BETA GAMMA", 70.0, font_size, bold);
+        assert_eq!(lines, vec!["ALPHA BETA", "GAMMA"]);
+        for line in &lines {
+            assert!(measure(line) <= 70.0_f32 + 1e-3, "line {:?} too wide", line);
+        }
+        // Whitespace runs collapse to one space and trim at paragraph edges.
+        assert_eq!(
+            wrap_pdf_table_cell_text("  alpha\t\tbeta  ", 100.0, font_size, bold),
+            vec!["alpha beta"]
+        );
+        // Explicit newlines (all three conventions), with blank lines preserved.
+        assert_eq!(
+            wrap_pdf_table_cell_text("one\r\ntwo\n\nthree\rfour", 500.0, font_size, bold),
+            vec!["one", "two", "", "three", "four"]
+        );
+        // A long unbreakable word splits at character boundaries and fits.
+        let long = "WWWWWWWWWWWWWWWWWWWW";
+        let limit = measure("WWW");
+        let lines = wrap_pdf_table_cell_text(long, limit, font_size, bold);
+        assert!(lines.len() > 1, "long word must split");
+        assert_eq!(lines.concat(), long, "splitting must not lose characters");
+        for line in &lines {
+            assert!(measure(line) <= limit + 1e-3, "chunk {:?} too wide", line);
+            assert!(!line.is_empty());
+        }
+        // Unicode (multi-byte, no spaces): no non-char-boundary slicing, no loss.
+        let cjk = "中文中文中文";
+        let lines = wrap_pdf_table_cell_text(cjk, measure("中中"), font_size, bold);
+        assert_eq!(lines.concat(), cjk);
+        assert!(lines.len() >= 3);
+        for line in &lines {
+            assert!(measure(line) <= measure("中中") + 1e-3);
+        }
+        let emoji = "😀😀😀😀";
+        let lines = wrap_pdf_table_cell_text(emoji, measure("😀"), font_size, bold);
+        assert_eq!(lines.concat(), emoji);
+        // A combining-mark sequence stays intact at the character level.
+        let combining = "e\u{0301}e\u{0301}e\u{0301}";
+        assert_eq!(
+            wrap_pdf_table_cell_text(combining, 1000.0, font_size, bold),
+            vec![combining]
+        );
+        // Zero, negative, and non-finite widths: safe overflow, no wrapping.
+        for width in [0.0_f32, -5.0_f32, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                wrap_pdf_table_cell_text("ALPHA BETA GAMMA", width, font_size, bold),
+                vec!["ALPHA BETA GAMMA"],
+                "width {} must not wrap",
+                width
+            );
+        }
+        // Non-finite or non-positive font sizes measure as zero width.
+        assert_eq!(
+            wrap_pdf_table_cell_text("ALPHA BETA", 1.0, f32::NAN, bold),
+            vec!["ALPHA BETA"]
+        );
+        assert_eq!(
+            wrap_pdf_table_cell_text("ALPHA BETA", 1.0, 0.0, bold),
+            vec!["ALPHA BETA"]
+        );
+        assert_eq!(
+            wrap_pdf_table_cell_text("ALPHA BETA", 1.0, -1.0, bold),
+            vec!["ALPHA BETA"]
+        );
+        // Narrower than one glyph: each character gets one line (progress, no panic).
+        assert_eq!(
+            wrap_pdf_table_cell_text("WXYZ", 0.01, font_size, bold),
+            vec!["W", "X", "Y", "Z"]
+        );
+        // Empty input always yields at least one line.
+        assert_eq!(
+            wrap_pdf_table_cell_text("", 50.0, font_size, bold),
+            vec![""]
+        );
+        // Bold measurement is used for wrapping decisions.
+        let bold_limit = estimate_pdf_text_width("ALPHA", font_size, true) + 1.0;
+        let lines = wrap_pdf_table_cell_text("ALPHA BETA", bold_limit, font_size, true);
+        assert_eq!(lines, vec!["ALPHA", "BETA"]);
     }
 
     #[test]
