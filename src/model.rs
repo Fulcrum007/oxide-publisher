@@ -434,11 +434,170 @@ impl Default for TextStyle {
     }
 }
 
+/// Which [`TextStyle`] fields a paragraph style overrides relative to its `based_on` parent.
+///
+/// A `true` flag means "keep this style's own value"; a `false` flag means "inherit the parent's
+/// effective value". The mask covers every `TextStyle` field, treating `shadow` as one unit. It is
+/// meaningful only while [`DocumentTextStyle::based_on`] is `Some`; standalone styles clear it.
+/// `serde(default)` keeps older files (which have no mask) loading with "inherit everything" bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextStyleOverrides {
+    pub font_family: bool,
+    pub font_size: bool,
+    pub line_height_factor: bool,
+    pub color: bool,
+    pub align: bool,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub outline_width: bool,
+    pub outline_color: bool,
+    pub shadow: bool,
+    pub auto_shrink_to_fit: bool,
+}
+
+impl TextStyleOverrides {
+    /// Mask of fields where `child` differs from `parent`.
+    ///
+    /// This is the single definition of "override" used by the Style Manager: a field that equals
+    /// the parent's effective value is inherited, and any differing field is an override. Setting a
+    /// child field back to the parent value therefore clears its override bit on the next apply.
+    pub fn overrides_from(parent: &TextStyle, child: &TextStyle) -> Self {
+        Self {
+            font_family: parent.font_family != child.font_family,
+            font_size: parent.font_size != child.font_size,
+            line_height_factor: parent.line_height_factor != child.line_height_factor,
+            color: parent.color != child.color,
+            align: parent.align != child.align,
+            bold: parent.bold != child.bold,
+            italic: parent.italic != child.italic,
+            underline: parent.underline != child.underline,
+            strikethrough: parent.strikethrough != child.strikethrough,
+            outline_width: parent.outline_width != child.outline_width,
+            outline_color: parent.outline_color != child.outline_color,
+            shadow: parent.shadow != child.shadow,
+            auto_shrink_to_fit: parent.auto_shrink_to_fit != child.auto_shrink_to_fit,
+        }
+    }
+
+    /// Number of fields this style overrides (0 means every field is inherited).
+    pub fn count(&self) -> usize {
+        [
+            self.font_family,
+            self.font_size,
+            self.line_height_factor,
+            self.color,
+            self.align,
+            self.bold,
+            self.italic,
+            self.underline,
+            self.strikethrough,
+            self.outline_width,
+            self.outline_color,
+            self.shadow,
+            self.auto_shrink_to_fit,
+        ]
+        .into_iter()
+        .filter(|flag| *flag)
+        .count()
+    }
+
+    /// True when at least one field is overridden.
+    pub fn any(&self) -> bool {
+        self.count() > 0
+    }
+}
+
+/// Blend a parent's effective style with a child's override mask/effective snapshot.
+///
+/// Inherited fields (`override == false`) copy the parent's effective value; overridden fields
+/// (`override == true`) keep the child's stored effective value.
+fn overlay_text_style(
+    parent: &TextStyle,
+    overrides: &TextStyleOverrides,
+    child: &TextStyle,
+) -> TextStyle {
+    TextStyle {
+        font_family: if overrides.font_family {
+            child.font_family.clone()
+        } else {
+            parent.font_family.clone()
+        },
+        font_size: if overrides.font_size {
+            child.font_size
+        } else {
+            parent.font_size
+        },
+        line_height_factor: if overrides.line_height_factor {
+            child.line_height_factor
+        } else {
+            parent.line_height_factor
+        },
+        color: if overrides.color {
+            child.color
+        } else {
+            parent.color
+        },
+        align: if overrides.align {
+            child.align
+        } else {
+            parent.align
+        },
+        bold: if overrides.bold {
+            child.bold
+        } else {
+            parent.bold
+        },
+        italic: if overrides.italic {
+            child.italic
+        } else {
+            parent.italic
+        },
+        underline: if overrides.underline {
+            child.underline
+        } else {
+            parent.underline
+        },
+        strikethrough: if overrides.strikethrough {
+            child.strikethrough
+        } else {
+            parent.strikethrough
+        },
+        outline_width: if overrides.outline_width {
+            child.outline_width
+        } else {
+            parent.outline_width
+        },
+        outline_color: if overrides.outline_color {
+            child.outline_color
+        } else {
+            parent.outline_color
+        },
+        shadow: if overrides.shadow {
+            child.shadow
+        } else {
+            parent.shadow
+        },
+        auto_shrink_to_fit: if overrides.auto_shrink_to_fit {
+            child.auto_shrink_to_fit
+        } else {
+            parent.auto_shrink_to_fit
+        },
+    }
+}
+
 /// A named, reusable text style stored in a document (`PublisherDocument::text_styles`).
 ///
 /// `style` holds the same [`TextStyle`] used by `ElementPayload::TextFrame` (font family/size,
 /// colour, alignment, bold/italic/underline/strikethrough, outline, shadow, auto-shrink). Styles
 /// are document content (included in `content_json` and saved with the project), not app settings.
+///
+/// Paragraph styles can be based on another style (`based_on`). In that case `style` is the
+/// **effective resolved snapshot** (kept up to date by the model, so every layout/rendering
+/// consumer can keep reading it unchanged) and `overrides` records which fields come from this
+/// style rather than the parent. Standalone styles have `based_on == None` and clear `overrides`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DocumentTextStyle {
@@ -447,6 +606,12 @@ pub struct DocumentTextStyle {
     pub id: u64,
     pub name: String,
     pub style: TextStyle,
+    /// Optional parent paragraph style. Missing/self/cyclic references are repaired to `None`.
+    #[serde(default)]
+    pub based_on: Option<u64>,
+    /// Fields inherited from `based_on`'s effective style vs overridden by this style.
+    #[serde(default)]
+    pub overrides: TextStyleOverrides,
 }
 
 impl Default for DocumentTextStyle {
@@ -455,6 +620,8 @@ impl Default for DocumentTextStyle {
             id: 0,
             name: "Text Style".to_string(),
             style: TextStyle::default(),
+            based_on: None,
+            overrides: TextStyleOverrides::default(),
         }
     }
 }
@@ -477,6 +644,10 @@ pub enum TextStyleManagerError {
     IdSpaceExhausted,
     /// No primary text frame is selected (Style Manager "Update from Selection").
     NoSelection,
+    /// The requested based-on parent paragraph style does not exist.
+    BaseNotFound,
+    /// The requested based-on parent would create a cycle (itself or a descendant).
+    BaseCycle,
 }
 
 impl TextStyleManagerError {
@@ -496,6 +667,10 @@ impl TextStyleManagerError {
             Self::NoSelection => {
                 "Select a text frame before updating a paragraph style from the selection."
                     .to_string()
+            }
+            Self::BaseNotFound => "Based-on paragraph style not found.".to_string(),
+            Self::BaseCycle => {
+                "A paragraph style cannot be based on itself or one of its descendants.".to_string()
             }
         }
     }
@@ -2827,11 +3002,21 @@ impl PublisherDocument {
         // Same-name styles are updated in place (first match wins), even when at the style cap.
         if let Some(existing) = self
             .text_styles
-            .iter_mut()
+            .iter()
             .find(|item| item.name == lookup_name)
         {
-            existing.style = clean_style;
-            return existing.id;
+            let id = existing.id;
+            // Keep a based-on child's inheritance metadata and descendants consistent with this
+            // effective-style replacement. Like the old upsert, this does not touch linked frames
+            // itself (callers such as Save Current refresh them); a damaged parent reference is
+            // detached rather than failing the upsert.
+            let based_on = existing.based_on.filter(|parent_id| {
+                *parent_id != id
+                    && self.text_style_by_id(*parent_id).is_some()
+                    && !self.text_style_descends_from(*parent_id, id)
+            });
+            let _ = self.apply_text_style_update(id, &clean_style, based_on, false);
+            return id;
         }
 
         if self.text_styles.len() >= MAX_TEXT_STYLES {
@@ -2844,8 +3029,164 @@ impl PublisherDocument {
             id,
             name: lookup_name,
             style: clean_style,
+            based_on: None,
+            overrides: TextStyleOverrides::default(),
         });
         id
+    }
+
+    /// True when `candidate_id` is `ancestor_id` or is reachable from it through `based_on`
+    /// links. The visited set keeps corrupted/cyclic input from looping forever.
+    fn text_style_descends_from(&self, candidate_id: u64, ancestor_id: u64) -> bool {
+        let mut cursor = Some(candidate_id);
+        let mut seen: HashSet<u64> = HashSet::new();
+        while let Some(id) = cursor {
+            if id == ancestor_id {
+                return true;
+            }
+            if !seen.insert(id) {
+                return false;
+            }
+            cursor = self.text_style_by_id(id).and_then(|style| style.based_on);
+        }
+        false
+    }
+
+    /// True when `parent_id` is an eligible based-on parent for style `id`: it exists, is not the
+    /// style itself, and is not one of its descendants (so no cycle would be created).
+    pub fn text_style_can_be_based_on(&self, id: u64, parent_id: u64) -> bool {
+        id != parent_id
+            && self.text_style_by_id(id).is_some()
+            && self.text_style_by_id(parent_id).is_some()
+            && !self.text_style_descends_from(parent_id, id)
+    }
+
+    /// Eligible based-on parents for style `id` (stored order): every other paragraph style
+    /// except `id` itself and its descendants.
+    pub fn text_style_base_candidates(&self, id: u64) -> Vec<(u64, String)> {
+        if self.text_style_by_id(id).is_none() {
+            return Vec::new();
+        }
+        self.text_styles
+            .iter()
+            .filter(|candidate| {
+                candidate.id != id && self.text_style_can_be_based_on(id, candidate.id)
+            })
+            .map(|candidate| (candidate.id, candidate.name.clone()))
+            .collect()
+    }
+
+    /// IDs of every style that (transitively) has `id` as its `based_on` ancestor, in deterministic
+    /// breadth-first order and excluding `id` itself. Cycles in corrupted data are guarded.
+    pub fn text_style_descendant_ids(&self, id: u64) -> Vec<u64> {
+        let mut descendants = Vec::new();
+        let mut visited: HashSet<u64> = HashSet::from([id]);
+        let mut queue: Vec<u64> = vec![id];
+        let mut cursor = 0usize;
+        while cursor < queue.len() {
+            let parent_id = queue[cursor];
+            cursor += 1;
+            let child_ids: Vec<u64> = self
+                .text_styles
+                .iter()
+                .filter(|style| style.based_on == Some(parent_id) && visited.insert(style.id))
+                .map(|style| style.id)
+                .collect();
+            for child_id in child_ids {
+                descendants.push(child_id);
+                queue.push(child_id);
+            }
+        }
+        descendants
+    }
+
+    /// Recompute the effective `style` of every descendant of `root_id` after the root's effective
+    /// style changed. Inherited fields copy the parent's new effective value, overridden fields
+    /// keep the child's stored effective value. Returns `(all_descendant_ids, changed_ids)` in
+    /// deterministic breadth-first order. Cycles are guarded by the visited set.
+    fn propagate_text_style_children(&mut self, root_id: u64) -> (Vec<u64>, Vec<u64>) {
+        let mut descendants = Vec::new();
+        let mut changed = Vec::new();
+        let Some(root_style) = self
+            .text_style_by_id(root_id)
+            .map(|style| style.style.clone())
+        else {
+            return (descendants, changed);
+        };
+        let mut queue: Vec<(u64, TextStyle)> = vec![(root_id, root_style)];
+        let mut visited: HashSet<u64> = HashSet::from([root_id]);
+        let mut cursor = 0usize;
+        while cursor < queue.len() {
+            let (parent_id, parent_style) = queue[cursor].clone();
+            cursor += 1;
+            let child_ids: Vec<u64> = self
+                .text_styles
+                .iter()
+                .filter(|style| style.based_on == Some(parent_id) && !visited.contains(&style.id))
+                .map(|style| style.id)
+                .collect();
+            for child_id in child_ids {
+                visited.insert(child_id);
+                let Some(position) = self
+                    .text_styles
+                    .iter()
+                    .position(|style| style.id == child_id)
+                else {
+                    continue;
+                };
+                let child = &self.text_styles[position];
+                let new_style = overlay_text_style(&parent_style, &child.overrides, &child.style);
+                if new_style != child.style {
+                    self.text_styles[position].style = new_style.clone();
+                    changed.push(child_id);
+                }
+                descendants.push(child_id);
+                queue.push((child_id, self.text_styles[position].style.clone()));
+            }
+        }
+        (descendants, changed)
+    }
+
+    /// Refresh every text frame linked to any id in `style_ids` with that style's effective
+    /// definition. Returns `(linked_frames, frames_changed)`; frame-only fields, text, runs and
+    /// links are preserved by [`apply_text_style_to_element`].
+    fn refresh_text_style_linked_frames(&mut self, style_ids: &[u64]) -> (usize, usize) {
+        let mut linked_frames = 0usize;
+        let mut frames_changed = 0usize;
+        for style_id in style_ids {
+            let Some(effective) = self
+                .text_style_by_id(*style_id)
+                .map(|style| style.style.clone())
+            else {
+                continue;
+            };
+            for page in self
+                .pages
+                .iter_mut()
+                .chain(std::iter::once(&mut self.master_page))
+            {
+                for elem in page.elements.values_mut() {
+                    let before_style = match &elem.payload {
+                        ElementPayload::TextFrame {
+                            paragraph_style_id: Some(linked_id),
+                            style,
+                            ..
+                        } if linked_id == style_id => Some(style.clone()),
+                        _ => None,
+                    };
+                    let Some(before_style) = before_style else {
+                        continue;
+                    };
+                    if apply_text_style_to_element(elem, &effective) {
+                        linked_frames += 1;
+                        if before_style != effective {
+                            frames_changed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        (linked_frames, frames_changed)
     }
 
     /// Return `base` if no other style uses it, otherwise the first free `"base (n)"` variant.
@@ -2908,57 +3249,134 @@ impl PublisherDocument {
     }
 
     /// Replace the definition of the paragraph style `id` with a sanitized copy of `style` and
-    /// push it to every text frame currently linked to that style.
+    /// push the result to every text frame linked to that style and its descendants.
+    ///
+    /// `style` is the desired **effective** style. For a based-on child, each field is compared
+    /// with the parent's effective value: equal fields become inherited (override cleared) and
+    /// differing fields become overrides, so setting a field back to the parent value clears the
+    /// override. The `based_on` parent itself is not changed. Descendants are re-resolved from
+    /// their override masks, and every linked frame of the edited style and its descendants is
+    /// refreshed (a changed ancestor therefore updates child and grandchild frames too).
     ///
     /// Only the frame's base `TextStyle` is replaced (via [`apply_text_style_to_element`]); its
     /// text, geometry, columns, padding, inline character runs and paragraph-style link are kept.
-    /// Returns the number of linked frames refreshed and whether the definition/frames actually
-    /// changed (see [`TextStyleDefinitionUpdate::is_noop`]); a missing ID returns
-    /// [`TextStyleManagerError::NotFound`] and changes nothing.
+    /// `report.linked_frames` counts the linked frames considered for the edited style and its
+    /// descendants; `report.frames_changed` counts those whose stored base style actually changed;
+    /// `report.definition_changed` is true when any affected style definition changed. A missing ID
+    /// returns [`TextStyleManagerError::NotFound`] and changes nothing.
     pub fn update_text_style_definition(
         &mut self,
         id: u64,
         style: &TextStyle,
     ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let current_based_on = self
+            .text_style_by_id(id)
+            .ok_or(TextStyleManagerError::NotFound)?
+            .based_on;
+        self.update_text_style_definition_with_based_on(id, style, current_based_on)
+    }
+
+    /// Replace the effective definition and based-on parent of style `id` in one operation.
+    ///
+    /// `style` is the desired effective style and `based_on` the final parent (`None` detaches).
+    /// The override mask is derived from the final parent's effective style, so the result always
+    /// satisfies `style == overlay(parent_effective, overrides, style)`. Setting a new parent keeps
+    /// the current effective look by marking every field that differs from the new parent as an
+    /// override; detaching keeps the current effective look and clears the override mask.
+    /// Self/descendant (cycle) and missing parents are rejected without changing the document.
+    /// Descendants and linked frames are then propagated/refreshed exactly as in
+    /// [`Self::update_text_style_definition`], so callers can commit the change as one transaction.
+    pub fn update_text_style_definition_with_based_on(
+        &mut self,
+        id: u64,
+        style: &TextStyle,
+        based_on: Option<u64>,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        self.apply_text_style_update(id, style, based_on, true)
+    }
+
+    /// Shared implementation for style definition updates. `refresh_linked_frames` is false only
+    /// for `upsert_text_style`, which preserves its historical "definition only" side effects while
+    /// still re-resolving descendants so inheritance stays consistent.
+    fn apply_text_style_update(
+        &mut self,
+        id: u64,
+        style: &TextStyle,
+        based_on: Option<u64>,
+        refresh_linked_frames: bool,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
         let Some(position) = self.text_styles.iter().position(|item| item.id == id) else {
             return Err(TextStyleManagerError::NotFound);
         };
-        let mut clean_style = style.clone();
-        clamp_text_style(&mut clean_style);
-        let definition_changed = self.text_styles[position].style != clean_style;
-        self.text_styles[position].style = clean_style.clone();
-
-        let mut report = TextStyleDefinitionUpdate {
-            linked_frames: 0,
-            frames_changed: 0,
-            definition_changed,
-        };
-        for page in self
-            .pages
-            .iter_mut()
-            .chain(std::iter::once(&mut self.master_page))
-        {
-            for elem in page.elements.values_mut() {
-                let before_style = match &elem.payload {
-                    ElementPayload::TextFrame {
-                        paragraph_style_id: Some(linked_id),
-                        style,
-                        ..
-                    } if *linked_id == id => Some(style.clone()),
-                    _ => None,
-                };
-                let Some(before_style) = before_style else {
-                    continue;
-                };
-                if apply_text_style_to_element(elem, &clean_style) {
-                    report.linked_frames += 1;
-                    if before_style != clean_style {
-                        report.frames_changed += 1;
-                    }
-                }
+        if let Some(parent_id) = based_on {
+            if parent_id == id {
+                return Err(TextStyleManagerError::BaseCycle);
+            }
+            if self.text_style_by_id(parent_id).is_none() {
+                return Err(TextStyleManagerError::BaseNotFound);
+            }
+            if self.text_style_descends_from(parent_id, id) {
+                return Err(TextStyleManagerError::BaseCycle);
             }
         }
-        Ok(report)
+
+        let mut clean_style = style.clone();
+        clamp_text_style(&mut clean_style);
+        let parent_style = based_on
+            .and_then(|parent_id| self.text_style_by_id(parent_id))
+            .map(|parent| parent.style.clone());
+        let overrides = parent_style
+            .as_ref()
+            .map(|parent| TextStyleOverrides::overrides_from(parent, &clean_style))
+            .unwrap_or_default();
+        // Inherited fields already equal the parent (the mask says so), so the overlay equals the
+        // requested effective style; using the overlay keeps the canonical resolved shape.
+        let effective_style = match &parent_style {
+            Some(parent) => overlay_text_style(parent, &overrides, &clean_style),
+            None => clean_style,
+        };
+        let before = &self.text_styles[position];
+        let mut definition_changed = before.based_on != based_on
+            || before.overrides != overrides
+            || before.style != effective_style;
+        self.text_styles[position].style = effective_style;
+        self.text_styles[position].based_on = based_on;
+        self.text_styles[position].overrides = overrides;
+
+        let (descendants, changed_descendants) = self.propagate_text_style_children(id);
+        if !changed_descendants.is_empty() {
+            definition_changed = true;
+        }
+        let mut touched = Vec::with_capacity(descendants.len() + 1);
+        touched.push(id);
+        touched.extend(descendants);
+        let (linked_frames, frames_changed) = if refresh_linked_frames {
+            self.refresh_text_style_linked_frames(&touched)
+        } else {
+            (0, 0)
+        };
+        Ok(TextStyleDefinitionUpdate {
+            linked_frames,
+            frames_changed,
+            definition_changed,
+        })
+    }
+
+    /// Point paragraph style `id` at a new based-on parent (`None` detaches) while preserving its
+    /// current effective look. Fields that match the new parent inherit; differing fields become
+    /// overrides. Detaching clears the override mask and leaves a standalone style. Missing parents
+    /// and self/descendant cycles are rejected without changing the document.
+    pub fn set_text_style_based_on(
+        &mut self,
+        id: u64,
+        based_on: Option<u64>,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let current_style = self
+            .text_style_by_id(id)
+            .ok_or(TextStyleManagerError::NotFound)?
+            .style
+            .clone();
+        self.update_text_style_definition_with_based_on(id, &current_style, based_on)
     }
 
     /// Duplicate the paragraph style `id` under a unique `"Copy of ..."` name with a new ID.
@@ -2987,10 +3405,14 @@ impl PublisherDocument {
         clamp_text_style(&mut style);
         let base = normalize_text_style_name(&format!("Copy of {}", source_name));
         let new_name = self.unique_text_style_name(&base, None);
+        // A duplicate is a standalone style: inherited fields are already resolved in `style`,
+        // and clearing based_on/overrides avoids sharing (or cycling with) the source's parent.
         self.text_styles.push(DocumentTextStyle {
             id: new_id,
             name: new_name,
             style,
+            based_on: None,
+            overrides: TextStyleOverrides::default(),
         });
         Ok(new_id)
     }
@@ -3078,11 +3500,21 @@ impl PublisherDocument {
     /// Style IDs are never reused (`next_text_style_id` is `max + 1`). Any text frame whose
     /// `paragraph_style_id` pointed at the removed style is unlinked (`None`); its explicit
     /// `TextStyle` is left intact so the frame keeps its formatting.
+    ///
+    /// Styles based on the removed style are detached: their `based_on` and override mask are
+    /// cleared while their effective `style` (already a resolved snapshot) is kept, so children
+    /// become standalone styles with the same look. Their own descendants stay attached to them.
     pub fn delete_text_style(&mut self, id: u64) -> bool {
         let Some(pos) = self.text_styles.iter().position(|item| item.id == id) else {
             return false;
         };
         self.text_styles.remove(pos);
+        for style in &mut self.text_styles {
+            if style.based_on == Some(id) {
+                style.based_on = None;
+                style.overrides = TextStyleOverrides::default();
+            }
+        }
         for page in self
             .pages
             .iter_mut()
@@ -3638,7 +4070,14 @@ impl PublisherDocument {
     /// Normalize named text styles: cap the list at [`MAX_TEXT_STYLES`], keep the first valid
     /// positive ID of each style and reassign duplicate/zero IDs from `max_valid_id + 1`, trim and
     /// cap names (with a `"Text Style {id}"` fallback for blank names), and clamp style values.
-    /// ID-space overflow is validated by `repair_loaded_document` before this runs.
+    ///
+    /// Based-on inheritance is then sanitized: a `based_on` that is missing, points at itself, or
+    /// participates in a cycle is cleared (a cycle is broken by detaching its highest-ID member,
+    /// deterministically) together with the override mask, while the style's current effective
+    /// `style` snapshot is kept. Standalone styles always clear stray override bits. Finally each
+    /// attached style's effective `style` is re-resolved from its parent and override mask, so
+    /// grandchildren follow changes through the chain. ID-space overflow is validated by
+    /// `repair_loaded_document` before this runs.
     fn repair_text_styles(&mut self, max_valid_id: u64) {
         if self.text_styles.len() > MAX_TEXT_STYLES {
             self.text_styles.truncate(MAX_TEXT_STYLES);
@@ -3659,6 +4098,36 @@ impl PublisherDocument {
             }
             clamp_text_style(&mut text_style.style);
         }
+        let valid_ids: HashSet<u64> = self.text_styles.iter().map(|style| style.id).collect();
+        for style in &mut self.text_styles {
+            match style.based_on {
+                Some(parent_id) if parent_id != style.id && valid_ids.contains(&parent_id) => {}
+                _ => {
+                    style.based_on = None;
+                    style.overrides = TextStyleOverrides::default();
+                }
+            }
+            if style.based_on.is_none() {
+                style.overrides = TextStyleOverrides::default();
+            }
+        }
+        // Break one cycle per iteration (highest-ID member detached); bounded by the style count.
+        while let Some(cycle) = find_text_style_cycle(&self.text_styles) {
+            let Some(break_id) = cycle.into_iter().max() else {
+                break;
+            };
+            if let Some(style) = self
+                .text_styles
+                .iter_mut()
+                .find(|style| style.id == break_id)
+            {
+                style.based_on = None;
+                style.overrides = TextStyleOverrides::default();
+            } else {
+                break;
+            }
+        }
+        resolve_text_style_effective_values(&mut self.text_styles);
     }
 
     /// Normalize named character styles: cap the list at [`MAX_CHARACTER_STYLES`], keep the first
@@ -4056,6 +4525,66 @@ impl PublisherDocument {
                 "Text style ID space is exhausted (u64 overflow); cannot allocate another style ID."
                     .to_string(),
             );
+        }
+        // Based-on inheritance must already be in the canonical shape repair produces: valid
+        // acyclic references, no override bits on standalone styles, and an effective snapshot
+        // equal to the parent/override overlay (so reopening/saving never silently changes it).
+        for (idx, text_style) in self.text_styles.iter().enumerate() {
+            let context = format!("Text style #{} ('{}')", idx + 1, text_style.name);
+            match text_style.based_on {
+                Some(parent_id) => {
+                    if parent_id == text_style.id {
+                        return Err(format!(
+                            "{}: based_on must not reference the style itself.",
+                            context
+                        ));
+                    }
+                    if !text_style_ids.contains(&parent_id) {
+                        return Err(format!(
+                            "{}: based_on references missing text style ID {}.",
+                            context, parent_id
+                        ));
+                    }
+                    let mut cursor = Some(parent_id);
+                    let mut seen: HashSet<u64> = HashSet::new();
+                    while let Some(ancestor_id) = cursor {
+                        if ancestor_id == text_style.id {
+                            return Err(format!(
+                                "{}: based_on creates a paragraph style inheritance cycle.",
+                                context
+                            ));
+                        }
+                        if !seen.insert(ancestor_id) {
+                            return Err(format!(
+                                "{}: based_on chain contains a paragraph style inheritance cycle.",
+                                context
+                            ));
+                        }
+                        cursor = self
+                            .text_style_by_id(ancestor_id)
+                            .and_then(|ancestor| ancestor.based_on);
+                    }
+                    let Some(parent) = self.text_style_by_id(parent_id) else {
+                        continue;
+                    };
+                    let expected =
+                        overlay_text_style(&parent.style, &text_style.overrides, &text_style.style);
+                    if expected != text_style.style {
+                        return Err(format!(
+                            "{}: effective style does not match its based_on parent and overrides.",
+                            context
+                        ));
+                    }
+                }
+                None => {
+                    if text_style.overrides != TextStyleOverrides::default() {
+                        return Err(format!(
+                            "{}: standalone styles must not store override flags.",
+                            context
+                        ));
+                    }
+                }
+            }
         }
 
         // Named character styles: bounded list, positive unique IDs, trimmed names, sanitized
@@ -4593,6 +5122,73 @@ fn clamp_text_style(style: &mut TextStyle) {
     clamp_shadow(&mut style.shadow);
     if style.font_family.trim().is_empty() {
         style.font_family = "Segoe UI".to_string();
+    }
+}
+
+/// Return the IDs of the first `based_on` cycle found in stored order, or `None` when the graph is
+/// acyclic. Missing references and self-links are ignored here (the caller clears them first).
+fn find_text_style_cycle(styles: &[DocumentTextStyle]) -> Option<Vec<u64>> {
+    for start in styles {
+        let mut path: Vec<u64> = Vec::new();
+        let mut positions: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut cursor = Some(start.id);
+        while let Some(id) = cursor {
+            if let Some(&position) = positions.get(&id) {
+                return Some(path[position..].to_vec());
+            }
+            positions.insert(id, path.len());
+            path.push(id);
+            cursor = styles
+                .iter()
+                .find(|style| style.id == id)
+                .and_then(|style| style.based_on);
+        }
+    }
+    None
+}
+
+/// Re-resolve every attached style's effective `style` snapshot from its parent's effective value
+/// and its override mask. The caller guarantees references exist and the graph is acyclic; the
+/// chain walk still guards against malformed input, and standalone styles keep their own snapshot.
+fn resolve_text_style_effective_values(styles: &mut [DocumentTextStyle]) {
+    let mut resolved: BTreeMap<u64, TextStyle> = BTreeMap::new();
+    for index in 0..styles.len() {
+        let start_id = styles[index].id;
+        if resolved.contains_key(&start_id) {
+            continue;
+        }
+        let mut chain: Vec<usize> = vec![index];
+        while let Some(parent_id) = styles[*chain.last().unwrap()].based_on {
+            if resolved.contains_key(&parent_id) {
+                break;
+            }
+            let Some(parent_index) = styles.iter().position(|style| style.id == parent_id) else {
+                break;
+            };
+            // Defensive: repair already broke cycles, and this stops a corrupted input from looping.
+            if chain.contains(&parent_index) {
+                break;
+            }
+            chain.push(parent_index);
+        }
+        for &chain_index in chain.iter().rev() {
+            let style = &styles[chain_index];
+            let effective = match style
+                .based_on
+                .and_then(|parent_id| resolved.get(&parent_id).cloned())
+            {
+                Some(parent_effective) => {
+                    overlay_text_style(&parent_effective, &style.overrides, &style.style)
+                }
+                None => style.style.clone(),
+            };
+            resolved.insert(style.id, effective);
+        }
+    }
+    for style in styles {
+        if let Some(effective) = resolved.get(&style.id) {
+            style.style = effective.clone();
+        }
     }
 }
 
@@ -10519,6 +11115,7 @@ mod tests {
             id: u64::MAX - 1,
             name: "Last".to_string(),
             style: base.clone(),
+            ..Default::default()
         });
         assert_eq!(doc.next_text_style_id(), u64::MAX);
         assert_eq!(doc.upsert_text_style("Overflow", &base), 0);
@@ -10628,16 +11225,19 @@ mod tests {
                     font_size: 0.0,
                     ..Default::default()
                 },
+                ..Default::default()
             },
             DocumentTextStyle {
                 id: 5,
                 name: "Dup".to_string(),
                 style: TextStyle::default(),
+                ..Default::default()
             },
             DocumentTextStyle {
                 id: 0,
                 name: " \t ".to_string(),
                 style: TextStyle::default(),
+                ..Default::default()
             },
             DocumentTextStyle {
                 id: 7,
@@ -10646,11 +11246,13 @@ mod tests {
                     font_family: "   ".to_string(),
                     ..Default::default()
                 },
+                ..Default::default()
             },
             DocumentTextStyle {
                 id: 7,
                 name: "  Heading  ".to_string(),
                 style: TextStyle::default(),
+                ..Default::default()
             },
         ];
         doc.repair_loaded_document().unwrap();
@@ -10690,6 +11292,7 @@ mod tests {
                     String::new()
                 },
                 style: TextStyle::default(),
+                ..Default::default()
             })
             .collect();
         doc.repair_loaded_document().unwrap();
@@ -10713,6 +11316,7 @@ mod tests {
                     id,
                     name: format!("S{index}"),
                     style: TextStyle::default(),
+                    ..Default::default()
                 })
                 .collect();
             let err = doc.repair_loaded_document().unwrap_err();
@@ -10724,6 +11328,7 @@ mod tests {
             id: u64::MAX - 1,
             name: "Last".to_string(),
             style: TextStyle::default(),
+            ..Default::default()
         }];
         doc.repair_loaded_document().unwrap();
         assert_eq!(doc.text_styles[0].id, u64::MAX - 1);
@@ -10739,6 +11344,7 @@ mod tests {
                 font_size: f32::NAN,
                 ..Default::default()
             },
+            ..Default::default()
         }];
         let err = doc.repair_loaded_document().unwrap_err();
         assert!(err.contains("Text style #1"), "unexpected error: {err}");
@@ -10757,6 +11363,7 @@ mod tests {
                 },
                 ..Default::default()
             },
+            ..Default::default()
         }];
         assert!(doc.validate_for_save().unwrap_err().contains("blur"));
         assert!(doc.repair_loaded_document().unwrap_err().contains("blur"));
@@ -10770,6 +11377,7 @@ mod tests {
             id: 1,
             name: "Body".to_string(),
             style: TextStyle::default(),
+            ..Default::default()
         }];
         assert!(doc.validate_for_save().is_ok());
 
@@ -10779,6 +11387,7 @@ mod tests {
             id: 0,
             name: "Body".to_string(),
             style: TextStyle::default(),
+            ..Default::default()
         }];
         let err = doc.validate_for_save().unwrap_err();
         assert!(err.contains("id 0"), "unexpected error: {err}");
@@ -10790,11 +11399,13 @@ mod tests {
                 id: 4,
                 name: "A".to_string(),
                 style: TextStyle::default(),
+                ..Default::default()
             },
             DocumentTextStyle {
                 id: 4,
                 name: "B".to_string(),
                 style: TextStyle::default(),
+                ..Default::default()
             },
         ];
         let err = doc.validate_for_save().unwrap_err();
@@ -10809,6 +11420,7 @@ mod tests {
             id: 1,
             name: String::new(),
             style: TextStyle::default(),
+            ..Default::default()
         }];
         let err = doc.validate_for_save().unwrap_err();
         assert!(err.contains("non-empty"), "unexpected error: {err}");
@@ -10819,6 +11431,7 @@ mod tests {
             id: 1,
             name: " Body ".to_string(),
             style: TextStyle::default(),
+            ..Default::default()
         }];
         let err = doc.validate_for_save().unwrap_err();
         assert!(err.contains("trimmed"), "unexpected error: {err}");
@@ -10829,6 +11442,7 @@ mod tests {
             id: 1,
             name: "x".repeat(MAX_TEXT_STYLE_NAME_CHARS + 1),
             style: TextStyle::default(),
+            ..Default::default()
         }];
         let err = doc.validate_for_save().unwrap_err();
         assert!(err.contains("longer than"), "unexpected error: {err}");
@@ -10840,6 +11454,7 @@ mod tests {
                 id: index as u64 + 1,
                 name: format!("S{index}"),
                 style: TextStyle::default(),
+                ..Default::default()
             })
             .collect();
         let err = doc.validate_for_save().unwrap_err();
@@ -10852,6 +11467,7 @@ mod tests {
             id: u64::MAX,
             name: "Last".to_string(),
             style: TextStyle::default(),
+            ..Default::default()
         }];
         let err = doc.validate_for_save().unwrap_err();
         assert!(err.contains("exhausted"), "unexpected error: {err}");
@@ -11186,6 +11802,7 @@ mod tests {
             id: u64::MAX - 1,
             name: "Last".to_string(),
             style: body,
+            ..Default::default()
         });
         assert_eq!(
             exhausted.duplicate_text_style(u64::MAX - 1),
@@ -11318,6 +11935,1037 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
+    // based-on paragraph style inheritance
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn text_style_inheritance_serde_defaults_and_legacy_load() {
+        // Legacy style objects without based_on/overrides load as standalone styles.
+        let legacy: DocumentTextStyle = serde_json::from_str(
+            r#"{"id": 7, "name": "Legacy", "style": {"font_size": 20.0, "bold": true}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.id, 7);
+        assert_eq!(legacy.style.font_size, 20.0);
+        assert!(legacy.style.bold);
+        assert_eq!(legacy.based_on, None);
+        assert_eq!(legacy.overrides, TextStyleOverrides::default());
+
+        // A legacy document whose child style has based_on but no override mask inherits every
+        // field from its parent during repair and remains saveable.
+        let parent_style = heading_style();
+        let mut doc = blank_doc();
+        doc.text_styles = vec![
+            DocumentTextStyle {
+                id: 1,
+                name: "Parent".to_string(),
+                style: parent_style.clone(),
+                ..Default::default()
+            },
+            DocumentTextStyle {
+                id: 2,
+                name: "Child".to_string(),
+                style: TextStyle {
+                    font_family: "Courier New".to_string(),
+                    font_size: 8.0,
+                    ..Default::default()
+                },
+                based_on: Some(1),
+                ..Default::default()
+            },
+        ];
+        doc.repair_loaded_document().unwrap();
+        let child = doc.text_style_by_id(2).unwrap();
+        assert_eq!(child.based_on, Some(1));
+        assert_eq!(child.overrides, TextStyleOverrides::default());
+        assert_eq!(child.style, parent_style);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Inheritance metadata round-trips through serde and is included in the document's
+        // content baseline (dirty/fingerprint tracking).
+        let mut doc = blank_doc();
+        let parent = doc.upsert_text_style("Parent", &heading_style());
+        let child_style = TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 30.0,
+            bold: true,
+            ..Default::default()
+        };
+        let child = doc.upsert_text_style("Child", &child_style);
+        doc.set_text_style_based_on(child, Some(parent)).unwrap();
+        let before = serde_json::to_value(&doc.text_styles).unwrap();
+        let loaded: PublisherDocument =
+            serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&loaded.text_styles).unwrap(), before);
+        let loaded_child = loaded.text_style_by_id(child).unwrap();
+        assert_eq!(loaded_child.based_on, Some(parent));
+        assert!(loaded_child.overrides.any());
+        let content: serde_json::Value =
+            serde_json::from_str(&doc.content_json(&PrintSetupSettings::default())).unwrap();
+        assert_eq!(content["text_styles"][1]["based_on"], parent);
+        assert!(content["text_styles"][1]["overrides"].is_object());
+        assert_eq!(
+            TextStyleOverrides::overrides_from(&child_style, &child_style),
+            TextStyleOverrides::default(),
+            "identical styles have no override bits"
+        );
+    }
+
+    #[test]
+    fn text_style_inheritance_resolves_children_and_grandchildren() {
+        let mut doc = blank_doc();
+        let base_style = TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 18.0,
+            line_height_factor: 1.4,
+            color: [1, 2, 3, 255],
+            align: HorizontalAlign::Center,
+            bold: true,
+            ..Default::default()
+        };
+        let parent = doc.upsert_text_style("Parent", &base_style);
+        let child = doc.upsert_text_style("Child", &base_style);
+        let grandchild = doc.upsert_text_style("Grandchild", &base_style);
+
+        // Attaching a style equal to its new parent produces no overrides.
+        let report = doc.set_text_style_based_on(child, Some(parent)).unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(doc.text_style_by_id(child).unwrap().based_on, Some(parent));
+        assert_eq!(
+            doc.text_style_by_id(child).unwrap().overrides,
+            TextStyleOverrides::default()
+        );
+        assert_eq!(doc.text_style_by_id(child).unwrap().style, base_style);
+        doc.set_text_style_based_on(grandchild, Some(child))
+            .unwrap();
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().overrides,
+            TextStyleOverrides::default()
+        );
+
+        // Changing the parent propagates through the whole chain without creating overrides.
+        let new_parent_style = TextStyle {
+            font_family: "Inter".to_string(),
+            font_size: 22.0,
+            line_height_factor: 1.6,
+            color: [9, 9, 9, 255],
+            align: HorizontalAlign::Right,
+            italic: true,
+            ..Default::default()
+        };
+        let report = doc
+            .update_text_style_definition(parent, &new_parent_style)
+            .unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(doc.text_style_by_id(child).unwrap().style, new_parent_style);
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().style,
+            new_parent_style
+        );
+        assert_eq!(
+            doc.text_style_by_id(child).unwrap().overrides,
+            TextStyleOverrides::default()
+        );
+
+        // Editing the child marks only the fields that differ from its parent as overrides.
+        let mut child_override = new_parent_style.clone();
+        child_override.bold = true;
+        child_override.color = [200, 0, 0, 255];
+        let report = doc
+            .update_text_style_definition(child, &child_override)
+            .unwrap();
+        assert!(report.definition_changed);
+        let stored_child = doc.text_style_by_id(child).unwrap();
+        assert_eq!(stored_child.style, child_override);
+        assert!(stored_child.overrides.bold);
+        assert!(stored_child.overrides.color);
+        assert!(!stored_child.overrides.font_family);
+        assert!(!stored_child.overrides.font_size);
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().style,
+            child_override,
+            "grandchild follows the child's resolved effective style"
+        );
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().overrides,
+            TextStyleOverrides::default()
+        );
+
+        // A later parent edit still reaches inherited fields and preserves the child's overrides;
+        // the grandchild takes the child's new resolved style.
+        let mut next_parent_style = new_parent_style.clone();
+        next_parent_style.font_family = "Arial".to_string();
+        next_parent_style.underline = true;
+        next_parent_style.outline_width = 1.5;
+        doc.update_text_style_definition(parent, &next_parent_style)
+            .unwrap();
+        let mut expected_child = next_parent_style.clone();
+        expected_child.bold = true;
+        expected_child.color = [200, 0, 0, 255];
+        let stored_child = doc.text_style_by_id(child).unwrap();
+        assert_eq!(stored_child.style, expected_child);
+        assert!(stored_child.overrides.bold);
+        assert!(stored_child.overrides.color);
+        assert!(!stored_child.overrides.font_family);
+        assert!(!stored_child.overrides.underline);
+        assert!(!stored_child.overrides.outline_width);
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().style,
+            expected_child
+        );
+
+        // Setting the overridden field back to the parent's effective value clears just that
+        // override; the other override and the rest of the style stay intact.
+        let mut cleared_child = expected_child.clone();
+        cleared_child.bold = next_parent_style.bold;
+        let report = doc
+            .update_text_style_definition(child, &cleared_child)
+            .unwrap();
+        assert!(report.definition_changed);
+        let stored_child = doc.text_style_by_id(child).unwrap();
+        assert!(!stored_child.overrides.bold);
+        assert!(stored_child.overrides.color);
+        assert_eq!(stored_child.style.bold, next_parent_style.bold);
+        assert_eq!(stored_child.style, cleared_child);
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().style,
+            cleared_child
+        );
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_inheritance_refreshes_linked_frames_and_preserves_fields() {
+        let mut doc = blank_doc();
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: 5,
+            name: "Strong".to_string(),
+            overrides: CharacterStyleOverrides {
+                bold: Some(true),
+                ..Default::default()
+            },
+        });
+        let base_style = TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 18.0,
+            ..Default::default()
+        };
+        let parent = doc.upsert_text_style("Parent", &base_style);
+        let child = doc.upsert_text_style("Child", &base_style);
+        let grandchild = doc.upsert_text_style("Grandchild", &base_style);
+        doc.set_text_style_based_on(child, Some(parent)).unwrap();
+        doc.set_text_style_based_on(grandchild, Some(child))
+            .unwrap();
+
+        let runs = vec![TextStyleRun {
+            start: 0,
+            end: 4,
+            style_id: 5,
+        }];
+        let mut parent_frame = text_element(10, "Parent frame", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut parent_frame.payload
+        {
+            *paragraph_style_id = Some(parent);
+        }
+        doc.pages[0].elements.insert(10, parent_frame);
+
+        let mut child_frame = text_element(11, "Hello world", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id,
+            runs: target_runs,
+            columns,
+            first_line_indent_pt,
+            hyphenate,
+            padding_pt,
+            ..
+        } = &mut child_frame.payload
+        {
+            *paragraph_style_id = Some(child);
+            *target_runs = runs.clone();
+            *columns = 2;
+            *first_line_indent_pt = 12.5;
+            *hyphenate = true;
+            *padding_pt = [1.0, 2.0, 3.0, 4.0];
+        }
+        doc.pages[0].elements.insert(11, child_frame);
+
+        let mut grandchild_frame = text_element(12, "Master footer", 200.0, 40.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut grandchild_frame.payload
+        {
+            *paragraph_style_id = Some(grandchild);
+        }
+        doc.master_page.elements.insert(12, grandchild_frame);
+
+        let mut unlinked = text_element(13, "Unlinked", 200.0, 80.0);
+        if let ElementPayload::TextFrame { style, .. } = &mut unlinked.payload {
+            style.font_family = "Courier New".to_string();
+            style.bold = true;
+        }
+        doc.pages[0].elements.insert(13, unlinked);
+        let unlinked_before = serde_json::to_value(&doc.pages[0].elements[&13].payload).unwrap();
+
+        // A parent definition change refreshes parent, child and grandchild linked frames.
+        let new_parent_style = TextStyle {
+            font_family: "Inter".to_string(),
+            font_size: 21.0,
+            ..Default::default()
+        };
+        let report = doc
+            .update_text_style_definition(parent, &new_parent_style)
+            .unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(report.linked_frames, 3);
+        assert_eq!(report.frames_changed, 3);
+        for (page_idx, elem_id) in [(Some(0), 10u64), (Some(0), 11), (None, 12)] {
+            let elem = match page_idx {
+                Some(idx) => &doc.pages[idx].elements[&elem_id],
+                None => &doc.master_page.elements[&elem_id],
+            };
+            let ElementPayload::TextFrame { style, .. } = &elem.payload else {
+                panic!("expected TextFrame");
+            };
+            assert_eq!(style, &new_parent_style);
+        }
+        let ElementPayload::TextFrame {
+            text,
+            paragraph_style_id,
+            runs: after_runs,
+            columns,
+            first_line_indent_pt,
+            hyphenate,
+            padding_pt,
+            style: child_frame_style,
+            ..
+        } = &doc.pages[0].elements[&11].payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(text, "Hello world");
+        assert_eq!(*paragraph_style_id, Some(child));
+        assert_eq!(after_runs, &runs);
+        assert_eq!(*columns, 2);
+        assert_eq!(*first_line_indent_pt, 12.5);
+        assert!(*hyphenate);
+        assert_eq!(*padding_pt, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(child_frame_style, &new_parent_style);
+        assert_eq!(
+            serde_json::to_value(&doc.pages[0].elements[&13].payload).unwrap(),
+            unlinked_before,
+            "unlinked frames are not touched"
+        );
+
+        // A child override survives the next parent edit while inherited fields still update.
+        let mut child_override = new_parent_style.clone();
+        child_override.bold = true;
+        doc.update_text_style_definition(child, &child_override)
+            .unwrap();
+        let mut next_parent_style = new_parent_style.clone();
+        next_parent_style.font_size = 24.0;
+        next_parent_style.color = [5, 6, 7, 255];
+        let report = doc
+            .update_text_style_definition(parent, &next_parent_style)
+            .unwrap();
+        assert_eq!(report.linked_frames, 3);
+        assert_eq!(report.frames_changed, 3);
+        let mut expected_child = next_parent_style.clone();
+        expected_child.bold = true;
+        let ElementPayload::TextFrame {
+            style: child_frame_style,
+            ..
+        } = &doc.pages[0].elements[&11].payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(child_frame_style, &expected_child);
+        let ElementPayload::TextFrame {
+            style: grandchild_frame_style,
+            paragraph_style_id,
+            ..
+        } = &doc.master_page.elements[&12].payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(grandchild_frame_style, &expected_child);
+        assert_eq!(*paragraph_style_id, Some(grandchild));
+        let ElementPayload::TextFrame {
+            style: parent_frame_style,
+            ..
+        } = &doc.pages[0].elements[&10].payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(parent_frame_style, &next_parent_style);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_inheritance_rejects_cycles_and_switches_or_detaches_bases() {
+        let mut doc = blank_doc();
+        let parent1_style = TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 20.0,
+            bold: true,
+            ..Default::default()
+        };
+        let parent2_style = TextStyle {
+            font_family: "Arial".to_string(),
+            font_size: 14.0,
+            italic: true,
+            ..Default::default()
+        };
+        let child_style = TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 16.0,
+            color: [1, 2, 3, 255],
+            ..Default::default()
+        };
+        let parent1 = doc.upsert_text_style("Parent 1", &parent1_style);
+        let parent2 = doc.upsert_text_style("Parent 2", &parent2_style);
+        let child = doc.upsert_text_style("Child", &child_style);
+        let grandchild = doc.upsert_text_style("Grandchild", &child_style);
+        doc.set_text_style_based_on(child, Some(parent1)).unwrap();
+        doc.set_text_style_based_on(grandchild, Some(child))
+            .unwrap();
+        assert_eq!(doc.text_style_by_id(child).unwrap().style, child_style);
+
+        // Eligible parents exclude the style itself and its descendants.
+        let candidates = doc.text_style_base_candidates(child);
+        let candidate_ids: Vec<u64> = candidates.iter().map(|(id, _)| *id).collect();
+        assert!(candidate_ids.contains(&parent1));
+        assert!(candidate_ids.contains(&parent2));
+        assert!(!candidate_ids.contains(&child));
+        assert!(!candidate_ids.contains(&grandchild));
+        assert!(doc.text_style_can_be_based_on(child, parent2));
+        assert!(!doc.text_style_can_be_based_on(child, child));
+        assert!(!doc.text_style_can_be_based_on(parent1, child));
+        assert!(!doc.text_style_can_be_based_on(parent1, grandchild));
+
+        let baseline = doc.content_json(&PrintSetupSettings::default());
+        assert_eq!(
+            doc.set_text_style_based_on(child, Some(999)),
+            Err(TextStyleManagerError::BaseNotFound)
+        );
+        assert_eq!(
+            doc.set_text_style_based_on(child, Some(child)),
+            Err(TextStyleManagerError::BaseCycle)
+        );
+        assert_eq!(
+            doc.set_text_style_based_on(child, Some(grandchild)),
+            Err(TextStyleManagerError::BaseCycle)
+        );
+        assert_eq!(
+            doc.set_text_style_based_on(parent1, Some(child)),
+            Err(TextStyleManagerError::BaseCycle)
+        );
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+
+        // Switching the base preserves the effective look and derives overrides vs the new parent.
+        let report = doc.set_text_style_based_on(child, Some(parent2)).unwrap();
+        assert!(report.definition_changed);
+        let stored_child = doc.text_style_by_id(child).unwrap();
+        assert_eq!(stored_child.based_on, Some(parent2));
+        assert_eq!(stored_child.style, child_style);
+        assert_eq!(
+            stored_child.overrides,
+            TextStyleOverrides::overrides_from(&parent2_style, &child_style)
+        );
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().style,
+            child_style,
+            "grandchild keeps its look when the child's base changes"
+        );
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().based_on,
+            Some(child)
+        );
+
+        // Detaching preserves the effective look, clears override bits and leaves descendants
+        // attached to this (now standalone) style.
+        let report = doc.set_text_style_based_on(child, None).unwrap();
+        assert!(report.definition_changed);
+        let stored_child = doc.text_style_by_id(child).unwrap();
+        assert_eq!(stored_child.based_on, None);
+        assert_eq!(stored_child.overrides, TextStyleOverrides::default());
+        assert_eq!(stored_child.style, child_style);
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().based_on,
+            Some(child)
+        );
+        assert_eq!(doc.text_style_by_id(grandchild).unwrap().style, child_style);
+        // Re-attaching and applying the same base again is a no-op.
+        doc.set_text_style_based_on(child, Some(parent1)).unwrap();
+        let baseline = doc.content_json(&PrintSetupSettings::default());
+        let report = doc.set_text_style_based_on(child, Some(parent1)).unwrap();
+        assert!(report.is_noop());
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_inheritance_delete_and_duplicate_are_safe() {
+        let mut doc = blank_doc();
+        let parent_style = heading_style();
+        let child_style = TextStyle {
+            bold: true,
+            color: [5, 6, 7, 255],
+            ..parent_style.clone()
+        };
+        let grandchild_style = TextStyle {
+            italic: true,
+            ..child_style.clone()
+        };
+        let parent = doc.upsert_text_style("Parent", &parent_style);
+        let child = doc.upsert_text_style("Child", &child_style);
+        let grandchild = doc.upsert_text_style("Grandchild", &grandchild_style);
+        doc.set_text_style_based_on(child, Some(parent)).unwrap();
+        doc.set_text_style_based_on(grandchild, Some(child))
+            .unwrap();
+        assert_eq!(doc.text_style_by_id(child).unwrap().style, child_style);
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().style,
+            grandchild_style
+        );
+
+        let mut parent_frame = text_element(20, "Parent", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id,
+            style,
+            ..
+        } = &mut parent_frame.payload
+        {
+            *paragraph_style_id = Some(parent);
+            *style = parent_style.clone();
+        }
+        doc.pages[0].elements.insert(20, parent_frame);
+        let mut child_frame = text_element(21, "Child", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id,
+            style,
+            ..
+        } = &mut child_frame.payload
+        {
+            *paragraph_style_id = Some(child);
+            *style = child_style.clone();
+        }
+        doc.pages[0].elements.insert(21, child_frame);
+        let mut grandchild_frame = text_element(22, "Grandchild", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id,
+            style,
+            ..
+        } = &mut grandchild_frame.payload
+        {
+            *paragraph_style_id = Some(grandchild);
+            *style = grandchild_style.clone();
+        }
+        doc.pages[0].elements.insert(22, grandchild_frame);
+
+        // Deleting a parent detaches its direct children, keeps their effective style, and leaves
+        // grandchildren attached to those children. Linked frames keep their look and links except
+        // for frames of the deleted style, which are unlinked (existing behavior).
+        assert!(doc.delete_text_style(parent));
+        assert!(doc.text_style_by_id(parent).is_none());
+        let stored_child = doc.text_style_by_id(child).unwrap();
+        assert_eq!(stored_child.based_on, None);
+        assert_eq!(stored_child.overrides, TextStyleOverrides::default());
+        assert_eq!(stored_child.style, child_style);
+        let stored_grandchild = doc.text_style_by_id(grandchild).unwrap();
+        assert_eq!(stored_grandchild.based_on, Some(child));
+        assert_eq!(stored_grandchild.style, grandchild_style);
+        let ElementPayload::TextFrame {
+            paragraph_style_id,
+            style,
+            ..
+        } = &doc.pages[0].elements[&20].payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(*paragraph_style_id, None);
+        assert_eq!(style, &parent_style);
+        for (elem_id, expected_link, expected_style) in [
+            (21u64, Some(child), &child_style),
+            (22, Some(grandchild), &grandchild_style),
+        ] {
+            let ElementPayload::TextFrame {
+                paragraph_style_id,
+                style,
+                ..
+            } = &doc.pages[0].elements[&elem_id].payload
+            else {
+                panic!("expected TextFrame");
+            };
+            assert_eq!(*paragraph_style_id, expected_link);
+            assert_eq!(style, expected_style);
+        }
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Deleting a middle style detaches its children too, without corrupting their effective
+        // style or the surviving parent chain.
+        let mut chain = blank_doc();
+        let top = chain.upsert_text_style("Top", &parent_style);
+        let middle = chain.upsert_text_style("Middle", &child_style);
+        let leaf = chain.upsert_text_style("Leaf", &grandchild_style);
+        chain.set_text_style_based_on(middle, Some(top)).unwrap();
+        chain.set_text_style_based_on(leaf, Some(middle)).unwrap();
+        assert!(chain.delete_text_style(middle));
+        let stored_leaf = chain.text_style_by_id(leaf).unwrap();
+        assert_eq!(stored_leaf.based_on, None);
+        assert_eq!(stored_leaf.overrides, TextStyleOverrides::default());
+        assert_eq!(stored_leaf.style, grandchild_style);
+        assert_eq!(chain.text_style_by_id(top).unwrap().based_on, None);
+        assert!(chain.validate_for_save().is_ok());
+
+        // Duplicates are standalone copies of the resolved effective style: no based_on, no
+        // overrides, no linked frames, and no cycle back to the source's chain.
+        let copy_parent = doc.duplicate_text_style(child).unwrap();
+        let copied = doc.text_style_by_id(copy_parent).unwrap().clone();
+        assert_eq!(copied.based_on, None);
+        assert_eq!(copied.overrides, TextStyleOverrides::default());
+        assert_eq!(copied.style, child_style);
+        assert_eq!(doc.text_style_usage(copy_parent).frames(), 0);
+        // Duplicating a style that still has a based_on parent resolves only its effective style.
+        let mut inherited = blank_doc();
+        let base = inherited.upsert_text_style("Base", &parent_style);
+        let derived = inherited.upsert_text_style("Derived", &child_style);
+        inherited
+            .set_text_style_based_on(derived, Some(base))
+            .unwrap();
+        let copy = inherited.duplicate_text_style(derived).unwrap();
+        let copied = inherited.text_style_by_id(copy).unwrap();
+        assert_eq!(copied.based_on, None);
+        assert_eq!(copied.overrides, TextStyleOverrides::default());
+        assert_eq!(copied.style, child_style);
+        assert_eq!(
+            inherited.text_style_by_id(derived).unwrap().based_on,
+            Some(base),
+            "the source keeps its inheritance"
+        );
+        assert!(inherited.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_inheritance_repair_clears_bad_bases_and_cycles() {
+        // Missing parent: detach, clear overrides, keep the current effective snapshot.
+        let mut doc = blank_doc();
+        let child_style = TextStyle {
+            font_size: 19.0,
+            bold: true,
+            ..Default::default()
+        };
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Orphan".to_string(),
+            style: child_style.clone(),
+            based_on: Some(99),
+            overrides: TextStyleOverrides {
+                font_size: true,
+                ..Default::default()
+            },
+        }];
+        doc.repair_loaded_document().unwrap();
+        let orphan = doc.text_style_by_id(1).unwrap();
+        assert_eq!(orphan.based_on, None);
+        assert_eq!(orphan.overrides, TextStyleOverrides::default());
+        assert_eq!(orphan.style, child_style);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Self reference: same treatment.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Self".to_string(),
+            style: heading_style(),
+            based_on: Some(1),
+            overrides: TextStyleOverrides {
+                bold: true,
+                ..Default::default()
+            },
+        }];
+        doc.repair_loaded_document().unwrap();
+        let stored = doc.text_style_by_id(1).unwrap();
+        assert_eq!(stored.based_on, None);
+        assert_eq!(stored.overrides, TextStyleOverrides::default());
+        assert_eq!(stored.style, heading_style());
+        assert!(doc.validate_for_save().is_ok());
+
+        // Two-style cycle: the highest-ID member is detached, its effective style is kept, and the
+        // remaining member's effective style is re-resolved from it. Repair is idempotent.
+        let style_a = TextStyle {
+            font_size: 20.0,
+            ..Default::default()
+        };
+        let style_b = TextStyle {
+            font_size: 30.0,
+            ..Default::default()
+        };
+        let mut doc = blank_doc();
+        doc.text_styles = vec![
+            DocumentTextStyle {
+                id: 1,
+                name: "A".to_string(),
+                style: style_a.clone(),
+                based_on: Some(2),
+                overrides: TextStyleOverrides::overrides_from(&style_b, &style_a),
+            },
+            DocumentTextStyle {
+                id: 2,
+                name: "B".to_string(),
+                style: style_b.clone(),
+                based_on: Some(1),
+                overrides: TextStyleOverrides::overrides_from(&style_a, &style_b),
+            },
+        ];
+        doc.repair_loaded_document().unwrap();
+        let a = doc.text_style_by_id(1).unwrap().clone();
+        let b = doc.text_style_by_id(2).unwrap().clone();
+        assert_eq!(b.based_on, None);
+        assert_eq!(b.overrides, TextStyleOverrides::default());
+        assert_eq!(b.style, style_b);
+        assert_eq!(a.based_on, Some(2));
+        assert_eq!(a.style, style_a);
+        assert!(doc.validate_for_save().is_ok());
+        let normalized = serde_json::to_value(&doc.text_styles).unwrap();
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(serde_json::to_value(&doc.text_styles).unwrap(), normalized);
+
+        // A valid based_on with override bits and a stale effective snapshot is re-resolved.
+        let parent_style = TextStyle {
+            font_size: 20.0,
+            bold: true,
+            ..Default::default()
+        };
+        let mut doc = blank_doc();
+        doc.text_styles = vec![
+            DocumentTextStyle {
+                id: 1,
+                name: "Parent".to_string(),
+                style: parent_style.clone(),
+                ..Default::default()
+            },
+            DocumentTextStyle {
+                id: 2,
+                name: "Child".to_string(),
+                style: TextStyle {
+                    font_size: 12.0,
+                    ..Default::default()
+                },
+                based_on: Some(1),
+                overrides: TextStyleOverrides {
+                    font_size: true,
+                    ..Default::default()
+                },
+            },
+        ];
+        doc.repair_loaded_document().unwrap();
+        let child = doc.text_style_by_id(2).unwrap();
+        assert_eq!(
+            child.style,
+            TextStyle {
+                font_size: 12.0,
+                bold: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(child.based_on, Some(1));
+        assert!(child.overrides.font_size);
+        assert!(!child.overrides.bold);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Standalone styles always drop stray override flags on repair.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Standalone".to_string(),
+            style: parent_style.clone(),
+            based_on: None,
+            overrides: TextStyleOverrides {
+                bold: true,
+                ..Default::default()
+            },
+        }];
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(
+            doc.text_style_by_id(1).unwrap().overrides,
+            TextStyleOverrides::default()
+        );
+        assert_eq!(doc.text_style_by_id(1).unwrap().style, parent_style);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_inheritance_validation_rejects_broken_shape() {
+        let style = TextStyle::default();
+
+        // Missing parent reference.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Child".to_string(),
+            style: style.clone(),
+            based_on: Some(99),
+            ..Default::default()
+        }];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("based_on references missing"), "{err}");
+
+        // Self reference.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Self".to_string(),
+            style: style.clone(),
+            based_on: Some(1),
+            ..Default::default()
+        }];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("the style itself"), "{err}");
+
+        // Inheritance cycle.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![
+            DocumentTextStyle {
+                id: 1,
+                name: "A".to_string(),
+                style: style.clone(),
+                based_on: Some(2),
+                ..Default::default()
+            },
+            DocumentTextStyle {
+                id: 2,
+                name: "B".to_string(),
+                style: style.clone(),
+                based_on: Some(1),
+                ..Default::default()
+            },
+        ];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("cycle"), "{err}");
+
+        // Standalone styles must not carry override flags.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Standalone".to_string(),
+            style: style.clone(),
+            based_on: None,
+            overrides: TextStyleOverrides {
+                bold: true,
+                ..Default::default()
+            },
+        }];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("standalone styles"), "{err}");
+
+        // A stale effective snapshot must be repaired before saving rather than silently written.
+        let mut doc = blank_doc();
+        doc.text_styles = vec![
+            DocumentTextStyle {
+                id: 1,
+                name: "Parent".to_string(),
+                style: TextStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            DocumentTextStyle {
+                id: 2,
+                name: "Child".to_string(),
+                style: TextStyle::default(),
+                based_on: Some(1),
+                overrides: TextStyleOverrides::default(),
+            },
+        ];
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("does not match"), "{err}");
+        doc.repair_loaded_document().unwrap();
+        assert!(doc.text_style_by_id(2).unwrap().style.bold);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_inheritance_combined_base_and_style_update_refreshes_frames() {
+        let mut doc = blank_doc();
+        let parent1_style = TextStyle {
+            font_family: "Arial".to_string(),
+            font_size: 20.0,
+            ..Default::default()
+        };
+        let parent2_style = TextStyle {
+            font_family: "Verdana".to_string(),
+            font_size: 22.0,
+            ..Default::default()
+        };
+        let child_style = TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 18.0,
+            ..Default::default()
+        };
+        let parent1 = doc.upsert_text_style("Parent 1", &parent1_style);
+        let parent2 = doc.upsert_text_style("Parent 2", &parent2_style);
+        let child = doc.upsert_text_style("Child", &child_style);
+        let grandchild = doc.upsert_text_style("Grandchild", &child_style);
+        doc.set_text_style_based_on(child, Some(parent1)).unwrap();
+        doc.set_text_style_based_on(grandchild, Some(child))
+            .unwrap();
+
+        let mut child_frame = text_element(30, "Child frame", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id,
+            style,
+            ..
+        } = &mut child_frame.payload
+        {
+            *paragraph_style_id = Some(child);
+            *style = child_style.clone();
+        }
+        doc.pages[0].elements.insert(30, child_frame);
+        let mut grandchild_frame = text_element(31, "Grandchild frame", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id,
+            style,
+            ..
+        } = &mut grandchild_frame.payload
+        {
+            *paragraph_style_id = Some(grandchild);
+            *style = child_style.clone();
+        }
+        doc.pages[0].elements.insert(31, grandchild_frame);
+
+        // The Style Manager "Apply Changes" path may change the effective style and the based-on
+        // parent together; overrides are derived from the new parent and linked frames refresh in
+        // the same operation.
+        let desired_style = TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 19.0,
+            bold: true,
+            ..Default::default()
+        };
+        let report = doc
+            .update_text_style_definition_with_based_on(child, &desired_style, Some(parent2))
+            .unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(report.linked_frames, 2);
+        assert_eq!(report.frames_changed, 2);
+        let stored_child = doc.text_style_by_id(child).unwrap();
+        assert_eq!(stored_child.based_on, Some(parent2));
+        assert_eq!(stored_child.style, desired_style);
+        assert_eq!(
+            stored_child.overrides,
+            TextStyleOverrides::overrides_from(&parent2_style, &desired_style)
+        );
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().style,
+            desired_style
+        );
+        assert_eq!(
+            doc.text_style_by_id(grandchild).unwrap().based_on,
+            Some(child)
+        );
+        for elem in [&doc.pages[0].elements[&30], &doc.pages[0].elements[&31]] {
+            let ElementPayload::TextFrame { style, .. } = &elem.payload else {
+                panic!("expected TextFrame");
+            };
+            assert_eq!(style, &desired_style);
+        }
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_inheritance_content_json_noops_and_upsert() {
+        let settings = PrintSetupSettings::default();
+        let mut doc = blank_doc();
+        let parent_style = TextStyle {
+            font_size: 18.0,
+            ..Default::default()
+        };
+        let child_style = TextStyle {
+            font_size: 14.0,
+            ..Default::default()
+        };
+        let parent = doc.upsert_text_style("Parent", &parent_style);
+        let child = doc.upsert_text_style("Child", &child_style);
+        doc.set_text_style_based_on(child, Some(parent)).unwrap();
+        assert_eq!(doc.text_style_by_id(child).unwrap().style, child_style);
+        assert!(doc.text_style_by_id(child).unwrap().overrides.font_size);
+        let baseline = doc.content_json(&settings);
+
+        // Re-applying the same based_on or the same effective style is a true no-op and does not
+        // change the dirty/fingerprint baseline.
+        let report = doc.set_text_style_based_on(child, Some(parent)).unwrap();
+        assert!(report.is_noop());
+        assert_eq!(doc.content_json(&settings), baseline);
+        let report = doc
+            .update_text_style_definition(child, &child_style)
+            .unwrap();
+        assert!(report.is_noop());
+        let report = doc
+            .update_text_style_definition(parent, &parent_style)
+            .unwrap();
+        assert!(report.is_noop());
+        assert_eq!(doc.content_json(&settings), baseline);
+
+        // A parent change updates the child's effective style and its content fingerprint, even
+        // though the child's override mask (font size) stays in place.
+        let mut moved_parent = parent_style.clone();
+        moved_parent.font_family = "Georgia".to_string();
+        moved_parent.bold = true;
+        let report = doc
+            .update_text_style_definition(parent, &moved_parent)
+            .unwrap();
+        assert!(report.definition_changed);
+        assert_ne!(doc.content_json(&settings), baseline);
+        let stored_child = doc.text_style_by_id(child).unwrap();
+        assert_eq!(stored_child.style.font_family, "Georgia");
+        assert!(stored_child.style.bold);
+        assert_eq!(stored_child.style.font_size, 14.0);
+        assert!(stored_child.overrides.font_size);
+        assert!(!stored_child.overrides.font_family);
+        assert!(!stored_child.overrides.bold);
+        let stored_child_style = stored_child.style.clone();
+
+        // Changing just the inheritance metadata (same effective look) changes the baseline too.
+        let other = doc.upsert_text_style("Other", &heading_style());
+        let before_switch = doc.content_json(&settings);
+        let report = doc.set_text_style_based_on(child, Some(other)).unwrap();
+        assert!(report.definition_changed);
+        assert_ne!(doc.content_json(&settings), before_switch);
+        assert_eq!(
+            doc.text_style_by_id(child).unwrap().style,
+            stored_child_style
+        );
+
+        // upsert keeps a based-on style's metadata, re-derives overrides vs the current parent,
+        // propagates to descendants, and does not fail on the parent reference.
+        let mut tree = blank_doc();
+        let base = tree.upsert_text_style("Base", &parent_style);
+        let derived = tree.upsert_text_style("Derived", &child_style);
+        let leaf = tree.upsert_text_style("Leaf", &child_style);
+        tree.set_text_style_based_on(derived, Some(base)).unwrap();
+        tree.set_text_style_based_on(leaf, Some(derived)).unwrap();
+        let mut replacement = child_style.clone();
+        replacement.italic = true;
+        assert_eq!(tree.upsert_text_style("Derived", &replacement), derived);
+        let stored_derived = tree.text_style_by_id(derived).unwrap();
+        assert_eq!(stored_derived.based_on, Some(base));
+        assert_eq!(stored_derived.style, replacement);
+        assert!(stored_derived.overrides.italic);
+        assert!(stored_derived.overrides.font_size);
+        assert!(!stored_derived.overrides.font_family);
+        assert_eq!(tree.text_style_by_id(leaf).unwrap().style, replacement);
+        assert_eq!(tree.text_style_by_id(leaf).unwrap().based_on, Some(derived));
+        assert!(tree.validate_for_save().is_ok());
+    }
+
+    // ------------------------------------------------------------------
     // v1.6 rich text model: character styles, inline runs, threaded flow
     // ------------------------------------------------------------------
 
@@ -11447,6 +13095,7 @@ mod tests {
             id: 1,
             name: "Body".to_string(),
             style: TextStyle::default(),
+            ..Default::default()
         }];
         let mut value = serde_json::to_value(&doc).unwrap();
         value.as_object_mut().unwrap().remove("character_styles");

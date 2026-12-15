@@ -1118,12 +1118,16 @@ pub struct OxidePublisherApp {
     pub(crate) style_manager_name_buffer: String,
     /// Staged style definition edited in the Style Manager (applied on button click).
     pub(crate) style_manager_style: TextStyle,
+    /// Staged based-on parent chosen in the Style Manager (applied with "Apply Changes").
+    pub(crate) style_manager_based_on: Option<u64>,
     /// Style id whose stored definition was loaded into the staged buffers.
     pub(crate) style_manager_loaded_id: Option<u64>,
     /// Stored name/definition the staged buffers were loaded from, used to detect both unsaved
     /// staged edits and changes made to the style elsewhere while the window is open.
     pub(crate) style_manager_base_name: String,
     pub(crate) style_manager_base_style: TextStyle,
+    /// Stored based-on parent the staged parent choice was loaded from.
+    pub(crate) style_manager_base_based_on: Option<u64>,
     /// Last result/error message shown inside the Style Manager window.
     pub(crate) style_manager_status: String,
     /// Assets & Fonts window: missing image links and font availability diagnostics.
@@ -1645,9 +1649,11 @@ impl OxidePublisherApp {
             style_manager_selected_id: None,
             style_manager_name_buffer: String::new(),
             style_manager_style: TextStyle::default(),
+            style_manager_based_on: None,
             style_manager_loaded_id: None,
             style_manager_base_name: String::new(),
             style_manager_base_style: TextStyle::default(),
+            style_manager_base_based_on: None,
             style_manager_status: String::new(),
             show_assets_fonts_window: false,
             assets_fonts_image_status: String::new(),
@@ -10616,7 +10622,20 @@ impl OxidePublisherApp {
             self.notify("Paragraph style could not be saved (style limit reached)");
             return None;
         }
-        // Link the selected story heads, and propagate to every frame already linked to this style.
+        // Effective styles for this style and its based-on descendants: upsert re-resolved
+        // descendants, so their linked frames must refresh too.
+        let mut affected_styles: std::collections::BTreeMap<u64, TextStyle> =
+            std::collections::BTreeMap::new();
+        if let Some(stored) = self.doc.text_style_by_id(id) {
+            affected_styles.insert(id, stored.style.clone());
+        }
+        for descendant_id in self.doc.text_style_descendant_ids(id) {
+            if let Some(stored) = self.doc.text_style_by_id(descendant_id) {
+                affected_styles.insert(descendant_id, stored.style.clone());
+            }
+        }
+        // Link the selected story heads, and propagate to every frame already linked to this style
+        // or one of its descendants.
         let mut linked = 0usize;
         for page in self
             .doc
@@ -10625,20 +10644,32 @@ impl OxidePublisherApp {
             .chain(std::iter::once(&mut self.doc.master_page))
         {
             for (&elem_id, elem) in page.elements.iter_mut() {
-                let should_apply = selected_heads.contains(&elem_id)
-                    || matches!(
-                        &elem.payload,
+                let selected = selected_heads.contains(&elem_id);
+                let target_style_id = if selected {
+                    Some(id)
+                } else {
+                    match &elem.payload {
                         ElementPayload::TextFrame {
                             paragraph_style_id: Some(linked_id),
                             ..
-                        } if *linked_id == id
-                    );
-                if should_apply && apply_text_style_to_element(elem, &style) {
+                        } if affected_styles.contains_key(linked_id) => Some(*linked_id),
+                        _ => None,
+                    }
+                };
+                let Some(target_style_id) = target_style_id else {
+                    continue;
+                };
+                let Some(target_style) = affected_styles.get(&target_style_id) else {
+                    continue;
+                };
+                if apply_text_style_to_element(elem, target_style) {
                     if let ElementPayload::TextFrame {
                         paragraph_style_id, ..
                     } = &mut elem.payload
                     {
-                        *paragraph_style_id = Some(id);
+                        if selected {
+                            *paragraph_style_id = Some(id);
+                        }
                     }
                     linked += 1;
                 }
@@ -10721,24 +10752,33 @@ impl OxidePublisherApp {
     /// staged editor buffers. A missing selection clears the editor.
     pub(crate) fn style_manager_load_editor(&mut self) {
         let stored = self.style_manager_selected_id.and_then(|id| {
-            self.doc
-                .text_style_by_id(id)
-                .map(|style| (style.id, style.name.clone(), style.style.clone()))
+            self.doc.text_style_by_id(id).map(|style| {
+                (
+                    style.id,
+                    style.name.clone(),
+                    style.style.clone(),
+                    style.based_on,
+                )
+            })
         });
         match stored {
-            Some((id, name, style)) => {
+            Some((id, name, style, based_on)) => {
                 self.style_manager_name_buffer = name.clone();
                 self.style_manager_style = style.clone();
+                self.style_manager_based_on = based_on;
                 self.style_manager_base_name = name;
                 self.style_manager_base_style = style;
+                self.style_manager_base_based_on = based_on;
                 self.style_manager_loaded_id = Some(id);
             }
             None => {
                 self.style_manager_selected_id = None;
                 self.style_manager_name_buffer.clear();
                 self.style_manager_style = TextStyle::default();
+                self.style_manager_based_on = None;
                 self.style_manager_base_name.clear();
                 self.style_manager_base_style = TextStyle::default();
+                self.style_manager_base_based_on = None;
                 self.style_manager_loaded_id = None;
             }
         }
@@ -10772,18 +10812,42 @@ impl OxidePublisherApp {
         };
         let stored_name = stored.name.clone();
         let stored_style = stored.style.clone();
+        let stored_based_on = stored.based_on;
         let stored_changed = stored_name != self.style_manager_base_name
-            || stored_style != self.style_manager_base_style;
-        if !stored_changed {
-            return;
-        }
-        let staged_dirty = self.style_manager_name_buffer != self.style_manager_base_name
-            || self.style_manager_style != self.style_manager_base_style;
-        if staged_dirty {
+            || stored_style != self.style_manager_base_style
+            || stored_based_on != self.style_manager_base_based_on;
+        if stored_changed {
+            let text_staged_dirty = self.style_manager_name_buffer != self.style_manager_base_name
+                || self.style_manager_style != self.style_manager_base_style;
+            let base_staged_dirty = self.style_manager_based_on != self.style_manager_base_based_on;
+            // Unmodified editor buffers follow the newly stored name/effective style; a staged
+            // parent choice is never discarded by that refresh. Modified text edits stay staged,
+            // with only the baseline moved (existing behavior).
+            if !text_staged_dirty {
+                self.style_manager_name_buffer = stored_name.clone();
+                self.style_manager_style = stored_style.clone();
+            }
             self.style_manager_base_name = stored_name;
             self.style_manager_base_style = stored_style;
-        } else {
-            self.style_manager_load_editor();
+            self.style_manager_base_based_on = stored_based_on;
+            if !base_staged_dirty {
+                self.style_manager_based_on = stored_based_on;
+            }
+        }
+        // A staged based-on choice can go stale when its parent is deleted or another style's
+        // inheritance changes while the window is open. Never leave the staged buffer pointing at
+        // a missing/self/cyclic parent; fall back to what the document now stores.
+        if let Some(parent_id) = self.style_manager_based_on {
+            if !self.doc.text_style_can_be_based_on(id, parent_id) {
+                self.style_manager_based_on = match self.style_manager_base_based_on {
+                    Some(stored_parent)
+                        if self.doc.text_style_can_be_based_on(id, stored_parent) =>
+                    {
+                        Some(stored_parent)
+                    }
+                    _ => None,
+                };
+            }
         }
     }
 
@@ -10837,6 +10901,29 @@ impl OxidePublisherApp {
         style_id: u64,
         edited: &TextStyle,
     ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let Some((name, current, based_on)) = self
+            .doc
+            .text_style_by_id(style_id)
+            .map(|style| (style.name.clone(), style.style.clone(), style.based_on))
+        else {
+            self.style_manager_error(TextStyleManagerError::NotFound);
+            return Err(TextStyleManagerError::NotFound);
+        };
+        self.update_text_style_definition_with_based_on_and_name(
+            style_id, &name, &current, edited, based_on,
+        )
+    }
+
+    /// Apply the Style Manager's staged effective style and staged "Based on" parent in one
+    /// transaction (one undo snapshot). The based-on parent is validated and overrides are derived
+    /// from the final effective style, so a child field set back to the parent value becomes
+    /// inherited. A no-op does not create an undo snapshot.
+    pub fn update_text_style_definition_with_based_on(
+        &mut self,
+        style_id: u64,
+        edited: &TextStyle,
+        based_on: Option<u64>,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
         let Some((name, current)) = self
             .doc
             .text_style_by_id(style_id)
@@ -10845,9 +10932,22 @@ impl OxidePublisherApp {
             self.style_manager_error(TextStyleManagerError::NotFound);
             return Err(TextStyleManagerError::NotFound);
         };
-        let merged = Self::merge_style_manager_text_style(&current, edited);
+        self.update_text_style_definition_with_based_on_and_name(
+            style_id, &name, &current, edited, based_on,
+        )
+    }
+
+    fn update_text_style_definition_with_based_on_and_name(
+        &mut self,
+        style_id: u64,
+        name: &str,
+        current: &TextStyle,
+        edited: &TextStyle,
+        based_on: Option<u64>,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let merged = Self::merge_style_manager_text_style(current, edited);
         let (updated, report) = match Self::try_style_manager_document(&self.doc, |doc| {
-            doc.update_text_style_definition(style_id, &merged)
+            doc.update_text_style_definition_with_based_on(style_id, &merged, based_on)
         }) {
             Ok(result) => result,
             Err(err) => {
@@ -10870,6 +10970,58 @@ impl OxidePublisherApp {
                 "Updated paragraph style \"{}\" and refreshed {} linked frame(s).",
                 name, report.linked_frames
             )
+        };
+        self.style_manager_status = message.clone();
+        self.notify(message);
+        Ok(report)
+    }
+
+    /// Change only a paragraph style's "Based on" parent (or detach with `None`) through the same
+    /// validated, one-snapshot path as "Apply Changes". The current effective look is preserved
+    /// and the override mask is recomputed against the new parent.
+    pub fn set_text_style_based_on(
+        &mut self,
+        style_id: u64,
+        based_on: Option<u64>,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let Some(name) = self
+            .doc
+            .text_style_by_id(style_id)
+            .map(|style| style.name.clone())
+        else {
+            self.style_manager_error(TextStyleManagerError::NotFound);
+            return Err(TextStyleManagerError::NotFound);
+        };
+        let (updated, report) = match Self::try_style_manager_document(&self.doc, |doc| {
+            doc.set_text_style_based_on(style_id, based_on)
+        }) {
+            Ok(result) => result,
+            Err(err) => {
+                self.style_manager_error(err);
+                return Err(err);
+            }
+        };
+        if report.is_noop() {
+            self.style_manager_status =
+                format!("No changes: based-on for \"{}\" already matches.", name);
+            return Ok(report);
+        }
+        self.commit_style_manager_change(updated);
+        let parent_name = self
+            .doc
+            .text_style_by_id(style_id)
+            .and_then(|style| style.based_on)
+            .and_then(|parent_id| self.doc.text_style_by_id(parent_id))
+            .map(|parent| parent.name.clone());
+        let message = match parent_name {
+            Some(parent_name) => format!(
+                "Paragraph style \"{}\" now based on \"{}\" (effective look preserved).",
+                name, parent_name
+            ),
+            None => format!(
+                "Paragraph style \"{}\" is now standalone (detached from its based-on parent).",
+                name
+            ),
         };
         self.style_manager_status = message.clone();
         self.notify(message);

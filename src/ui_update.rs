@@ -935,7 +935,11 @@ impl OxidePublisherApp {
             }
             StyleManagerAction::ApplyChanges => {
                 let edited = self.style_manager_style.clone();
-                if self.update_text_style_definition(style_id, &edited).is_ok() {
+                let based_on = self.style_manager_based_on;
+                if self
+                    .update_text_style_definition_with_based_on(style_id, &edited, based_on)
+                    .is_ok()
+                {
                     self.style_manager_load_editor();
                 }
             }
@@ -8421,6 +8425,9 @@ impl eframe::App for OxidePublisherApp {
                 let usage = style_usages.get(&style.id).copied().unwrap_or_default();
                 style_rows.push((style.id, style.name.clone(), usage));
             }
+            let base_candidates = selected_id
+                .map(|id| self.doc.text_style_base_candidates(id))
+                .unwrap_or_default();
             let font_families = self.system_font_list.clone();
             egui::Window::new(format!("{}  Style Manager", icons::SWATCHES))
                 .id(egui::Id::new("Oxide Style Manager"))
@@ -8432,7 +8439,7 @@ impl eframe::App for OxidePublisherApp {
                 .show(ctx, |ui| {
                     ui.label(ui_kit::text_muted(
                         &pal,
-                        "Named paragraph styles. Edits are staged in this window and applied only when you click Rename or Apply Changes; the definition and every linked frame update in one undo step. Based-on/next-style, character styles and paragraph spacing controls are not part of this phase.",
+                        "Named paragraph styles. Edits (including Based on) are staged in this window and applied only when you click Rename or Apply Changes; the definition, inheritance and every linked frame update in one undo step. Based-on paragraph style inheritance is supported; next-style, character styles and paragraph spacing/keep/tabs controls are not part of this phase.",
                     ));
                     ui.separator();
                     ui.horizontal_top(|ui| {
@@ -8481,7 +8488,9 @@ impl eframe::App for OxidePublisherApp {
                                 let staged_dirty = self.style_manager_name_buffer
                                     != self.style_manager_base_name
                                     || self.style_manager_style
-                                        != self.style_manager_base_style;
+                                        != self.style_manager_base_style
+                                    || self.style_manager_based_on
+                                        != self.style_manager_base_based_on;
                                 ui.horizontal(|ui| {
                                     ui.label(ui_kit::text_label("Name:"));
                                     let name_response = ui.add(
@@ -8513,10 +8522,79 @@ impl eframe::App for OxidePublisherApp {
                                 if staged_dirty {
                                     ui.label(ui_kit::text_accent(
                                         &pal,
-                                        "Staged changes — click Rename for the name and Apply Changes for the style.",
+                                        "Staged changes — click Rename for the name and Apply Changes for the style/based-on.",
                                     ));
                                 } else {
                                     ui.label(ui_kit::text_muted(&pal, "No staged changes."));
+                                }
+                                ui.add_space(SPACE_1);
+                                ui.horizontal(|ui| {
+                                    ui.label(ui_kit::text_label("Based on:"));
+                                    let selected_parent = self
+                                        .style_manager_based_on
+                                        .map(|parent_id| {
+                                            self.doc
+                                                .text_style_by_id(parent_id)
+                                                .map(|parent| parent.name.clone())
+                                                .unwrap_or_else(|| {
+                                                    "Missing parent (apply to detach)".to_string()
+                                                })
+                                        })
+                                        .unwrap_or_else(|| "None (standalone)".to_string());
+                                    let based_on_buffer = &mut self.style_manager_based_on;
+                                    egui::ComboBox::from_id_source("style_manager_based_on_cb")
+                                        .selected_text(selected_parent)
+                                        .width(210.0_f32)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                based_on_buffer,
+                                                None,
+                                                "None (standalone)",
+                                            );
+                                            for (candidate_id, candidate_name) in &base_candidates
+                                            {
+                                                ui.selectable_value(
+                                                    based_on_buffer,
+                                                    Some(*candidate_id),
+                                                    candidate_name,
+                                                );
+                                            }
+                                        });
+                                    ui.label(ui_kit::text_muted(
+                                        &pal,
+                                        "Staged; click Apply Changes",
+                                    ));
+                                });
+                                if let Some(parent_id) = self.style_manager_based_on {
+                                    if let Some(parent) = self.doc.text_style_by_id(parent_id) {
+                                        let overrides = TextStyleOverrides::overrides_from(
+                                            &parent.style,
+                                            &self.style_manager_style,
+                                        );
+                                        let summary = if overrides.any() {
+                                            format!(
+                                                "Inherits from \"{}\"; {} field override(s).",
+                                                parent.name,
+                                                overrides.count()
+                                            )
+                                        } else {
+                                            format!(
+                                                "Inherits every field from \"{}\" (no overrides).",
+                                                parent.name
+                                            )
+                                        };
+                                        ui.label(ui_kit::text_muted(&pal, &summary));
+                                    } else {
+                                        ui.label(ui_kit::text_muted(
+                                            &pal,
+                                            "Based-on parent is missing; Apply Changes will detach it.",
+                                        ));
+                                    }
+                                } else {
+                                    ui.label(ui_kit::text_muted(
+                                        &pal,
+                                        "Standalone style (no based-on parent).",
+                                    ));
                                 }
                                 ui.add_space(SPACE_1);
                                 let style = &mut self.style_manager_style;
@@ -9173,7 +9251,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.14.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.15.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -9330,7 +9408,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.14.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.15.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -9419,7 +9497,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• Text type: Frame text wraps to the frame; Artistic text never wraps and grows/shrinks with its content. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H). These apply to standalone frames; Insert -> Artistic Text creates one immediately.");
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
-                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography, duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Based-on/next-style inheritance, character-style editing and paragraph spacing/keep/tabs are not implemented yet.");
+                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography, choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override), duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next-style, character-style editing and paragraph spacing/keep/tabs are not implemented yet.");
                                         ui.label("• While inline editing a text frame, inline character runs preview their family/size/color/bold/italic/underline/strike styling. The editor still uses egui wrapping and a fixed line height, so hyphenation, wrap obstacles, columns and first-line/hanging indent are not previewed until editing ends.");
                                         ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; the inline editor overlay does not preview the wrap (the committed page and exports show it).");
@@ -10290,6 +10368,7 @@ mod ui_helper_tests {
             id: 900,
             name: "Heading 2".to_string(),
             style: TextStyle::default(),
+            ..Default::default()
         });
         let named = word_style_frame(1, "Section title", TextStyle::default(), Some(900), None);
         assert_eq!(heading_level_for_frame(&doc, &named), Some(2));
@@ -10297,6 +10376,7 @@ mod ui_helper_tests {
             id: 901,
             name: name.to_string(),
             style: TextStyle::default(),
+            ..Default::default()
         };
         doc.text_styles.push(title_style("Title"));
         let title = word_style_frame(2, "Book Title", TextStyle::default(), Some(901), None);

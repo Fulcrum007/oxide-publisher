@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.14.0
+# Oxide Studio Publisher Pro 1.15.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -30,8 +30,10 @@ and a native Table inspector command to split a selected table across pages with
 header-row count. Existing table JSON is unchanged. Version 1.14 adds the **Style Manager**
 (rename/edit/duplicate/delete/apply paragraph styles with one undo and refreshed linked frames)
 and **rich-run previews in the inline text editor** (bold/italic/color/size/decoration per
-character run while editing). Based-on/next-style inheritance and full WYSIWYG wrap fidelity
-remain future work. Version 1.5 "Productivity"
+character run while editing). Version 1.15 adds **based-on paragraph style inheritance** (effective
+snapshots, per-field override masks, parent-change propagation to descendants and linked frames,
+cycle-safe base changes, and guarded delete/duplicate/load repair). Next-style, character
+styles and full WYSIWYG wrap fidelity remain future work. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -200,8 +202,19 @@ and the HIG/Fluent rationale.
   and shadow except shadow blur), then Rename / Apply Changes update the definition and every
   linked frame in one undo step. Duplicate, Apply to Selection, Update from Selection and Delete
   reuse the existing link/unlink behavior. Name collisions, empty names, the 128-style cap and
-  no-op edits are rejected without a snapshot. Based-on/next-style inheritance, character-style
-  editing, paragraph spacing/keep/tabs and table/object styles are not implemented yet.
+  no-op edits are rejected without a snapshot.
+  **Based on** inheritance: the Style Manager can link a style to another paragraph style via a
+  None/eligible-parent chooser. Effective values are stored in the style snapshot; a per-field
+  override mask records what the child changed, so editing the parent propagates every non-
+  overridden field through children/grandchildren and refreshes their linked frames (runs and
+  frame-only properties such as indent/columns/hyphenation/padding preserved). Setting a child
+  field equal to its parent clears that field's override; changing the base is cycle-safe and
+  preserves the current look by marking differing fields as overrides; detaching clears the mask.
+  Deleting a parent detaches direct children with their current effective look, grandchildren stay
+  attached to those children, and Duplicate produces a standalone copy. `shadow` is one override
+  unit; Next-style, character-style editing, paragraph spacing/keep/tabs and table/object styles
+  are not implemented yet. Word DOCX `basedOn` chains are still flattened at import rather than
+  mapped onto this model.
 - **Hyphenation**: optional English hyphenation per story (embedded en-US Knuth–Liang patterns,
   offline). Soft hyphens in text are always honoured. Canvas, preflight and both export paths use
   the same rich/threaded layout engine.
@@ -274,7 +287,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 508 unit tests at the time of writing
+cargo test                              # 517 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -594,9 +607,9 @@ configured. Without a certificate the artifacts are unsigned.
       no table fills. Table text wrap metrics still differ between canvas/raster/vector PDF, and
       rows still do not auto-grow after content edits (Auto-fit Rows remains a manual command).
   - **v1.14 style-manager and editor-preview limits**:
-    - **Style Manager** edits named paragraph style definitions only: no based-on/next-style
-      inheritance, no character-style manager, no table/object styles, and no paragraph spacing/
-      keep/tabs. Name/definition edits are staged and applied with one undo; shadow blur is
+    - **Style Manager** edits named paragraph style definitions only: based-on inheritance now
+      exists, but next-style, character styles, table/object styles and paragraph spacing/keep/tabs
+      do not. Name/definition/base edits are staged and applied with one undo; shadow blur is
       preserved rather than editable; deletion is immediate (undoable) with no confirmation dialog.
       Usage counts include linked frames on pages/master; the manager does not rewrite frames that
       were detached or carry direct overrides. Changing a style uses the existing resolved
@@ -609,15 +622,28 @@ configured. Without a certificate the artifacts are unsigned.
       geometry still comes from the base-only preview, so fitted sizes can differ slightly from
       committed layout; editor shadow/outline measure galleys omit synthetic italic/underline/
       strike (visible overlay renders them per run). No custom editor/cursor rewrite was attempted.
-  - **Still external/backlog after v1.14:** style inheritance/next-style, character-style editing,
-    paragraph controls (spacing/keep/tabs), table/cell/object styles, automatic native table
-    pagination/reflow and persisted header metadata, multi-section page setups and first/even/odd
-    headers, fields/TOC/cross-references/footnotes, comments/track changes, resize-handle snapping,
-    advanced formatting/regex Find & Replace, paste options, tagged/accessible PDF and document
-    reading-order checks, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted
-    version history, command palette/custom shortcuts, batch background removal/batch relink,
-    per-row merge image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and
-    editable group-level numeric transforms in the inspector.
+  - **v1.15 based-on inheritance limits**:
+    - Inheritance is paragraph-style-only and uses a bool mask per field (`shadow` atomic); there
+      is no per-field "reset to parent" button (setting a field equal to the parent clears its
+      override on Apply Changes), no next-style, and no inheritance UI for character/table/object
+      styles. Word DOCX `basedOn` chains remain flattened at import. Changing a base keeps the
+      current effective look by turning differing fields into overrides; this can produce many
+      overrides when attaching an existing style. Load repair normalizes stale effective snapshots
+      and clears orphan/self/cyclic bases (cycles break deterministically), which can change what a
+      hand-edited file displays; `validate_for_save` rejects broken inheritance. Deleting a parent
+      detaches direct children and their existing look is preserved. Shadow blur remains preserved
+      but not editable. The Style Manager's base/definition change is one undo transaction; there
+      is no app-instance unit test of that wrapper (the underlying combined model path is tested),
+      though it was live-verified.
+  - **Still external/backlog after v1.15:** next-style, character-style editing, paragraph
+    controls (spacing/keep/tabs), table/cell/object styles, automatic native table pagination/
+    reflow and persisted header metadata, multi-section page setups and first/even/odd headers,
+    fields/TOC/cross-references/footnotes, comments/track changes, resize-handle snapping, advanced
+    formatting/regex Find & Replace, paste options, tagged/accessible PDF and document reading-order
+    checks, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version history,
+    command palette/custom shortcuts, batch background removal/batch relink, per-row merge image
+    tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level
+    numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

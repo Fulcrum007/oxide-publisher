@@ -1230,11 +1230,13 @@ mod tests {
                 font_size: 12.0,
                 ..Default::default()
             },
+            ..Default::default()
         });
         doc.text_styles.push(DocumentTextStyle {
             id: 2,
             name: "Default".to_string(),
             style: TextStyle::default(),
+            ..Default::default()
         });
         doc.character_styles.push(DocumentCharacterStyle {
             id: 1,
@@ -1360,6 +1362,7 @@ mod tests {
                 strikethrough: false,
                 ..Default::default()
             },
+            ..Default::default()
         });
         doc.text_styles.push(DocumentTextStyle {
             id: 8,
@@ -1368,6 +1371,7 @@ mod tests {
                 font_family: "Arial".to_string(),
                 ..Default::default()
             },
+            ..Default::default()
         });
         doc.character_styles.push(DocumentCharacterStyle {
             id: 3,

@@ -1,5 +1,61 @@
 # Changelog
 
+## [1.15.0] — Based-on paragraph style inheritance (2026-12-16)
+
+Fourth phase of the in-process gap work. No DLLs/dependencies/support files. `.oxpub` gains only
+optional style fields with serde defaults; effective `TextStyle` snapshots keep all layout/export
+consumers unchanged.
+
+### Style inheritance
+- `DocumentTextStyle` now has optional `based_on: Option<u64>` and a `TextStyleOverrides` bool mask
+  covering every TextStyle field (`shadow` atomic). Styles without a parent remain standalone and
+  clear the mask; invalid/orphan/self/cyclic bases and stale effective snapshots are normalized on
+  load and rejected by `validate_for_save`.
+- Parent edits propagate through children/grandchildren: non-overridden fields copy the parent's
+  effective value, overridden fields keep the child's value, effective snapshots update, and every
+  linked frame of the changed family is refreshed. Runs and frame-only properties (text, geometry,
+  columns, first-line indent, hyphenation, padding, links) are preserved; unlinked frames are not
+  touched. No-op edits do not push a snapshot.
+- Override semantics: when applying a Style Manager edit, fields whose new effective value differs
+  from the current parent are marked as overrides; a field set back to the parent's value clears
+  its override. Standalone styles ignore/clear the mask. Changing `based_on` preserves the current
+  effective look by deriving overrides against the new parent; self/descendant cycles and missing
+  parents are rejected without change. Detach preserves the look and clears the mask.
+- Deleting a parent detaches direct children with their effective look preserved; grandchildren
+  remain attached to those children. Duplicating creates a standalone resolved copy with no links.
+  The legacy `upsert_text_style` preserves an existing style's parent/mask and does not itself
+  refresh linked frames (docx-import behavior); Save Current now refreshes the style and its
+  descendant frames.
+- Style Manager adds **Based on** (None + eligible parents, excluding self/descendants), staged
+  until **Apply Changes** (one undo transaction that commits the effective style and base together),
+  plus a live "Inherits from X; N field override(s)" indicator. Selecting another style discards
+  uncommitted staged base/definition; stale staged parents fall back safely. Existing Rename/
+  Duplicate/Apply/Update/Delete flows remain.
+- DOCX import still flattens Word `basedOn` chains into independent style definitions; it does not
+  populate the new based_on field. Next-style, character-style manager, paragraph controls, table/
+  object styles and per-field inheritance editing UI remain future work.
+
+### Tests and verification
+- **517 tests passed, 0 failed** (+9 model tests; 4 test-only `..Default::default()` fixes in
+  asset_manager test literals). fmt and clippy clean.
+- Live GUI: imported the rich-style fixture, opened View → Style Manager, selected `heading 1`,
+  staged Based on = Normal (indicator "Inherits from Normal; 4 field override(s)"), and clicked
+  Apply Changes. The staged indicator cleared and the status read "Updated paragraph style
+  "heading 1" and refreshed 1 linked frame(s)." No cycles/errors.
+- Installer smoke: silent install → `oxide-diag 1.15.0` → silent uninstall.
+
+### Known residuals
+- No next-style behavior; no character-style manager or paragraph controls; no table/object styles.
+- No per-field "reset to parent" control (set equal to parent to clear an override on Apply
+  Changes); shadow blur remains preserved-not-editable; the base change is staged and applied as
+  one transaction but there is no app-instance unit test of that thin wrapper (combined model path
+  tested; live UI verified).
+- Load-time repair can normalize stale snapshots in hand-edited files; deleting a parent detaches
+  direct children; attaching a base can create many overrides to preserve the existing look.
+- Remaining gap phases: tagged PDF; cross-page text flow/sections/spreads; automatic native table
+  pagination/row growth; full WYSIWYG; named/persisted history; CMYK/ICC/PDF-X/embedded fonts;
+  comments; advanced Find & Replace/paste options.
+
 ## [1.14.0] — Paragraph Style Manager & rich-run inline editor previews (2026-12-16)
 
 Third phase of the in-process gap work. No new DLLs/dependencies/support files, no `.oxpub` format
