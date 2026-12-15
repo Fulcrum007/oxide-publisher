@@ -1672,6 +1672,28 @@ impl Default for PageNumberingSettings {
     }
 }
 
+/// One page-numbering section: a run of pages that starts at the page with `start_page_id`
+/// and ends immediately before the next section start (in current page order).
+///
+/// Sections are stored in page order and, whenever the list is non-empty, the first section
+/// starts on the first page of the document. A section restarts numbering from its own
+/// [`PageNumberingSettings::start_number`] and uses its own [`PageNumberingSettings::format`].
+/// `show_on_first_page` suppresses `{#page}`/`{#p}` only on the first page of *that* section
+/// (for a legacy document without sections it suppresses the first page of the document).
+///
+/// Legacy projects have no sections (`sections` is empty) and are numbered exactly as before
+/// from the document-wide `PublisherDocument::page_numbering`; global settings are also used
+/// to seed the first section when a legacy document converts to explicit sections.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageSection {
+    /// Page ID of the first page of the section. Storing the page ID (rather than an index)
+    /// keeps the section attached to its page when pages are inserted/reordered/duplicated.
+    pub start_page_id: u64,
+    /// Numbering settings for pages in this section.
+    pub page_numbering: PageNumberingSettings,
+}
+
 /// How a text frame flows around an obstacle element on the same page.
 ///
 /// The setting lives on the **obstacle** element (`LayoutElement::text_wrap`); text frames
@@ -2949,7 +2971,14 @@ pub struct PublisherDocument {
     pub layers: Vec<DocumentLayer>,
     pub active_layer_id: u8,
     pub color_scheme: ColorSchemeKind,
+    /// Document-wide page numbering. It governs every page while `sections` is empty (legacy
+    /// documents) and seeds Page 1's section when a legacy document converts to sections. Once
+    /// `sections` is non-empty, each page is numbered by its containing section instead.
     pub page_numbering: PageNumberingSettings,
+    /// Optional page-numbering sections, stored in page order. Empty means the legacy
+    /// document-wide `page_numbering` settings govern every page. See [`PageSection`].
+    #[serde(default)]
+    pub sections: Vec<PageSection>,
     #[serde(default)]
     pub print_setup: Option<PrintSetupSettings>,
     #[serde(default)]
@@ -3029,6 +3058,7 @@ impl PublisherDocument {
             layers: default_layers,
             active_layer_id: 1,
             page_numbering: PageNumberingSettings::default(),
+            sections: Vec::new(),
             print_setup: None,
             element_groups: BTreeMap::new(),
             csv_headers: Vec::new(),
@@ -3983,6 +4013,8 @@ struct DocumentContentJson<'a> {
     layers: &'a [DocumentLayer],
     color_scheme: &'a ColorSchemeKind,
     page_numbering: &'a PageNumberingSettings,
+    /// Page-numbering sections are content: adding/editing/removing one dirties the document.
+    sections: &'a [PageSection],
     print_setup: Option<PrintSetupSettings>,
     element_groups: &'a BTreeMap<ElementId, u64>,
     csv_headers: &'a [String],
@@ -4013,6 +4045,7 @@ impl PublisherDocument {
             layers: &self.layers,
             color_scheme: &self.color_scheme,
             page_numbering: &self.page_numbering,
+            sections: &self.sections,
             print_setup: Some(print_setup.clone()),
             element_groups: &self.element_groups,
             csv_headers: &self.csv_headers,
@@ -4656,6 +4689,10 @@ impl PublisherDocument {
             self.repair_pages_and_elements(first_new_element_id, page_high_water);
         debug_assert_eq!(repaired_next_element_id, max_element_id_after + 1);
         self.next_element_id = next_element_id_after;
+        // Sections may only reference pages that still exist after page truncation/ID repair.
+        // Structural repair (drop stale starts, de-duplicate, sort, anchor the first section on
+        // page 1, clamp start numbers) runs after pages are final.
+        self.normalize_sections();
         let max_page_idx = self.pages.len().saturating_sub(1);
         self.active_page_idx = self.active_page_idx.min(max_page_idx);
         self.repair_text_story();
@@ -4730,6 +4767,60 @@ impl PublisherDocument {
         for (idx, page) in self.pages.iter().enumerate() {
             if !page_ids.insert(page.id) {
                 return Err(format!("Duplicate page ID {} (page {}).", page.id, idx + 1));
+            }
+        }
+
+        // Page-numbering sections: starts must be existing, unique page IDs stored in strictly
+        // increasing page order, with the first section anchored on page 1 (the invariant
+        // `repair_loaded_document`/`normalize_sections` produce). Start numbers use the same
+        // bounds as the document-wide page numbering.
+        if !self.sections.is_empty() {
+            let page_index: BTreeMap<u64, usize> = self
+                .pages
+                .iter()
+                .enumerate()
+                .map(|(idx, page)| (page.id, idx))
+                .collect();
+            let mut seen_section_starts: HashSet<u64> = HashSet::new();
+            let mut previous_start: Option<usize> = None;
+            let mut first_start: Option<usize> = None;
+            for (idx, section) in self.sections.iter().enumerate() {
+                let Some(&start_idx) = page_index.get(&section.start_page_id) else {
+                    return Err(format!(
+                        "Section {} starts on page ID {}, which does not exist.",
+                        idx + 1,
+                        section.start_page_id
+                    ));
+                };
+                if !seen_section_starts.insert(section.start_page_id) {
+                    return Err(format!(
+                        "Duplicate section start on Page {} (page ID {}).",
+                        start_idx + 1,
+                        section.start_page_id
+                    ));
+                }
+                if let Some(previous) = previous_start {
+                    if start_idx <= previous {
+                        return Err("Page sections are not sorted in page order.".to_string());
+                    }
+                }
+                if first_start.is_none() {
+                    first_start = Some(start_idx);
+                }
+                previous_start = Some(start_idx);
+                if section.page_numbering.start_number == 0
+                    || section.page_numbering.start_number > MAX_PAGE_START_NUMBER
+                {
+                    return Err(format!(
+                        "Section {} page numbering start_number {} is outside the supported range 1..={}.",
+                        idx + 1,
+                        section.page_numbering.start_number,
+                        MAX_PAGE_START_NUMBER
+                    ));
+                }
+            }
+            if first_start != Some(0) {
+                return Err("The first page-numbering section must start on Page 1.".to_string());
             }
         }
 
@@ -6678,12 +6769,82 @@ impl PublisherDocument {
 }
 
 impl PublisherDocument {
+    /// Index into `sections` of the section that contains `page_idx`, or `None` when the
+    /// document has no explicit sections (legacy document-wide numbering).
+    ///
+    /// Pages before the first explicit section fall back to `None`; the repaired invariant is
+    /// that the first section starts on page 1, so only transiently inconsistent documents hit
+    /// that fallback.
+    pub fn section_index_containing_page(&self, page_idx: usize) -> Option<usize> {
+        if self.sections.is_empty() {
+            return None;
+        }
+        let mut best: Option<(usize, usize)> = None;
+        for (section_idx, section) in self.sections.iter().enumerate() {
+            let Some(start_idx) = self
+                .pages
+                .iter()
+                .position(|page| page.id == section.start_page_id)
+            else {
+                continue;
+            };
+            if start_idx <= page_idx && best.is_none_or(|(best_idx, _)| start_idx >= best_idx) {
+                best = Some((start_idx, section_idx));
+            }
+        }
+        best.map(|(_, section_idx)| section_idx)
+    }
+
+    /// Page index where the section at `section_idx` starts, or `None` if that section does not
+    /// exist or its start page is missing.
+    pub fn section_start_page_idx(&self, section_idx: usize) -> Option<usize> {
+        let section = self.sections.get(section_idx)?;
+        self.pages
+            .iter()
+            .position(|page| page.id == section.start_page_id)
+    }
+
+    /// Index into `sections` of the section that starts exactly at `page_idx`, if any.
+    pub fn section_index_starting_at_page(&self, page_idx: usize) -> Option<usize> {
+        let page_id = self.pages.get(page_idx)?.id;
+        self.sections
+            .iter()
+            .position(|section| section.start_page_id == page_id)
+    }
+
+    /// Numbering settings that govern `page_idx`: the containing section's settings when sections
+    /// exist, otherwise the document-wide `page_numbering`.
+    pub fn page_numbering_for_page(&self, page_idx: usize) -> PageNumberingSettings {
+        match self.section_index_containing_page(page_idx) {
+            Some(section_idx) => self.sections[section_idx].page_numbering,
+            None => self.page_numbering,
+        }
+    }
+
+    /// Numbering settings and the page index where the containing section starts. Legacy
+    /// documents behave like one implicit section starting on page 1.
+    fn page_number_context(&self, page_idx: usize) -> (PageNumberingSettings, usize) {
+        match self.section_index_containing_page(page_idx) {
+            Some(section_idx) => (
+                self.sections[section_idx].page_numbering,
+                self.section_start_page_idx(section_idx).unwrap_or(0),
+            ),
+            None => (self.page_numbering, 0),
+        }
+    }
+
+    /// Numeric value (before formatting) of `page_idx`: the containing section's `start_number`
+    /// plus the page's offset from the section's first page. Legacy documents use the global
+    /// `start_number` plus the page index.
+    pub fn page_number_value(&self, page_idx: usize) -> u32 {
+        let (settings, start_idx) = self.page_number_context(page_idx);
+        let offset = page_idx.saturating_sub(start_idx) as u32;
+        settings.start_number.saturating_add(offset)
+    }
+
     pub fn resolve_page_number(&self, page_idx: usize) -> String {
-        let num = self
-            .page_numbering
-            .start_number
-            .saturating_add(page_idx as u32);
-        self.page_numbering.format.format(num)
+        let (settings, _) = self.page_number_context(page_idx);
+        settings.format.format(self.page_number_value(page_idx))
     }
 
     /// Expand `{#page}`, `{#p}`, `{#serial}`, `{#total}` and CSV column tokens in a single pass
@@ -6694,15 +6855,19 @@ impl PublisherDocument {
     /// - Inserted values are appended verbatim and never re-scanned (a CSV cell containing
     ///   `{#page}` stays literal, and a header can no longer chain into another token).
     /// - Unknown tokens are preserved verbatim instead of being dropped.
-    /// - `{#page}`/`{#p}` are suppressed on the first page when `show_on_first_page` is false;
-    ///   `{#serial}` is never suppressed; `{#total}` is the page count; CSV rows wrap around by
-    ///   `page_idx % csv_rows.len()`.
+    /// - `{#page}`/`{#p}` are the containing section's formatted page number (legacy documents
+    ///   have one implicit section starting on page 1) and are suppressed on the first page of
+    ///   that section when its `show_on_first_page` is false.
+    /// - `{#serial}` is the same formatted number as `{#page}` but is never suppressed;
+    ///   `{#total}` is always the total number of pages in the document (sections do not change
+    ///   it); CSV rows wrap around by `page_idx % csv_rows.len()`.
     pub fn format_text_for_page(&self, text: &str, page_idx: usize) -> String {
         if !text.contains("{#") {
             return text.to_string();
         }
-        let num_str = self.resolve_page_number(page_idx);
-        let page_str = if page_idx == 0 && !self.page_numbering.show_on_first_page {
+        let (settings, section_start_idx) = self.page_number_context(page_idx);
+        let num_str = settings.format.format(self.page_number_value(page_idx));
+        let page_str = if page_idx == section_start_idx && !settings.show_on_first_page {
             ""
         } else {
             num_str.as_str()
@@ -6761,6 +6926,223 @@ impl PublisherDocument {
         }
         out.push_str(rest);
         out
+    }
+
+    /// Re-establish the structural invariants of the explicit section list:
+    ///
+    /// * a section start must reference an existing page ID (stale starts are dropped);
+    /// * starts are unique (the first stored section for a page wins);
+    /// * sections are sorted by page order;
+    /// * the first section starts on Page 1: when page 1 has no section start, the earliest
+    ///   section start is re-anchored to page 1 (its settings are kept);
+    /// * `start_number` is clamped to the same `1..=MAX_PAGE_START_NUMBER` range as the
+    ///   document-wide page numbering.
+    ///
+    /// Called after page mutations and while repairing a loaded document. An empty list stays
+    /// empty (legacy document-wide numbering).
+    pub fn normalize_sections(&mut self) {
+        if self.sections.is_empty() {
+            return;
+        }
+        // Map page IDs to their first occurrence. Duplicate page IDs only exist transiently
+        // before load repair; the first page with that ID is the canonical owner.
+        let mut page_index: BTreeMap<u64, usize> = BTreeMap::new();
+        for (idx, page) in self.pages.iter().enumerate() {
+            page_index.entry(page.id).or_insert(idx);
+        }
+        let mut kept: Vec<PageSection> = Vec::with_capacity(self.sections.len());
+        let mut seen_starts: HashSet<u64> = HashSet::new();
+        for mut section in std::mem::take(&mut self.sections) {
+            if !page_index.contains_key(&section.start_page_id) {
+                continue;
+            }
+            if !seen_starts.insert(section.start_page_id) {
+                continue;
+            }
+            section.page_numbering.start_number = section
+                .page_numbering
+                .start_number
+                .clamp(1, MAX_PAGE_START_NUMBER);
+            kept.push(section);
+        }
+        kept.sort_by_key(|section| {
+            page_index
+                .get(&section.start_page_id)
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+        if let Some(first) = kept.first_mut() {
+            let first_idx = page_index
+                .get(&first.start_page_id)
+                .copied()
+                .unwrap_or(usize::MAX);
+            if first_idx != 0 {
+                if let Some(first_page) = self.pages.first() {
+                    first.start_page_id = first_page.id;
+                }
+            }
+        }
+        self.sections = kept;
+    }
+
+    /// Update section starts *before* the pages in `removed_page_ids` are removed from `pages`.
+    ///
+    /// Deleting a section's start page transfers that start to the first surviving page of the
+    /// same section (the section keeps its numbering settings). If the section has no surviving
+    /// page before the next section start, the section entry is removed and the previous section
+    /// continues. This must be called while the old page order is still present; afterwards
+    /// remove the pages and call [`Self::normalize_sections`].
+    pub fn prepare_sections_for_page_removal(&mut self, removed_page_ids: &[u64]) {
+        if self.sections.is_empty() || removed_page_ids.is_empty() {
+            return;
+        }
+        let removed: HashSet<u64> = removed_page_ids.iter().copied().collect();
+        let page_ids: Vec<u64> = self.pages.iter().map(|page| page.id).collect();
+        // Section starts in page order: (index in `sections`, page index).
+        let mut starts: Vec<(usize, usize)> = Vec::new();
+        for (section_idx, section) in self.sections.iter().enumerate() {
+            if let Some(page_idx) = page_ids
+                .iter()
+                .position(|page_id| *page_id == section.start_page_id)
+            {
+                starts.push((section_idx, page_idx));
+            }
+        }
+        starts.sort_by_key(|&(_, page_idx)| page_idx);
+
+        // Per-section replacement: None = keep, Some(Some(id)) = new start, Some(None) = remove.
+        let mut replacements: BTreeMap<usize, Option<u64>> = BTreeMap::new();
+        for (position, &(section_idx, start_idx)) in starts.iter().enumerate() {
+            if !removed.contains(&page_ids[start_idx]) {
+                continue;
+            }
+            let end_idx = starts
+                .get(position + 1)
+                .map(|&(_, next_start_idx)| next_start_idx)
+                .unwrap_or(page_ids.len());
+            let replacement = ((start_idx + 1)..end_idx)
+                .find(|&idx| !removed.contains(&page_ids[idx]))
+                .map(|idx| page_ids[idx]);
+            replacements.insert(section_idx, replacement);
+        }
+        if replacements.is_empty() {
+            return;
+        }
+        let mut updated: Vec<PageSection> = Vec::with_capacity(self.sections.len());
+        for (section_idx, mut section) in std::mem::take(&mut self.sections).into_iter().enumerate()
+        {
+            match replacements.get(&section_idx) {
+                Some(Some(new_start_page_id)) => {
+                    section.start_page_id = *new_start_page_id;
+                    updated.push(section);
+                }
+                Some(None) => {}
+                None => updated.push(section),
+            }
+        }
+        self.sections = updated;
+    }
+
+    /// Start a page-numbering section at `page_idx` (Page `page_idx + 1`).
+    ///
+    /// * For a legacy document (no sections) the first section is seeded on Page 1 from the
+    ///   current document-wide `page_numbering`, so pages before the new start keep their exact
+    ///   numbers. Starting a section on Page 1 simply makes those settings explicit.
+    /// * The new section inherits the format of the section containing the page, gets
+    ///   `show_on_first_page = true` (the page was already showing its number), and sets
+    ///   `start_number` to the page's current numeric value so no page number changes until the
+    ///   user edits the section.
+    ///
+    /// Fails when the page does not exist, already starts a section, or its current number is
+    /// above `MAX_PAGE_START_NUMBER` (which the section start bound cannot represent).
+    pub fn start_section_at_page(&mut self, page_idx: usize) -> Result<(), String> {
+        if page_idx >= self.pages.len() {
+            return Err(format!("Page {} does not exist.", page_idx + 1));
+        }
+        if self.sections.is_empty() {
+            // Check the current value before seeding so a rejected command never mutates the
+            // document (the legacy global settings govern this page until the seed exists).
+            let current_value = self.page_number_value(page_idx);
+            if current_value > MAX_PAGE_START_NUMBER {
+                return Err(format!(
+                    "Cannot start a section at Page {}: its current page number {} exceeds the maximum section start number {}.",
+                    page_idx + 1,
+                    current_value,
+                    MAX_PAGE_START_NUMBER
+                ));
+            }
+            let first_page_id = self.pages[0].id;
+            self.sections.push(PageSection {
+                start_page_id: first_page_id,
+                page_numbering: self.page_numbering,
+            });
+            if page_idx == 0 {
+                self.normalize_sections();
+                return Ok(());
+            }
+        }
+        if self.section_index_starting_at_page(page_idx).is_some() {
+            return Err(format!("Page {} already starts a section.", page_idx + 1));
+        }
+        let inherited = self.page_numbering_for_page(page_idx);
+        let current_value = self.page_number_value(page_idx);
+        if current_value > MAX_PAGE_START_NUMBER {
+            return Err(format!(
+                "Cannot start a section at Page {}: its current page number {} exceeds the maximum section start number {}.",
+                page_idx + 1,
+                current_value,
+                MAX_PAGE_START_NUMBER
+            ));
+        }
+        let start_page_id = self.pages[page_idx].id;
+        self.sections.push(PageSection {
+            start_page_id,
+            page_numbering: PageNumberingSettings {
+                format: inherited.format,
+                start_number: current_value,
+                // Preserve the visible number: the page already displayed one before the split.
+                show_on_first_page: true,
+            },
+        });
+        self.normalize_sections();
+        Ok(())
+    }
+
+    /// Remove the section start at `page_idx`.
+    ///
+    /// * Removing the only section restores legacy document-wide numbering, copying that
+    ///   section's settings into `page_numbering` so no number changes.
+    /// * Removing a later section start makes its pages join the preceding section.
+    /// * Removing the Page 1 section start while other sections exist makes the next section
+    ///   extend back to Page 1 (its settings then govern the merged range).
+    pub fn remove_section_start_at_page(&mut self, page_idx: usize) -> Result<(), String> {
+        if self.sections.is_empty() {
+            return Err(
+                "This document uses document-wide page numbering; there is no section start to remove."
+                    .to_string(),
+            );
+        }
+        let Some(section_idx) = self.section_index_starting_at_page(page_idx) else {
+            let containing = self
+                .section_index_containing_page(page_idx)
+                .and_then(|idx| self.section_start_page_idx(idx));
+            return Err(match containing {
+                Some(start_idx) => format!(
+                    "Page {} does not start a section (its section starts on Page {}).",
+                    page_idx + 1,
+                    start_idx + 1
+                ),
+                None => format!("Page {} does not start a section.", page_idx + 1),
+            });
+        };
+        if self.sections.len() == 1 {
+            self.page_numbering = self.sections[section_idx].page_numbering;
+            self.sections.clear();
+            return Ok(());
+        }
+        self.sections.remove(section_idx);
+        self.normalize_sections();
+        Ok(())
     }
 
     pub fn apply_color_scheme(&mut self, scheme: ColorSchemeKind) {
@@ -7102,6 +7484,7 @@ impl PublisherDocument {
             layers: default_layers,
             active_layer_id: 1,
             page_numbering: PageNumberingSettings::default(),
+            sections: Vec::new(),
             print_setup: None,
             element_groups: BTreeMap::new(),
             csv_headers: Vec::new(),
@@ -7372,6 +7755,7 @@ impl PublisherDocument {
             active_layer_id: 1,
             color_scheme: ColorSchemeKind::Office,
             page_numbering: PageNumberingSettings::default(),
+            sections: Vec::new(),
             print_setup: None,
             element_groups: BTreeMap::new(),
             csv_headers: Vec::new(),
@@ -7540,6 +7924,7 @@ impl PublisherDocument {
             active_layer_id: 1,
             color_scheme: ColorSchemeKind::Office,
             page_numbering: PageNumberingSettings::default(),
+            sections: Vec::new(),
             print_setup: None,
             element_groups: BTreeMap::new(),
             csv_headers: Vec::new(),
@@ -7977,6 +8362,7 @@ impl PublisherDocument {
                 start_number: 601,
                 show_on_first_page: true,
             },
+            sections: Vec::new(),
             print_setup: None,
             element_groups: BTreeMap::new(),
             csv_headers: Vec::new(),
@@ -8009,6 +8395,27 @@ mod tests {
                 .push(DocumentPage::new((i + 1) as u64, format!("Page {}", i + 1)));
         }
         doc
+    }
+
+    fn numbering(
+        format: PageNumberFormat,
+        start_number: u32,
+        show_on_first_page: bool,
+    ) -> PageNumberingSettings {
+        PageNumberingSettings {
+            format,
+            start_number,
+            show_on_first_page,
+        }
+    }
+
+    /// Append a section starting at `page_idx` without running normalization.
+    fn add_section(doc: &mut PublisherDocument, page_idx: usize, settings: PageNumberingSettings) {
+        let start_page_id = doc.pages[page_idx].id;
+        doc.sections.push(PageSection {
+            start_page_id,
+            page_numbering: settings,
+        });
     }
 
     fn text_element(id: ElementId, text: &str, width: f32, height: f32) -> LayoutElement {
@@ -8823,6 +9230,568 @@ mod tests {
         assert_eq!(doc.page_numbering.start_number, MAX_PAGE_START_NUMBER);
         assert!(doc.validate_for_save().is_ok());
         assert!(!doc.resolve_page_number(0).is_empty());
+    }
+
+    // ------------------------------------------------------------------
+    // Page-numbering sections
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn legacy_document_without_sections_keeps_existing_page_numbering() {
+        let mut doc = doc_with_pages(4);
+        doc.page_numbering = numbering(PageNumberFormat::RomanLower, 3, false);
+        assert!(doc.sections.is_empty());
+        assert_eq!(doc.resolve_page_number(0), "iii");
+        assert_eq!(doc.resolve_page_number(1), "iv");
+        assert_eq!(doc.resolve_page_number(3), "vi");
+        // Legacy `show_on_first_page=false` still suppresses only the document's first page.
+        assert_eq!(
+            doc.format_text_for_page("{#page}/{#serial}/{#total}", 0),
+            "/iii/4"
+        );
+        assert_eq!(
+            doc.format_text_for_page("{#page}/{#serial}/{#total}", 3),
+            "vi/vi/4"
+        );
+    }
+
+    #[test]
+    fn page_numbering_sections_restart_format_and_tokens() {
+        let mut doc = doc_with_pages(6);
+        // Global settings are ignored once explicit sections cover the document.
+        doc.page_numbering = numbering(PageNumberFormat::Decimal, 99, false);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            2,
+            numbering(PageNumberFormat::RomanLower, 4, false),
+        );
+        add_section(
+            &mut doc,
+            5,
+            numbering(PageNumberFormat::AlphaUpper, 1, true),
+        );
+        doc.normalize_sections();
+        assert_eq!(doc.sections.len(), 3);
+        assert_eq!(doc.resolve_page_number(0), "1");
+        assert_eq!(doc.resolve_page_number(1), "2");
+        assert_eq!(doc.resolve_page_number(2), "iv");
+        assert_eq!(doc.resolve_page_number(3), "v");
+        assert_eq!(doc.resolve_page_number(4), "vi");
+        assert_eq!(doc.resolve_page_number(5), "A");
+
+        // Each section's own show_on_first_page controls suppression at its first page.
+        assert_eq!(
+            doc.format_text_for_page("{#page}|{#p}|{#serial}|{#total}", 2),
+            "||iv|6"
+        );
+        assert_eq!(
+            doc.format_text_for_page("{#page}|{#p}|{#serial}|{#total}", 3),
+            "v|v|v|6"
+        );
+        // The first section's show_on_first_page=true overrides the legacy global false.
+        assert_eq!(doc.format_text_for_page("{#page}|{#serial}", 0), "1|1");
+    }
+
+    #[test]
+    fn starting_first_section_preserves_existing_numbers_and_removing_restores_legacy() {
+        let mut doc = doc_with_pages(4);
+        doc.page_numbering = numbering(PageNumberFormat::Decimal, 5, false);
+        let before: Vec<String> = (0..4)
+            .map(|idx| doc.format_text_for_page("{#page}/{#serial}", idx))
+            .collect();
+        assert_eq!(before, vec!["/5", "6/6", "7/7", "8/8"]);
+        assert!(doc.sections.is_empty());
+
+        doc.start_section_at_page(2).unwrap();
+        assert_eq!(doc.sections.len(), 2);
+        // Page 1 is seeded from the document-wide settings (unchanged numbers).
+        assert_eq!(doc.sections[0].start_page_id, doc.pages[0].id);
+        assert_eq!(
+            doc.sections[0].page_numbering,
+            numbering(PageNumberFormat::Decimal, 5, false)
+        );
+        assert_eq!(doc.sections[1].start_page_id, doc.pages[2].id);
+        // The new section continues from 7 and shows its first page's number.
+        assert_eq!(
+            doc.sections[1].page_numbering,
+            numbering(PageNumberFormat::Decimal, 7, true)
+        );
+        let after: Vec<String> = (0..4)
+            .map(|idx| doc.format_text_for_page("{#page}/{#serial}", idx))
+            .collect();
+        assert_eq!(after, before);
+
+        // Duplicate/invalid starts are rejected without mutating the section list.
+        let sections_before = doc.sections.clone();
+        let err = doc.start_section_at_page(2).unwrap_err();
+        assert!(err.contains("already starts"), "unexpected: {err}");
+        let err = doc.start_section_at_page(9).unwrap_err();
+        assert!(err.contains("does not exist"), "unexpected: {err}");
+        assert_eq!(doc.sections, sections_before);
+        let err = doc.remove_section_start_at_page(1).unwrap_err();
+        assert!(err.contains("does not start"), "unexpected: {err}");
+        assert_eq!(doc.sections, sections_before);
+
+        // Removing the later start merges its pages into the preceding section.
+        doc.remove_section_start_at_page(2).unwrap();
+        assert_eq!(doc.sections.len(), 1);
+        let before_remove: Vec<String> = (0..4)
+            .map(|idx| doc.format_text_for_page("{#page}/{#serial}", idx))
+            .collect();
+        // Removing the only section restores legacy numbering with the same settings/numbers.
+        let section_settings = doc.sections[0].page_numbering;
+        doc.remove_section_start_at_page(0).unwrap();
+        assert!(doc.sections.is_empty());
+        assert_eq!(doc.page_numbering, section_settings);
+        let after_remove: Vec<String> = (0..4)
+            .map(|idx| doc.format_text_for_page("{#page}/{#serial}", idx))
+            .collect();
+        assert_eq!(after_remove, before_remove);
+        assert_eq!(after_remove, before);
+    }
+
+    #[test]
+    fn starting_a_section_on_page_one_makes_settings_explicit_and_rejects_unrepresentable_values() {
+        let mut doc = doc_with_pages(3);
+        doc.page_numbering = numbering(PageNumberFormat::ZeroPadded2, 3, true);
+        doc.start_section_at_page(0).unwrap();
+        assert_eq!(doc.sections.len(), 1);
+        assert_eq!(doc.sections[0].start_page_id, doc.pages[0].id);
+        assert_eq!(doc.resolve_page_number(2), "05");
+        // Page 1 already starts the first section.
+        let err = doc.start_section_at_page(0).unwrap_err();
+        assert!(err.contains("already starts"), "unexpected: {err}");
+
+        // A page whose current value cannot be a section start number is rejected before the
+        // legacy seed is added, so the document stays untouched.
+        let mut high = doc_with_pages(2);
+        high.page_numbering = numbering(PageNumberFormat::Decimal, MAX_PAGE_START_NUMBER, true);
+        let err = high.start_section_at_page(1).unwrap_err();
+        assert!(err.contains("exceeds the maximum"), "unexpected: {err}");
+        assert!(high.sections.is_empty());
+        assert!(
+            high.page_numbering
+                == numbering(PageNumberFormat::Decimal, MAX_PAGE_START_NUMBER, true)
+        );
+    }
+
+    #[test]
+    fn page_insertions_keep_sections_anchored_to_page_ids() {
+        let mut doc = doc_with_pages(4);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            2,
+            numbering(PageNumberFormat::RomanLower, 1, true),
+        );
+        doc.normalize_sections();
+        let numbers = |doc: &PublisherDocument| {
+            (0..doc.pages.len())
+                .map(|idx| doc.resolve_page_number(idx))
+                .collect::<Vec<_>>()
+        };
+        let starts = |doc: &PublisherDocument| {
+            doc.sections
+                .iter()
+                .map(|section| section.start_page_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(numbers(&doc), vec!["1", "2", "i", "ii"]);
+
+        // Inserting inside section 1: the new page joins section 1.
+        doc.pages
+            .insert(1, DocumentPage::new(10, "Inserted inside".into()));
+        doc.normalize_sections();
+        assert_eq!(starts(&doc), vec![1, 3]);
+        assert_eq!(numbers(&doc), vec!["1", "2", "3", "i", "ii"]);
+
+        // Inserting immediately before section 2's start: still belongs to the previous section.
+        doc.pages
+            .insert(3, DocumentPage::new(11, "Before section 2".into()));
+        doc.normalize_sections();
+        assert_eq!(starts(&doc), vec![1, 3]);
+        assert_eq!(numbers(&doc), vec!["1", "2", "3", "4", "i", "ii"]);
+
+        // Inserting at the very front re-anchors the first section on the new first page.
+        doc.pages
+            .insert(0, DocumentPage::new(12, "Inserted at front".into()));
+        doc.normalize_sections();
+        assert_eq!(starts(&doc), vec![12, 3]);
+        assert_eq!(numbers(&doc), vec!["1", "2", "3", "4", "5", "i", "ii"]);
+
+        // A page appended after the last section joins the last section.
+        doc.pages.push(DocumentPage::new(13, "Appended".into()));
+        doc.normalize_sections();
+        assert_eq!(starts(&doc), vec![12, 3]);
+        assert_eq!(
+            numbers(&doc),
+            vec!["1", "2", "3", "4", "5", "i", "ii", "iii"]
+        );
+    }
+
+    #[test]
+    fn page_reorder_and_duplicate_keep_sections_coherent() {
+        let numbers = |doc: &PublisherDocument| {
+            (0..doc.pages.len())
+                .map(|idx| doc.resolve_page_number(idx))
+                .collect::<Vec<_>>()
+        };
+        let starts = |doc: &PublisherDocument| {
+            doc.sections
+                .iter()
+                .map(|section| section.start_page_id)
+                .collect::<Vec<_>>()
+        };
+
+        // Moving the Page 1 section start to the end re-anchors the earliest remaining section
+        // (in page order) on the new first page.
+        let mut doc = doc_with_pages(4);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            2,
+            numbering(PageNumberFormat::RomanLower, 1, true),
+        );
+        doc.normalize_sections();
+        let moved = doc.pages.remove(0);
+        doc.pages.insert(3, moved);
+        doc.normalize_sections();
+        assert_eq!(
+            doc.pages.iter().map(|page| page.id).collect::<Vec<_>>(),
+            vec![2, 3, 4, 1]
+        );
+        assert_eq!(starts(&doc), vec![2, 1]);
+        assert_eq!(numbers(&doc), vec!["i", "ii", "iii", "1"]);
+
+        // Moving a later section start to the front keeps both starts attached to their pages.
+        let mut doc = doc_with_pages(4);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            2,
+            numbering(PageNumberFormat::RomanLower, 1, true),
+        );
+        doc.normalize_sections();
+        let moved = doc.pages.remove(2);
+        doc.pages.insert(0, moved);
+        doc.normalize_sections();
+        assert_eq!(
+            doc.pages.iter().map(|page| page.id).collect::<Vec<_>>(),
+            vec![3, 1, 2, 4]
+        );
+        assert_eq!(starts(&doc), vec![3, 1]);
+        // Section 2's range is now just its moved start page; the pages after section 1's start
+        // belong to section 1.
+        assert_eq!(numbers(&doc), vec!["i", "1", "2", "3"]);
+
+        // Duplicating a page inside a section inserts a new page ID that joins that section and
+        // never creates a section start.
+        let mut doc = doc_with_pages(4);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            2,
+            numbering(PageNumberFormat::RomanLower, 1, true),
+        );
+        doc.normalize_sections();
+        let sections_before = doc.sections.clone();
+        doc.pages
+            .insert(1, DocumentPage::new(10, "Copy of Page 1".into()));
+        doc.normalize_sections();
+        assert_eq!(doc.sections, sections_before);
+        assert_eq!(numbers(&doc), vec!["1", "2", "3", "i", "ii"]);
+
+        // Duplicating the section-start page itself also leaves the start on the original page.
+        let mut doc = doc_with_pages(4);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            2,
+            numbering(PageNumberFormat::RomanLower, 1, true),
+        );
+        doc.normalize_sections();
+        let sections_before = doc.sections.clone();
+        doc.pages
+            .insert(3, DocumentPage::new(11, "Copy of section start".into()));
+        doc.normalize_sections();
+        assert_eq!(doc.sections, sections_before);
+        assert_eq!(numbers(&doc), vec!["1", "2", "i", "ii", "iii"]);
+    }
+
+    #[test]
+    fn deleting_pages_transfers_or_removes_section_starts() {
+        let numbers = |doc: &PublisherDocument| {
+            (0..doc.pages.len())
+                .map(|idx| doc.resolve_page_number(idx))
+                .collect::<Vec<_>>()
+        };
+        let starts = |doc: &PublisherDocument| {
+            doc.sections
+                .iter()
+                .map(|section| section.start_page_id)
+                .collect::<Vec<_>>()
+        };
+
+        // Deleting a section's start page transfers the start (and its settings) to the next
+        // surviving page of its range.
+        let mut doc = doc_with_pages(5);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            2,
+            numbering(PageNumberFormat::RomanLower, 1, true),
+        );
+        doc.normalize_sections();
+        doc.prepare_sections_for_page_removal(&[doc.pages[2].id]);
+        doc.pages.remove(2);
+        doc.normalize_sections();
+        assert_eq!(
+            doc.pages.iter().map(|page| page.id).collect::<Vec<_>>(),
+            vec![1, 2, 4, 5]
+        );
+        assert_eq!(starts(&doc), vec![1, 4]);
+        assert_eq!(numbers(&doc), vec!["1", "2", "i", "ii"]);
+
+        // Deleting a non-start page leaves section starts untouched.
+        doc.prepare_sections_for_page_removal(&[doc.pages[1].id]);
+        doc.pages.remove(1);
+        doc.normalize_sections();
+        assert_eq!(
+            doc.pages.iter().map(|page| page.id).collect::<Vec<_>>(),
+            vec![1, 4, 5]
+        );
+        assert_eq!(starts(&doc), vec![1, 4]);
+        assert_eq!(numbers(&doc), vec!["1", "i", "ii"]);
+
+        // Deleting the last page when it starts a section removes that now-empty section.
+        let mut doc = doc_with_pages(3);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            2,
+            numbering(PageNumberFormat::RomanLower, 1, true),
+        );
+        doc.normalize_sections();
+        doc.prepare_sections_for_page_removal(&[doc.pages[2].id]);
+        doc.pages.remove(2);
+        doc.normalize_sections();
+        assert_eq!(
+            doc.pages.iter().map(|page| page.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(starts(&doc), vec![1]);
+        assert_eq!(numbers(&doc), vec!["1", "2"]);
+
+        // Deleting the first section start when its range has no survivor drops that section;
+        // the next section's page becomes Page 1 and keeps its own settings.
+        let mut doc = doc_with_pages(3);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            1,
+            numbering(PageNumberFormat::RomanLower, 1, true),
+        );
+        doc.normalize_sections();
+        doc.prepare_sections_for_page_removal(&[doc.pages[0].id]);
+        doc.pages.remove(0);
+        doc.normalize_sections();
+        assert_eq!(
+            doc.pages.iter().map(|page| page.id).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert_eq!(starts(&doc), vec![2]);
+        assert_eq!(numbers(&doc), vec!["i", "ii"]);
+    }
+
+    #[test]
+    fn section_repair_and_validation_keep_starts_valid_unique_sorted_and_bounded() {
+        // Repair drops stale starts, de-duplicates (first stored wins), sorts by page order and
+        // clamps start numbers.
+        let mut doc = doc_with_pages(3);
+        doc.sections = vec![
+            PageSection {
+                start_page_id: 3,
+                page_numbering: numbering(PageNumberFormat::Decimal, 0, true),
+            },
+            PageSection {
+                start_page_id: 1,
+                page_numbering: numbering(PageNumberFormat::RomanLower, 2, true),
+            },
+            PageSection {
+                start_page_id: 1,
+                page_numbering: numbering(PageNumberFormat::Decimal, 9, true),
+            },
+            PageSection {
+                start_page_id: 999,
+                page_numbering: numbering(PageNumberFormat::Decimal, 1, true),
+            },
+        ];
+        assert!(doc.validate_for_save().is_err());
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(doc.sections.len(), 2);
+        assert_eq!(doc.sections[0].start_page_id, 1);
+        assert_eq!(
+            doc.sections[0].page_numbering,
+            numbering(PageNumberFormat::RomanLower, 2, true)
+        );
+        assert_eq!(doc.sections[1].start_page_id, 3);
+        assert_eq!(
+            doc.sections[1].page_numbering,
+            numbering(PageNumberFormat::Decimal, 1, true)
+        );
+        assert!(doc.validate_for_save().is_ok());
+
+        // A stale start is rejected before repair and dropped by it.
+        let mut stale = doc_with_pages(3);
+        stale.sections = vec![PageSection {
+            start_page_id: 999,
+            page_numbering: numbering(PageNumberFormat::Decimal, 1, true),
+        }];
+        let err = stale.validate_for_save().unwrap_err();
+        assert!(err.contains("does not exist"), "unexpected: {err}");
+        stale.repair_loaded_document().unwrap();
+        assert!(stale.sections.is_empty());
+        assert!(stale.validate_for_save().is_ok());
+
+        // Duplicate starts are rejected before repair; repair keeps the first stored section.
+        let mut duplicate = doc_with_pages(3);
+        duplicate.sections = vec![
+            PageSection {
+                start_page_id: 1,
+                page_numbering: numbering(PageNumberFormat::Decimal, 1, true),
+            },
+            PageSection {
+                start_page_id: 1,
+                page_numbering: numbering(PageNumberFormat::Decimal, 2, true),
+            },
+        ];
+        let err = duplicate.validate_for_save().unwrap_err();
+        assert!(err.contains("Duplicate section start"), "unexpected: {err}");
+        duplicate.repair_loaded_document().unwrap();
+        assert_eq!(duplicate.sections.len(), 1);
+        assert_eq!(duplicate.sections[0].page_numbering.start_number, 1);
+        assert!(duplicate.validate_for_save().is_ok());
+
+        // Unsorted starts are rejected before repair; repair sorts them by page order.
+        let mut unsorted = doc_with_pages(3);
+        unsorted.sections = vec![
+            PageSection {
+                start_page_id: 3,
+                page_numbering: numbering(PageNumberFormat::Decimal, 1, true),
+            },
+            PageSection {
+                start_page_id: 1,
+                page_numbering: numbering(PageNumberFormat::Decimal, 1, true),
+            },
+        ];
+        let err = unsorted.validate_for_save().unwrap_err();
+        assert!(err.contains("not sorted"), "unexpected: {err}");
+        unsorted.repair_loaded_document().unwrap();
+        assert_eq!(
+            unsorted
+                .sections
+                .iter()
+                .map(|section| section.start_page_id)
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert!(unsorted.validate_for_save().is_ok());
+
+        // A section list whose first start is not Page 1 is rejected; repair re-anchors the
+        // earliest section on Page 1 while keeping its numbering settings.
+        let mut off_first = doc_with_pages(3);
+        off_first.sections = vec![PageSection {
+            start_page_id: 2,
+            page_numbering: numbering(PageNumberFormat::RomanUpper, 4, true),
+        }];
+        let err = off_first.validate_for_save().unwrap_err();
+        assert!(err.contains("must start on Page 1"), "unexpected: {err}");
+        off_first.repair_loaded_document().unwrap();
+        assert_eq!(off_first.sections.len(), 1);
+        assert_eq!(off_first.sections[0].start_page_id, off_first.pages[0].id);
+        assert_eq!(
+            off_first.sections[0].page_numbering,
+            numbering(PageNumberFormat::RomanUpper, 4, true)
+        );
+        assert_eq!(off_first.resolve_page_number(0), "IV");
+        assert!(off_first.validate_for_save().is_ok());
+
+        // Start numbers use the same bounds as document-wide page numbering.
+        let mut out_of_range = doc_with_pages(3);
+        out_of_range.sections = vec![PageSection {
+            start_page_id: 1,
+            page_numbering: numbering(PageNumberFormat::Decimal, MAX_PAGE_START_NUMBER + 5, true),
+        }];
+        let err = out_of_range.validate_for_save().unwrap_err();
+        assert!(err.contains("start_number"), "unexpected: {err}");
+        out_of_range.repair_loaded_document().unwrap();
+        assert_eq!(
+            out_of_range.sections[0].page_numbering.start_number,
+            MAX_PAGE_START_NUMBER
+        );
+        assert!(out_of_range.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn page_sections_survive_roundtrip_and_affect_content_json() {
+        let mut doc = doc_with_pages(3);
+        let ps = PrintSetupSettings::default();
+        let legacy_baseline = doc.content_json(&ps);
+        doc.start_section_at_page(1).unwrap();
+        let with_sections = doc.content_json(&ps);
+        assert_ne!(with_sections, legacy_baseline);
+        let value: serde_json::Value = serde_json::from_str(&with_sections).unwrap();
+        assert_eq!(value["sections"].as_array().map(|list| list.len()), Some(2));
+
+        // Full .oxpub serialization keeps the section list.
+        let json = serde_json::to_string(&doc).unwrap();
+        let mut restored: PublisherDocument = serde_json::from_str(&json).unwrap();
+        restored.repair_loaded_document().unwrap();
+        assert_eq!(restored.sections, doc.sections);
+        assert_eq!(restored.resolve_page_number(1), doc.resolve_page_number(1));
+
+        // Legacy files without a "sections" field load with no sections (legacy numbering).
+        let mut legacy_value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        legacy_value.as_object_mut().unwrap().remove("sections");
+        let legacy: PublisherDocument = serde_json::from_value(legacy_value).unwrap();
+        assert!(legacy.sections.is_empty());
+
+        // Editing/removing a section changes the dirty-tracking baseline.
+        let baseline = doc.content_json(&ps);
+        doc.sections[1].page_numbering.format = PageNumberFormat::RomanUpper;
+        let edited = doc.content_json(&ps);
+        assert_ne!(edited, baseline);
+        doc.remove_section_start_at_page(1).unwrap();
+        assert_ne!(doc.content_json(&ps), edited);
+    }
+
+    #[test]
+    fn master_page_tokens_expand_per_page_with_section_numbers() {
+        let mut doc = doc_with_pages(4);
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(
+            &mut doc,
+            2,
+            numbering(PageNumberFormat::RomanLower, 1, true),
+        );
+        doc.normalize_sections();
+        let mut master_elem = text_element(1, "Master {#page}/{#serial}/{#total}", 200.0, 30.0);
+        master_elem.id = 1;
+        doc.master_page.elements.insert(1, master_elem);
+        doc.next_element_id = 2;
+        let expanded: Vec<String> = (0..4)
+            .map(|idx| doc.format_text_for_page("Master {#page}/{#serial}/{#total}", idx))
+            .collect();
+        assert_eq!(
+            expanded,
+            vec![
+                "Master 1/1/4",
+                "Master 2/2/4",
+                "Master i/i/4",
+                "Master ii/ii/4"
+            ]
+        );
     }
 
     // ------------------------------------------------------------------

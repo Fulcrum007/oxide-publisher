@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.19.0
+# Oxide Studio Publisher Pro 1.20.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -45,7 +45,11 @@ command "Continue Story on Next Page" adds a continuation (and a page if needed)
 never creates pages automatically, and sections/spreads remain future work. Version 1.19 adds
 persisted table header-row counts and a document-wide **Auto-Paginate Tables** command (Page menu
 and Table inspector) that one-click splits all overflowing normal-page tables across pages using
-the existing row splitter, with one undo and no continuous reflow. Version 1.5 "Productivity"
+the existing row splitter, with one undo and no continuous reflow. Version 1.20 adds **page-numbering
+sections**: section starts with their own format/start/show-on-first-page settings, section-aware
+`{#page}`/`{#p}`/`{#serial}` tokens, page-mutation coherence, and section management in the Page
+Numbering dialog. Per-section headers/footers/setups, masters and editable spreads remain future
+work. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -87,8 +91,8 @@ and the HIG/Fluent rationale.
   per-render-page token expansion). Clicking a later-page continuation opens editing on the head's
   page; the caret does not auto-switch pages while typing. Deleting a head promotes the next
   continuation and moves story text/runs/style/links to it; deleting a continuation reconnects its
-  neighbors; deleting the tail clears the previous link. Sections/spreads and automatic page flow
-  are still future work.
+  neighbors; deleting the tail clears the previous link. Per-section headers/page setups/masters,
+  editable spreads and automatic page flow are still future work.
 - **Direct text editing (Publisher-style)**:
   - **Single click inside the text area** of an ungrouped, editable text frame enters inline
     editing with the caret at the clicked character (mapped through the committed rich layout,
@@ -192,6 +196,17 @@ and the HIG/Fluent rationale.
   snapping to the alignment grid is independent of whether the grid is painted, while guide
   candidates are only active when their guide layer is visible. Move drags show live snapped guide
   lines for the active target.
+- **Page numbering & sections**: Insert → Format Page Numbers… and Page → Format Page Numbers &
+  Sections… manage a page-number format (`{#page}`/`{#p}`/`{#serial}`) and **Start New Section
+  Here** / **Remove Section Start Here**. Sections are stored by stable page ID and validated on
+  load/save; each section has its own format, starting number and show-on-first-page setting, so
+  numbering can restart or switch styles mid-document. Page insert/duplicate/delete/reorder keeps
+  section anchors coherent (a deleted start page transfers the section to the first surviving page
+  of its old range; Page 1 always has the first section). `{#total}` remains total document pages;
+  `{#serial}` is the formatted section page number and is never suppressed. With no sections,
+  document-wide page numbering retains the legacy behavior. Headers/footers and page setups remain
+  single-master/global; per-section masters, editable spreads and full multi-section page setups
+  are not implemented.
 - **Object text wrap**: any selected picture, shape, text frame or table can become a wrap obstacle
   via Inspector → Text Wrap. Modes: **Square** (bounds), **Tight** (ellipse/circle silhouette where
   applicable, otherwise bounds), **Contour** (ellipse/circle outline approximation; images/frames
@@ -325,7 +340,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 551 unit tests at the time of writing
+cargo test                              # 563 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -474,7 +489,8 @@ configured. Without a certificate the artifacts are unsigned.
     deleting a continuation reconnects neighbors; deleting the tail clears the previous link.
     Cross-page stories expand `{#page}`/CSV tokens once from the head page for every frame; master
     stories keep per-render-page expansion. There is no automatic caret page-switch while typing,
-    no automatic page flow on overflow, and no sections/spreads yet.
+    no automatic page flow on overflow, and no per-section headers/page setups/masters or editable
+    spreads yet (page-numbering sections are supported since v1.20).
   - **Frame-following inline editing** maps the caret's raw story byte offset to the linked frame
     that holds it and anchors the editor there; at end-of-story the editor follows the last frame
     that contains text, so typing crosses into the next frame as soon as the prior one is full.
@@ -745,15 +761,30 @@ configured. Without a certificate the artifacts are unsigned.
       header fallbacks, alt-row stripe phase and stored-height row sizing remain as in v1.13.
       Undo/command wrapper is clone-based; pure/document-level behavior and split paths are tested,
       but the app-instance command is not unit-tested (live UI verified).
-  - **Still external/backlog after v1.19:** next-style, paragraph controls (spacing/keep/tabs),
+  - **v1.20 page-numbering section limits**:
+    - Sections are **numbering-only**: no per-section headers/footers, page sizes/margins, multiple
+      master pages or editable spreads. So a chapter's header cannot differ by section, and there
+      is no section overview panel—the active page selects its section in the page-numbering
+      dialog. Sections are stored by page ID; every page mutation path must keep starts valid, and
+      legacy global `page_numbering` still governs when no sections exist. Deleting a section's
+      start page transfers/removes the section by the documented rule; page insertion/duplication
+      adds pages to the containing section rather than creating new starts. Page 1 always pivots
+      the first section. `{#total}` remains document-wide; `{#serial}` is formatted from the
+      section's number and never suppressed. Validation rejects stale/duplicate/unsorted starts
+      and missing Page-1 starts; repair normalizes. DOCX section/page-number mapping is not
+      implemented. Section numbering is not printed inside PDF structure tags (PDF/UA tag
+      semantics remain general). Command UI is clone/undo-session based; app-level tests cover
+      fingerprint/reorder, and the editor path was live-verified.
+  - **Still external/backlog after v1.20:** next-style, paragraph controls (spacing/keep/tabs),
     table/cell/object styles, continuous table reflow/merge and true content-driven row growth,
-    sections/spreads, automatic page flow on overflow, multi-section page setups and first/even/odd
-    headers, fields/TOC/cross-references/footnotes, comments/track changes, resize-handle snapping,
-    advanced formatting/regex Find & Replace, paste options, PDF/UA features (embedded fonts,
-    heading/table roles, reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/PDF-X/
-    embedded fonts, named/persisted version history, command palette/custom shortcuts, batch
-    background removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
-    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
+    editable spreads, automatic page flow on overflow, per-section headers/footers and page
+    setups/odd-even/first-page variants, multiple master pages, fields/TOC/cross-references/
+    footnotes, comments/track changes, resize-handle snapping, advanced formatting/regex Find &
+    Replace, paste options, PDF/UA features (embedded fonts, heading/table roles, reading-order
+    controls/checker), PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version
+    history, command palette/custom shortcuts, batch background removal/batch relink, per-row merge
+    image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable
+    group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

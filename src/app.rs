@@ -321,6 +321,20 @@ fn hash_page_content<H: Hasher>(h: &mut H, page: &DocumentPage) {
     }
 }
 
+fn hash_page_numbering<H: Hasher>(h: &mut H, numbering: &PageNumberingSettings) {
+    std::mem::discriminant(&numbering.format).hash(h);
+    numbering.start_number.hash(h);
+    numbering.show_on_first_page.hash(h);
+}
+
+fn hash_page_sections<H: Hasher>(h: &mut H, sections: &[PageSection]) {
+    sections.len().hash(h);
+    for section in sections {
+        section.start_page_id.hash(h);
+        hash_page_numbering(h, &section.page_numbering);
+    }
+}
+
 /// Structural fingerprint of exactly the fields included in
 /// `PublisherDocument::content_json` (view/session fields excluded). The print
 /// setup is serialized generically so new print-setup fields are covered
@@ -378,9 +392,8 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
         layer.color_tag.hash(&mut h);
     }
     std::mem::discriminant(&doc.color_scheme).hash(&mut h);
-    std::mem::discriminant(&doc.page_numbering.format).hash(&mut h);
-    doc.page_numbering.start_number.hash(&mut h);
-    doc.page_numbering.show_on_first_page.hash(&mut h);
+    hash_page_numbering(&mut h, &doc.page_numbering);
+    hash_page_sections(&mut h, &doc.sections);
     doc.element_groups.len().hash(&mut h);
     for (elem_id, group_id) in &doc.element_groups {
         elem_id.hash(&mut h);
@@ -1332,6 +1345,9 @@ fn reorder_page_preserving_active(
     let active_page_id = doc.pages.get(doc.active_page_idx).map(|p| p.id);
     let moved = doc.pages.remove(from_idx);
     doc.pages.insert(to_idx, moved);
+    // Sections follow their start page IDs; re-anchor the first section on the new first page
+    // when reordering moved the old Page 1 section start away from the front.
+    doc.normalize_sections();
     if let Some(id) = active_page_id {
         if let Some(new_idx) = doc.pages.iter().position(|p| p.id == id) {
             doc.active_page_idx = new_idx;
@@ -3012,9 +3028,8 @@ impl OxidePublisherApp {
         dim.y.to_bits().hash(&mut h);
         // Renderers always include master-page elements (the view toggle is
         // UI-only), so master content always participates in the hash.
-        self.doc.page_numbering.start_number.hash(&mut h);
-        (self.doc.page_numbering.format as u8).hash(&mut h);
-        self.doc.page_numbering.show_on_first_page.hash(&mut h);
+        hash_page_numbering(&mut h, &self.doc.page_numbering);
+        hash_page_sections(&mut h, &self.doc.sections);
         // {#total}, CSV header tokens and the CSV row count all affect the
         // rendered text.
         self.doc.pages.len().hash(&mut h);
@@ -4695,6 +4710,7 @@ impl OxidePublisherApp {
                 .insert(insert_pos, DocumentPage::new(next_id, label));
             insert_pos += 1;
         }
+        self.doc.normalize_sections();
 
         self.doc.active_page_idx = (insert_pos - 1).min(self.doc.pages.len().saturating_sub(1));
         self.selected_page_indices.clear();
@@ -4749,6 +4765,7 @@ impl OxidePublisherApp {
             self.doc.pages.insert(insert_pos, dup);
             insert_pos += 1;
         }
+        self.doc.normalize_sections();
 
         self.doc.active_page_idx = (insert_pos - 1).min(self.doc.pages.len().saturating_sub(1));
         self.selected_page_indices.clear();
@@ -4778,6 +4795,7 @@ impl OxidePublisherApp {
             insert_pos,
             DocumentPage::new(next_id, format!("Page {}", insert_pos + 1)),
         );
+        self.doc.normalize_sections();
         self.doc.active_page_idx = insert_pos;
         self.selected_page_indices.clear();
         self.selected_page_indices.insert(self.doc.active_page_idx);
@@ -4817,6 +4835,7 @@ impl OxidePublisherApp {
             dup.elements = new_elements;
             let insert_pos = p_idx + 1;
             self.doc.pages.insert(insert_pos, dup);
+            self.doc.normalize_sections();
             self.doc.active_page_idx = insert_pos;
             self.selected_page_indices.clear();
             self.selected_page_indices.insert(self.doc.active_page_idx);
@@ -4920,8 +4939,13 @@ impl OxidePublisherApp {
                 &mut self.doc,
                 &page_element_ids,
             );
+            if let Some(removed_page_id) = self.doc.pages.get(p_idx).map(|page| page.id) {
+                self.doc
+                    .prepare_sections_for_page_removal(&[removed_page_id]);
+            }
             let removed = self.doc.pages.remove(p_idx);
             let removed_id = removed.id;
+            self.doc.normalize_sections();
             for eid in removed.elements.keys() {
                 self.doc.element_groups.remove(eid);
             }
@@ -4989,6 +5013,11 @@ impl OxidePublisherApp {
         let removed_below_active = to_remove.iter().filter(|&&i| i < old_active_idx).count();
         self.snapshot_for_undo();
         let removed_count = to_remove.len();
+        let removed_page_ids: Vec<u64> = to_remove
+            .iter()
+            .filter_map(|&p_idx| self.doc.pages.get(p_idx))
+            .map(|page| page.id)
+            .collect();
         // Reconnect/promote surviving story frames before removing the pages (see page_delete).
         let page_element_ids: Vec<ElementId> = to_remove
             .iter()
@@ -4997,12 +5026,17 @@ impl OxidePublisherApp {
             .collect();
         let _ =
             crate::text_story::remove_elements_preserving_story(&mut self.doc, &page_element_ids);
+        // Let sections transfer their start to the next surviving page of their range before
+        // the pages (and the old order) disappear.
+        self.doc
+            .prepare_sections_for_page_removal(&removed_page_ids);
         for &p_idx in to_remove.iter().rev() {
             let removed = self.doc.pages.remove(p_idx);
             for eid in removed.elements.keys() {
                 self.doc.element_groups.remove(eid);
             }
         }
+        self.doc.normalize_sections();
         // The page at the old active slot (after earlier removals) becomes
         // active; if the active page itself was removed this is the following
         // page (or the previous one when the active page was last).
@@ -5034,6 +5068,7 @@ impl OxidePublisherApp {
         if p_idx > 0 && p_idx < self.doc.pages.len() {
             self.snapshot_for_undo();
             self.doc.pages.swap(p_idx, p_idx - 1);
+            self.doc.normalize_sections();
             self.doc.active_page_idx = p_idx - 1;
             self.selected_page_indices.clear();
             self.selected_page_indices.insert(self.doc.active_page_idx);
@@ -5052,6 +5087,7 @@ impl OxidePublisherApp {
         if p_idx + 1 < self.doc.pages.len() {
             self.snapshot_for_undo();
             self.doc.pages.swap(p_idx, p_idx + 1);
+            self.doc.normalize_sections();
             self.doc.active_page_idx = p_idx + 1;
             self.selected_page_indices.clear();
             self.selected_page_indices.insert(self.doc.active_page_idx);
@@ -13957,6 +13993,26 @@ mod app_tests {
     }
 
     #[test]
+    fn content_fingerprint_tracks_page_numbering_sections() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        let ps = PrintSetupSettings::default();
+        let baseline = content_fingerprint(&doc, &ps);
+        doc.start_section_at_page(1).unwrap();
+        let with_section = content_fingerprint(&doc, &ps);
+        assert_ne!(
+            with_section, baseline,
+            "starting a section must invalidate the cached content fingerprint"
+        );
+        doc.sections[1].page_numbering.format = PageNumberFormat::RomanUpper;
+        assert_ne!(
+            content_fingerprint(&doc, &ps),
+            with_section,
+            "editing a section's numbering must invalidate the cached content fingerprint"
+        );
+    }
+
+    #[test]
     fn autosave_session_roundtrips_all_tabs_and_recognizes_paths() {
         let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
         doc.title = "Tab A.oxpub".to_string();
@@ -14085,6 +14141,50 @@ mod app_tests {
         assert!(reorder_page_preserving_active(&mut doc, 1, 1).is_none());
         assert!(reorder_page_preserving_active(&mut doc, 0, 9).is_none());
         assert_eq!(doc.pages.iter().map(|p| p.id).collect::<Vec<_>>(), before);
+    }
+
+    #[test]
+    fn page_reorder_reanchors_first_section_on_new_first_page() {
+        // Moving the Page 1 section start to the end leaves no section on the new Page 1; the
+        // earliest remaining section start is re-anchored there (its settings are kept).
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages.push(DocumentPage::new(3, "Page 3".to_string()));
+        doc.pages.push(DocumentPage::new(4, "Page 4".to_string()));
+        doc.sections = vec![
+            PageSection {
+                start_page_id: 1,
+                page_numbering: PageNumberingSettings {
+                    format: PageNumberFormat::Decimal,
+                    start_number: 1,
+                    show_on_first_page: true,
+                },
+            },
+            PageSection {
+                start_page_id: 3,
+                page_numbering: PageNumberingSettings {
+                    format: PageNumberFormat::RomanLower,
+                    start_number: 1,
+                    show_on_first_page: true,
+                },
+            },
+        ];
+        doc.normalize_sections();
+        let active = reorder_page_preserving_active(&mut doc, 0, 3).unwrap();
+        assert_eq!(active, 3);
+        assert_eq!(
+            doc.pages.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![2, 3, 4, 1]
+        );
+        assert_eq!(
+            doc.sections
+                .iter()
+                .map(|section| section.start_page_id)
+                .collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+        assert_eq!(doc.resolve_page_number(0), "i");
+        assert_eq!(doc.resolve_page_number(3), "1");
     }
 
     #[test]

@@ -922,10 +922,15 @@ impl OxidePublisherApp {
         self.preflight_dirty = true;
     }
 
-    fn push_page_numbering_pre_edit_undo(&mut self, before: PageNumberingSettings) {
+    fn push_page_numbering_pre_edit_undo(
+        &mut self,
+        before_numbering: PageNumberingSettings,
+        before_sections: Vec<PageSection>,
+    ) {
         self.snapshot_for_undo();
         if let Some(undo_doc) = self.undo_stack.last_mut() {
-            undo_doc.page_numbering = before;
+            undo_doc.page_numbering = before_numbering;
+            undo_doc.sections = before_sections;
         }
         self.preflight_dirty = true;
     }
@@ -2432,6 +2437,14 @@ impl eframe::App for OxidePublisherApp {
                     }
                     if ui_kit::menu_item(ui, icons::TRASH, "Delete Current Page", None).clicked() {
                         self.page_delete(self.doc.active_page_idx);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui_kit::menu_item(ui, icons::SETTINGS, "Format Page Numbers & Sections...", None)
+                        .on_hover_text("Format page/serial numbers and manage page-numbering sections")
+                        .clicked()
+                    {
+                        self.show_page_number_dialog = true;
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::PAGES, "Auto-Paginate Tables", None)
@@ -5085,6 +5098,15 @@ impl eframe::App for OxidePublisherApp {
                                         {
                                             page_rename_request = Some(self.doc.active_page_idx);
                                         }
+                                        if ui_kit::icon_button(
+                                            ui,
+                                            &pal,
+                                            icons::SETTINGS,
+                                            "Format Page Numbers & Sections...",
+                                            false,
+                                        ) {
+                                            self.show_page_number_dialog = true;
+                                        }
                                     });
                                 });
                                 ui.separator();
@@ -6153,20 +6175,75 @@ impl eframe::App for OxidePublisherApp {
         if self.show_page_number_dialog {
             let mut open = true;
             // Snapshot page-numbering changes once per typing/drag session (pre/post compare).
+            // The section list is captured too: section edits and section start/remove commands
+            // share the page-numbering undo session key.
             let pn_before = if edit_input_this_frame {
-                Some(self.doc.page_numbering)
+                Some((self.doc.page_numbering, self.doc.sections.clone()))
             } else {
                 None
             };
+            let active_page_idx = self
+                .doc
+                .active_page_idx
+                .min(self.doc.pages.len().saturating_sub(1));
+            // The dialog edits whichever section governs the active page. Legacy documents with
+            // no sections edit the document-wide settings, exactly as before.
+            let edit_section_idx = self.doc.section_index_containing_page(active_page_idx);
+            let original_numbering = self.doc.page_numbering_for_page(active_page_idx);
+            let mut numbering = original_numbering;
+            let section_count = self.doc.sections.len();
+            let section_context_label = match edit_section_idx {
+                Some(section_idx) => {
+                    let start_page = self
+                        .doc
+                        .section_start_page_idx(section_idx)
+                        .map(|idx| idx + 1)
+                        .unwrap_or(active_page_idx + 1);
+                    format!(
+                        "Editing Section {} of {} (starts on Page {})",
+                        section_idx + 1,
+                        section_count,
+                        start_page
+                    )
+                }
+                None => "Editing document-wide page numbering (no sections)".to_string(),
+            };
+            let section_starts_summary = {
+                let starts: Vec<String> = self
+                    .doc
+                    .sections
+                    .iter()
+                    .filter_map(|section| {
+                        self.doc
+                            .pages
+                            .iter()
+                            .position(|page| page.id == section.start_page_id)
+                    })
+                    .map(|idx| format!("Page {}", idx + 1))
+                    .collect();
+                if starts.is_empty() {
+                    "No sections: numbering is document-wide.".to_string()
+                } else {
+                    format!("Section starts: {}", starts.join(", "))
+                }
+            };
             let mut insert_page_token = false;
+            let mut start_section = false;
+            let mut remove_section_start = false;
             egui::Window::new(format!("{}  Page & Serial Number Format", icons::SETTINGS))
                 .open(&mut open)
                 .resizable(false)
                 .collapsible(false)
-                .default_width(320.0_f32)
+                .default_width(360.0_f32)
                 .show(ctx, |ui| {
+                    ui.label(ui_kit::text_label(&section_context_label));
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        format!("Current page: Page {}", active_page_idx + 1),
+                    ));
+                    ui.add_space(SPACE_1);
                     ui.label(ui_kit::text_label("Number Format:"));
-                    let mut cur_fmt = self.doc.page_numbering.format;
+                    let mut cur_fmt = numbering.format;
                     egui::ComboBox::from_id_source("dlg_page_num_fmt")
                         .selected_text(cur_fmt.label())
                         .show_ui(ui, |ui| {
@@ -6181,24 +6258,60 @@ impl eframe::App for OxidePublisherApp {
                                 PageNumberFormat::AlphaUpper,
                             ];
                             for f in fmts {
-                                if ui.selectable_value(&mut cur_fmt, f, f.label()).clicked() {
-                                    self.doc.page_numbering.format = cur_fmt;
-                                }
+                                ui.selectable_value(&mut cur_fmt, f, f.label());
                             }
                         });
+                    numbering.format = cur_fmt;
 
                     ui.add_space(SPACE_1);
                     ui.horizontal(|ui| {
                         ui.label(ui_kit::text_label("Start numbering at:"));
                         ui.add(
-                            egui::DragValue::new(&mut self.doc.page_numbering.start_number)
+                            egui::DragValue::new(&mut numbering.start_number)
                                 .clamp_range(1..=100_000),
                         );
                     });
                     ui.checkbox(
-                        &mut self.doc.page_numbering.show_on_first_page,
-                        "Show on first page",
+                        &mut numbering.show_on_first_page,
+                        "Show number on the first page of this section",
                     );
+
+                    ui.add_space(SPACE_1);
+                    ui.separator();
+                    ui.label(ui_kit::text_label("Sections:"));
+                    ui.label(ui_kit::text_muted(&pal, &section_starts_summary));
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "A section restarts numbering with its own format/start number. It governs the pages from its start page up to the next section start.",
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui_kit::secondary_button(
+                            ui,
+                            &pal,
+                            Some(icons::PLUS),
+                            "Start New Section Here",
+                        )
+                        .on_hover_text(
+                            "Start a new section on the current page. Its numbering continues from the current value, so page numbers do not change until you edit this section's settings.",
+                        )
+                        .clicked()
+                        {
+                            start_section = true;
+                        }
+                        if ui_kit::secondary_button(
+                            ui,
+                            &pal,
+                            Some(icons::TRASH),
+                            "Remove Section Start Here",
+                        )
+                        .on_hover_text(
+                            "Remove the section start on the current page; its pages join the previous section (or the document returns to document-wide numbering when the last section is removed).",
+                        )
+                        .clicked()
+                        {
+                            remove_section_start = true;
+                        }
+                    });
 
                     ui_kit::dialog_footer(ui, |ui| {
                         if ui_kit::primary_button(
@@ -6219,8 +6332,56 @@ impl eframe::App for OxidePublisherApp {
             if !open {
                 self.show_page_number_dialog = false;
             }
+            // Apply inline settings edits to the section that was being edited (or to the
+            // document-wide settings for a legacy document). This happens before section
+            // commands so a section started in the same frame inherits the edited settings.
+            let settings_changed = numbering != original_numbering;
+            if settings_changed {
+                match edit_section_idx {
+                    Some(section_idx) => {
+                        if let Some(section) = self.doc.sections.get_mut(section_idx) {
+                            section.page_numbering = numbering;
+                        } else {
+                            self.doc.page_numbering = numbering;
+                        }
+                    }
+                    None => self.doc.page_numbering = numbering,
+                }
+            }
+            if start_section {
+                match self.doc.start_section_at_page(active_page_idx) {
+                    Ok(()) => self.notify(format!(
+                        "Started a section at Page {} ({} section(s) total)",
+                        active_page_idx + 1,
+                        self.doc.sections.len()
+                    )),
+                    Err(message) => self.notify(message),
+                }
+            }
+            if remove_section_start {
+                match self.doc.remove_section_start_at_page(active_page_idx) {
+                    Ok(()) => {
+                        if self.doc.sections.is_empty() {
+                            self.notify(
+                                "Page numbering returned to document-wide mode (no sections)",
+                            );
+                        } else {
+                            self.notify(format!(
+                                "Removed the section start at Page {}",
+                                active_page_idx + 1
+                            ));
+                        }
+                    }
+                    Err(message) => self.notify(message),
+                }
+            }
+            if settings_changed || start_section || remove_section_start {
+                // Section boundaries/settings change the rendered tokens on every page.
+                self.preflight_dirty = true;
+                self.invalidate_dirty_cache();
+            }
             if let Some(before) = pn_before {
-                if self.doc.page_numbering != before {
+                if self.doc.page_numbering != before.0 || self.doc.sections != before.1 {
                     let key = EditSessionKey {
                         tab: self.active_tab_idx,
                         master: false,
@@ -6228,7 +6389,7 @@ impl eframe::App for OxidePublisherApp {
                         elem_id: EDIT_KEY_PAGE_NUMBERING,
                     };
                     if edit_session_should_snapshot(ctx, key) {
-                        self.push_page_numbering_pre_edit_undo(before);
+                        self.push_page_numbering_pre_edit_undo(before.0, before.1);
                     }
                     // Page tokens affect overset/preflight on every continuing edit frame, not
                     // only the frame that opens the undo session.
@@ -9881,7 +10042,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.19.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.20.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10038,7 +10199,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.19.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.20.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10199,6 +10360,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• {#serial} — Consecutive serial number (increments per page or per imposed N-Up tile).");
                                         ui.label("• {#page} or {#p} — Formatted page number (respects 'Show on first page').");
                                         ui.label("• {#total} — Total page count in the publication.");
+                                        ui.label("• Page -> Format Page Numbers & Sections adds section starts: each section has its own page-number format/start/show-on-first-page; section starts are stored by page id and follow page insert/delete/reorder. Sections are numbering-only in v1.20 (no per-section headers/feet, page setups or editable spreads).");
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Step-by-Step Serialized Decal Production").font(semibold_font(12.5_f32)));

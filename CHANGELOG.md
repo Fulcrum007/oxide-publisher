@@ -1,5 +1,69 @@
 # Changelog
 
+## [1.20.0] — Page-numbering sections (2026-12-16)
+
+Ninth phase of the in-process gap work. No DLLs/dependencies/support files; optional `.oxpub`
+`sections` field with serde default (no schema bump). Sections are numbering-only; per-section
+headers/setups/masters and editable spreads remain future work.
+
+### Sections model and numbering
+- New `PageSection { start_page_id, page_numbering }` and `PublisherDocument.sections` (serde
+  default empty). Legacy docs load with no sections and use the existing document-wide
+  `page_numbering` byte-for-byte. When sections exist, starts are existing unique page IDs, sorted
+  by page order, and the first section starts on Page 1; each page is governed by the latest
+  section start at/before it. Global settings seed Page 1 when the first section is created and
+  are restored when the only section is removed.
+- `{#page}`/`{#p}` use the containing section's format and number (start_number + offset from its
+  first page), suppressed only on the first page of that section when its show_on_first_page is
+  false. `{#serial}` is the formatted section number and is never suppressed; `{#total}` remains
+  the document page count. Master text expands per page via format_text_for_page, so it picks up
+  the page's section number. Legacy no-section token behavior is unchanged.
+- Section APIs: `start_section_at_page` (a new section inherits the containing format, starts at
+  the page's current numeric value with show_on_first_page=true, so numbers don't change until
+  edited), `remove_section_start_at_page` (merges into previous section; Page-1 start with other
+  sections extends the next section back to Page 1; only section returns to document-wide mode),
+  plus normalization/lookup helpers. Stale/duplicate/unsorted starts, missing Page-1 starts and
+  out-of-range start numbers are validated; repair normalizes deterministically.
+- Page mutation hooks keep anchors coherent: starts follow page IDs through insert, duplicate,
+  reorder, move, delete (start page deletion transfers the start/settings to the first surviving
+  page of its old range, or removes the section), batch delete, and front-insert/reorder
+  re-anchoring. New/duplicated pages never create starts and join the containing section. Table
+  split page insertions are after their source page and don't disturb anchors.
+- `sections` is included in content_json, content_fingerprint and page-thumbnail hashes.
+
+### UI and undo
+- The Page Numbering dialog is now **Page & Serial Number Format** and shows "Editing Section X
+  of Y (starts on Page N)" or "Editing document-wide page numbering (no sections)", plus the
+  section-start list and **Start New Section Here** / **Remove Section Start Here** with success/
+  error messages. Entry points: Insert → Format Page Numbers…, Page → Format Page Numbers &
+  Sections…, Pages deck gear. Format/start/show controls edit the active page's section. Page
+  edits and section commands use one undo snapshot per drag/typing/button session (existing
+  edit-session capture now covers both page_numbering and sections), dirty/preflight invalidation.
+- 12 new tests (563 total): legacy tokens; section format/restart/roman/alpha; first-page
+  suppression and serial/total; migration seeding; Page-1 start; duplicate/invalid/over-max errors
+  with no mutation; page insert before/inside/after/front/append; reorder/duplicate/delete transfer
+  and removal; repair/validation; content_json legacy/round-trip; master token per page; app
+  fingerprints and reorder re-anchor. fmt/clippy clean.
+
+### Live verification
+- Opened a two-page fixture, opened Page → Format Page Numbers & Sections, and saw the
+  document-wide page-numbering state (format, start, show-on-first-page); clicked **Start New
+  Section Here**. The dialog switched to "Editing Section 1 of 1 (starts on Page 1)", listed the
+  section start and status "Started a section at Page 1 (1 section(s) total)". Page mutation and
+  numbering semantics are covered by tests.
+- Installer smoke: silent install → `oxide-diag 1.20.0` → silent uninstall.
+
+### Known residuals
+- Sections are **numbering-only**: no per-section headers/footers, page sizes/margins, multiple
+  master pages, editable spreads, odd/even/first-page variants, or section overview panel. DOCX
+  multi-section/header mapping is not implemented. `{#total}` is document-wide, not section-wide.
+- Section starts must be kept coherent by every page-mutation path; repair normalizes bad data but
+  can move/remove starts. Page-numbering dialog uses active page selection rather than a direct
+  section list selector. Section changes do not alter PDF structure tags.
+- Remaining phases: next-style/paragraph controls; editable spreads and full sections; full
+  WYSIWYG; true content-driven table row growth/continuous reflow; PDF/UA semantics/embedded
+  fonts; named history, comments and advanced Find/paste.
+
 ## [1.19.0] — Persisted table header rows & Auto-Paginate Tables (2026-12-16)
 
 Eighth phase of the in-process gap work. No DLLs/dependencies/support files. Table JSON gains only
