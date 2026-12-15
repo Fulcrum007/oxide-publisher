@@ -3052,8 +3052,11 @@ impl OxidePublisherApp {
 
             let elem_editable = !elem.locked && is_layer_visible && !is_layer_locked;
 
-            // Secondary multi-selection outline
-            if self.selected_id != Some(id) && self.selected_ids.contains(&id) {
+            // Per-element outlines while multiple objects are selected. The primary keeps the
+            // stronger outline; secondary members stay slightly softer. The combined selection
+            // box and its handles are drawn once after this loop.
+            if self.selected_ids.len() > 1 && self.selected_ids.contains(&id) {
+                let is_primary = self.selected_id == Some(id);
                 let box_pts = vec![
                     rot_pt(r_screen.left_top()),
                     rot_pt(r_screen.right_top()),
@@ -3061,10 +3064,14 @@ impl OxidePublisherApp {
                     rot_pt(r_screen.left_bottom()),
                 ];
                 let chrome = selection_chrome(&pal, elem_editable, self.dark_mode);
-                // Secondary selection stays a slightly softer accent than the primary outline;
-                // the dark-mode fallback keeps it readable against the white page.
                 let stroke_col = if elem_editable {
                     if self.dark_mode {
+                        if is_primary {
+                            pal.selection_box
+                        } else {
+                            pal.accent_hover
+                        }
+                    } else if is_primary {
                         pal.selection_box
                     } else {
                         pal.accent_hover
@@ -3072,14 +3079,20 @@ impl OxidePublisherApp {
                 } else {
                     chrome.outline
                 };
+                let width = if is_primary {
+                    chrome.outline_width
+                } else {
+                    (chrome.outline_width - 0.3_f32).max(1.0_f32)
+                };
                 painter.add(egui::Shape::closed_line(
                     box_pts,
-                    egui::Stroke::new(chrome.outline_width, stroke_col),
+                    egui::Stroke::new(width, stroke_col),
                 ));
             }
 
-            // Selection Bounding Box & 8 Transform Handles / Publisher Crop Brackets & Rotation Stalk
-            if self.selected_id == Some(id) {
+            // Selection Bounding Box & 8 Transform Handles / Publisher Crop Brackets & Rotation Stalk.
+            // For a multi-selection these per-element handles are replaced by the combined box below.
+            if self.selected_id == Some(id) && self.selected_ids.len() <= 1 {
                 let chrome = selection_chrome(&pal, elem_editable, self.dark_mode);
                 let box_pts = vec![
                     rot_pt(r_screen.left_top()),
@@ -3251,6 +3264,44 @@ impl OxidePublisherApp {
                         icons::ROTATE_CW,
                         egui::FontId::new(11.0_f32, egui::FontFamily::Proportional),
                         chrome.handle_border,
+                    );
+                }
+            }
+        }
+
+        // Combined multi-selection box and resize handles. Dragging any of the eight handles scales
+        // every selected element together about the opposite side/corner; the rotation stalk is
+        // intentionally omitted for multi-selection (use the topbar/menu rotation for groups).
+        if self.selected_ids.len() > 1 && !self.is_crop_mode {
+            if let Some(bounds) = self.selection_bounds_doc(true) {
+                let r = self.viewport.doc_rect_to_screen(bounds);
+                let chrome = selection_chrome(&pal, true, self.dark_mode);
+                let box_pts = vec![
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                ];
+                painter.add(egui::Shape::closed_line(
+                    box_pts,
+                    egui::Stroke::new(chrome.outline_width, chrome.outline),
+                ));
+                let handle_points = [
+                    r.left_top(),
+                    r.center_top(),
+                    r.right_top(),
+                    r.right_center(),
+                    r.right_bottom(),
+                    r.center_bottom(),
+                    r.left_bottom(),
+                    r.left_center(),
+                ];
+                for h_pt in handle_points {
+                    painter.circle_filled(h_pt, chrome.handle_radius, chrome.handle_fill);
+                    painter.circle_stroke(
+                        h_pt,
+                        chrome.handle_radius,
+                        egui::Stroke::new(chrome.handle_stroke, chrome.handle_border),
                     );
                 }
             }
@@ -4187,6 +4238,8 @@ impl OxidePublisherApp {
                                     // Sentinel: keeps the crop target ID for the whole drag even if the
                                     // selection changes mid-drag (transform handle drags leave this empty).
                                     multi_origins: vec![(id, 0.0_f32, 0.0_f32)],
+                                    multi_resize: Vec::new(),
+                                    multi_resize_all_locked: false,
                                 });
                                 self.selected_id = Some(id);
                                 self.selected_user_guide = None;
@@ -4199,29 +4252,77 @@ impl OxidePublisherApp {
                     // 2. Transform handles / rotation stalk of the selected editable element.
                     if !handled_press && !self.is_crop_mode {
                         if let Some(h_kind) = self.selected_handle_at(pos, true) {
-                            let info: Option<(egui::Rect, f32)> = {
-                                let page = if self.doc.editing_master_page {
-                                    &self.doc.master_page
-                                } else {
-                                    &self.doc.pages[self.doc.active_page_idx]
+                            let mut started = false;
+                            if self.selected_ids.len() > 1 {
+                                // Multi-selection: snapshot every editable selected element and
+                                // resize the whole group about the combined box's opposite side.
+                                let (origins, all_locked) = {
+                                    let page = if self.doc.editing_master_page {
+                                        &self.doc.master_page
+                                    } else {
+                                        &self.doc.pages[self.doc.active_page_idx]
+                                    };
+                                    let mut origins: Vec<(ElementId, egui::Rect, f32)> = Vec::new();
+                                    let mut all_locked = true;
+                                    for id in &self.selected_ids {
+                                        let Some(elem) = page.elements.get(id) else {
+                                            continue;
+                                        };
+                                        if !self.elem_editable(elem) {
+                                            continue;
+                                        }
+                                        all_locked &=
+                                            element_aspect_locked(elem, self.element_aspect_locked);
+                                        origins.push((*id, elem.rect(), elem.rotation_deg));
+                                    }
+                                    (origins, all_locked)
                                 };
-                                self.selected_id
-                                    .and_then(|id| page.elements.get(&id))
-                                    .filter(|e| self.elem_editable(e))
-                                    .map(|e| (e.rect(), e.rotation_deg))
-                            };
-                            if let Some((e_rect, e_rot)) = info {
-                                self.snapshot_for_undo();
-                                self.active_drag = Some(ActiveDragState {
-                                    initial_mouse_doc: mouse_doc,
-                                    initial_elem_rect: e_rect,
-                                    initial_rotation: e_rot,
-                                    handle: Some(h_kind),
-                                    multi_origins: Vec::new(),
-                                });
-                                self.selected_user_guide = None;
-                                self.clear_inline_editors();
-                                handled_press = true;
+                                if origins.len() >= 2 {
+                                    if let Some(bounds) = self.selection_bounds_doc(true) {
+                                        self.snapshot_for_undo();
+                                        self.active_drag = Some(ActiveDragState {
+                                            initial_mouse_doc: mouse_doc,
+                                            initial_elem_rect: bounds,
+                                            initial_rotation: 0.0_f32,
+                                            handle: Some(h_kind),
+                                            multi_origins: Vec::new(),
+                                            multi_resize: origins,
+                                            multi_resize_all_locked: all_locked,
+                                        });
+                                        self.selected_user_guide = None;
+                                        self.clear_inline_editors();
+                                        handled_press = true;
+                                        started = true;
+                                    }
+                                }
+                            }
+                            if !started {
+                                let info: Option<(egui::Rect, f32)> = {
+                                    let page = if self.doc.editing_master_page {
+                                        &self.doc.master_page
+                                    } else {
+                                        &self.doc.pages[self.doc.active_page_idx]
+                                    };
+                                    self.selected_id
+                                        .and_then(|id| page.elements.get(&id))
+                                        .filter(|e| self.elem_editable(e))
+                                        .map(|e| (e.rect(), e.rotation_deg))
+                                };
+                                if let Some((e_rect, e_rot)) = info {
+                                    self.snapshot_for_undo();
+                                    self.active_drag = Some(ActiveDragState {
+                                        initial_mouse_doc: mouse_doc,
+                                        initial_elem_rect: e_rect,
+                                        initial_rotation: e_rot,
+                                        handle: Some(h_kind),
+                                        multi_origins: Vec::new(),
+                                        multi_resize: Vec::new(),
+                                        multi_resize_all_locked: false,
+                                    });
+                                    self.selected_user_guide = None;
+                                    self.clear_inline_editors();
+                                    handled_press = true;
+                                }
                             }
                         }
                     }
@@ -4274,6 +4375,8 @@ impl OxidePublisherApp {
                                 initial_rotation: e_rot,
                                 handle: None,
                                 multi_origins,
+                                multi_resize: Vec::new(),
+                                multi_resize_all_locked: false,
                             });
                             handled_press = true;
                         }
@@ -4589,7 +4692,41 @@ impl OxidePublisherApp {
                     // handle drag on whatever happens to be selected.
                     let active_transform_drag =
                         drag.handle.is_none() || drag.multi_origins.is_empty();
-                    if let Some(id) = self.selected_id.filter(|_| active_transform_drag) {
+                    if active_transform_drag && !drag.multi_resize.is_empty() {
+                        // Multi-selection resize: scale every selected element about the fixed
+                        // opposite side/corner of the combined selection box.
+                        if let Some(h_kind) = drag.handle {
+                            // Shift mirrors the single-element lock toggle, evaluated live so it
+                            // can be pressed/released mid-drag just like single-object resizing.
+                            let shift = ui.input(|i| i.modifiers.shift);
+                            let uniform = if shift {
+                                !drag.multi_resize_all_locked
+                            } else {
+                                drag.multi_resize_all_locked
+                            };
+                            let (_, anchor, sx, sy) = multi_selection_resize_transform(
+                                drag.initial_elem_rect,
+                                h_kind,
+                                drag.initial_mouse_doc,
+                                self.mouse_doc_pos,
+                                uniform,
+                            );
+                            if sx.is_finite() && sy.is_finite() && sx > 0.0_f32 && sy > 0.0_f32 {
+                                let page = if self.doc.editing_master_page {
+                                    &mut self.doc.master_page
+                                } else {
+                                    &mut self.doc.pages[self.doc.active_page_idx]
+                                };
+                                apply_multi_resize(
+                                    &mut page.elements,
+                                    &drag.multi_resize,
+                                    anchor,
+                                    sx,
+                                    sy,
+                                );
+                            }
+                        }
+                    } else if let Some(id) = self.selected_id.filter(|_| active_transform_drag) {
                         let cur_mouse = self.mouse_doc_pos;
                         let page = if self.doc.editing_master_page {
                             &mut self.doc.master_page
@@ -5024,53 +5161,68 @@ impl OxidePublisherApp {
                         }
                     }
                 }
+                // Multi-resize drags carry the exact set of transformed elements; finalize all of
+                // them (effective DPI, table tracks, preflight), not just the primary selection.
+                let multi_resize_ids: Vec<ElementId> = self
+                    .active_drag
+                    .as_ref()
+                    .filter(|d| !d.multi_resize.is_empty())
+                    .map(|d| d.multi_resize.iter().map(|(id, _, _)| *id).collect())
+                    .unwrap_or_default();
                 let was_transforming =
                     self.active_drag.is_some() || self.active_crop_handle.is_some();
                 self.active_drag = None;
                 self.active_crop_handle = None;
                 self.crop_initial_full_rect = None;
                 if was_transforming {
-                    if let Some(id) = self.selected_id {
+                    let finalize_ids: Vec<ElementId> = if multi_resize_ids.is_empty() {
+                        self.selected_id.into_iter().collect()
+                    } else {
+                        multi_resize_ids
+                    };
+                    if !finalize_ids.is_empty() {
                         let page = if self.doc.editing_master_page {
                             &mut self.doc.master_page
                         } else {
                             &mut self.doc.pages[self.doc.active_page_idx]
                         };
-                        if let Some(elem) = page.elements.get_mut(&id) {
-                            if let ElementPayload::PictureFrame {
-                                image_path: Some(ref p),
-                                ref crop,
-                                ref mut effective_dpi,
-                                ..
-                            } = elem.payload
-                            {
-                                if let Ok((ow, oh)) = image::image_dimensions(p) {
-                                    *effective_dpi = calculate_effective_dpi(
-                                        ow as usize,
-                                        oh as usize,
-                                        elem.width,
-                                        elem.height,
-                                        crop,
-                                    );
-                                }
-                            } else if let ElementPayload::Table {
-                                col_widths,
-                                row_heights,
-                                ..
-                            } = &mut elem.payload
-                            {
-                                let sum_w: f32 = col_widths.iter().sum();
-                                if sum_w > 0.0_f32 {
-                                    let sw = elem.width / sum_w;
-                                    for cw in col_widths.iter_mut() {
-                                        *cw *= sw;
+                        for id in finalize_ids {
+                            if let Some(elem) = page.elements.get_mut(&id) {
+                                if let ElementPayload::PictureFrame {
+                                    image_path: Some(ref p),
+                                    ref crop,
+                                    ref mut effective_dpi,
+                                    ..
+                                } = elem.payload
+                                {
+                                    if let Ok((ow, oh)) = image::image_dimensions(p) {
+                                        *effective_dpi = calculate_effective_dpi(
+                                            ow as usize,
+                                            oh as usize,
+                                            elem.width,
+                                            elem.height,
+                                            crop,
+                                        );
                                     }
-                                }
-                                let sum_h: f32 = row_heights.iter().sum();
-                                if sum_h > 0.0_f32 {
-                                    let sh = elem.height / sum_h;
-                                    for rh in row_heights.iter_mut() {
-                                        *rh *= sh;
+                                } else if let ElementPayload::Table {
+                                    col_widths,
+                                    row_heights,
+                                    ..
+                                } = &mut elem.payload
+                                {
+                                    let sum_w: f32 = col_widths.iter().sum();
+                                    if sum_w > 0.0_f32 {
+                                        let sw = elem.width / sum_w;
+                                        for cw in col_widths.iter_mut() {
+                                            *cw *= sw;
+                                        }
+                                    }
+                                    let sum_h: f32 = row_heights.iter().sum();
+                                    if sum_h > 0.0_f32 {
+                                        let sh = elem.height / sum_h;
+                                        for rh in row_heights.iter_mut() {
+                                            *rh *= sh;
+                                        }
                                     }
                                 }
                             }
@@ -6365,14 +6517,68 @@ impl OxidePublisherApp {
         })
     }
 
+    /// Combined document-space bounding box of the current selection. With `editable_only` the
+    /// union covers only elements the canvas may transform (locked/hidden members are ignored).
+    /// Used by multi-selection handles and resize; a single selection keeps the existing
+    /// per-element rotated handles.
+    fn selection_bounds_doc(&self, editable_only: bool) -> Option<egui::Rect> {
+        let elements = if self.doc.editing_master_page {
+            &self.doc.master_page.elements
+        } else {
+            &self.doc.pages[self.doc.active_page_idx].elements
+        };
+        let mut bounds: Option<egui::Rect> = None;
+        for id in &self.selected_ids {
+            let Some(elem) = elements.get(id) else {
+                continue;
+            };
+            if editable_only && !self.elem_editable(elem) {
+                continue;
+            }
+            let r = elem.rotated_aabb();
+            bounds = Some(match bounds {
+                Some(existing) => existing.union(r),
+                None => r,
+            });
+        }
+        bounds
+    }
+
     /// Hit-test the transform handles (and optionally the rotation stalk) of the selected editable
     /// element. In crop mode callers pass `include_stalk = false` because the eight bracket points
     /// are the crop handles.
+    ///
+    /// Multi-selection exposes one combined axis-aligned box with eight handles (no rotation
+    /// stalk): dragging any handle scales every selected element together.
     fn selected_handle_at(
         &self,
         screen_pos: egui::Pos2,
         include_stalk: bool,
     ) -> Option<ResizeHandle> {
+        if self.selected_ids.len() > 1 {
+            // Crop brackets are single-picture only; don't expose multi handles while cropping.
+            if !include_stalk {
+                return None;
+            }
+            let bounds = self.selection_bounds_doc(true)?;
+            let r = self.viewport.doc_rect_to_screen(bounds);
+            let handles: [(ResizeHandle, egui::Pos2); 8] = [
+                (ResizeHandle::TopLeft, r.left_top()),
+                (ResizeHandle::TopCenter, r.center_top()),
+                (ResizeHandle::TopRight, r.right_top()),
+                (ResizeHandle::RightCenter, r.right_center()),
+                (ResizeHandle::BottomRight, r.right_bottom()),
+                (ResizeHandle::BottomCenter, r.center_bottom()),
+                (ResizeHandle::BottomLeft, r.left_bottom()),
+                (ResizeHandle::LeftCenter, r.left_center()),
+            ];
+            for (kind, pt) in handles {
+                if (screen_pos - pt).length() < 14.0_f32 {
+                    return Some(kind);
+                }
+            }
+            return None;
+        }
         let id = self.selected_id?;
         let page = if self.doc.editing_master_page {
             &self.doc.master_page
@@ -7038,6 +7244,219 @@ struct CreationGeometry {
     width: f32,
     height: f32,
     rotation_deg: f32,
+}
+
+/// Minimum size for a multi-selection resize (document points). Individual elements additionally
+/// respect their own editing floor (1 pt for thin lines, 10 pt for area shapes).
+const MULTI_RESIZE_MIN_PT: f32 = 2.0_f32;
+
+/// Whether an element's aspect ratio is locked for canvas resizing. Pictures carry their own
+/// lock flag; other elements use the global lock toggle (default on).
+fn element_aspect_locked(elem: &LayoutElement, global_lock: bool) -> bool {
+    match &elem.payload {
+        ElementPayload::PictureFrame {
+            lock_aspect_ratio, ..
+        } => *lock_aspect_ratio,
+        _ => global_lock,
+    }
+}
+
+/// Transform for a multi-selection handle drag.
+///
+/// `orig` is the combined selection AABB at drag start. Returns
+/// `(new_bounds, anchor, sx, sy)` where `anchor` is the fixed opposite point and `sx`/`sy` scale
+/// selected element centers and dimensions about it. Mirrors the single-element handle rules:
+/// corners choose the dominant axis when uniform, edges scale one axis, Shift toggles the lock.
+fn multi_selection_resize_transform(
+    orig: egui::Rect,
+    handle: ResizeHandle,
+    initial_mouse: egui::Pos2,
+    cur_mouse: egui::Pos2,
+    uniform: bool,
+) -> (egui::Rect, egui::Pos2, f32, f32) {
+    let dx = cur_mouse.x - initial_mouse.x;
+    let dy = cur_mouse.y - initial_mouse.y;
+    let ow = orig.width().max(1.0_f32);
+    let oh = orig.height().max(1.0_f32);
+    let aspect = (ow / oh).max(0.001_f32);
+    let min_sz = MULTI_RESIZE_MIN_PT;
+
+    // Resolve the new size and the fixed opposite point for each handle.
+    let (new_w, new_h, anchor) = match handle {
+        ResizeHandle::RightCenter => {
+            let nw = (ow + dx).max(min_sz);
+            let nh = if uniform {
+                (nw / aspect).max(min_sz)
+            } else {
+                oh
+            };
+            (nw, nh, egui::pos2(orig.left(), orig.center().y))
+        }
+        ResizeHandle::LeftCenter => {
+            let nw = (ow - dx).max(min_sz);
+            let nh = if uniform {
+                (nw / aspect).max(min_sz)
+            } else {
+                oh
+            };
+            (nw, nh, egui::pos2(orig.right(), orig.center().y))
+        }
+        ResizeHandle::TopCenter => {
+            let nh = (oh - dy).max(min_sz);
+            let nw = if uniform {
+                (nh * aspect).max(min_sz)
+            } else {
+                ow
+            };
+            (nw, nh, egui::pos2(orig.center().x, orig.bottom()))
+        }
+        ResizeHandle::BottomCenter => {
+            let nh = (oh + dy).max(min_sz);
+            let nw = if uniform {
+                (nh * aspect).max(min_sz)
+            } else {
+                ow
+            };
+            (nw, nh, egui::pos2(orig.center().x, orig.top()))
+        }
+        ResizeHandle::BottomRight => {
+            if uniform {
+                let delta = if dx.abs() > dy.abs() { dx } else { dy * aspect };
+                let nw = (ow + delta).max(min_sz);
+                (nw, (nw / aspect).max(min_sz), orig.left_top())
+            } else {
+                (
+                    (ow + dx).max(min_sz),
+                    (oh + dy).max(min_sz),
+                    orig.left_top(),
+                )
+            }
+        }
+        ResizeHandle::BottomLeft => {
+            if uniform {
+                let delta = if dx.abs() > dy.abs() {
+                    -dx
+                } else {
+                    dy * aspect
+                };
+                let nw = (ow + delta).max(min_sz);
+                (nw, (nw / aspect).max(min_sz), orig.right_top())
+            } else {
+                (
+                    (ow - dx).max(min_sz),
+                    (oh + dy).max(min_sz),
+                    orig.right_top(),
+                )
+            }
+        }
+        ResizeHandle::TopRight => {
+            if uniform {
+                let delta = if dx.abs() > dy.abs() {
+                    dx
+                } else {
+                    -dy * aspect
+                };
+                let nw = (ow + delta).max(min_sz);
+                (nw, (nw / aspect).max(min_sz), orig.left_bottom())
+            } else {
+                (
+                    (ow + dx).max(min_sz),
+                    (oh - dy).max(min_sz),
+                    orig.left_bottom(),
+                )
+            }
+        }
+        ResizeHandle::TopLeft => {
+            if uniform {
+                let delta = if dx.abs() > dy.abs() { dx } else { dy * aspect };
+                let nw = (ow - delta).max(min_sz);
+                (nw, (nw / aspect).max(min_sz), orig.right_bottom())
+            } else {
+                (
+                    (ow - dx).max(min_sz),
+                    (oh - dy).max(min_sz),
+                    orig.right_bottom(),
+                )
+            }
+        }
+        ResizeHandle::RotateStalk => (ow, oh, orig.min),
+    };
+
+    // Position the new bounds so the anchor (opposite side/corner) stays fixed and edges that do
+    // not resize keep their centre/opposite edge.
+    let min = match handle {
+        ResizeHandle::RightCenter => egui::pos2(orig.left(), orig.center().y - new_h * 0.5_f32),
+        ResizeHandle::LeftCenter => {
+            egui::pos2(orig.right() - new_w, orig.center().y - new_h * 0.5_f32)
+        }
+        ResizeHandle::TopCenter => {
+            egui::pos2(orig.center().x - new_w * 0.5_f32, orig.bottom() - new_h)
+        }
+        ResizeHandle::BottomCenter => egui::pos2(orig.center().x - new_w * 0.5_f32, orig.top()),
+        ResizeHandle::BottomRight => orig.left_top(),
+        ResizeHandle::BottomLeft => egui::pos2(orig.right() - new_w, orig.top()),
+        ResizeHandle::TopRight => egui::pos2(orig.left(), orig.bottom() - new_h),
+        ResizeHandle::TopLeft => egui::pos2(orig.right() - new_w, orig.bottom() - new_h),
+        ResizeHandle::RotateStalk => orig.min,
+    };
+    let new_bounds = egui::Rect::from_min_size(min, egui::vec2(new_w, new_h));
+    (new_bounds, anchor, new_w / ow, new_h / oh)
+}
+
+/// Scale all selected elements about `anchor` using the multi-selection factors. Element centers
+/// (and therefore relative layout) scale with the selection; local width/height scale by `sx`/`sy`.
+/// Table column widths and row heights are rescaled live so the grid follows the frame.
+fn apply_multi_resize(
+    elements: &mut BTreeMap<ElementId, LayoutElement>,
+    origins: &[(ElementId, egui::Rect, f32)],
+    anchor: egui::Pos2,
+    sx: f32,
+    sy: f32,
+) -> usize {
+    if !sx.is_finite() || !sy.is_finite() || sx <= 0.0_f32 || sy <= 0.0_f32 {
+        return 0;
+    }
+    let mut applied = 0usize;
+    for &(id, orig, _rot) in origins {
+        let Some(elem) = elements.get_mut(&id) else {
+            continue;
+        };
+        let old_center = orig.center();
+        let new_center = egui::pos2(
+            anchor.x + (old_center.x - anchor.x) * sx,
+            anchor.y + (old_center.y - anchor.y) * sy,
+        );
+        let min_dim = elem.min_edit_dimension_pt();
+        let new_w = (orig.width() * sx).max(min_dim);
+        let new_h = (orig.height() * sy).max(min_dim);
+        elem.x = new_center.x - new_w * 0.5_f32;
+        elem.y = new_center.y - new_h * 0.5_f32;
+        elem.width = new_w;
+        elem.height = new_h;
+        if let ElementPayload::Table {
+            col_widths,
+            row_heights,
+            ..
+        } = &mut elem.payload
+        {
+            let sum_w: f32 = col_widths.iter().sum();
+            if sum_w > 0.0_f32 {
+                let factor = new_w / sum_w;
+                for cw in col_widths.iter_mut() {
+                    *cw *= factor;
+                }
+            }
+            let sum_h: f32 = row_heights.iter().sum();
+            if sum_h > 0.0_f32 {
+                let factor = new_h / sum_h;
+                for rh in row_heights.iter_mut() {
+                    *rh *= factor;
+                }
+            }
+        }
+        applied += 1;
+    }
+    applied
 }
 
 fn line_shape_kind_for_tool(tool: ToolKind) -> Option<ShapeKind> {
@@ -8948,5 +9367,153 @@ mod tests {
             vec![3],
             "hidden members are ignored; member 3 is fully inside"
         );
+    }
+
+    #[test]
+    fn multi_resize_transform_keeps_the_opposite_anchor_and_scale() {
+        let orig = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(200.0, 100.0));
+        // Free bottom-right: both axes follow the mouse, top-left stays fixed.
+        let (r, anchor, sx, sy) = multi_selection_resize_transform(
+            orig,
+            ResizeHandle::BottomRight,
+            egui::pos2(300.0, 200.0),
+            egui::pos2(400.0, 300.0),
+            false,
+        );
+        assert!(pos_near(anchor, egui::pos2(100.0, 100.0), 1e-3));
+        assert!(approx(r.width(), 300.0, 1e-3) && approx(r.height(), 200.0, 1e-3));
+        assert!(approx(r.left(), 100.0, 1e-3) && approx(r.top(), 100.0, 1e-3));
+        assert!(approx(sx, 1.5, 1e-4) && approx(sy, 2.0, 1e-4));
+
+        // Uniform bottom-right: dominant vertical drag scales width by dy * aspect (2).
+        let (r, anchor, sx, sy) = multi_selection_resize_transform(
+            orig,
+            ResizeHandle::BottomRight,
+            egui::pos2(300.0, 200.0),
+            egui::pos2(320.0, 300.0),
+            true,
+        );
+        assert!(pos_near(anchor, egui::pos2(100.0, 100.0), 1e-3));
+        assert!(approx(r.width(), 400.0, 1e-3) && approx(r.height(), 200.0, 1e-3));
+        assert!(approx(sx, 2.0, 1e-4) && approx(sy, 2.0, 1e-4));
+
+        // Uniform right-center scales around the vertical centre and keeps the left edge fixed.
+        let (r, anchor, sx, sy) = multi_selection_resize_transform(
+            orig,
+            ResizeHandle::RightCenter,
+            egui::pos2(300.0, 150.0),
+            egui::pos2(350.0, 150.0),
+            true,
+        );
+        assert!(pos_near(anchor, egui::pos2(100.0, 150.0), 1e-3));
+        assert!(approx(r.width(), 250.0, 1e-3) && approx(r.height(), 125.0, 1e-3));
+        assert!(approx(r.left(), 100.0, 1e-3));
+        assert!(approx(r.center().y, 150.0, 1e-3));
+        assert!(approx(sx, 1.25, 1e-4) && approx(sy, 1.25, 1e-4));
+
+        // Free top-center pulls the top edge and anchors the bottom edge.
+        let (r, anchor, sx, sy) = multi_selection_resize_transform(
+            orig,
+            ResizeHandle::TopCenter,
+            egui::pos2(200.0, 100.0),
+            egui::pos2(200.0, 50.0),
+            false,
+        );
+        assert!(pos_near(anchor, egui::pos2(200.0, 200.0), 1e-3));
+        assert!(approx(r.height(), 150.0, 1e-3) && approx(r.top(), 50.0, 1e-3));
+        assert!(approx(sx, 1.0, 1e-4) && approx(sy, 1.5, 1e-4));
+
+        // Free top-left anchors the bottom-right corner.
+        let (r, anchor, _, _) = multi_selection_resize_transform(
+            orig,
+            ResizeHandle::TopLeft,
+            egui::pos2(100.0, 100.0),
+            egui::pos2(150.0, 120.0),
+            false,
+        );
+        assert!(pos_near(anchor, egui::pos2(300.0, 200.0), 1e-3));
+        assert!(approx(r.right(), 300.0, 1e-3) && approx(r.bottom(), 200.0, 1e-3));
+        assert!(approx(r.width(), 150.0, 1e-3) && approx(r.height(), 80.0, 1e-3));
+
+        // Shrinking cannot produce a degenerate/negative selection box.
+        let (r, _, sx, sy) = multi_selection_resize_transform(
+            orig,
+            ResizeHandle::BottomRight,
+            egui::pos2(300.0, 200.0),
+            egui::pos2(-1000.0, -1000.0),
+            false,
+        );
+        assert!(r.width() >= MULTI_RESIZE_MIN_PT && r.height() >= MULTI_RESIZE_MIN_PT);
+        assert!(sx > 0.0 && sy > 0.0 && sx.is_finite() && sy.is_finite());
+    }
+
+    #[test]
+    fn multi_resize_scales_every_selected_object_and_table_tracks() {
+        let mut elements = BTreeMap::new();
+        elements.insert(1, marquee_elem(1, 100.0, 100.0, 100.0, 50.0, 0.0, false));
+        elements.insert(2, marquee_elem(2, 250.0, 150.0, 50.0, 50.0, 0.0, false));
+        // Rotated element: its centre must scale about the same anchor while its local size
+        // scales; rotation is preserved.
+        elements.insert(3, marquee_elem(3, 300.0, 100.0, 40.0, 20.0, 90.0, false));
+        let mut table = marquee_elem(4, 100.0, 250.0, 100.0, 50.0, 0.0, false);
+        table.payload = ElementPayload::Table {
+            rows: 2,
+            cols: 2,
+            cells: vec![vec![String::new(); 2]; 2],
+            col_widths: vec![50.0, 50.0],
+            row_heights: vec![25.0, 25.0],
+            cell_padding_pt: 4.0,
+            border_color: [180, 200, 225, 255],
+            border_width: 1.0,
+            header_fill: None,
+            alt_row_fill: None,
+        };
+        elements.insert(4, table);
+
+        let origins: Vec<(ElementId, egui::Rect, f32)> = elements
+            .iter()
+            .map(|(&id, e)| (id, e.rect(), e.rotation_deg))
+            .collect();
+        // Anchor at the top-left of the combined box, scale 2x in both axes.
+        let applied = apply_multi_resize(
+            &mut elements,
+            &origins,
+            egui::pos2(100.0, 100.0),
+            2.0_f32,
+            2.0_f32,
+        );
+        assert_eq!(applied, 4);
+
+        let e1 = elements.get(&1).unwrap();
+        assert!(approx(e1.x, 100.0, 1e-3) && approx(e1.y, 100.0, 1e-3));
+        assert!(approx(e1.width, 200.0, 1e-3) && approx(e1.height, 100.0, 1e-3));
+
+        // Element 2's centre (275,175) maps to (450,250): a 100x100 square centred there.
+        let e2 = elements.get(&2).unwrap();
+        assert!(approx(e2.x, 400.0, 1e-3) && approx(e2.y, 200.0, 1e-3));
+        assert!(approx(e2.width, 100.0, 1e-3) && approx(e2.height, 100.0, 1e-3));
+
+        // Rotated element 3: centre (320,110) -> (540,120), local size 80x40, rotation kept.
+        let e3 = elements.get(&3).unwrap();
+        assert!(approx(e3.rect().center().x, 540.0, 1e-3));
+        assert!(approx(e3.rect().center().y, 120.0, 1e-3));
+        assert!(approx(e3.width, 80.0, 1e-3) && approx(e3.height, 40.0, 1e-3));
+        assert!(approx(e3.rotation_deg, 90.0, 1e-3));
+
+        // Table frame grows 2x and its column widths / row heights follow the frame.
+        let t = elements.get(&4).unwrap();
+        assert!(approx(t.x, 100.0, 1e-3) && approx(t.y, 400.0, 1e-3));
+        assert!(approx(t.width, 200.0, 1e-3) && approx(t.height, 100.0, 1e-3));
+        if let ElementPayload::Table {
+            col_widths,
+            row_heights,
+            ..
+        } = &t.payload
+        {
+            assert_eq!(col_widths, &vec![100.0_f32, 100.0_f32]);
+            assert_eq!(row_heights, &vec![50.0_f32, 50.0_f32]);
+        } else {
+            panic!("expected table payload");
+        }
     }
 }

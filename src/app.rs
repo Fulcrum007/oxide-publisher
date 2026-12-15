@@ -704,6 +704,14 @@ pub struct ActiveDragState {
     pub initial_rotation: f32,
     pub handle: Option<ResizeHandle>,
     pub multi_origins: Vec<(ElementId, f32, f32)>,
+    /// Multi-selection resize origins: `(id, local rect, rotation)` for every selected editable
+    /// element at drag start. Empty for single-element transforms and moves. When non-empty,
+    /// `initial_elem_rect` is the combined selection AABB and `handle` resizes the whole group.
+    pub multi_resize: Vec<(ElementId, egui::Rect, f32)>,
+    /// True when every selected editable element had aspect lock on at drag start. Combined with
+    /// the live Shift modifier this decides whether the multi-selection scales uniformly
+    /// (preserving relative layout/image aspect ratios) or freely.
+    pub multi_resize_all_locked: bool,
 }
 
 pub struct ActiveDrawState {

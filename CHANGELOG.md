@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.4.2] — Multi-selection canvas resize (2026-12-15)
+
+- **Dragging a resize handle with multiple objects selected now resizes every selected object**,
+  not just the primary one. Multi-selections show one combined selection box with eight handles
+  (no rotation stalk) around the union of the selected objects.
+  - Dragging scales positions and sizes of all selected objects about the opposite side/corner,
+    preserving their relative layout. **Aspect lock is honored:** when every selected editable
+    object is aspect-locked (pictures default to locked), the whole selection scales uniformly;
+    hold **Shift** before or during the drag to scale freely. Unlocked selections scale freely.
+  - Rotated objects keep their rotation and scale their center and local size (uniform scaling
+    is exact; free non-uniform scaling of a rotated object is necessarily approximate).
+  - Table column widths/row heights follow the frame live; picture effective DPI is recomputed
+    for every resized picture on release; preflight is re-audited once.
+  - One undo step restores all affected objects (verified with Ctrl+Z); the selection remains
+    active after the drag. Single-object handles/rotation behave exactly as before, and group
+    selections scale as one unit on canvas.
+  - Move-drag, click/Shift-click selection, marquee strict containment, crop mode and the
+    topbar/inspector multi-edit paths are unchanged.
+- Added tests for all handle anchors/scale factors (free and uniform, corner and edge, min-size
+  clamp) and for scaling multiple objects, rotated elements and table tracks together.
+- Live-verified with three picture frames: Select All → drag the combined bottom-right handle →
+  all frames scale together from 1.7901 in to 2.2189 in; Ctrl+Z restores all three; clicking one
+  frame returns the single-object handles and rotation stalk.
+
 ## [1.4.1] — Line-length / selection fix (2026-12-15)
 
 - **Fixed lines, arrows and dimension lines becoming ~5× too long as soon as they were
