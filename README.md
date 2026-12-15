@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.17.0
+# Oxide Studio Publisher Pro 1.18.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -38,7 +38,11 @@ export for the experimental vector path: basic structure tree/marked content, te
 picture figures with alt text, artifacts for decorative/shape content, document language and
 title display preference. It is not PDF/UA (fonts are not embedded; tables are coarsely tagged).
 Version 1.17 adds the **Character Style Manager** (rename/edit tri-state overrides/duplicate/delete/
-apply character styles with usage and one undo per edit). Version 1.5 "Productivity"
+apply character styles with usage and one undo per edit). Version 1.18 adds **explicit cross-page text
+threading**: a story can link through continuation frames on later normal pages, with page-aware
+layout, click/caret mapping, preflight, deletion/unlink preservation and PDF/print output. The
+command "Continue Story on Next Page" adds a continuation (and a page if needed); text overflow
+never creates pages automatically, and sections/spreads remain future work. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -69,6 +73,19 @@ and the HIG/Fluent rationale.
   choose Text Flow → Thread Selected Frames. Text flows automatically from the head frame through
   each continuation frame; only the final frame can report overset. Unlink breaks the chain and
   keeps the story text in the head frame. Flow links are repaired/validated on load and save.
+  **Cross-page continuation**: Text Flow → **Continue Story on Next Page** appends an empty
+  continuation at the end of the selected frame's story on the page after the current last frame,
+  creating that page only when it does not exist (it is the only threading page-creation path;
+  text overflow never creates pages). Frames may link across normal pages in either direction
+  (master↔normal links are rejected; master↔master remains same-page). Layout, wrap obstacles,
+  click/caret mapping, inline editing, preflight and both PDF/print paths resolve the whole chain
+  page-aware; page N prints only that page's frames. Cross-page stories with `{#page}`/CSV tokens
+  expand the token once from the HEAD frame's page for every frame (master stories retain
+  per-render-page token expansion). Clicking a later-page continuation opens editing on the head's
+  page; the caret does not auto-switch pages while typing. Deleting a head promotes the next
+  continuation and moves story text/runs/style/links to it; deleting a continuation reconnects its
+  neighbors; deleting the tail clears the previous link. Sections/spreads and automatic page flow
+  are still future work.
 - **Direct text editing (Publisher-style)**:
   - **Single click inside the text area** of an ungrouped, editable text frame enters inline
     editing with the caret at the clicked character (mapped through the committed rich layout,
@@ -299,7 +316,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 535 unit tests at the time of writing
+cargo test                              # 543 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -435,11 +452,18 @@ configured. Without a certificate the artifacts are unsigned.
     Selection, and runs are repaired (clipped/last-wins) rather than rejected. Paragraph styles can
     be renamed/edited/duplicated/inherited via the Style Manager; shadow blur is preserved rather
     than editable; paragraph spacing/keep/tabs and table/object styles remain future work.
-  - **Threaded frames** link only within one page (or the master page) and follow selection order
-    top-to-bottom then left-to-right; the story lives on the head frame. A continuation frame must
-    have empty text/runs. Unlink breaks links; **deleting the head frame discards the story text**
-    (Undo restores it) — unlink first if you want to keep the text. Linked frames do not flow
-    across page boundaries automatically.
+  - **Threaded frames** can link explicit continuation frames across normal pages (v1.18) or be
+    created same-page by selecting frames in top-to-bottom/left-to-right order; the story lives on
+    the head frame. A continuation frame must have empty text/runs. Flow links may join normal-page
+    frames on any pages, or master-page frames with other master-page frames (never master↔normal);
+    repair clears dangling/non-text/self/non-mutual links and breaks cycles. **Continue Story on
+    Next Page** appends a continuation and creates a page only if the next page is absent; text
+    overflow itself never creates pages. Unlink clears the whole chain; deleting a head promotes
+    the next continuation and moves story text/runs/style/paragraph-style/hyphenation links to it;
+    deleting a continuation reconnects neighbors; deleting the tail clears the previous link.
+    Cross-page stories expand `{#page}`/CSV tokens once from the head page for every frame; master
+    stories keep per-render-page expansion. There is no automatic caret page-switch while typing,
+    no automatic page flow on overflow, and no sections/spreads yet.
   - **Frame-following inline editing** maps the caret's raw story byte offset to the linked frame
     that holds it and anchors the editor there; at end-of-story the editor follows the last frame
     that contains text, so typing crosses into the next frame as soon as the prior one is full.
@@ -450,7 +474,9 @@ configured. Without a certificate the artifacts are unsigned.
     the committed rich layout breaks differently the overlay can briefly show the boundary line
     twice while editing; the committed layout is exact. Run styling falls back to the base style
     for the one layout pass in which the string mutates and for token-expanded text; auto-fit
-    editor geometry still derives from the base-only preview.
+    editor geometry still derives from the base-only preview. For a cross-page story, clicking or
+    F2-editing a later-page continuation switches to and edits the story head's page; typing at the
+    end still spills into continuations but the view does not automatically follow across pages.
   - **Direct text editing** is a click-to-edit gesture: the caret offset is mapped from the
     committed rich layout, but the inline editor still wraps with egui text and fixed line height.
     Character runs are previewed, yet on styled or unequal-width stories the caret may sit near—not
@@ -681,15 +707,29 @@ configured. Without a certificate the artifacts are unsigned.
       remains 64. Usage counts include only valid current runs. Editing a style updates all uses
       through run IDs. Deleting a style runs the existing run-cleanup path. No `.oxpub` format
       changes.
-  - **Still external/backlog after v1.17:** next-style, paragraph controls (spacing/keep/tabs),
+  - **v1.18 cross-page flow limits**:
+    - Cross-page threading is **manual**: `Continue Story on Next Page` appends a continuation and
+      creates a page only when the next page does not exist; overflow at the last frame never
+      creates a page. No sections, spreads, automatic page flow, or caret auto page-switch. Clicking
+      a later-page continuation edits the story head's page.
+    - Normal↔master flow links are prohibited; master flow remains same-master. Page-number/CSV
+      tokens in a cross-page story expand once from the head page for all frames; master stories
+      keep per-render-page expansion. Page creation uses existing page insertion (labels/other
+      objects/current page range behavior apply); no automatic reflow of other objects.
+    - Cross-page layout/caret/PDF tests exist; raster PDF uses the same scope but has no dedicated
+      cross-page test (Windows raster tests pass). The app command's undo wrapper is clone-based but
+      has no app-instance test; the pure command has tests and the UI was live-verified.
+    - Same-page threaded rendering/layout comparisons remain byte-identical in tests.
+  - **Still external/backlog after v1.18:** next-style, paragraph controls (spacing/keep/tabs),
     table/cell/object styles, automatic native table pagination/reflow and persisted header
-    metadata, cross-page text flow and sections/spreads, multi-section page setups and first/even/
-    odd headers, fields/TOC/cross-references/footnotes, comments/track changes, resize-handle
-    snapping, advanced formatting/regex Find & Replace, paste options, PDF/UA features (embedded
-    fonts, heading/table roles, reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/
-    PDF-X/embedded fonts, named/persisted version history, command palette/custom shortcuts, batch
-    background removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
-    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
+    metadata, sections/spreads, automatic page flow on overflow, multi-section page setups and
+    first/even/odd headers, fields/TOC/cross-references/footnotes, comments/track changes,
+    resize-handle snapping, advanced formatting/regex Find & Replace, paste options, PDF/UA
+    features (embedded fonts, heading/table roles, reading-order controls/checker), PDF/IDML/RTF
+    import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version history, command
+    palette/custom shortcuts, batch background removal/batch relink, per-row merge image tokens,
+    multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level numeric
+    transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

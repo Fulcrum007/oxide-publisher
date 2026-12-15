@@ -3451,18 +3451,12 @@ impl OxidePublisherApp {
         }
 
         self.snapshot_for_undo();
-        let count = to_delete.len();
-        {
-            let page = if self.doc.editing_master_page {
-                &mut self.doc.master_page
-            } else {
-                &mut self.doc.pages[self.doc.active_page_idx]
-            };
-            for id in &to_delete {
-                page.elements.remove(id);
-                self.doc.element_groups.remove(id);
-            }
-        }
+        // Remove the frames while keeping any threaded story alive: deleting a continuation
+        // reconnects its neighbours, deleting a head promotes the next continuation with the
+        // story text/runs/style. The helper works across pages/master (needed for cross-page
+        // chains); one snapshot above covers the whole batch.
+        let removed =
+            crate::text_story::remove_elements_preserving_story(&mut self.doc, &to_delete);
         self.selected_id = None;
         self.selected_ids.clear();
         self.editing_text_id = None;
@@ -3471,10 +3465,10 @@ impl OxidePublisherApp {
         self.print_preview_tex = None;
         self.preflight_issues = PreflightEngine::audit(&self.doc);
         self.optimize_memory();
-        let mut msg = if count == 1 {
+        let mut msg = if removed == 1 {
             "Deleted Element".to_string()
         } else {
-            format!("Deleted {} Elements", count)
+            format!("Deleted {} Elements", removed)
         };
         if skipped_locked > 0 {
             msg.push_str(&format!(" (skipped {} locked)", skipped_locked));
@@ -4661,6 +4655,18 @@ impl OxidePublisherApp {
             let old_active_idx = self.doc.active_page_idx.min(self.doc.pages.len() - 1);
             let old_active_id = self.doc.pages.get(old_active_idx).map(|p| p.id);
             self.snapshot_for_undo();
+            // Deleting a page removes its frames; reconnect/promote the remaining frames of any
+            // threaded story (possibly on other pages) before the page itself disappears.
+            let page_element_ids: Vec<ElementId> = self
+                .doc
+                .pages
+                .get(p_idx)
+                .map(|page| page.elements.keys().copied().collect())
+                .unwrap_or_default();
+            let _ = crate::text_story::remove_elements_preserving_story(
+                &mut self.doc,
+                &page_element_ids,
+            );
             let removed = self.doc.pages.remove(p_idx);
             let removed_id = removed.id;
             for eid in removed.elements.keys() {
@@ -4730,6 +4736,14 @@ impl OxidePublisherApp {
         let removed_below_active = to_remove.iter().filter(|&&i| i < old_active_idx).count();
         self.snapshot_for_undo();
         let removed_count = to_remove.len();
+        // Reconnect/promote surviving story frames before removing the pages (see page_delete).
+        let page_element_ids: Vec<ElementId> = to_remove
+            .iter()
+            .filter_map(|&p_idx| self.doc.pages.get(p_idx))
+            .flat_map(|page| page.elements.keys().copied())
+            .collect();
+        let _ =
+            crate::text_story::remove_elements_preserving_story(&mut self.doc, &page_element_ids);
         for &p_idx in to_remove.iter().rev() {
             let removed = self.doc.pages.remove(p_idx);
             for eid in removed.elements.keys() {
@@ -10618,9 +10632,7 @@ impl OxidePublisherApp {
             if !is_text {
                 continue;
             }
-            let head = page
-                .map(|p| crate::text_story::story_chain(p, id).0)
-                .unwrap_or(id);
+            let head = crate::text_story::story_chain_in_document(&self.doc, id).0;
             heads.insert(head);
         }
         heads.into_iter().collect()
@@ -11816,12 +11828,15 @@ impl OxidePublisherApp {
             return 0;
         }
         // Collect every frame whose old chain touches the selection so links stay consistent.
-        let mut old_chain_ids: std::collections::BTreeSet<ElementId> =
-            std::collections::BTreeSet::new();
-        for &id in &ids {
-            let (_, chain) = crate::text_story::story_chain(page, id);
-            old_chain_ids.extend(chain);
-        }
+        let old_chain_ids: std::collections::BTreeSet<ElementId> = {
+            let scope = crate::text_story::StoryScope::new(&self.doc);
+            let mut ids_set = std::collections::BTreeSet::new();
+            for &id in &ids {
+                let (_, chain) = scope.chain(id);
+                ids_set.extend(chain);
+            }
+            ids_set
+        };
         // Build the combined story text + shifted runs.
         let mut story_text = String::new();
         let mut story_runs: Vec<TextStyleRun> = Vec::new();
@@ -11856,24 +11871,15 @@ impl OxidePublisherApp {
             .map(|e| e.name.clone())
             .unwrap_or_else(|| "first frame".to_string());
         self.snapshot_for_undo();
+        // Break every old chain globally: a selected frame's old chain may continue on other
+        // pages, and those links must be cleared before the new same-page links are written.
+        let old_chain_vec: Vec<ElementId> = old_chain_ids.iter().copied().collect();
+        let _ = crate::text_story::clear_flow_links(&mut self.doc, &old_chain_vec);
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
         } else {
             &mut self.doc.pages[self.doc.active_page_idx]
         };
-        for id in &old_chain_ids {
-            if let Some(elem) = page.elements.get_mut(id) {
-                if let ElementPayload::TextFrame {
-                    flow_prev,
-                    flow_next,
-                    ..
-                } = &mut elem.payload
-                {
-                    *flow_prev = None;
-                    *flow_next = None;
-                }
-            }
-        }
         for (index, part) in parts.iter().enumerate() {
             let next = parts.get(index + 1).map(|p| p.id);
             let prev = if index == 0 {
@@ -11930,47 +11936,32 @@ impl OxidePublisherApp {
         let Some(page) = page else {
             return 0;
         };
-        let mut touched: std::collections::BTreeSet<ElementId> = std::collections::BTreeSet::new();
-        for id in self.active_selected_unlocked_ids() {
-            let is_text = page
-                .get(&id)
-                .map(|e| matches!(e.payload, ElementPayload::TextFrame { .. }))
-                .unwrap_or(false);
-            if !is_text {
-                continue;
+        let touched: std::collections::BTreeSet<ElementId> = {
+            let scope = crate::text_story::StoryScope::new(&self.doc);
+            let mut touched = std::collections::BTreeSet::new();
+            for id in self.active_selected_unlocked_ids() {
+                let is_text = page
+                    .get(&id)
+                    .map(|e| matches!(e.payload, ElementPayload::TextFrame { .. }))
+                    .unwrap_or(false);
+                if !is_text {
+                    continue;
+                }
+                let (_, chain) = scope.chain(id);
+                if chain.len() > 1 {
+                    touched.extend(chain);
+                }
             }
-            let (_, chain) = crate::text_story::story_chain(page, id);
-            if chain.len() > 1 {
-                touched.extend(chain);
-            }
-        }
+            touched
+        };
         if touched.is_empty() {
             self.notify("Selected text frame(s) are not part of a thread");
             return 0;
         }
         self.snapshot_for_undo();
-        let page = if self.doc.editing_master_page {
-            &mut self.doc.master_page
-        } else {
-            &mut self.doc.pages[self.doc.active_page_idx]
-        };
-        let mut unlinked = 0usize;
-        for id in &touched {
-            if let Some(elem) = page.elements.get_mut(id) {
-                if let ElementPayload::TextFrame {
-                    flow_prev,
-                    flow_next,
-                    ..
-                } = &mut elem.payload
-                {
-                    if flow_prev.is_some() || flow_next.is_some() {
-                        unlinked += 1;
-                    }
-                    *flow_prev = None;
-                    *flow_next = None;
-                }
-            }
-        }
+        // Clear the whole chain wherever it lives (pages and/or master page).
+        let touched_vec: Vec<ElementId> = touched.iter().copied().collect();
+        let unlinked = crate::text_story::clear_flow_links(&mut self.doc, &touched_vec);
         self.editing_text_id = None;
         self.clear_transient_modes();
         self.invalidate_dirty_cache();
@@ -11980,6 +11971,93 @@ impl OxidePublisherApp {
             unlinked
         ));
         unlinked
+    }
+
+    /// Explicit "Continue Story on Next Page" command for the selected (or primary) text frame.
+    ///
+    /// Appends an empty continuation TextFrame to the end of the selected frame's story on the page
+    /// after the story's current last frame, creating a new page at the end of the document when
+    /// that page does not exist. The document is mutated on a clone first so an invalid story never
+    /// adds an undo snapshot or renames page state; a successful command is one undo step, selects
+    /// the new frame, switches to its page and notifies. Master-page frames (and stories touching
+    /// the master page) are rejected. This is the only page creation path for threading: text
+    /// overflow never creates pages automatically.
+    pub fn continue_story_on_next_page(&mut self) -> bool {
+        if self.doc.editing_master_page {
+            self.notify("Continue Story is not available while editing the master page");
+            return false;
+        }
+        let Some(frame_id) = self.selected_id.or_else(|| {
+            if self.selected_ids.len() == 1 {
+                self.selected_ids.iter().next().copied()
+            } else {
+                None
+            }
+        }) else {
+            self.notify("Select a text frame to continue its story");
+            return false;
+        };
+        let (is_text, locked) = match self
+            .doc
+            .pages
+            .get(self.doc.active_page_idx)
+            .and_then(|page| page.elements.get(&frame_id))
+        {
+            Some(elem) => (
+                matches!(elem.payload, ElementPayload::TextFrame { .. }),
+                self.element_is_locked_for_edit(elem),
+            ),
+            None => {
+                self.notify("Select a text frame on the current page");
+                return false;
+            }
+        };
+        if !is_text {
+            self.notify("Continue Story requires a text frame");
+            return false;
+        }
+        if locked {
+            self.notify("Cannot continue a locked text frame; unlock it first");
+            return false;
+        }
+        // Validate and build on a clone so a rejected story leaves the document and undo stack
+        // untouched. On success one snapshot captures the pre-command document.
+        let mut draft = self.doc.clone();
+        let outcome = match crate::text_story::continue_story_on_next_page(&mut draft, frame_id) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                self.notify(format!("Continue Story: {}", err));
+                return false;
+            }
+        };
+        self.snapshot_for_undo();
+        self.doc = draft;
+        self.doc.active_page_idx = outcome
+            .new_page_index
+            .min(self.doc.pages.len().saturating_sub(1));
+        self.doc.editing_master_page = false;
+        self.selected_page_indices.clear();
+        self.selected_page_indices.insert(self.doc.active_page_idx);
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.select_single(Some(outcome.new_frame_id));
+        self.print_preview_tex = None;
+        self.eyedropper_page_buffer = None;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Continued story on Page {} ({} continuation frame added)",
+            outcome.new_page_index + 1,
+            if outcome.created_page {
+                "new page,"
+            } else {
+                "existing page,"
+            }
+        ));
+        true
     }
 
     /// Toggle English automatic hyphenation on the selected text frames' stories.

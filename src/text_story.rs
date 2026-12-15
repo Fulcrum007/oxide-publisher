@@ -10,11 +10,16 @@
 //!
 //! The returned lines already contain frame-relative positions, alignment and vertical alignment,
 //! so renderers only draw each span at `frame.origin + (span.x, line.y)`.
+//!
+//! Production callers resolve stories across normal pages with [`StoryScope`]: one story may have
+//! its head and continuations on different pages, while every frame still collects wrap obstacles
+//! from its own page (or the master page). The older page-map functions in this module remain as
+//! same-page/test shortcuts.
 
 use crate::model::{
-    resolve_text_runs, CharacterStyleOverrides, DocumentCharacterStyle, ElementId, ElementPayload,
-    HorizontalAlign, LayoutElement, PublisherDocument, ShapeKind, TextAutoSize, TextStyle,
-    TextStyleRun, VerticalAlign,
+    resolve_text_runs, CharacterStyleOverrides, DocumentCharacterStyle, DocumentPage, ElementId,
+    ElementPayload, HorizontalAlign, LayoutElement, PublisherDocument, ShapeKind, TextAutoSize,
+    TextStyle, TextStyleRun, VerticalAlign,
 };
 use crate::rich_text::{
     self, FlowFrameSpec, RichLine, RichTextMeasurer, StyledRange, WrapObstacle,
@@ -575,6 +580,861 @@ pub fn is_continuation(elements: &BTreeMap<ElementId, LayoutElement>, frame_id: 
 /// Convenience accessor: is `frame_id` a story head with at least one following frame?
 pub fn has_next_frame(elements: &BTreeMap<ElementId, LayoutElement>, frame_id: ElementId) -> bool {
     text_flow_next(elements, frame_id).is_some()
+}
+
+// ===========================================================================
+// Document-wide (page-aware) story scope
+// ===========================================================================
+
+/// The container that owns a text frame. Flow links may join text frames on normal pages across
+/// pages, and master-page text frames with other master-page text frames. A link between the
+/// master page and a normal page is never valid (the loader repair clears it and save validation
+/// rejects it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoryContainer {
+    /// A normal document page (index into `PublisherDocument::pages`).
+    Page(usize),
+    /// The single master page.
+    Master,
+}
+
+/// Read-only story resolver over the whole document.
+///
+/// Story chains can span normal pages, so production callers that used to pass one page's element
+/// map to [`story_chain`] / [`layout_story_for_frame`] must use this scope instead. Each frame's
+/// wrap obstacles still come from that frame's **own** page (or the master page for master
+/// frames), never from a global element map.
+///
+/// Token policy: a normal-page story expands `{#page}` / `{#total}` / CSV tokens using the head
+/// frame's page for the whole chain, so every frame of the story sees the same expanded text and
+/// line breaks. Master-page stories keep the historical per-render behaviour: tokens expand with
+/// the page being rendered, so a master text frame shows that page's number on every page.
+#[derive(Clone, Debug)]
+pub struct StoryScope<'a> {
+    doc: &'a PublisherDocument,
+    locations: std::collections::HashMap<ElementId, StoryContainer>,
+}
+
+impl<'a> StoryScope<'a> {
+    /// Index every element in the document by ID. Element IDs are globally unique after model
+    /// repair; if a caller passes an unrepaired duplicate, the first occurrence wins.
+    pub fn new(doc: &'a PublisherDocument) -> Self {
+        let mut locations = std::collections::HashMap::new();
+        for (idx, page) in doc.pages.iter().enumerate() {
+            for &id in page.elements.keys() {
+                locations.entry(id).or_insert(StoryContainer::Page(idx));
+            }
+        }
+        for &id in doc.master_page.elements.keys() {
+            locations.entry(id).or_insert(StoryContainer::Master);
+        }
+        Self { doc, locations }
+    }
+
+    /// Container that owns `id`, or `None` when the element does not exist.
+    pub fn container_of(&self, id: ElementId) -> Option<StoryContainer> {
+        self.locations.get(&id).copied()
+    }
+
+    /// Element map for one container.
+    pub fn elements_for(
+        &self,
+        container: StoryContainer,
+    ) -> Option<&'a BTreeMap<ElementId, LayoutElement>> {
+        match container {
+            StoryContainer::Page(idx) => self.doc.pages.get(idx).map(|page| &page.elements),
+            StoryContainer::Master => Some(&self.doc.master_page.elements),
+        }
+    }
+
+    /// Element map that owns `id` (the frame's own page, or the master page).
+    pub fn frame_elements(&self, id: ElementId) -> Option<&'a BTreeMap<ElementId, LayoutElement>> {
+        let container = self.container_of(id)?;
+        self.elements_for(container)
+    }
+
+    /// Element with `id`, wherever it lives.
+    pub fn element(&self, id: ElementId) -> Option<&'a LayoutElement> {
+        self.frame_elements(id)?.get(&id)
+    }
+
+    fn flow_prev(&self, id: ElementId) -> Option<ElementId> {
+        match &self.element(id)?.payload {
+            ElementPayload::TextFrame { flow_prev, .. } => *flow_prev,
+            _ => None,
+        }
+    }
+
+    fn flow_next(&self, id: ElementId) -> Option<ElementId> {
+        match &self.element(id)?.payload {
+            ElementPayload::TextFrame { flow_next, .. } => *flow_next,
+            _ => None,
+        }
+    }
+
+    fn text_frame_is(&self, id: ElementId) -> bool {
+        matches!(
+            self.element(id).map(|elem| &elem.payload),
+            Some(ElementPayload::TextFrame { .. })
+        )
+    }
+
+    fn containers_compatible(a: StoryContainer, b: StoryContainer) -> bool {
+        matches!(
+            (a, b),
+            (StoryContainer::Master, StoryContainer::Master)
+                | (StoryContainer::Page(_), StoryContainer::Page(_))
+        )
+    }
+
+    /// Resolve a frame's story head and full chain across pages (head first). Links that cross
+    /// the master/normal boundary or point at missing/non-text elements are treated as broken and
+    /// stop traversal; the frame itself is always included.
+    pub fn chain(&self, start: ElementId) -> (ElementId, Vec<ElementId>) {
+        let mut head = start;
+        let mut seen: HashSet<ElementId> = HashSet::new();
+        seen.insert(head);
+        while let Some(prev) = self.flow_prev(head) {
+            if !seen.insert(prev) {
+                break;
+            }
+            let (Some(head_loc), Some(prev_loc)) =
+                (self.container_of(head), self.container_of(prev))
+            else {
+                break;
+            };
+            if !Self::containers_compatible(head_loc, prev_loc) {
+                break;
+            }
+            head = prev;
+        }
+        let mut chain = Vec::new();
+        let mut seen_forward: HashSet<ElementId> = HashSet::new();
+        let mut cur = Some(head);
+        while let Some(id) = cur {
+            if !seen_forward.insert(id) || chain.len() >= 512 {
+                break;
+            }
+            if let Some(previous) = chain.last().copied() {
+                match (self.container_of(previous), self.container_of(id)) {
+                    (Some(a), Some(b)) if !Self::containers_compatible(a, b) => break,
+                    _ => {}
+                }
+            }
+            if self.text_frame_is(id) {
+                chain.push(id);
+            } else {
+                break;
+            }
+            cur = self.flow_next(id);
+        }
+        if chain.is_empty() {
+            chain.push(head);
+        }
+        if !chain.contains(&start) {
+            // Inconsistent links (e.g. hand-built tests); fall back to the single frame.
+            chain = vec![start];
+            head = start;
+        }
+        (head, chain)
+    }
+
+    /// Page index used to expand story tokens for `head_id`.
+    fn token_page_index(&self, head_id: ElementId, render_page_index: usize) -> usize {
+        match self.container_of(head_id) {
+            Some(StoryContainer::Page(idx)) => idx,
+            _ => render_page_index,
+        }
+    }
+
+    /// Layout `frame_id`'s portion of its story. `render_page_index` is the page currently being
+    /// rendered/edited (used for master-page token expansion and as a fallback).
+    pub fn layout_frame(
+        &self,
+        render_page_index: usize,
+        frame_id: ElementId,
+        measurer: &dyn RichTextMeasurer,
+    ) -> Option<StoryFrameLayout> {
+        let (head_id, chain) = self.chain(frame_id);
+        let frame_index = chain.iter().position(|id| *id == frame_id)?;
+        let head_elem = self.element(head_id)?;
+        let (head, head_links_none, head_artistic_active) = match &head_elem.payload {
+            ElementPayload::TextFrame {
+                text,
+                runs,
+                style,
+                hyphenate,
+                flow_prev,
+                flow_next,
+                artistic,
+                ..
+            } => (
+                HeadText {
+                    text,
+                    runs,
+                    style,
+                    hyphenate: *hyphenate,
+                },
+                flow_prev.is_none() && flow_next.is_none(),
+                *artistic,
+            ),
+            _ => return None,
+        };
+        let expand_page = self.token_page_index(head_id, render_page_index);
+        let expanded_story = expand_story(self.doc, expand_page, head.text, head.runs, head.style);
+        let expanded = &expanded_story.text;
+        let styled_runs = &expanded_story.styled;
+        let empty_story = expanded.trim().is_empty();
+
+        let mut specs: Vec<FlowFrameSpec> = Vec::with_capacity(chain.len());
+        // Artistic no-wrap and auto-shrink are only defined for a standalone (unthreaded) story.
+        let standalone_story = chain.len() == 1;
+        let no_wrap = standalone_story && head_artistic_active && head_links_none;
+        let story_ids: HashSet<ElementId> = chain.iter().copied().collect();
+        for id in &chain {
+            let Some(elem) = self.element(*id) else {
+                continue;
+            };
+            let ElementPayload::TextFrame {
+                columns,
+                column_gutter_pt,
+                vertical_align,
+                padding_pt,
+                first_line_indent_pt,
+                ..
+            } = &elem.payload
+            else {
+                continue;
+            };
+            // Per-frame obstacles come from the page/master that owns this frame, not from a
+            // global element map.
+            let Some(container) = self.container_of(*id) else {
+                continue;
+            };
+            let Some(own_elements) = self.elements_for(container) else {
+                continue;
+            };
+            let wrap_obstacles = collect_wrap_obstacles(self.doc, own_elements, elem, &story_ids);
+            specs.push(FlowFrameSpec {
+                width: elem.width,
+                height: elem.height,
+                padding_pt: *padding_pt,
+                columns: *columns,
+                column_gutter_pt: *column_gutter_pt,
+                vertical_align: *vertical_align,
+                // Auto-shrink is defined for a single frame; linked stories keep a consistent size.
+                auto_shrink: head.style.auto_shrink_to_fit && standalone_story,
+                hyphenate: head.hyphenate,
+                no_wrap,
+                wrap_obstacles,
+                first_line_indent_pt: *first_line_indent_pt,
+            });
+        }
+        if specs.is_empty() {
+            return None;
+        }
+        let frame_index = frame_index.min(specs.len() - 1);
+        let layouts =
+            rich_text::layout_rich_frames(expanded, head.style, styled_runs, &specs, measurer);
+        let layout = layouts.get(frame_index)?;
+        Some(StoryFrameLayout {
+            head_id,
+            frame_index,
+            chain_len: chain.len(),
+            is_continuation: frame_index > 0,
+            empty_story,
+            lines: layout.lines.clone(),
+            font_size: layout.font_size,
+            overflow: layout.overflow,
+            has_more: layout.has_more,
+            base_style: head.style.clone(),
+        })
+    }
+
+    /// Preflight helper. Returns `None` for plain frames that keep the legacy layout check.
+    pub fn frame_overflow(&self, render_page_index: usize, frame_id: ElementId) -> Option<bool> {
+        let elem = self.element(frame_id)?;
+        let own_elements = self.frame_elements(frame_id)?;
+        if !renders_with_rich_path(elem) && !page_has_text_wrap_obstacles(self.doc, own_elements) {
+            return None;
+        }
+        let measurer = ApproxRichMeasurer::default();
+        Some(
+            self.layout_frame(render_page_index, frame_id, &measurer)?
+                .overflow,
+        )
+    }
+
+    /// Map a raw caret offset in a story head's text to the linked frame that should show the
+    /// inline-editor caret, plus the raw byte offset where that frame's visible text starts.
+    /// Frames on other pages are returned too; the caller decides whether to follow a caret
+    /// outside the page currently being edited.
+    pub fn frame_at_story_offset(
+        &self,
+        render_page_index: usize,
+        head_id: ElementId,
+        raw_offset: usize,
+        measurer: &dyn RichTextMeasurer,
+    ) -> Option<(ElementId, usize)> {
+        let head_elem = self.element(head_id)?;
+        let ElementPayload::TextFrame { text, .. } = &head_elem.payload else {
+            return None;
+        };
+        if text.contains("{#") {
+            return None;
+        }
+        let text_len = text.len();
+        let mut caret = raw_offset.min(text_len);
+        while caret > 0 && !text.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        let (_, chain) = self.chain(head_id);
+        let mut frames: Vec<(ElementId, Vec<RichLine>)> = Vec::new();
+        for fid in &chain {
+            if let Some(layout) = self.layout_frame(render_page_index, *fid, measurer) {
+                if !layout.lines.is_empty() {
+                    frames.push((*fid, layout.lines));
+                }
+            }
+        }
+        if frames.is_empty() {
+            return Some((head_id, 0));
+        }
+        let first_start = |lines: &[RichLine]| lines.first().map(|l| l.source_start).unwrap_or(0);
+        if caret >= text_len {
+            let (fid, lines) = frames.last().expect("frames is non-empty");
+            return Some((*fid, first_start(lines)));
+        }
+        for (fid, lines) in &frames {
+            let start = first_start(lines);
+            let end = lines.last().map(|l| l.source_resume).unwrap_or(start);
+            if caret >= start && caret < end {
+                return Some((*fid, start));
+            }
+        }
+        let (fid, lines) = frames.last().expect("frames is non-empty");
+        Some((*fid, first_start(lines)))
+    }
+
+    /// Map a click inside a text frame to a raw byte offset in the story head's text, resolving
+    /// the chain across pages and expanding tokens with the head frame's page (normal stories) or
+    /// the render page (master stories).
+    pub fn story_offset_at_point(
+        &self,
+        render_page_index: usize,
+        frame_id: ElementId,
+        local_x: f32,
+        local_y: f32,
+        measurer: &dyn RichTextMeasurer,
+    ) -> Option<usize> {
+        let layout = self.layout_frame(render_page_index, frame_id, measurer)?;
+        let head_elem = self.element(layout.head_id)?;
+        let ElementPayload::TextFrame {
+            text, runs, style, ..
+        } = &head_elem.payload
+        else {
+            return None;
+        };
+        if text.is_empty() {
+            return Some(0);
+        }
+        if layout.lines.is_empty() {
+            return Some(text.len());
+        }
+        let expand_page = self.token_page_index(layout.head_id, render_page_index);
+        let expansion = expand_story(self.doc, expand_page, text, runs, style);
+        let mapped = rich_text::source_offset_at_point_with_source(
+            &expansion.text,
+            &layout.lines,
+            local_x,
+            local_y,
+            measurer,
+        )
+        .unwrap_or_else(|| {
+            layout
+                .lines
+                .first()
+                .map(|line| line.source_start)
+                .unwrap_or(0)
+        });
+        let raw = expanded_to_raw_offset(&expansion.segments, mapped, text.len());
+        Some(floor_char_boundary(text, raw))
+    }
+}
+
+/// Document-wide chain resolution helper for callers that only need the head/chain.
+pub fn story_chain_in_document(
+    doc: &PublisherDocument,
+    start: ElementId,
+) -> (ElementId, Vec<ElementId>) {
+    StoryScope::new(doc).chain(start)
+}
+
+/// Document-wide layout helper (see [`StoryScope::layout_frame`]).
+pub fn layout_story_for_frame_in_document(
+    doc: &PublisherDocument,
+    render_page_index: usize,
+    frame_id: ElementId,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<StoryFrameLayout> {
+    StoryScope::new(doc).layout_frame(render_page_index, frame_id, measurer)
+}
+
+/// Document-wide preflight overflow helper (see [`StoryScope::frame_overflow`]).
+pub fn frame_overflow_in_document(
+    doc: &PublisherDocument,
+    render_page_index: usize,
+    frame_id: ElementId,
+) -> Option<bool> {
+    StoryScope::new(doc).frame_overflow(render_page_index, frame_id)
+}
+
+/// Document-wide caret-follow helper (see [`StoryScope::frame_at_story_offset`]).
+pub fn frame_at_story_offset_in_document(
+    doc: &PublisherDocument,
+    render_page_index: usize,
+    head_id: ElementId,
+    raw_offset: usize,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<(ElementId, usize)> {
+    StoryScope::new(doc).frame_at_story_offset(render_page_index, head_id, raw_offset, measurer)
+}
+
+/// Document-wide click mapping helper (see [`StoryScope::story_offset_at_point`]).
+#[allow(clippy::too_many_arguments)]
+pub fn story_offset_at_point_in_document(
+    doc: &PublisherDocument,
+    render_page_index: usize,
+    frame_id: ElementId,
+    local_x: f32,
+    local_y: f32,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<usize> {
+    StoryScope::new(doc).story_offset_at_point(
+        render_page_index,
+        frame_id,
+        local_x,
+        local_y,
+        measurer,
+    )
+}
+
+/// Result of [`continue_story_on_next_page`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContinuedStory {
+    pub new_frame_id: ElementId,
+    pub new_page_index: usize,
+    pub created_page: bool,
+    pub head_id: ElementId,
+    pub previous_last_id: ElementId,
+}
+
+/// Append a new empty continuation TextFrame to the end of `frame_id`'s story on the page after
+/// its current last frame. If that page does not exist, one is appended (the normal "add page"
+/// mechanics, but performed here without touching selection/undo state so the app can wrap the
+/// whole action in one undo snapshot).
+///
+/// * Only text frames on normal pages are eligible; master-page frames and stories that touch the
+///   master page are rejected.
+/// * The story chain must be clean (mutually linked, no dangling head/tail links, one head and one
+///   tail). Anything else is rejected without mutating the document.
+/// * The new frame copies the last frame's geometry (x/y/width/height, rotation, opacity, layer,
+///   text-wrap settings, padding, columns, gutter, vertical alignment, first-line indent) and the
+///   head frame's story style/text properties. It gets empty text/runs, `artistic = false`,
+///   `auto_size = Fixed`, and mutual `flow_prev`/`flow_next` links.
+/// * Token expansion is not changed here: a cross-page story keeps expanding tokens with the head
+///   frame's page (see [`StoryScope`]).
+pub fn continue_story_on_next_page(
+    doc: &mut PublisherDocument,
+    frame_id: ElementId,
+) -> Result<ContinuedStory, String> {
+    let (
+        head_id,
+        last_id,
+        last_page,
+        template,
+        head_style,
+        head_paragraph_style,
+        head_hyphenate,
+        head_name,
+    ) = {
+        let scope = StoryScope::new(doc);
+        let elem = scope
+            .element(frame_id)
+            .ok_or_else(|| "Select a text frame to continue its story.".to_string())?;
+        if !matches!(elem.payload, ElementPayload::TextFrame { .. }) {
+            return Err("Continue Story requires a text frame.".to_string());
+        }
+        let container = scope
+            .container_of(frame_id)
+            .ok_or_else(|| "The selected text frame is not on a page.".to_string())?;
+        if container == StoryContainer::Master {
+            return Err("Continue Story is not available for master-page text frames.".to_string());
+        }
+        let (head_id, chain) = scope.chain(frame_id);
+        if chain.is_empty() {
+            return Err("The selected text frame's story could not be resolved.".to_string());
+        }
+        let mut frame_pages: Vec<usize> = Vec::with_capacity(chain.len());
+        for (index, id) in chain.iter().enumerate() {
+            let frame = scope
+                .element(*id)
+                .ok_or_else(|| "The story chain references a missing frame.".to_string())?;
+            let ElementPayload::TextFrame {
+                flow_prev,
+                flow_next,
+                ..
+            } = &frame.payload
+            else {
+                return Err("The story chain references a non-text element.".to_string());
+            };
+            match scope.container_of(*id) {
+                Some(StoryContainer::Page(page_index)) => frame_pages.push(page_index),
+                Some(StoryContainer::Master) => {
+                    return Err(
+                        "Cross-page stories cannot include master-page text frames.".to_string()
+                    );
+                }
+                None => return Err("The story chain references a missing frame.".to_string()),
+            }
+            if index == 0 {
+                if flow_prev.is_some() {
+                    return Err("The story head has a dangling previous-frame link.".to_string());
+                }
+            } else {
+                let prev_id = chain[index - 1];
+                let prev_frame = scope
+                    .element(prev_id)
+                    .ok_or_else(|| "The story chain references a missing frame.".to_string())?;
+                let ElementPayload::TextFrame {
+                    flow_next: prev_next,
+                    ..
+                } = &prev_frame.payload
+                else {
+                    return Err("The story chain references a non-text element.".to_string());
+                };
+                if *flow_prev != Some(prev_id) || *prev_next != Some(*id) {
+                    return Err(
+                        "The story's flow links are not mutually consistent; repair or unlink it first."
+                            .to_string(),
+                    );
+                }
+            }
+            if index + 1 == chain.len() && flow_next.is_some() {
+                return Err(
+                    "The story's last frame still has a dangling next-frame link.".to_string(),
+                );
+            }
+        }
+        let head_frame = scope
+            .element(head_id)
+            .ok_or_else(|| "The story head is missing.".to_string())?;
+        let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            hyphenate,
+            ..
+        } = &head_frame.payload
+        else {
+            return Err("The story head is not a text frame.".to_string());
+        };
+        let last_id = *chain
+            .last()
+            .ok_or_else(|| "The story chain is empty.".to_string())?;
+        let last_page = *frame_pages
+            .last()
+            .ok_or_else(|| "The story chain has no normal pages.".to_string())?;
+        let template = scope
+            .element(last_id)
+            .ok_or_else(|| "The story's last frame is missing.".to_string())?
+            .clone();
+        (
+            head_id,
+            last_id,
+            last_page,
+            template,
+            style.clone(),
+            *paragraph_style_id,
+            *hyphenate,
+            head_frame.name.clone(),
+        )
+    };
+    let target_page_index = last_page + 1;
+    let create_page = target_page_index >= doc.pages.len();
+    if create_page && doc.pages.len() >= crate::model::MAX_DOCUMENT_PAGES {
+        return Err("Cannot add another page: the document page limit was reached.".to_string());
+    }
+    let new_page_id = if create_page {
+        let max_id = doc.pages.iter().map(|page| page.id).max().unwrap_or(0);
+        Some(
+            max_id
+                .checked_add(1)
+                .filter(|id| *id < u64::MAX)
+                .ok_or_else(|| "Cannot add a page: page ID space is exhausted.".to_string())?,
+        )
+    } else {
+        None
+    };
+    let max_element_id = doc
+        .pages
+        .iter()
+        .chain(std::iter::once(&doc.master_page))
+        .flat_map(|page| page.elements.keys().copied())
+        .max()
+        .unwrap_or(0);
+    let new_frame_id = doc.next_element_id.max(max_element_id.saturating_add(1));
+    if new_frame_id == 0 || new_frame_id == u64::MAX {
+        return Err("Cannot add a continuation frame: element ID space is exhausted.".to_string());
+    }
+    let mut new_frame = template;
+    new_frame.id = new_frame_id;
+    new_frame.name = if head_name.trim().is_empty() {
+        "Continuation".to_string()
+    } else {
+        format!("{} (continued)", head_name)
+    };
+    new_frame.visible = true;
+    new_frame.locked = false;
+    if let ElementPayload::TextFrame {
+        text,
+        runs,
+        style,
+        paragraph_style_id,
+        hyphenate,
+        flow_prev,
+        flow_next,
+        is_overset,
+        artistic,
+        auto_size,
+        ..
+    } = &mut new_frame.payload
+    {
+        text.clear();
+        runs.clear();
+        *style = head_style;
+        *paragraph_style_id = head_paragraph_style;
+        *hyphenate = head_hyphenate;
+        *flow_prev = Some(last_id);
+        *flow_next = None;
+        *is_overset = false;
+        *artistic = false;
+        *auto_size = TextAutoSize::Fixed;
+    } else {
+        return Err("The story's last frame is not a text frame.".to_string());
+    }
+    if create_page {
+        let page_id = new_page_id.expect("page id allocated above");
+        doc.pages.push(DocumentPage::new(
+            page_id,
+            format!("Page {}", target_page_index + 1),
+        ));
+    }
+    let Some(last_frame) = doc
+        .pages
+        .get_mut(last_page)
+        .and_then(|page| page.elements.get_mut(&last_id))
+    else {
+        return Err("The story's last frame disappeared while continuing it.".to_string());
+    };
+    let ElementPayload::TextFrame { flow_next, .. } = &mut last_frame.payload else {
+        return Err("The story's last frame is not a text frame.".to_string());
+    };
+    *flow_next = Some(new_frame_id);
+    doc.next_element_id = new_frame_id + 1;
+    doc.pages[target_page_index]
+        .elements
+        .insert(new_frame_id, new_frame);
+    Ok(ContinuedStory {
+        new_frame_id,
+        new_page_index: target_page_index,
+        created_page: create_page,
+        head_id,
+        previous_last_id: last_id,
+    })
+}
+
+/// Clear `flow_prev`/`flow_next` on the given text frames wherever they live (pages or master
+/// page). Returns how many frames actually had a link. Story text/runs are not changed.
+pub fn clear_flow_links(doc: &mut PublisherDocument, ids: &[ElementId]) -> usize {
+    let target: HashSet<ElementId> = ids.iter().copied().collect();
+    if target.is_empty() {
+        return 0;
+    }
+    let mut cleared = 0usize;
+    for page in doc
+        .pages
+        .iter_mut()
+        .chain(std::iter::once(&mut doc.master_page))
+    {
+        for (&id, elem) in page.elements.iter_mut() {
+            if !target.contains(&id) {
+                continue;
+            }
+            if let ElementPayload::TextFrame {
+                flow_prev,
+                flow_next,
+                ..
+            } = &mut elem.payload
+            {
+                if flow_prev.is_some() || flow_next.is_some() {
+                    cleared += 1;
+                }
+                *flow_prev = None;
+                *flow_next = None;
+            }
+        }
+    }
+    cleared
+}
+
+fn element_mut_in_container(
+    doc: &mut PublisherDocument,
+    container: StoryContainer,
+    id: ElementId,
+) -> Option<&mut LayoutElement> {
+    match container {
+        StoryContainer::Page(idx) => doc
+            .pages
+            .get_mut(idx)
+            .and_then(|page| page.elements.get_mut(&id)),
+        StoryContainer::Master => doc.master_page.elements.get_mut(&id),
+    }
+}
+
+fn remove_element_from_container(
+    doc: &mut PublisherDocument,
+    container: StoryContainer,
+    id: ElementId,
+) -> bool {
+    match container {
+        StoryContainer::Page(idx) => doc
+            .pages
+            .get_mut(idx)
+            .map(|page| page.elements.remove(&id).is_some())
+            .unwrap_or(false),
+        StoryContainer::Master => doc.master_page.elements.remove(&id).is_some(),
+    }
+}
+
+/// Remove elements while keeping the remaining frames of any threaded story connected and keeping
+/// the story text alive:
+///
+/// * deleting a continuation reconnects its previous frame directly to its next frame;
+/// * deleting a head promotes the next continuation to head and moves the head's story text,
+///   runs, base style, paragraph-style link and hyphenation flag onto it;
+/// * deleting the tail only clears the previous frame's `flow_next`;
+/// * non-text elements are simply removed;
+/// * group memberships are cleared.
+///
+/// Mutations are limited to the elements' own pages/master; one caller-side undo snapshot covers
+/// the whole batch. Returns the number of removed elements.
+pub fn remove_elements_preserving_story(doc: &mut PublisherDocument, ids: &[ElementId]) -> usize {
+    let mut removed = 0usize;
+    for &id in ids {
+        let snapshot = {
+            let scope = StoryScope::new(doc);
+            let Some(container) = scope.container_of(id) else {
+                continue;
+            };
+            let Some(elem) = scope.element(id) else {
+                continue;
+            };
+            match &elem.payload {
+                ElementPayload::TextFrame {
+                    flow_prev,
+                    flow_next,
+                    text,
+                    runs,
+                    style,
+                    paragraph_style_id,
+                    hyphenate,
+                    ..
+                } => {
+                    let prev = flow_prev.and_then(|prev_id| {
+                        let prev_container = scope.container_of(prev_id)?;
+                        if !StoryScope::containers_compatible(container, prev_container) {
+                            return None;
+                        }
+                        let prev_frame = scope.element(prev_id)?;
+                        match &prev_frame.payload {
+                            ElementPayload::TextFrame {
+                                flow_next: Some(next),
+                                ..
+                            } if *next == id => Some((prev_id, prev_container)),
+                            _ => None,
+                        }
+                    });
+                    let next = flow_next.and_then(|next_id| {
+                        let next_container = scope.container_of(next_id)?;
+                        if !StoryScope::containers_compatible(container, next_container) {
+                            return None;
+                        }
+                        let next_frame = scope.element(next_id)?;
+                        match &next_frame.payload {
+                            ElementPayload::TextFrame {
+                                flow_prev: Some(prev),
+                                ..
+                            } if *prev == id => Some((next_id, next_container)),
+                            _ => None,
+                        }
+                    });
+                    Some((
+                        container,
+                        Some((
+                            prev,
+                            next,
+                            text.clone(),
+                            runs.clone(),
+                            style.clone(),
+                            *paragraph_style_id,
+                            *hyphenate,
+                        )),
+                    ))
+                }
+                _ => Some((container, None)),
+            }
+        };
+        let Some((container, flow)) = snapshot else {
+            continue;
+        };
+        if let Some((prev, next, text, runs, style, paragraph_style_id, hyphenate)) = flow {
+            if let Some((next_id, next_container)) = next {
+                if let Some(next_frame) = element_mut_in_container(doc, next_container, next_id) {
+                    if let ElementPayload::TextFrame {
+                        text: next_text,
+                        runs: next_runs,
+                        style: next_style,
+                        paragraph_style_id: next_paragraph_style,
+                        hyphenate: next_hyphenate,
+                        flow_prev: next_prev,
+                        ..
+                    } = &mut next_frame.payload
+                    {
+                        if prev.is_none() {
+                            *next_text = text;
+                            *next_runs = runs;
+                            *next_style = style;
+                            *next_paragraph_style = paragraph_style_id;
+                            *next_hyphenate = hyphenate;
+                        }
+                        *next_prev = prev.map(|(prev_id, _)| prev_id);
+                    }
+                }
+            }
+            if let Some((prev_id, prev_container)) = prev {
+                if let Some(prev_frame) = element_mut_in_container(doc, prev_container, prev_id) {
+                    if let ElementPayload::TextFrame { flow_next, .. } = &mut prev_frame.payload {
+                        *flow_next = next.map(|(next_id, _)| next_id);
+                    }
+                }
+            }
+        }
+        if remove_element_from_container(doc, container, id) {
+            removed += 1;
+            doc.element_groups.remove(&id);
+        }
+    }
+    removed
 }
 
 // ===========================================================================
@@ -2706,5 +3566,561 @@ mod tests {
         assert_eq!(layout.lines.len(), 2);
         assert!((layout.lines[0].x - 30.0).abs() < 0.001);
         assert!(layout.lines[1].x.abs() < 0.001);
+    }
+
+    // -----------------------------------------------------------------------
+    // Cross-page story threading
+    // -----------------------------------------------------------------------
+
+    fn multipage_doc(pages: usize) -> PublisherDocument {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages = (0..pages)
+            .map(|idx| DocumentPage::new((idx + 1) as u64, format!("Page {}", idx + 1)))
+            .collect();
+        doc
+    }
+
+    fn visible_story_text(layout: &StoryFrameLayout) -> String {
+        layout
+            .lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .map(|span| span.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn cross_page_chain_layout_and_caret_mapping_resolve_across_pages() {
+        let story = "one two three four five six seven eight nine ten eleven twelve";
+        let mut head = text_frame(1, story, 0.0, 0.0, 60.0, 40.0);
+        let mut cont = text_frame(2, "", 0.0, 0.0, 60.0, 40.0);
+        link_frames(&mut head, &mut cont);
+        let mut doc = multipage_doc(2);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[1].elements.insert(2, cont);
+        doc.next_element_id = 3;
+        assert!(doc.validate_for_save().is_ok());
+
+        let m = ApproxRichMeasurer::default();
+        let scope = StoryScope::new(&doc);
+        assert_eq!(scope.chain(2), (1, vec![1, 2]));
+        assert_eq!(story_chain_in_document(&doc, 1), (1, vec![1, 2]));
+
+        // Page 1 frame gets the head portion; page 2 continuation gets the remainder. Overflow is
+        // reported only on the last frame of the chain.
+        let head_layout = scope
+            .layout_frame(0, 1, &m)
+            .expect("cross-page head layout");
+        let cont_layout = scope
+            .layout_frame(1, 2, &m)
+            .expect("cross-page continuation layout");
+        assert!(head_layout.has_more);
+        assert!(!head_layout.overflow, "intermediate frame never oversets");
+        assert!(cont_layout.is_continuation);
+        assert_eq!(cont_layout.chain_len, 2);
+        assert!(!cont_layout.lines.is_empty());
+        assert_ne!(
+            visible_story_text(&head_layout),
+            visible_story_text(&cont_layout),
+            "each page draws only its own portion of the story"
+        );
+
+        // Caret end belongs to the last frame (page 2); a click in the page-2 continuation maps to
+        // a raw story offset after the head's portion.
+        let (end_frame, end_start) = scope
+            .frame_at_story_offset(0, 1, story.len(), &m)
+            .expect("end-of-story caret");
+        assert_eq!(end_frame, 2);
+        assert!(end_start > 0);
+        let click_raw = scope
+            .story_offset_at_point(0, 2, 0.0, 5.0, &m)
+            .expect("click mapping on continuation");
+        assert!(click_raw > 0);
+
+        // Only the last frame of the cross-page chain reports overflow.
+        let mut tight = multipage_doc(2);
+        let mut tight_head = text_frame(1, story, 0.0, 0.0, 60.0, 40.0);
+        let mut tight_cont = text_frame(2, "", 0.0, 0.0, 60.0, 10.0);
+        link_frames(&mut tight_head, &mut tight_cont);
+        tight.pages[0].elements.insert(1, tight_head);
+        tight.pages[1].elements.insert(2, tight_cont);
+        tight.next_element_id = 3;
+        let tight_scope = StoryScope::new(&tight);
+        let tight_head_layout = tight_scope.layout_frame(0, 1, &m).expect("tight head");
+        let tight_cont_layout = tight_scope
+            .layout_frame(1, 2, &m)
+            .expect("tight continuation");
+        assert!(tight_head_layout.has_more);
+        assert!(
+            !tight_head_layout.overflow,
+            "an intermediate cross-page frame must not report overset"
+        );
+        assert!(tight_cont_layout.is_continuation);
+        assert!(
+            tight_cont_layout.overflow,
+            "the page-2 last frame reports the overflow"
+        );
+        assert!(tight_cont_layout.has_more);
+    }
+
+    #[test]
+    fn cross_page_layout_uses_each_frames_own_page_obstacles_only() {
+        let m = click_measurer();
+        let text = "word word word word word word word word word word word word word word";
+
+        // Baseline story across two pages, no obstacles.
+        let mut head = text_frame(1, text, 50.0, 50.0, 100.0, 60.0);
+        let mut cont = text_frame(2, "", 50.0, 50.0, 100.0, 300.0);
+        link_frames(&mut head, &mut cont);
+        let mut baseline_doc = multipage_doc(2);
+        baseline_doc.pages[0].elements.insert(1, head);
+        baseline_doc.pages[1].elements.insert(2, cont);
+        baseline_doc.next_element_id = 3;
+        let baseline_scope = StoryScope::new(&baseline_doc);
+        let baseline_head = baseline_scope
+            .layout_frame(0, 1, &m)
+            .expect("baseline head");
+        let baseline_cont = baseline_scope
+            .layout_frame(1, 2, &m)
+            .expect("baseline continuation");
+        assert!(!baseline_cont.lines.is_empty());
+
+        // An obstacle on page 2 wraps the continuation there but must not affect the page-1 head.
+        let mut doc = baseline_doc.clone();
+        let mut obstacle = shape_frame(
+            3,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            50.0,
+            50.0,
+            40.0,
+            40.0,
+        );
+        set_wrap(&mut obstacle, TextWrapMode::Square, TextWrapSide::BothSides);
+        doc.pages[1].elements.insert(3, obstacle);
+        let scope = StoryScope::new(&doc);
+        let head_layout = scope
+            .layout_frame(0, 1, &m)
+            .expect("head with page-2 obstacle");
+        let cont_layout = scope
+            .layout_frame(1, 2, &m)
+            .expect("continuation with page-2 obstacle");
+        assert_eq!(
+            head_layout.lines, baseline_head.lines,
+            "an obstacle on another page must not wrap the head"
+        );
+        assert_ne!(
+            cont_layout.lines, baseline_cont.lines,
+            "the continuation's own page obstacle must wrap it"
+        );
+        let beside: Vec<_> = cont_layout
+            .lines
+            .iter()
+            .filter(|line| line.y < 40.0)
+            .collect();
+        assert!(!beside.is_empty());
+        for line in beside {
+            for span in &line.spans {
+                assert!(
+                    span.x >= 40.0 - 0.01,
+                    "continuation span entered its own page's obstacle: x={}",
+                    span.x
+                );
+            }
+        }
+
+        // An obstacle on page 1 (outside the head frame) must not be imported into the page-2
+        // continuation's local coordinate space.
+        let mut head = text_frame(1, text, 10.0, 10.0, 100.0, 60.0);
+        let mut cont = text_frame(2, "", 300.0, 300.0, 100.0, 300.0);
+        link_frames(&mut head, &mut cont);
+        let mut clean_doc = multipage_doc(2);
+        clean_doc.pages[0].elements.insert(1, head.clone());
+        clean_doc.pages[1].elements.insert(2, cont.clone());
+        clean_doc.next_element_id = 3;
+        let clean_scope = StoryScope::new(&clean_doc);
+        let clean_head = clean_scope.layout_frame(0, 1, &m).expect("clean head");
+        let clean_cont = clean_scope
+            .layout_frame(1, 2, &m)
+            .expect("clean continuation");
+        assert!(!clean_cont.lines.is_empty());
+
+        let mut page1_obstacle_doc = multipage_doc(2);
+        page1_obstacle_doc.pages[0].elements.insert(1, head);
+        page1_obstacle_doc.pages[1].elements.insert(2, cont);
+        page1_obstacle_doc.next_element_id = 3;
+        let mut page1_obstacle = shape_frame(
+            3,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            300.0,
+            300.0,
+            40.0,
+            40.0,
+        );
+        set_wrap(
+            &mut page1_obstacle,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        page1_obstacle_doc.pages[0]
+            .elements
+            .insert(3, page1_obstacle);
+        let page1_scope = StoryScope::new(&page1_obstacle_doc);
+        let page1_head = page1_scope.layout_frame(0, 1, &m).expect("page-1 head");
+        let page1_cont = page1_scope
+            .layout_frame(1, 2, &m)
+            .expect("page-1 continuation");
+        assert_eq!(
+            page1_head.lines, clean_head.lines,
+            "the obstacle is outside this head frame"
+        );
+        assert_eq!(
+            page1_cont.lines, clean_cont.lines,
+            "a page-1 obstacle must not wrap the page-2 continuation"
+        );
+    }
+
+    #[test]
+    fn cross_page_story_tokens_expand_with_the_head_page_for_every_frame() {
+        let m = click_measurer();
+        let mut doc = multipage_doc(2);
+        doc.page_numbering.format = crate::model::PageNumberFormat::Decimal;
+        doc.page_numbering.show_on_first_page = true;
+        let story =
+            "one two three four five six seven eight nine ten eleven twelve {#page} thirteen";
+        let mut head = text_frame(1, story, 0.0, 0.0, 60.0, 40.0);
+        let mut cont = text_frame(2, "", 0.0, 0.0, 60.0, 300.0);
+        link_frames(&mut head, &mut cont);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[1].elements.insert(2, cont);
+        doc.next_element_id = 3;
+
+        let head_page_token = doc.format_text_for_page("{#page}", 0);
+        let second_page_token = doc.format_text_for_page("{#page}", 1);
+        assert_ne!(head_page_token, second_page_token);
+        let scope = StoryScope::new(&doc);
+        let head_layout = scope.layout_frame(0, 1, &m).expect("head layout");
+        let cont_layout = scope.layout_frame(1, 2, &m).expect("continuation layout");
+        let cont_text = visible_story_text(&cont_layout);
+        assert!(
+            cont_layout
+                .lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| span.text == head_page_token),
+            "the continuation must show the head page's token expansion: {cont_text:?}"
+        );
+        assert!(
+            !cont_layout
+                .lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| span.text == second_page_token),
+            "the continuation must not re-expand tokens with its own page: {cont_text:?}"
+        );
+        // The head frame never receives the token text here, but both frames share the same
+        // expansion (the same head text / line breaks).
+        assert!(!head_layout.empty_story);
+    }
+
+    #[test]
+    fn continue_story_command_creates_page_links_frames_and_copies_style() {
+        let mut doc = multipage_doc(1);
+        let body_style_id = doc.upsert_text_style("Body", &TextStyle::default());
+        let mut head = text_frame(1, "Story body", 12.0, 34.0, 150.0, 80.0);
+        if let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            hyphenate,
+            columns,
+            padding_pt,
+            vertical_align,
+            ..
+        } = &mut head.payload
+        {
+            style.font_size = 18.0;
+            style.bold = true;
+            *paragraph_style_id = Some(body_style_id);
+            *hyphenate = true;
+            *columns = 2;
+            *padding_pt = [3.0, 4.0, 5.0, 6.0];
+            *vertical_align = VerticalAlign::Center;
+        }
+        let head_style = match &head.payload {
+            ElementPayload::TextFrame { style, .. } => style.clone(),
+            _ => unreachable!(),
+        };
+        doc.pages[0].elements.insert(1, head);
+        doc.next_element_id = 2;
+
+        // First continuation: no page 2 exists yet -> a new page is appended.
+        let first = continue_story_on_next_page(&mut doc, 1).expect("first continuation");
+        assert!(first.created_page);
+        assert_eq!(first.new_page_index, 1);
+        assert_eq!(doc.pages.len(), 2);
+        assert_eq!(first.head_id, 1);
+        assert_eq!(first.previous_last_id, 1);
+        let new_frame = doc.pages[1]
+            .elements
+            .get(&first.new_frame_id)
+            .expect("new continuation frame");
+        assert_eq!(
+            (new_frame.x, new_frame.y, new_frame.width, new_frame.height),
+            (12.0, 34.0, 150.0, 80.0)
+        );
+        match &new_frame.payload {
+            ElementPayload::TextFrame {
+                text,
+                runs,
+                style,
+                paragraph_style_id,
+                hyphenate,
+                flow_prev,
+                flow_next,
+                columns,
+                padding_pt,
+                vertical_align,
+                artistic,
+                auto_size,
+                is_overset,
+                ..
+            } => {
+                assert!(text.is_empty());
+                assert!(runs.is_empty());
+                assert_eq!(style, &head_style);
+                assert_eq!(*paragraph_style_id, Some(body_style_id));
+                assert!(*hyphenate);
+                assert_eq!(*flow_prev, Some(1));
+                assert_eq!(*flow_next, None);
+                assert_eq!(*columns, 2);
+                assert_eq!(*padding_pt, [3.0, 4.0, 5.0, 6.0]);
+                assert_eq!(*vertical_align, VerticalAlign::Center);
+                assert!(!*artistic);
+                assert_eq!(*auto_size, TextAutoSize::Fixed);
+                assert!(!*is_overset);
+            }
+            _ => panic!("expected text frame"),
+        }
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame {
+                text, flow_next, ..
+            } => {
+                assert_eq!(*text, "Story body");
+                assert_eq!(*flow_next, Some(first.new_frame_id));
+            }
+            _ => panic!("expected text frame"),
+        }
+        assert_eq!(
+            story_chain_in_document(&doc, 1),
+            (1, vec![1, first.new_frame_id])
+        );
+        assert!(doc.validate_for_save().is_ok());
+
+        // Asking from the head again appends after the current last frame (page 2), creating page 3.
+        let second = continue_story_on_next_page(&mut doc, 1).expect("second continuation");
+        assert!(second.created_page);
+        assert_eq!(second.new_page_index, 2);
+        assert_eq!(doc.pages.len(), 3);
+        assert_eq!(second.previous_last_id, first.new_frame_id);
+        assert_eq!(
+            story_chain_in_document(&doc, 1),
+            (1, vec![1, first.new_frame_id, second.new_frame_id])
+        );
+        assert!(doc.validate_for_save().is_ok());
+
+        // A continuation placed on a later page uses that existing next page instead of adding one.
+        let mut existing = multipage_doc(2);
+        existing.pages[0].elements.insert(
+            1,
+            text_frame(1, "Existing next page", 0.0, 0.0, 100.0, 40.0),
+        );
+        existing.next_element_id = 2;
+        let outcome = continue_story_on_next_page(&mut existing, 1).expect("existing next page");
+        assert!(!outcome.created_page);
+        assert_eq!(outcome.new_page_index, 1);
+        assert_eq!(existing.pages.len(), 2);
+        assert!(existing.pages[1]
+            .elements
+            .contains_key(&outcome.new_frame_id));
+        assert!(existing.validate_for_save().is_ok());
+
+        // Master-page frames are rejected.
+        let mut master_doc = multipage_doc(1);
+        master_doc
+            .master_page
+            .elements
+            .insert(1, text_frame(1, "Master", 0.0, 0.0, 100.0, 40.0));
+        master_doc.next_element_id = 2;
+        let before = serde_json::to_value(&master_doc).unwrap();
+        let err = continue_story_on_next_page(&mut master_doc, 1).unwrap_err();
+        assert!(err.contains("master"), "unexpected error: {err}");
+        assert_eq!(before, serde_json::to_value(&master_doc).unwrap());
+
+        // A dangling tail link makes the story invalid; nothing is mutated.
+        let mut broken = multipage_doc(1);
+        let mut broken_head = text_frame(1, "Broken story", 0.0, 0.0, 100.0, 40.0);
+        if let ElementPayload::TextFrame { flow_next, .. } = &mut broken_head.payload {
+            *flow_next = Some(99);
+        }
+        broken.pages[0].elements.insert(1, broken_head);
+        broken.next_element_id = 2;
+        let before = serde_json::to_value(&broken).unwrap();
+        let err = continue_story_on_next_page(&mut broken, 1).unwrap_err();
+        assert!(err.contains("dangling"), "unexpected error: {err}");
+        assert_eq!(before, serde_json::to_value(&broken).unwrap());
+    }
+
+    #[test]
+    fn cross_page_unlink_and_delete_preserve_story_text_and_links() {
+        // Unlink clears links on every page of the chain but leaves the head text intact.
+        let mut doc = multipage_doc(3);
+        let mut head = text_frame(1, "Shared story", 0.0, 0.0, 100.0, 40.0);
+        let mut cont1 = text_frame(2, "", 0.0, 0.0, 100.0, 40.0);
+        let mut cont2 = text_frame(3, "", 0.0, 0.0, 100.0, 40.0);
+        link_frames(&mut head, &mut cont1);
+        link_frames(&mut cont1, &mut cont2);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[1].elements.insert(2, cont1);
+        doc.pages[2].elements.insert(3, cont2);
+        doc.next_element_id = 4;
+        let cleared = clear_flow_links(&mut doc, &[1, 2, 3]);
+        assert_eq!(cleared, 3);
+        let scope = StoryScope::new(&doc);
+        for id in [1u64, 2, 3] {
+            match &scope.element(id).unwrap().payload {
+                ElementPayload::TextFrame {
+                    flow_prev,
+                    flow_next,
+                    ..
+                } => {
+                    assert_eq!(*flow_prev, None);
+                    assert_eq!(*flow_next, None);
+                }
+                _ => panic!("expected text frame"),
+            }
+        }
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame { text, .. } => assert_eq!(text, "Shared story"),
+            _ => panic!("expected text frame"),
+        }
+        assert!(doc.validate_for_save().is_ok());
+
+        // Delete a middle continuation on page 2: page 1 reconnects directly to page 3.
+        let mut doc = multipage_doc(3);
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: 5,
+            name: "Em".to_string(),
+            overrides: CharacterStyleOverrides {
+                bold: Some(true),
+                ..CharacterStyleOverrides::default()
+            },
+        });
+        let mut head = text_frame(1, "Shared story", 0.0, 0.0, 100.0, 40.0);
+        if let ElementPayload::TextFrame { style, runs, .. } = &mut head.payload {
+            style.font_size = 18.0;
+            runs.push(TextStyleRun {
+                start: 0,
+                end: 6,
+                style_id: 5,
+            });
+        }
+        let mut cont1 = text_frame(2, "", 0.0, 0.0, 100.0, 40.0);
+        let mut cont2 = text_frame(3, "", 0.0, 0.0, 100.0, 40.0);
+        link_frames(&mut head, &mut cont1);
+        link_frames(&mut cont1, &mut cont2);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[1].elements.insert(2, cont1);
+        doc.pages[2].elements.insert(3, cont2);
+        doc.next_element_id = 4;
+
+        assert_eq!(remove_elements_preserving_story(&mut doc, &[2]), 1);
+        assert!(doc.pages[1].elements.is_empty());
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame { flow_next, .. } => assert_eq!(*flow_next, Some(3)),
+            _ => panic!("expected text frame"),
+        }
+        match &doc.pages[2].elements[&3].payload {
+            ElementPayload::TextFrame { flow_prev, .. } => assert_eq!(*flow_prev, Some(1)),
+            _ => panic!("expected text frame"),
+        }
+        assert!(doc.validate_for_save().is_ok());
+
+        // Delete the head: page 3's continuation is promoted to head and receives the story text,
+        // runs and base style.
+        assert_eq!(remove_elements_preserving_story(&mut doc, &[1]), 1);
+        assert!(doc.pages[0].elements.is_empty());
+        match &doc.pages[2].elements[&3].payload {
+            ElementPayload::TextFrame {
+                text,
+                runs,
+                style,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(text, "Shared story");
+                assert_eq!(runs.len(), 1);
+                assert_eq!(runs[0].style_id, 5);
+                assert_eq!(style.font_size, 18.0);
+                assert_eq!(*flow_prev, None);
+                assert_eq!(*flow_next, None);
+            }
+            _ => panic!("expected text frame"),
+        }
+        assert!(doc.validate_for_save().is_ok());
+
+        // Deleting a tail clears the previous frame's next link and preserves all text.
+        let mut doc = multipage_doc(2);
+        let mut head = text_frame(1, "Keep me", 0.0, 0.0, 100.0, 40.0);
+        let mut cont = text_frame(2, "", 0.0, 0.0, 100.0, 40.0);
+        link_frames(&mut head, &mut cont);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[1].elements.insert(2, cont);
+        doc.next_element_id = 3;
+        assert_eq!(remove_elements_preserving_story(&mut doc, &[2]), 1);
+        assert!(doc.pages[1].elements.is_empty());
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame {
+                text, flow_next, ..
+            } => {
+                assert_eq!(text, "Keep me");
+                assert_eq!(*flow_next, None);
+            }
+            _ => panic!("expected text frame"),
+        }
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn document_scope_matches_same_page_local_layout() {
+        // Regression guard: for a same-page story the document scope must produce the same lines
+        // as the historical page-local map API.
+        let m = click_measurer();
+        let mut a = text_frame(
+            1,
+            "one two three four five six seven eight nine ten",
+            0.0,
+            0.0,
+            80.0,
+            24.0,
+        );
+        let mut b = text_frame(2, "", 0.0, 0.0, 80.0, 24.0);
+        link_frames(&mut a, &mut b);
+        let (doc, _map) = doc_with_elems(vec![a, b]);
+        let scope = StoryScope::new(&doc);
+        for (id, frame_index) in [(1u64, 0usize), (2, 1)] {
+            let local = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, id, &m)
+                .expect("local same-page layout");
+            let global = scope
+                .layout_frame(0, id, &m)
+                .expect("document-scope layout");
+            assert_eq!(global.frame_index, frame_index);
+            assert_eq!(global.lines, local.lines, "frame {id} lines");
+            assert_eq!(global.overflow, local.overflow, "frame {id} overflow");
+            assert_eq!(global.has_more, local.has_more, "frame {id} has_more");
+            assert_eq!(global.font_size, local.font_size, "frame {id} font size");
+            assert_eq!(global.chain_len, local.chain_len);
+            assert_eq!(global.head_id, local.head_id);
+        }
     }
 }

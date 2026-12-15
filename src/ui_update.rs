@@ -277,8 +277,10 @@ struct TextFlowInfo {
 }
 
 /// Inspect the current page's text frames to derive the story role and selection counts used by
-/// the Text Flow section (head = follow `flow_prev` via `text_story::story_chain`).
+/// the Text Flow section. The story chain itself is resolved across the whole document so a frame
+/// on this page can belong to a story whose head (or tail) is on another page.
 fn text_flow_info(
+    doc: &PublisherDocument,
     page: &DocumentPage,
     primary_id: ElementId,
     selected_ids: &std::collections::BTreeSet<ElementId>,
@@ -292,10 +294,10 @@ fn text_flow_info(
     else {
         return None;
     };
-    let (head_id, chain) = crate::text_story::story_chain(&page.elements, primary_id);
-    let head_name = page
-        .elements
-        .get(&head_id)
+    let scope = crate::text_story::StoryScope::new(doc);
+    let (head_id, chain) = scope.chain(primary_id);
+    let head_name = scope
+        .element(head_id)
         .map(|elem| elem.name.clone())
         .unwrap_or_else(|| "Text frame".to_string());
     let mut ids: Vec<ElementId> = selected_ids.iter().copied().collect();
@@ -1590,16 +1592,30 @@ impl eframe::App for OxidePublisherApp {
                     if kind == 1 {
                         // Edit the story head even when a continuation frame was selected, so F2
                         // never opens an empty editor on a linked continuation frame.
-                        let (edit_id, threaded) = {
-                            let page = if self.doc.editing_master_page {
-                                &self.doc.master_page
-                            } else {
-                                &self.doc.pages[self.doc.active_page_idx]
-                            };
-                            let (head, _chain) = crate::text_story::story_chain(&page.elements, id);
-                            (head, head != id)
+                        let (edit_id, threaded, head_container) = {
+                            let scope = crate::text_story::StoryScope::new(&self.doc);
+                            let (head, _chain) = scope.chain(id);
+                            (head, head != id, scope.container_of(head))
                         };
                         self.snapshot_for_undo();
+                        // For a cross-page story the editor lives on the head's page. Switch there
+                        // so selection, inspector actions and the inline editor all target the
+                        // frame that owns the story text/runs/style.
+                        if !self.doc.editing_master_page {
+                            if let Some(crate::text_story::StoryContainer::Page(page_index)) =
+                                head_container
+                            {
+                                if page_index < self.doc.pages.len()
+                                    && page_index != self.doc.active_page_idx
+                                {
+                                    self.doc.active_page_idx = page_index;
+                                    self.scroll_to_page_idx = Some(page_index);
+                                    self.selected_page_indices.clear();
+                                    self.selected_page_indices.insert(page_index);
+                                    self.page_selection_anchor = Some(page_index);
+                                }
+                            }
+                        }
                         // Editing text requires the Pointer interaction mode; otherwise a later
                         // border click would draw another element instead of selecting the frame.
                         self.active_tool = ToolKind::Pointer;
@@ -3535,6 +3551,7 @@ impl eframe::App for OxidePublisherApp {
         let mut sb_delete_character_style: Option<u64> = None;
         let mut sb_thread_text_frames = false;
         let mut sb_unlink_text_frames = false;
+        let mut sb_continue_story_next_page = false;
         let mut sb_set_text_hyphenation: Option<bool> = None;
         let mut sb_import_table_csv = false;
         let mut sb_paste_table_clipboard = false;
@@ -3638,7 +3655,12 @@ impl eframe::App for OxidePublisherApp {
                                                     _ => None,
                                                 });
                                             let flow = self.selected_id.and_then(|id| {
-                                                text_flow_info(page_ref, id, &self.selected_ids)
+                                                text_flow_info(
+                                                    &self.doc,
+                                                    page_ref,
+                                                    id,
+                                                    &self.selected_ids,
+                                                )
                                             });
                                             (flow, pstyle)
                                         }
@@ -4226,7 +4248,7 @@ impl eframe::App for OxidePublisherApp {
                                                         .on_hover_text(&flow.head_name);
                                                         ui.label(ui_kit::text_muted(
                                                             &pal,
-                                                            "Selected frames thread top-to-bottom, then left-to-right; continuation frames use the head frame's text & style. Click a frame border, Ctrl+click, or Shift+click to select frames without editing.",
+                                                            "Selected frames thread top-to-bottom, then left-to-right; continuation frames use the head frame's text & style and may live on later pages (Continue Story on Next Page). Click a frame border, Ctrl+click, or Shift+click to select frames without editing.",
                                                         ));
                                                         ui.add_space(SPACE_1);
                                                         ui.add_enabled_ui(flow.selected_editable_text_count >= 2, |ui| {
@@ -4235,6 +4257,14 @@ impl eframe::App for OxidePublisherApp {
                                                                 .clicked()
                                                             {
                                                                 sb_thread_text_frames = true;
+                                                            }
+                                                        });
+                                                        ui.add_enabled_ui(!sb_master, |ui| {
+                                                            if ui_kit::secondary_button(ui, &pal, Some(icons::LINK), "Continue Story on Next Page")
+                                                                .on_hover_text("Append an empty continuation TextFrame for this story on the page after its last frame (adds a page if needed). Overflow never creates pages automatically; this command does.")
+                                                                .clicked()
+                                                            {
+                                                                sb_continue_story_next_page = true;
                                                             }
                                                         });
                                                         ui.add_enabled_ui(flow.selected_linked_count > 0, |ui| {
@@ -5798,6 +5828,9 @@ impl eframe::App for OxidePublisherApp {
         }
         if sb_unlink_text_frames {
             let _ = self.unlink_selected_text_frames();
+        }
+        if sb_continue_story_next_page {
+            let _ = self.continue_story_on_next_page();
         }
         if let Some(enabled) = sb_set_text_hyphenation {
             let _ = self.set_selected_text_hyphenation(enabled);
@@ -9837,7 +9870,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.17.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.18.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -9994,7 +10027,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.17.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.18.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());

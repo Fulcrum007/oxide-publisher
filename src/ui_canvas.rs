@@ -13,14 +13,26 @@ impl OxidePublisherApp {
     fn resolve_text_edit_anchor(&mut self, ctx: &egui::Context) -> Option<(ElementId, usize)> {
         let edit_id = self.editing_text_id?;
         let resolved = {
-            let (elements, page_index) = if self.doc.editing_master_page {
-                (&self.doc.master_page.elements, self.doc.active_page_idx)
+            let (elements, page_index, active_container) = if self.doc.editing_master_page {
+                (
+                    &self.doc.master_page.elements,
+                    self.doc.active_page_idx,
+                    crate::text_story::StoryContainer::Master,
+                )
             } else {
                 (
                     &self.doc.pages.get(self.doc.active_page_idx)?.elements,
                     self.doc.active_page_idx,
+                    crate::text_story::StoryContainer::Page(self.doc.active_page_idx),
                 )
             };
+            // The inline editor edits the story head; it is shown on the head's page. For a
+            // cross-page continuation click the editor begins by switching to that page, so a
+            // different active page here means the user navigated away: end editing safely.
+            let scope = crate::text_story::StoryScope::new(&self.doc);
+            if scope.container_of(edit_id) != Some(active_container) {
+                return None;
+            }
             let elem = elements.get(&edit_id)?;
             let ElementPayload::TextFrame { text, .. } = &elem.payload else {
                 return None;
@@ -33,28 +45,50 @@ impl OxidePublisherApp {
             while caret > 0 && !text.is_char_boundary(caret) {
                 caret -= 1;
             }
-            let (head, chain) = crate::text_story::story_chain(elements, edit_id);
-            let mut resolved = if head != edit_id || chain.len() <= 1 {
+            let (head, chain) = scope.chain(edit_id);
+            if head != edit_id {
+                return None;
+            }
+            let measurer = EguiRichTextMeasurer {
+                ctx,
+                valid_font_families: &self.valid_font_families,
+                zoom: self.viewport.zoom,
+            };
+            // Last frame of this story shown on the active page that currently displays lines.
+            let last_active_frame_with_lines = || -> Option<(ElementId, usize)> {
+                for fid in chain.iter().rev() {
+                    if scope.container_of(*fid) != Some(active_container) {
+                        continue;
+                    }
+                    if let Some(layout) = scope.layout_frame(page_index, *fid, &measurer) {
+                        if let Some(first) = layout.lines.first() {
+                            return Some((*fid, first.source_start));
+                        }
+                    }
+                }
+                None
+            };
+            let mut resolved = if chain.len() <= 1 {
                 (edit_id, 0usize)
             } else {
-                let measurer = EguiRichTextMeasurer {
-                    ctx,
-                    valid_font_families: &self.valid_font_families,
-                    zoom: self.viewport.zoom,
-                };
-                match crate::text_story::frame_at_story_offset(
-                    &self.doc, elements, page_index, head, caret, &measurer,
-                ) {
+                match scope.frame_at_story_offset(page_index, head, caret, &measurer) {
                     Some((fid, start)) => {
-                        // Rotated frames edit in an upright centred card; keep those on the head.
+                        let on_active_page = scope.container_of(fid) == Some(active_container);
                         let rotated = elements
                             .get(&fid)
                             .map(|e| e.rotation_deg.abs() > 0.001_f32)
-                            .unwrap_or(false);
-                        if rotated {
+                            .unwrap_or(true);
+                        if on_active_page && !rotated {
+                            (fid, start)
+                        } else if on_active_page {
+                            // Rotated frames edit in an upright centred card; keep those on the
+                            // head (the historical behaviour).
                             (edit_id, 0)
                         } else {
-                            (fid, start)
+                            // The caret moved into a continuation on another page. Automatic page
+                            // following is not part of cross-page threading: stay on this page and
+                            // show the last frame of the story that is visible here.
+                            last_active_frame_with_lines().unwrap_or((edit_id, 0))
                         }
                     }
                     None => (edit_id, 0),
@@ -65,8 +99,8 @@ impl OxidePublisherApp {
             // also the next frame's start, but the clicked frame is the natural host. Ignore the
             // hint for frames with no laid-out lines (empty continuations) and rotated frames,
             // which fall back to the story head as before.
-            let story_has_tokens = elements
-                .get(&head)
+            let story_has_tokens = scope
+                .element(head)
                 .map(|elem| match &elem.payload {
                     ElementPayload::TextFrame { text, .. } => text.contains("{#"),
                     _ => false,
@@ -75,21 +109,19 @@ impl OxidePublisherApp {
             if let Some(pref) = self.text_edit_preferred_frame {
                 // Token stories stay head-anchored: rich line source offsets are into expanded
                 // text, so the editor's raw-text scroll cannot use a continuation's anchor.
-                if !story_has_tokens && pref != resolved.0 && chain.contains(&pref) {
+                if !story_has_tokens
+                    && pref != resolved.0
+                    && chain.contains(&pref)
+                    && scope.container_of(pref) == Some(active_container)
+                {
                     let rotated = elements
                         .get(&pref)
                         .map(|e| e.rotation_deg.abs() > 0.001_f32)
                         .unwrap_or(true);
                     if !rotated {
-                        let measurer = EguiRichTextMeasurer {
-                            ctx,
-                            valid_font_families: &self.valid_font_families,
-                            zoom: self.viewport.zoom,
-                        };
-                        if let Some(first_start) = crate::text_story::layout_story_for_frame(
-                            &self.doc, elements, page_index, pref, &measurer,
-                        )
-                        .and_then(|layout| layout.lines.first().map(|line| line.source_start))
+                        if let Some(first_start) = scope
+                            .layout_frame(page_index, pref, &measurer)
+                            .and_then(|layout| layout.lines.first().map(|line| line.source_start))
                         {
                             resolved = (pref, first_start);
                         }
@@ -932,6 +964,7 @@ impl OxidePublisherApp {
         }
 
         // Render Active Page Elements (Rotated around center with opacity support!)
+        let story_scope = crate::text_story::StoryScope::new(&self.doc);
         let elements_map = if self.doc.editing_master_page {
             &self.doc.master_page.elements
         } else {
@@ -2471,13 +2504,7 @@ impl OxidePublisherApp {
                             valid_font_families: &self.valid_font_families,
                             zoom,
                         };
-                        crate::text_story::layout_story_for_frame(
-                            &self.doc,
-                            elements_map,
-                            self.doc.active_page_idx,
-                            id,
-                            &measurer,
-                        )
+                        story_scope.layout_frame(self.doc.active_page_idx, id, &measurer)
                     } else {
                         None
                     };
@@ -3686,9 +3713,10 @@ impl OxidePublisherApp {
                         let doc_pos = self.viewport.screen_to_doc(p);
                         match self.editable_text_frame_zone_at(doc_pos) {
                             Some((frame_id, true)) => {
-                                let page = self.current_canvas_page();
-                                Some(crate::text_story::story_chain(&page.elements, frame_id).0)
-                                    == self.editing_text_id
+                                Some(
+                                    crate::text_story::story_chain_in_document(&self.doc, frame_id)
+                                        .0,
+                                ) == self.editing_text_id
                             }
                             _ => false,
                         }
@@ -5260,14 +5288,8 @@ impl OxidePublisherApp {
                                 // inside its text area starts the editor), leave the second click to
                                 // the inline TextEdit so it selects the clicked word instead of
                                 // re-seeding the cursor.
-                                let edit_id = {
-                                    let page = if self.doc.editing_master_page {
-                                        &self.doc.master_page
-                                    } else {
-                                        &self.doc.pages[self.doc.active_page_idx]
-                                    };
-                                    crate::text_story::story_chain(&page.elements, id).0
-                                };
+                                let edit_id =
+                                    crate::text_story::story_chain_in_document(&self.doc, id).0;
                                 if self.editing_text_id != Some(edit_id) {
                                     let raw_offset = self
                                         .text_frame_click_offset(id, doc_pos, ui.ctx())
@@ -5374,10 +5396,10 @@ impl OxidePublisherApp {
                         {
                             match self.editable_text_frame_zone_at(doc_pos) {
                                 Some((frame_id, true)) => {
-                                    let head = {
-                                        let page = self.current_canvas_page();
-                                        crate::text_story::story_chain(&page.elements, frame_id).0
-                                    };
+                                    let head = crate::text_story::story_chain_in_document(
+                                        &self.doc, frame_id,
+                                    )
+                                    .0;
                                     if Some(head) == self.editing_text_id {
                                         let raw = self
                                             .text_frame_click_offset(frame_id, doc_pos, ui.ctx())
@@ -7570,9 +7592,8 @@ impl OxidePublisherApp {
             valid_font_families: &self.valid_font_families,
             zoom: self.viewport.zoom,
         };
-        crate::text_story::story_offset_at_point(
+        crate::text_story::story_offset_at_point_in_document(
             &self.doc,
-            &page.elements,
             self.doc.active_page_idx,
             frame_id,
             local.x,
@@ -7584,10 +7605,10 @@ impl OxidePublisherApp {
     /// Safe fallback when exact click mapping is unavailable: story end for non-empty stories,
     /// start for empty stories (matches the old double-click behavior without crashing).
     fn fallback_text_edit_offset(&self, frame_id: ElementId) -> usize {
-        let page = self.current_canvas_page();
-        let (head, _chain) = crate::text_story::story_chain(&page.elements, frame_id);
-        page.elements
-            .get(&head)
+        let scope = crate::text_story::StoryScope::new(&self.doc);
+        let (head, _chain) = scope.chain(frame_id);
+        scope
+            .element(head)
             .and_then(|elem| match &elem.payload {
                 ElementPayload::TextFrame { text, .. } => Some(text.len()),
                 _ => None,
@@ -7674,9 +7695,10 @@ impl OxidePublisherApp {
         raw_offset: usize,
         take_snapshot: bool,
     ) {
-        let head = {
-            let page = self.current_canvas_page();
-            crate::text_story::story_chain(&page.elements, clicked_frame).0
+        let (head, head_container) = {
+            let scope = crate::text_story::StoryScope::new(&self.doc);
+            let (head, _chain) = scope.chain(clicked_frame);
+            (head, scope.container_of(head))
         };
         self.clear_inline_editors();
         // Defer the undo snapshot until the first real mutation so browsing frames with single
@@ -7686,7 +7708,29 @@ impl OxidePublisherApp {
         } else {
             None
         };
-        self.text_edit_preferred_frame = Some(clicked_frame);
+        // A cross-page continuation lives on a different page than the story head. Inline editing
+        // always edits the head's text/runs/style, and selection/inspector/character-style
+        // actions all expect the edited head to be the primary selection on the active page.
+        // Switch to the head's page when the story is on normal pages so editing a continuation
+        // opens the shared story editor at its head page. (Master-page stories keep master mode.)
+        if !self.doc.editing_master_page {
+            if let Some(crate::text_story::StoryContainer::Page(page_index)) = head_container {
+                if page_index < self.doc.pages.len() && page_index != self.doc.active_page_idx {
+                    self.doc.active_page_idx = page_index;
+                    self.scroll_to_page_idx = Some(page_index);
+                    self.selected_page_indices.clear();
+                    self.selected_page_indices.insert(page_index);
+                    self.page_selection_anchor = Some(page_index);
+                }
+            }
+        }
+        // A clicked frame that is now off the active page (cross-page head switch) cannot host the
+        // editor; let the caret resolver choose the active page's frame instead.
+        self.text_edit_preferred_frame = self
+            .current_canvas_page()
+            .elements
+            .contains_key(&clicked_frame)
+            .then_some(clicked_frame);
         self.text_edit_seed_fresh = true;
         self.selected_user_guide = None;
         self.active_drag = None;

@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.18.0] — Explicit cross-page text threading (2026-12-16)
+
+Seventh phase of the in-process gap work. No new DLLs/dependencies/support files; no new `.oxpub`
+fields. Same-page story layout is preserved.
+
+### Cross-page flow
+- Flow validation/repair is document-wide: normal-page frames may link across any normal pages;
+  master frames may link only to master frames (master↔normal cleared/rejected). Dangling,
+  non-text, self, non-mutual and cyclic links are normalized as before; continuation frames keep
+  empty text/runs (checked across pages). Element IDs remain globally unique.
+- New `StoryScope` resolves chains, head text/style, layout, per-frame wrap obstacles from each
+  frame's own page/master, caret offsets, click mapping and overflow across the document; existing
+  page-map APIs remain for same-page tests/shortcuts. Page N renders only that page frame's
+  portion; no head-text duplication. Preflight overset reports only the final frame. Same-page
+  layout is compared byte-identically to the local-map path in tests.
+- Token policy: cross-page normal stories expand `{#page}`/`{#total}`/CSV tokens once using the
+  HEAD frame's page for every frame (safe, matching line breaks/mapping); master stories keep the
+  historical per-render-page expansion. Documented as a residual.
+- **Continue Story on Next Page** in the Text Flow inspector: appends an empty continuation to the
+  selected story's tail on the next page after the current last frame, creating that page only
+  when absent; copies last-frame x/y/width/height/rotation/opacity/layer/wrap/padding/columns/
+  gutter/v-align/first-line-indent and head style/paragraph-style/hyphenation; mutual flow links;
+  deterministic new element id. Master/mixed/invalid stories and locked frames no-op with
+  messages. One undo snapshot; selects/switches to the new frame's page; dirty/preflight updates.
+  Manual action only—overflow never creates pages automatically.
+- Deletion/unlink uses document-wide story preservation: deleting a continuation reconnects its
+  neighbors; deleting a head promotes the next continuation and moves story text/runs/style/
+  paragraph-style/hyphenation; deleting a tail clears the prior flow_next. Thread/Unlink commands
+  clear old chains globally; paragraph-style/hyphenation actions reach all story frames.
+- Canvas painting and inline editing use StoryScope. Cross-page continuation clicks/F2 switch to
+  the story head's page and edit there. Typing at story end still spills into later pages, but the
+  view does not automatically switch pages. Vector and raster PDF/print resolve the same chain.
+- **543 tests pass** (+8): model validation/repair incl. cross-page cycles; layout/caret mapping
+  across pages (incl. overflow last-frame); per-frame obstacle scoping; token expansion; command
+  page creation/link/style/master rejection/invalid no-mutation; unlink/delete story preservation;
+  vector PDF cross-page render with no head duplication; same-page layout equivalence. fmt/clippy
+  clean.
+
+### Live verification
+- Opened a fixture with a deliberately small 540-char story frame (plus a long added tail) on one
+  page, selected it, and clicked Text Flow → Continue Story on Next Page. The app created Page 2,
+  added/selected "TextFrame #1 (continued)", and the text flowed onto page 2 (status: "Continued
+  story on Page 2 (new page, continuation frame added)"; Text Flow showed 2 frames, 1 linked, head
+  TextFrame #1). Page 1 retained only its portion.
+- Installer smoke: silent install → `oxide-diag 1.18.0` → silent uninstall.
+
+### Known residuals
+- No sections/spreads, automatic page flow on overflow, caret auto page-switching, or automatic
+  reflow of other objects. A continuation click edits on the head page.
+- Normal↔master links are prohibited; page tokens use the head page; page creation uses existing
+  page insertion semantics (other pages/labels not reflowed).
+- Cross-page raster PDF uses StoryScope but has no dedicated cross-page raster test (Windows
+  raster tests pass); the app command wrapper is clone-based but not unit-tested via an app
+  instance (pure command tests + live UI).
+- Remaining gap phases: automatic native table pagination/true row growth; sections/spreads;
+  next-style/paragraph controls; full WYSIWYG; PDF/UA semantics/embedded fonts; named history,
+  comments and advanced Find/paste.
+
 ## [1.17.0] — Character Style Manager (2026-12-16)
 
 Sixth phase of the in-process gap work. No DLLs/dependencies/support files and no `.oxpub` format

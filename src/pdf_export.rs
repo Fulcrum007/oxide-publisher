@@ -5,10 +5,10 @@ use crate::text_layout::{
     layout_text_with_meta, ApproxTextMeasurer, LineMeta, TextLayoutInput, TextLayoutLine,
     TextMeasurer,
 };
-use crate::text_story::{layout_story_for_frame, renders_with_rich_path, StoryFrameLayout};
+use crate::text_story::{renders_with_rich_path, StoryFrameLayout};
 use crate::*;
 use eframe::egui;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // 5. PDF 1.7 STREAM ENGINE (DETERMINISTIC RASTER ON WINDOWS, VECTOR FALLBACK ELSEWHERE)
@@ -753,14 +753,15 @@ fn rich_span_pdf_position(
     )
 }
 
-/// Elements map that owns `elem` (master map or the page map containing it).
-/// Story/flow links and `layout_story_for_frame` are map-scoped; master frames
-/// must resolve against the master map, page frames against their page. Duplicate
-/// ids across pages/master are prevented by model repair.
+/// Test-only legacy helper: the element map that owns `elem` (master map or the
+/// page map containing it). Production PDF paths use `text_story::StoryScope`,
+/// which resolves cross-page chains while still collecting wrap obstacles from
+/// each frame's own page/master map.
+#[cfg(test)]
 fn story_elements_for_frame<'a>(
     doc: &'a PublisherDocument,
     elem: &LayoutElement,
-) -> &'a BTreeMap<ElementId, LayoutElement> {
+) -> &'a std::collections::BTreeMap<ElementId, LayoutElement> {
     if doc.master_page.elements.contains_key(&elem.id) {
         return &doc.master_page.elements;
     }
@@ -1638,6 +1639,9 @@ impl NativePageRasterizer {
             if g.is_null() {
                 return;
             }
+            // Story chains may span normal pages; resolve them document-wide while keeping wrap
+            // obstacles per frame from that frame's own page/master.
+            let story_scope = crate::text_story::StoryScope::new(doc);
             for elem in elements {
                 if !elem.visible {
                     continue;
@@ -1671,13 +1675,14 @@ impl NativePageRasterizer {
                 // Rich/threaded text: resolve the story for this frame and bypass
                 // the legacy TextFrame layout. If resolution fails (e.g. a
                 // malformed payload), fall through to the legacy path below.
-                let elements_map = story_elements_for_frame(doc, elem);
+                let own_elements = story_scope.frame_elements(elem.id);
                 if renders_with_rich_path(elem)
-                    || crate::text_story::page_has_text_wrap_obstacles(doc, elements_map)
+                    || own_elements
+                        .map(|map| crate::text_story::page_has_text_wrap_obstacles(doc, map))
+                        .unwrap_or(false)
                 {
                     let rich_measurer = GdipRichTextMeasurer::default();
-                    if let Some(story) =
-                        layout_story_for_frame(doc, elements_map, item_idx, elem.id, &rich_measurer)
+                    if let Some(story) = story_scope.layout_frame(item_idx, elem.id, &rich_measurer)
                     {
                         Self::render_rich_text_frame(
                             elem,
@@ -4756,6 +4761,7 @@ impl NativePdfExport {
     ) {
         // The master page is always part of the printed output; the UI's
         // "show master" toggle is view-only.
+        let story_scope = crate::text_story::StoryScope::new(doc);
         for elem in doc
             .master_page
             .elements
@@ -4799,14 +4805,14 @@ impl NativePdfExport {
 
             // Rich/threaded text: resolve the story for this frame and bypass
             // the legacy TextFrame path. On resolution failure fall back safely.
-            let elements_map = story_elements_for_frame(doc, elem);
+            let own_elements = story_scope.frame_elements(elem.id);
             if renders_with_rich_path(elem)
-                || crate::text_story::page_has_text_wrap_obstacles(doc, elements_map)
+                || own_elements
+                    .map(|map| crate::text_story::page_has_text_wrap_obstacles(doc, map))
+                    .unwrap_or(false)
             {
                 let measurer = Base14RichTextMeasurer;
-                if let Some(story) =
-                    layout_story_for_frame(doc, elements_map, idx, elem.id, &measurer)
-                {
+                if let Some(story) = story_scope.layout_frame(idx, elem.id, &measurer) {
                     tags.begin(stream_ops, TagRole::P, None);
                     append_rich_text_frame_pdf(stream_ops, elem, &story, pdf_y);
                     tags.end(stream_ops);
@@ -6377,6 +6383,7 @@ pub fn build_nup_pdf_stream_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text_story::layout_story_for_frame;
 
     fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         if needle.is_empty() || haystack.len() < needle.len() {
@@ -9076,6 +9083,118 @@ mod tests {
             pdf_text.contains("50.00 681.08 Td"),
             "continuation baseline:\n{}",
             pdf_text
+        );
+    }
+
+    #[test]
+    fn vector_cross_page_story_renders_each_pages_portion_without_head_duplication() {
+        let style = TextStyle {
+            font_size: 14.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        let head_text = "one two three four five six seven eight nine ten eleven twelve";
+        let mut head = text_frame_element(
+            1,
+            head_text,
+            50.0,
+            50.0,
+            120.0,
+            18.0,
+            style.clone(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut head, Vec::new(), false, None, Some(2));
+        let mut cont = text_frame_element(
+            2,
+            "",
+            50.0,
+            50.0,
+            120.0,
+            40.0,
+            style,
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut cont, Vec::new(), false, Some(1), None);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[1].elements.insert(2, cont);
+        doc.next_element_id = 3;
+
+        let measurer = Base14RichTextMeasurer;
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let story1 = scope
+            .layout_frame(0, 1, &measurer)
+            .expect("page-1 head story");
+        let story2 = scope
+            .layout_frame(1, 2, &measurer)
+            .expect("page-2 continuation story");
+        assert!(story1.has_more, "story must continue onto page 2");
+        assert!(
+            !story1.overflow,
+            "intermediate frame must not report overset"
+        );
+        assert!(story2.is_continuation);
+        assert!(
+            !story2.lines.is_empty(),
+            "page-2 continuation must receive the rest of the story"
+        );
+
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let pdf_text = String::from_utf8_lossy(&pdf);
+        let head_first = story1.lines[0]
+            .spans
+            .iter()
+            .find(|span| !span.text.trim().is_empty())
+            .map(|span| span.text.clone())
+            .expect("head span");
+        let head_needle = format!("({}) Tj", escape_pdf_string(&head_first));
+        assert_eq!(
+            pdf_text.matches(&head_needle).count(),
+            1,
+            "page-1 head text must not be duplicated onto page 2:\n{}",
+            pdf_text
+        );
+        let mut continuation_spans = 0usize;
+        for span in story2.lines.iter().flat_map(|line| line.spans.iter()) {
+            if span.text.trim().is_empty() {
+                continue;
+            }
+            let needle = format!("({}) Tj", escape_pdf_string(&span.text));
+            assert_eq!(
+                pdf_text.matches(&needle).count(),
+                1,
+                "page-2 continuation span {needle:?} must render exactly once:\n{}",
+                pdf_text
+            );
+            continuation_spans += 1;
+        }
+        assert!(
+            continuation_spans > 0,
+            "continuation frame must render at least one span"
+        );
+        assert!(
+            story2
+                .lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| {
+                    span.text.trim() != ""
+                        && !story1
+                            .lines
+                            .iter()
+                            .flat_map(|line| line.spans.iter())
+                            .any(|head_span| head_span.text == span.text)
+                }),
+            "page 2 must contain text that is not part of the page-1 portion"
         );
     }
 

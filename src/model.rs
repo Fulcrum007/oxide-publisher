@@ -1436,11 +1436,13 @@ pub enum ElementPayload {
         /// Enable automatic hyphenation for this frame when the rich layout engine wraps lines.
         #[serde(default)]
         hyphenate: bool,
-        /// Previous frame in a threaded-text chain (same page or master page only). A frame with
-        /// `flow_prev` is a continuation: its `text`/`runs` must be empty.
+        /// Previous frame in a threaded-text chain. Normal-page frames may link across pages;
+        /// master-page frames may link only to other master-page frames. A frame with `flow_prev`
+        /// is a continuation: its `text`/`runs` must be empty.
         #[serde(default)]
         flow_prev: Option<ElementId>,
-        /// Next frame in a threaded-text chain (same page or master page only).
+        /// Next frame in a threaded-text chain. Normal-page frames may link across pages;
+        /// master-page frames may link only to other master-page frames.
         #[serde(default)]
         flow_next: Option<ElementId>,
         /// Artistic text: lines break only at explicit newlines and never wrap at the frame width.
@@ -2138,13 +2140,8 @@ impl PreflightEngine {
                         || crate::text_story::page_has_text_wrap_obstacles(doc, &page.elements)
                     {
                         Some(
-                            crate::text_story::frame_overflow(
-                                doc,
-                                &page.elements,
-                                page_index,
-                                elem_id,
-                            )
-                            .unwrap_or(false),
+                            crate::text_story::frame_overflow_in_document(doc, page_index, elem_id)
+                                .unwrap_or(false),
                         )
                     } else {
                         None
@@ -4483,19 +4480,28 @@ impl PublisherDocument {
     /// * a `paragraph_style_id` that does not name a document text style is cleared;
     /// * run ranges are snapped to character boundaries and normalized; ranges whose character
     ///   style is missing are dropped;
-    /// * flow links that are dangling, cross-page/master, target a non-text element, are self-links
-    ///   or are not mutually consistent are cleared; cycles are broken by clearing the outgoing
-    ///   link of the highest-ID frame in the cycle;
+    /// * flow links are allowed between text frames on normal pages (including different pages)
+    ///   and between master-page text frames, but never between a master-page frame and a normal
+    ///   page frame. Links that are dangling, cross the master/normal boundary, target a non-text
+    ///   element, are self-links or are not mutually consistent are cleared; cycles are broken by
+    ///   clearing the outgoing link of the highest-ID frame in the cycle;
     /// * continuation frames (any frame that still has `flow_prev`) have their text and runs
     ///   cleared: the story head owns the text.
     fn repair_text_story(&mut self) {
         let text_style_ids: HashSet<u64> = self.text_styles.iter().map(|style| style.id).collect();
         let character_style_ids: HashSet<u64> =
             self.character_styles.iter().map(|style| style.id).collect();
+        // Flow chains are global: links may span normal pages, so links, cycles and continuation
+        // text are repaired in one pass over all pages plus the master page.
+        repair_flow_links(&mut self.pages, &mut self.master_page);
         for page in &mut self.pages {
-            repair_text_story_in_page(page, &text_style_ids, &character_style_ids);
+            repair_text_story_text_in_page(page, &text_style_ids, &character_style_ids);
         }
-        repair_text_story_in_page(&mut self.master_page, &text_style_ids, &character_style_ids);
+        repair_text_story_text_in_page(
+            &mut self.master_page,
+            &text_style_ids,
+            &character_style_ids,
+        );
     }
 
     /// Repair a freshly deserialized document so the rest of the app can trust it.
@@ -4921,22 +4927,10 @@ impl PublisherDocument {
         }
 
         // Text stories: paragraph-style links, run style references, and threaded flow chains
-        // (same page/master, mutually consistent, acyclic, continuation frames empty). Run range
-        // structure was already validated per element by `validate_element_payload`.
-        for (idx, page) in self.pages.iter().enumerate() {
-            validate_text_story_in_page(
-                page,
-                &format!("Page {}", idx + 1),
-                &text_style_ids,
-                &character_style_ids,
-            )?;
-        }
-        validate_text_story_in_page(
-            &self.master_page,
-            "Master page",
-            &text_style_ids,
-            &character_style_ids,
-        )?;
+        // (normal pages may link across pages, master frames only to master frames, mutually
+        // consistent, acyclic, continuation frames empty). Run range structure was already
+        // validated per element by `validate_element_payload`.
+        validate_text_story_in_document(self, &text_style_ids, &character_style_ids)?;
 
         Ok(())
     }
@@ -5030,52 +5024,78 @@ fn validate_character_overrides(
     Ok(())
 }
 
-/// Repair paragraph-style links, inline runs, and flow chains within one page (or the master page).
+/// Containers considered when repairing flow links across the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RepairContainer {
+    Page(usize),
+    Master,
+}
+
+impl RepairContainer {
+    fn compatible(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (RepairContainer::Master, RepairContainer::Master)
+                | (RepairContainer::Page(_), RepairContainer::Page(_))
+        )
+    }
+}
+
+/// Repair flow links across all pages and the master page.
 ///
-/// * flow links must reference a text frame in the same container and be mutually consistent;
-///   invalid links are cleared, cycles are broken by clearing the outgoing link of the highest-ID
-///   frame in each cycle;
-/// * frames that still have `flow_prev` are continuations: their text and runs are cleared;
-/// * `paragraph_style_id` is cleared if it does not name a document text style;
-/// * runs are snapped to character boundaries and normalized; ranges whose character style is
-///   missing (or id 0 / empty / out of range) are dropped.
-fn repair_text_story_in_page(
-    page: &mut DocumentPage,
-    text_style_ids: &HashSet<u64>,
-    character_style_ids: &HashSet<u64>,
-) {
+/// * links may join text frames on normal pages across pages, or master-page text frames with
+///   other master-page text frames; master/normal pairs are rejected;
+/// * links must reference an existing text frame, not self-link and be mutually consistent;
+/// * cycles are broken by clearing the outgoing link of the highest-ID frame in each cycle;
+/// * frames that still have `flow_prev` are continuations: their text, runs and overset flags are
+///   cleared (the head owns the story content).
+fn repair_flow_links(pages: &mut [DocumentPage], master: &mut DocumentPage) {
     // Snapshot flow links of every text frame (BTreeMap order is deterministic).
-    let mut links: BTreeMap<ElementId, (Option<ElementId>, Option<ElementId>)> = BTreeMap::new();
-    for (&id, elem) in &page.elements {
+    let mut links: BTreeMap<ElementId, (RepairContainer, Option<ElementId>, Option<ElementId>)> =
+        BTreeMap::new();
+    for (idx, page) in pages.iter().enumerate() {
+        for (&id, elem) in &page.elements {
+            if let ElementPayload::TextFrame {
+                flow_prev,
+                flow_next,
+                ..
+            } = &elem.payload
+            {
+                links.insert(id, (RepairContainer::Page(idx), *flow_prev, *flow_next));
+            }
+        }
+    }
+    for (&id, elem) in &master.elements {
         if let ElementPayload::TextFrame {
             flow_prev,
             flow_next,
             ..
         } = &elem.payload
         {
-            links.insert(id, (*flow_prev, *flow_next));
+            links.insert(id, (RepairContainer::Master, *flow_prev, *flow_next));
         }
     }
-    // Keep only mutually consistent links between two existing text frames in this container.
+    // Keep only mutually consistent links between two existing text frames in compatible
+    // containers.
     let mut kept_prev: BTreeMap<ElementId, ElementId> = BTreeMap::new();
     let mut kept_next: BTreeMap<ElementId, ElementId> = BTreeMap::new();
-    for (&id, &(prev, next)) in &links {
+    for (&id, &(container, prev, next)) in &links {
         if let Some(prev_id) = prev {
-            if prev_id != id
-                && links
-                    .get(&prev_id)
-                    .is_some_and(|(_, prev_next)| *prev_next == Some(id))
-            {
-                kept_prev.insert(id, prev_id);
+            if prev_id != id {
+                if let Some(&(prev_container, _, prev_next)) = links.get(&prev_id) {
+                    if container.compatible(prev_container) && prev_next == Some(id) {
+                        kept_prev.insert(id, prev_id);
+                    }
+                }
             }
         }
         if let Some(next_id) = next {
-            if next_id != id
-                && links
-                    .get(&next_id)
-                    .is_some_and(|(next_prev, _)| *next_prev == Some(id))
-            {
-                kept_next.insert(id, next_id);
+            if next_id != id {
+                if let Some(&(next_container, next_prev, _)) = links.get(&next_id) {
+                    if container.compatible(next_container) && next_prev == Some(id) {
+                        kept_next.insert(id, next_id);
+                    }
+                }
             }
         }
     }
@@ -5115,26 +5135,44 @@ fn repair_text_story_in_page(
         }
     }
     // Apply links; clear text/runs of continuation frames (any frame that still has flow_prev).
-    for (&id, elem) in page.elements.iter_mut() {
-        if let ElementPayload::TextFrame {
-            text,
-            runs,
-            is_overset,
-            flow_prev,
-            flow_next,
-            ..
-        } = &mut elem.payload
-        {
-            *flow_prev = kept_prev.get(&id).copied();
-            *flow_next = kept_next.get(&id).copied();
-            if flow_prev.is_some() {
-                text.clear();
-                runs.clear();
-                *is_overset = false;
+    let apply = |page: &mut DocumentPage| {
+        for (&id, elem) in page.elements.iter_mut() {
+            if let ElementPayload::TextFrame {
+                text,
+                runs,
+                is_overset,
+                flow_prev,
+                flow_next,
+                ..
+            } = &mut elem.payload
+            {
+                *flow_prev = kept_prev.get(&id).copied();
+                *flow_next = kept_next.get(&id).copied();
+                if flow_prev.is_some() {
+                    text.clear();
+                    runs.clear();
+                    *is_overset = false;
+                }
             }
         }
+    };
+    for page in pages.iter_mut() {
+        apply(page);
     }
-    // Paragraph links and runs (after continuation text was cleared).
+    apply(master);
+}
+
+/// Repair paragraph-style links and inline runs within one page (or the master page). Flow links
+/// and continuation text are handled document-wide by `repair_flow_links` first.
+///
+/// * `paragraph_style_id` is cleared if it does not name a document text style;
+/// * runs are snapped to character boundaries and normalized; ranges whose character style is
+///   missing (or id 0 / empty / out of range) are dropped.
+fn repair_text_story_text_in_page(
+    page: &mut DocumentPage,
+    text_style_ids: &HashSet<u64>,
+    character_style_ids: &HashSet<u64>,
+) {
     for elem in page.elements.values_mut() {
         if let ElementPayload::TextFrame {
             text,
@@ -5155,15 +5193,21 @@ fn repair_text_story_in_page(
     }
 }
 
-/// Validate paragraph-style links, run style references, flow link consistency and cycles for one
-/// page (or the master page). Run range structure is validated per element beforehand.
-fn validate_text_story_in_page(
-    page: &DocumentPage,
-    label: &str,
+/// Validate paragraph-style links, run style references, flow link consistency and cycles across
+/// all pages and the master page. Run range structure is validated per element beforehand.
+fn validate_text_story_in_document(
+    doc: &PublisherDocument,
     text_style_ids: &HashSet<u64>,
     character_style_ids: &HashSet<u64>,
 ) -> Result<(), String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StoryPlace {
+        Page(usize),
+        Master,
+    }
     struct FrameCheck<'a> {
+        place: StoryPlace,
+        context: String,
         flow_prev: Option<ElementId>,
         flow_next: Option<ElementId>,
         text: &'a str,
@@ -5171,7 +5215,33 @@ fn validate_text_story_in_page(
         paragraph_style_id: Option<u64>,
     }
     let mut frames: BTreeMap<ElementId, FrameCheck<'_>> = BTreeMap::new();
-    for (&id, elem) in &page.elements {
+    for (idx, page) in doc.pages.iter().enumerate() {
+        for (&id, elem) in &page.elements {
+            if let ElementPayload::TextFrame {
+                text,
+                runs,
+                paragraph_style_id,
+                flow_prev,
+                flow_next,
+                ..
+            } = &elem.payload
+            {
+                frames.insert(
+                    id,
+                    FrameCheck {
+                        place: StoryPlace::Page(idx),
+                        context: format!("Page {} text frame #{} ('{}')", idx + 1, id, elem.name),
+                        flow_prev: *flow_prev,
+                        flow_next: *flow_next,
+                        text,
+                        runs,
+                        paragraph_style_id: *paragraph_style_id,
+                    },
+                );
+            }
+        }
+    }
+    for (&id, elem) in &doc.master_page.elements {
         if let ElementPayload::TextFrame {
             text,
             runs,
@@ -5184,6 +5254,8 @@ fn validate_text_story_in_page(
             frames.insert(
                 id,
                 FrameCheck {
+                    place: StoryPlace::Master,
+                    context: format!("Master page text frame #{} ('{}')", id, elem.name),
                     flow_prev: *flow_prev,
                     flow_next: *flow_next,
                     text,
@@ -5193,13 +5265,18 @@ fn validate_text_story_in_page(
             );
         }
     }
+    let place_label = |place: StoryPlace| match place {
+        StoryPlace::Page(idx) => format!("Page {}", idx + 1),
+        StoryPlace::Master => "Master page".to_string(),
+    };
+    let compatible = |a: StoryPlace, b: StoryPlace| {
+        matches!(
+            (a, b),
+            (StoryPlace::Master, StoryPlace::Master) | (StoryPlace::Page(_), StoryPlace::Page(_))
+        )
+    };
     for (&id, frame) in &frames {
-        let name = page
-            .elements
-            .get(&id)
-            .map(|elem| elem.name.as_str())
-            .unwrap_or("");
-        let context = format!("{} text frame #{} ('{}')", label, id, name);
+        let context = &frame.context;
         if let Some(style_id) = frame.paragraph_style_id {
             if !text_style_ids.contains(&style_id) {
                 return Err(format!(
@@ -5224,10 +5301,18 @@ fn validate_text_story_in_page(
             }
             let Some(prev) = frames.get(&prev_id) else {
                 return Err(format!(
-                    "{}: flow_prev {} does not reference a text frame on the same page/master.",
+                    "{}: flow_prev {} does not reference a text frame (flow links may join text frames on normal pages, or master-page text frames with other master-page text frames).",
                     context, prev_id
                 ));
             };
+            if !compatible(frame.place, prev.place) {
+                return Err(format!(
+                    "{}: flow_prev {} is on the {}; flow links cannot cross between the master page and a normal page.",
+                    context,
+                    prev_id,
+                    place_label(prev.place)
+                ));
+            }
             if prev.flow_next != Some(id) {
                 return Err(format!(
                     "{}: flow_prev {} is not mutually consistent (its flow_next is {:?}).",
@@ -5241,10 +5326,18 @@ fn validate_text_story_in_page(
             }
             let Some(next) = frames.get(&next_id) else {
                 return Err(format!(
-                    "{}: flow_next {} does not reference a text frame on the same page/master.",
+                    "{}: flow_next {} does not reference a text frame (flow links may join text frames on normal pages, or master-page text frames with other master-page text frames).",
                     context, next_id
                 ));
             };
+            if !compatible(frame.place, next.place) {
+                return Err(format!(
+                    "{}: flow_next {} is on the {}; flow links cannot cross between the master page and a normal page.",
+                    context,
+                    next_id,
+                    place_label(next.place)
+                ));
+            }
             if next.flow_prev != Some(id) {
                 return Err(format!(
                     "{}: flow_next {} is not mutually consistent (its flow_prev is {:?}).",
@@ -5264,6 +5357,10 @@ fn validate_text_story_in_page(
         let mut cursor = Some(start);
         while let Some(id) = cursor {
             if on_path.contains(&id) {
+                let label = frames
+                    .get(&start)
+                    .map(|frame| place_label(frame.place))
+                    .unwrap_or_default();
                 return Err(format!(
                     "{}: text flow chain starting at text frame #{} forms a cycle.",
                     label, start
@@ -5282,16 +5379,11 @@ fn validate_text_story_in_page(
     }
     // Continuation frames never own text: the story head holds the content. Checked after link
     // consistency and cycle detection so a cyclic continuation chain reports the cycle first.
-    for (&id, frame) in &frames {
+    for frame in frames.values() {
         if frame.flow_prev.is_some() && (!frame.text.is_empty() || !frame.runs.is_empty()) {
-            let name = page
-                .elements
-                .get(&id)
-                .map(|elem| elem.name.as_str())
-                .unwrap_or("");
             return Err(format!(
-                "{} text frame #{} ('{}'): continuation frame (flow_prev {:?}) must have empty text and runs.",
-                label, id, name, frame.flow_prev
+                "{}: continuation frame (flow_prev {:?}) must have empty text and runs.",
+                frame.context, frame.flow_prev
             ));
         }
     }
@@ -15698,13 +15790,20 @@ mod tests {
         let mut one_sided_target = text_element(8, "target text", 150.0, 40.0);
         set_frame_flow(&mut one_sided_target, None, None);
         doc.pages[0].elements.insert(8, one_sided_target);
-        // Cross-container link: page-0 frame 9 <-> page-1 frame 20.
+        // Cross-page link: page-0 frame 9 <-> page-1 frame 20 is now valid.
         let mut cross = text_element(9, "cross", 150.0, 40.0);
         set_frame_flow(&mut cross, None, Some(20));
         doc.pages[0].elements.insert(9, cross);
         let mut other_page = text_element(20, "other page text", 150.0, 40.0);
         set_frame_flow(&mut other_page, Some(9), None);
         doc.pages[1].elements.insert(20, other_page);
+        // Master <-> normal links remain invalid.
+        let mut master_cross = text_element(30, "master cross", 150.0, 40.0);
+        set_frame_flow(&mut master_cross, None, Some(31));
+        doc.master_page.elements.insert(30, master_cross);
+        let mut normal_cross = text_element(31, "normal cross", 150.0, 40.0);
+        set_frame_flow(&mut normal_cross, Some(30), None);
+        doc.pages[0].elements.insert(31, normal_cross);
         assert!(doc.validate_for_save().is_err());
 
         doc.repair_loaded_document().unwrap();
@@ -15725,8 +15824,24 @@ mod tests {
         assert_eq!(flow_of(&doc, 7), (None, None));
         assert_eq!(flow_of(&doc, 8), (None, None));
         assert_eq!(text_of(&doc, 8), "target text");
-        assert_eq!(flow_of(&doc, 9), (None, None));
+        assert_eq!(flow_of(&doc, 9), (None, Some(20)));
+        assert_eq!(text_of(&doc, 9), "cross");
+        assert_eq!(flow_of(&doc, 31), (None, None));
+        assert_eq!(text_of(&doc, 31), "normal cross");
         match &doc.pages[1].elements[&20].payload {
+            ElementPayload::TextFrame {
+                text,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(*flow_prev, Some(9));
+                assert_eq!(*flow_next, None);
+                assert_eq!(text, "", "cross-page continuation text is cleared");
+            }
+            _ => panic!("expected text frame"),
+        }
+        match &doc.master_page.elements[&30].payload {
             ElementPayload::TextFrame {
                 text,
                 flow_prev,
@@ -15735,7 +15850,7 @@ mod tests {
             } => {
                 assert_eq!(*flow_prev, None);
                 assert_eq!(*flow_next, None);
-                assert_eq!(text, "other page text");
+                assert_eq!(text, "master cross");
             }
             _ => panic!("expected text frame"),
         }
@@ -15812,15 +15927,186 @@ mod tests {
         let mut to_shape = text_element(3, "shape target", 100.0, 40.0);
         set_frame_flow(&mut to_shape, Some(2), None);
         doc.pages[0].elements.insert(3, to_shape);
-        doc.pages[1]
-            .elements
-            .insert(20, text_element(20, "other page", 100.0, 40.0));
-        let mut cross = text_element(4, "cross", 100.0, 40.0);
-        set_frame_flow(&mut cross, None, Some(20));
-        doc.pages[0].elements.insert(4, cross);
         sync_next_element_id(&mut doc);
         let err = doc.validate_for_save().unwrap_err();
-        assert!(err.contains("same page/master"), "unexpected error: {err}");
+        assert!(
+            err.contains("does not reference a text frame"),
+            "unexpected error: {err}"
+        );
+
+        // A cross-page link is valid; a one-sided cross-page link is inconsistent.
+        let mut doc = doc_with_pages(2);
+        let mut cross = text_element(1, "cross", 100.0, 40.0);
+        set_frame_flow(&mut cross, None, Some(20));
+        doc.pages[0].elements.insert(1, cross);
+        doc.pages[1]
+            .elements
+            .insert(20, text_element(20, "", 100.0, 40.0));
+        sync_next_element_id(&mut doc);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(
+            err.contains("mutually consistent"),
+            "unexpected error: {err}"
+        );
+        set_frame_flow(doc.pages[1].elements.get_mut(&20).unwrap(), Some(1), None);
+        assert!(doc.validate_for_save().is_ok(), "cross-page chain is valid");
+
+        // Mutually linked master <-> normal frames are still invalid.
+        let mut doc = doc_with_pages(2);
+        let mut master_frame = text_element(1, "master", 100.0, 40.0);
+        set_frame_flow(&mut master_frame, None, Some(20));
+        doc.master_page.elements.insert(1, master_frame);
+        let mut page_frame = text_element(20, "page", 100.0, 40.0);
+        set_frame_flow(&mut page_frame, Some(1), None);
+        doc.pages[1].elements.insert(20, page_frame);
+        sync_next_element_id(&mut doc);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(
+            err.contains("cannot cross between the master page and a normal page"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn v16_cross_page_flow_chains_repair_validate_and_break_cycles() {
+        // A valid chain spans three normal pages (different frame sizes and per-page containers).
+        let mut doc = doc_with_pages(3);
+        let mut head = text_element(1, "Cross story", 200.0, 80.0);
+        set_frame_flow(&mut head, None, Some(2));
+        doc.pages[0].elements.insert(1, head);
+        let mut cont1 = text_element(2, "", 200.0, 40.0);
+        set_frame_flow(&mut cont1, Some(1), Some(3));
+        doc.pages[1].elements.insert(2, cont1);
+        let mut cont2 = text_element(3, "", 200.0, 40.0);
+        set_frame_flow(&mut cont2, Some(2), None);
+        doc.pages[2].elements.insert(3, cont2);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+        doc.repair_loaded_document().unwrap();
+        assert!(doc.validate_for_save().is_ok());
+
+        // Continuation emptiness is enforced across pages; repair clears the stray text.
+        if let ElementPayload::TextFrame { text, .. } =
+            &mut doc.pages[2].elements.get_mut(&3).unwrap().payload
+        {
+            *text = "stray on page 3".to_string();
+        }
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("empty text"), "unexpected error: {err}");
+        doc.repair_loaded_document().unwrap();
+        match &doc.pages[2].elements[&3].payload {
+            ElementPayload::TextFrame {
+                text,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(*flow_prev, Some(2));
+                assert_eq!(*flow_next, None);
+                assert_eq!(text, "");
+            }
+            _ => panic!("expected text frame"),
+        }
+        assert!(doc.validate_for_save().is_ok());
+
+        // Dangling, wrong-type and master/normal links are all cleared; unlinked frames keep text.
+        let mut doc = doc_with_pages(2);
+        let mut dangling = text_element(10, "dangling", 100.0, 40.0);
+        set_frame_flow(&mut dangling, None, Some(999));
+        doc.pages[0].elements.insert(10, dangling);
+        doc.pages[1]
+            .elements
+            .insert(4, rectangle_element(4, 0.0, 0.0, 10.0, 10.0, 0.0));
+        let mut wrong_type = text_element(11, "wrong type", 100.0, 40.0);
+        set_frame_flow(&mut wrong_type, Some(4), None);
+        doc.pages[0].elements.insert(11, wrong_type);
+        let mut master_cross = text_element(20, "master text", 100.0, 40.0);
+        set_frame_flow(&mut master_cross, None, Some(21));
+        doc.master_page.elements.insert(20, master_cross);
+        let mut normal_cross = text_element(21, "normal text", 100.0, 40.0);
+        set_frame_flow(&mut normal_cross, Some(20), None);
+        doc.pages[1].elements.insert(21, normal_cross);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_err());
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(flow_of(&doc, 10), (None, None));
+        assert_eq!(text_of(&doc, 10), "dangling");
+        assert_eq!(flow_of(&doc, 11), (None, None));
+        assert_eq!(text_of(&doc, 11), "wrong type");
+        match &doc.pages[1].elements[&21].payload {
+            ElementPayload::TextFrame {
+                text,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(*flow_prev, None);
+                assert_eq!(*flow_next, None);
+                assert_eq!(text, "normal text");
+            }
+            _ => panic!("expected text frame"),
+        }
+        match &doc.master_page.elements[&20].payload {
+            ElementPayload::TextFrame {
+                text,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(*flow_prev, None);
+                assert_eq!(*flow_next, None);
+                assert_eq!(text, "master text");
+            }
+            _ => panic!("expected text frame"),
+        }
+        assert!(doc.validate_for_save().is_ok());
+
+        // Cross-page cycle: 30 (page 1) -> 31 (page 2) -> 32 (page 3) -> 30. Repair breaks the
+        // outgoing edge of the highest-ID frame (32), leaving 30 as head and clearing stray text
+        // on the continuations on both other pages.
+        let mut doc = doc_with_pages(3);
+        let mut f30 = text_element(30, "cycle head", 150.0, 40.0);
+        set_frame_flow(&mut f30, Some(32), Some(31));
+        doc.pages[0].elements.insert(30, f30);
+        let mut f31 = text_element(31, "cycle stray", 150.0, 40.0);
+        set_frame_flow(&mut f31, Some(30), Some(32));
+        doc.pages[1].elements.insert(31, f31);
+        let mut f32 = text_element(32, "cycle stray", 150.0, 40.0);
+        set_frame_flow(&mut f32, Some(31), Some(30));
+        doc.pages[2].elements.insert(32, f32);
+        sync_next_element_id(&mut doc);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("cycle"), "unexpected error: {err}");
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(flow_of(&doc, 30), (None, Some(31)));
+        assert_eq!(text_of(&doc, 30), "cycle head");
+        match &doc.pages[1].elements[&31].payload {
+            ElementPayload::TextFrame {
+                text,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(*flow_prev, Some(30));
+                assert_eq!(*flow_next, Some(32));
+                assert_eq!(text, "");
+            }
+            _ => panic!("expected text frame"),
+        }
+        match &doc.pages[2].elements[&32].payload {
+            ElementPayload::TextFrame {
+                text,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(*flow_prev, Some(31));
+                assert_eq!(*flow_next, None);
+                assert_eq!(text, "");
+            }
+            _ => panic!("expected text frame"),
+        }
+        assert!(doc.validate_for_save().is_ok());
     }
 
     #[test]
