@@ -229,6 +229,7 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             cells,
             col_widths,
             row_heights,
+            auto_row_heights,
             header_rows,
             cell_padding_pt,
             border_color,
@@ -248,6 +249,7 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             for rh in row_heights {
                 rh.to_bits().hash(h);
             }
+            auto_row_heights.hash(h);
             header_rows.hash(h);
             cell_padding_pt.to_bits().hash(h);
             border_color.hash(h);
@@ -1437,9 +1439,9 @@ fn try_split_table_across_pages(
     };
     let ElementPayload::Table {
         rows,
-        row_heights,
         merged_cells,
         header_rows,
+        auto_row_heights,
         ..
     } = &original.payload
     else {
@@ -1449,6 +1451,11 @@ fn try_split_table_across_pages(
         return TablePageSplitAttempt::NoChange;
     }
     let header_rows = *header_rows;
+    let auto_rows = *auto_row_heights;
+    // Auto-mode tables are planned with the heights their content requires (the same values a
+    // refresh stores); legacy tables keep their stored heights exactly.
+    let effective_row_heights = table_ops::effective_table_row_heights(&original);
+    let row_heights = effective_row_heights.as_slice();
     let dims = doc.format.dimensions_pt();
     let (content_top, content_bottom) =
         table_ops::page_content_vertical_band(dims.y, doc.margins.top, doc.margins.bottom);
@@ -1484,14 +1491,21 @@ fn try_split_table_across_pages(
     let mut fragments: Vec<LayoutElement> = Vec::with_capacity(fragment_count);
     if fragment_count == 1 {
         // The table fits on a fresh page: just move it there, unchanged.
-        fragments.push(original.clone());
+        let mut moved = original.clone();
+        if auto_rows {
+            // An auto-mode table stores the content-required heights even when it only moves.
+            moved.height = effective_row_heights.iter().sum::<f32>().max(1.0);
+            if let ElementPayload::Table { row_heights, .. } = &mut moved.payload {
+                *row_heights = effective_row_heights.clone();
+            }
+        }
+        fragments.push(moved);
     } else {
         let ElementPayload::Table {
             rows: source_rows,
             cols,
             cells,
             col_widths,
-            row_heights,
             cell_padding_pt,
             border_color,
             border_width,
@@ -1509,7 +1523,7 @@ fn try_split_table_across_pages(
             cols: *cols,
             cells: cells.clone(),
             col_widths: col_widths.clone(),
-            row_heights: row_heights.clone(),
+            row_heights: effective_row_heights.clone(),
             merged_cells: merged_cells.clone(),
             cell_formats: cell_formats.clone(),
         };
@@ -1523,6 +1537,7 @@ fn try_split_table_across_pages(
                 cells: data.cells,
                 col_widths: data.col_widths,
                 row_heights: data.row_heights,
+                auto_row_heights: auto_rows,
                 header_rows: fragment.header_rows,
                 cell_padding_pt: *cell_padding_pt,
                 border_color: *border_color,
@@ -1638,14 +1653,12 @@ fn try_split_table_across_pages(
     })
 }
 
-/// True when a normal-page table's stored row heights exceed the space remaining below its
-/// current position on the page (same geometry as the per-table split command). Master-page
-/// tables are never passed here by the document-wide command.
+/// True when a normal-page table's effective row heights (content-driven for auto-mode tables,
+/// stored heights for legacy tables) exceed the space remaining below its current position on the
+/// page (same geometry as the per-table split command). Master-page tables are never passed here
+/// by the document-wide command.
 fn table_overflows_page(doc: &PublisherDocument, element: &LayoutElement) -> bool {
-    let ElementPayload::Table {
-        rows, row_heights, ..
-    } = &element.payload
-    else {
+    let ElementPayload::Table { rows, .. } = &element.payload else {
         return false;
     };
     let dims = doc.format.dimensions_pt();
@@ -1655,7 +1668,10 @@ fn table_overflows_page(doc: &PublisherDocument, element: &LayoutElement) -> boo
         doc.margins.bottom,
         element.y,
     );
-    let total = table_ops::table_rows_total_height(row_heights, *rows);
+    // Auto-mode tables are measured with their effective content-driven heights; legacy tables
+    // use their stored row heights.
+    let row_heights = table_ops::effective_table_row_heights(element);
+    let total = table_ops::table_rows_total_height(&row_heights, *rows);
     table_ops::table_split_needed(total, remaining)
 }
 
@@ -1677,6 +1693,9 @@ pub(crate) struct AutoPaginateTablesReport {
     pub object_limit_skips: usize,
     /// Overflowing tables that could not be split further (e.g. one row taller than the page).
     pub no_change_skips: usize,
+    /// Auto-mode tables whose row heights/frame height were refreshed to match their content
+    /// before planning (only when the stored heights were stale). Skipped tables still count here.
+    pub tables_resized: usize,
     /// The original id of the first table that changed (the first fragment keeps that id), so
     /// the app can select and scroll to it after the run.
     pub first_changed_table: Option<ElementId>,
@@ -1684,7 +1703,7 @@ pub(crate) struct AutoPaginateTablesReport {
 
 impl AutoPaginateTablesReport {
     pub(crate) fn changed(&self) -> bool {
-        self.tables_split > 0 || self.tables_moved > 0
+        self.tables_split > 0 || self.tables_moved > 0 || self.tables_resized > 0
     }
 }
 
@@ -1731,6 +1750,12 @@ fn auto_paginate_tables_summary(report: &AutoPaginateTablesReport) -> String {
         "Auto-paginated tables: {} split, {} moved, {} page(s) inserted",
         report.tables_split, report.tables_moved, report.pages_inserted
     );
+    if report.tables_resized > 0 {
+        message.push_str(&format!(
+            ", {} auto-mode table(s) row-fitted",
+            report.tables_resized
+        ));
+    }
     if report.warnings > 0 {
         message.push_str(&format!(", {} layout warning(s)", report.warnings));
     }
@@ -1742,21 +1767,37 @@ fn auto_paginate_tables_summary(report: &AutoPaginateTablesReport) -> String {
 
 /// Document-only core of Auto-Paginate Tables.
 ///
-/// Scans normal pages in order (master-page tables are skipped) for tables whose stored heights
-/// overflow the page. Each overflowing table is split with its own persisted `header_rows` using
+/// Scans normal pages in order (master-page tables are skipped) for tables whose effective
+/// heights overflow the page. Auto-mode tables are first refreshed to their content-required row
+/// heights (stored and reported in `tables_resized`); legacy tables keep their stored heights.
+/// Each overflowing table is split with its own persisted `header_rows` using
 /// [`try_split_table_across_pages`]. Because splitting inserts fragment pages immediately after
 /// the source page, the scan advances into those new pages and will attempt a newly created
 /// continuation fragment only if it still overflows. Every element id is attempted at most once,
 /// so an unsplittable fragment cannot cause an endless loop. Page-cap and ID-space refusals leave
-/// the table unchanged and are counted as skips. Other objects are never reflowed.
+/// the table as it was after the auto-fit refresh and are counted as skips. Other objects are
+/// never reflowed.
 fn auto_paginate_tables_in_document(doc: &mut PublisherDocument) -> AutoPaginateTablesReport {
+    let master_tables_skipped = doc
+        .master_page
+        .elements
+        .values()
+        .filter(|element| matches!(&element.payload, ElementPayload::Table { .. }))
+        .count();
+    // Auto-mode tables always plan from content-required heights. Refresh them first (normal
+    // pages only; master tables are never paginated) so the overflow decision, the split plan and
+    // the stored/displayed heights all agree. Legacy tables are untouched by this pass.
+    let mut tables_resized = 0usize;
+    for page in &mut doc.pages {
+        for element in page.elements.values_mut() {
+            if table_ops::refresh_auto_fit_row_heights(element) {
+                tables_resized += 1;
+            }
+        }
+    }
     let mut report = AutoPaginateTablesReport {
-        master_tables_skipped: doc
-            .master_page
-            .elements
-            .values()
-            .filter(|element| matches!(&element.payload, ElementPayload::Table { .. }))
-            .count(),
+        master_tables_skipped,
+        tables_resized,
         ..Default::default()
     };
     for page in &doc.pages {
@@ -3175,6 +3216,7 @@ impl OxidePublisherApp {
                         cells,
                         col_widths,
                         row_heights,
+                        auto_row_heights,
                         header_rows,
                         cell_padding_pt,
                         border_color,
@@ -3194,6 +3236,7 @@ impl OxidePublisherApp {
                         for rh in row_heights {
                             rh.to_bits().hash(hasher);
                         }
+                        auto_row_heights.hash(hasher);
                         header_rows.hash(hasher);
                         cell_padding_pt.to_bits().hash(hasher);
                         border_color.hash(hasher);
@@ -4090,6 +4133,7 @@ impl OxidePublisherApp {
                             cells,
                             col_widths: vec![actual_cw; max_cols],
                             row_heights: vec![actual_rh; num_rows],
+                            auto_row_heights: false,
                             header_rows: 0,
                             cell_padding_pt: 4.0,
                             border_color: [180, 200, 225, 255],
@@ -7134,6 +7178,14 @@ impl OxidePublisherApp {
             }
         };
         if did_add {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                crate::table_ops::refresh_auto_fit_row_heights(elem);
+            }
             self.notify("Added Table Row");
         }
     }
@@ -7182,6 +7234,14 @@ impl OxidePublisherApp {
                 }
             };
             if did_remove {
+                let page = if self.doc.editing_master_page {
+                    &mut self.doc.master_page
+                } else {
+                    &mut self.doc.pages[self.doc.active_page_idx]
+                };
+                if let Some(elem) = page.elements.get_mut(&id) {
+                    crate::table_ops::refresh_auto_fit_row_heights(elem);
+                }
                 if let Some((tid, cr, _)) = self.editing_table_cell {
                     if tid == id {
                         let page = if self.doc.editing_master_page {
@@ -7276,6 +7336,14 @@ impl OxidePublisherApp {
             }
         };
         if did_add {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                crate::table_ops::refresh_auto_fit_row_heights(elem);
+            }
             self.notify("Added Table Column");
         }
     }
@@ -7324,6 +7392,14 @@ impl OxidePublisherApp {
                 }
             };
             if did_remove {
+                let page = if self.doc.editing_master_page {
+                    &mut self.doc.master_page
+                } else {
+                    &mut self.doc.pages[self.doc.active_page_idx]
+                };
+                if let Some(elem) = page.elements.get_mut(&id) {
+                    crate::table_ops::refresh_auto_fit_row_heights(elem);
+                }
                 if let Some((tid, _, cc)) = self.editing_table_cell {
                     if tid == id {
                         let page = if self.doc.editing_master_page {
@@ -10366,6 +10442,7 @@ impl OxidePublisherApp {
                 cells: vec![vec![String::new(); cols]; rows],
                 col_widths: vec![col_w; cols],
                 row_heights: vec![row_h; rows],
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 4.0_f32,
                 border_color: [180, 200, 225, 255],
@@ -10892,6 +10969,7 @@ impl OxidePublisherApp {
                     *merged_cells = Vec::new();
                     *cell_formats = Vec::new();
                 }
+                crate::table_ops::refresh_auto_fit_row_heights(elem);
             }
         }
         self.editing_table_cell = None;
@@ -12995,10 +13073,7 @@ impl OxidePublisherApp {
         let id = self.selected_id?;
         let page = self.current_page_map()?;
         let element = page.get(&id)?;
-        let ElementPayload::Table {
-            rows, row_heights, ..
-        } = &element.payload
-        else {
+        let ElementPayload::Table { rows, .. } = &element.payload else {
             return None;
         };
         let dims = self.doc.format.dimensions_pt();
@@ -13008,7 +13083,8 @@ impl OxidePublisherApp {
             self.doc.margins.bottom,
             element.y,
         );
-        let total = table_ops::table_rows_total_height(row_heights, *rows);
+        let row_heights = table_ops::effective_table_row_heights(element);
+        let total = table_ops::table_rows_total_height(&row_heights, *rows);
         let needed = table_ops::table_split_needed(total, remaining);
         Some((needed, *rows))
     }
@@ -13170,6 +13246,7 @@ impl OxidePublisherApp {
             *merged_cells = new_merges;
             *cell_formats = new_formats;
         }
+        crate::table_ops::refresh_auto_fit_row_heights(elem);
         self.table_cell_selection = None;
         self.table_selection_dragging = false;
         self.editing_table_cell = None;
@@ -13233,6 +13310,7 @@ impl OxidePublisherApp {
             if let ElementPayload::Table { col_widths, .. } = &mut elem.payload {
                 *col_widths = widths;
             }
+            crate::table_ops::refresh_auto_fit_row_heights(elem);
         }
         self.invalidate_dirty_cache();
         self.preflight_dirty = true;
@@ -13263,6 +13341,7 @@ impl OxidePublisherApp {
                 cells,
                 col_widths,
                 cell_padding_pt,
+                auto_row_heights,
                 ..
             } = &elem.payload
             else {
@@ -13275,26 +13354,33 @@ impl OxidePublisherApp {
                 col_widths.clone(),
                 elem.width,
                 *cell_padding_pt,
+                *auto_row_heights,
             )
         };
-        let (rows, cols, cells, widths, frame_w, padding) = info;
+        let (rows, cols, cells, widths, frame_w, padding, auto_mode) = info;
         let widths = if widths.len() == cols && cols > 0 {
             widths
         } else {
             vec![(frame_w / cols.max(1) as f32).max(4.0); cols]
         };
-        let heights = table_ops::auto_fit_rows(
-            &cells,
-            rows,
-            cols,
-            &widths,
-            padding,
-            11.0_f32 * 1.25_f32,
-            16.0_f32,
-            2000.0_f32,
-            &Self::table_clipboard_measure,
-        );
-        let total: f32 = heights.iter().sum();
+        // In auto mode the command is the same content-driven recalculation (including merged
+        // cells) the mode applies automatically; legacy tables keep the historical measurement.
+        let legacy_heights = if auto_mode {
+            Vec::new()
+        } else {
+            table_ops::auto_fit_rows(
+                &cells,
+                rows,
+                cols,
+                &widths,
+                padding,
+                table_ops::AUTO_FIT_TABLE_LINE_HEIGHT_PT,
+                table_ops::AUTO_FIT_TABLE_MIN_ROW_HEIGHT_PT,
+                table_ops::AUTO_FIT_TABLE_MAX_ROW_HEIGHT_PT,
+                &Self::table_clipboard_measure,
+            )
+        };
+        let mut total: f32 = legacy_heights.iter().sum();
         self.snapshot_for_undo();
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -13302,9 +13388,14 @@ impl OxidePublisherApp {
             &mut self.doc.pages[self.doc.active_page_idx]
         };
         if let Some(elem) = page.elements.get_mut(&table_id) {
-            elem.height = total.max(1.0_f32);
-            if let ElementPayload::Table { row_heights, .. } = &mut elem.payload {
-                *row_heights = heights;
+            if auto_mode {
+                crate::table_ops::refresh_auto_fit_row_heights(elem);
+                total = elem.height;
+            } else {
+                elem.height = total.max(1.0_f32);
+                if let ElementPayload::Table { row_heights, .. } = &mut elem.payload {
+                    *row_heights = legacy_heights;
+                }
             }
         }
         self.invalidate_dirty_cache();
@@ -13567,6 +13658,9 @@ impl OxidePublisherApp {
                 *cell_formats = formats;
             }
         }
+        if let Some(elem) = page.elements.get_mut(&table_id) {
+            crate::table_ops::refresh_auto_fit_row_heights(elem);
+        }
         self.table_cell_selection = Some(TableCellSelection {
             table_id,
             anchor_row: r0,
@@ -13635,6 +13729,7 @@ impl OxidePublisherApp {
             if let ElementPayload::Table { merged_cells, .. } = &mut elem.payload {
                 *merged_cells = new_merges;
             }
+            crate::table_ops::refresh_auto_fit_row_heights(elem);
         }
         self.invalidate_dirty_cache();
         self.preflight_dirty = true;
@@ -14311,6 +14406,30 @@ mod app_tests {
     }
 
     #[test]
+    fn content_fingerprint_tracks_table_auto_row_heights() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, table_element_for_test(1, 2, 2, 20.0, 100.0));
+        doc.next_element_id = 2;
+        let ps = PrintSetupSettings::default();
+        let base = content_fingerprint(&doc, &ps);
+        // Toggle only the mode flag (heights stay as stored) so this proves the flag itself is
+        // part of the content fingerprint.
+        if let ElementPayload::Table {
+            auto_row_heights, ..
+        } = &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            *auto_row_heights = true;
+        }
+        assert_ne!(
+            content_fingerprint(&doc, &ps),
+            base,
+            "enabling auto-fit rows must dirty the document"
+        );
+    }
+
+    #[test]
     fn content_cache_recomputes_only_on_fingerprint_or_baseline_change() {
         let mut cache = ContentCache::default();
         let mut calls = 0usize;
@@ -14461,6 +14580,7 @@ mod app_tests {
                     .collect(),
                 col_widths: vec![100.0; cols],
                 row_heights: vec![row_height; rows],
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 4.0,
                 border_color: [0, 0, 0, 255],
@@ -14480,6 +14600,27 @@ mod app_tests {
         } = &mut element.payload
         {
             *current = header_rows;
+        }
+    }
+
+    fn set_test_table_auto_row_heights(element: &mut LayoutElement, enabled: bool) {
+        if let ElementPayload::Table {
+            auto_row_heights, ..
+        } = &mut element.payload
+        {
+            *auto_row_heights = enabled;
+        }
+    }
+
+    /// Make every cell of a test table `text` characters long (used to force 2-line wraps at the
+    /// 100 pt test column width: 20 chars * 6.05 pt > 92 pt wrap width).
+    fn fill_test_table_cells(element: &mut LayoutElement, text: &str) {
+        if let ElementPayload::Table { cells, .. } = &mut element.payload {
+            for row in cells.iter_mut() {
+                for cell in row.iter_mut() {
+                    *cell = text.to_string();
+                }
+            }
         }
     }
 
@@ -15013,6 +15154,181 @@ mod app_tests {
         assert_eq!(report.tables_split, 0);
         assert_eq!(doc.pages.len(), 1);
         assert_eq!(serde_json::to_string(&doc).unwrap(), before);
+    }
+
+    #[test]
+    fn auto_paginate_refreshes_auto_rows_before_planning_and_splits_using_them() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let auto_text = "abcdefghijklmnopqrst";
+        // Stored heights (30 * 20 = 600) fit the 720 pt page body, but the 2-line wrapped content
+        // needs 31.5 pt per row (30 * 31.5 = 945), so auto mode must refresh before planning and
+        // then split. Legacy tables with the same stored heights stay untouched (see the
+        // companion test below).
+        let mut table = table_element_for_test(1, 30, 2, 20.0, 36.0);
+        set_test_table_auto_row_heights(&mut table, true);
+        fill_test_table_cells(&mut table, auto_text);
+        doc.pages[0].elements.insert(1, table);
+        doc.next_element_id = 2;
+
+        let report = auto_paginate_tables_in_document(&mut doc);
+        assert!(report.changed());
+        assert_eq!(report.tables_resized, 1);
+        assert_eq!(report.tables_split, 1);
+        assert_eq!(report.tables_moved, 0);
+        assert_eq!(report.pages_inserted, 1);
+        assert_eq!(report.tables_fit_skipped, 0);
+        assert_eq!(report.first_changed_table, Some(1));
+        assert_eq!(doc.pages.len(), 2);
+
+        let first = &doc.pages[0].elements[&1];
+        let ElementPayload::Table {
+            rows: first_rows,
+            row_heights: first_heights,
+            auto_row_heights: first_auto,
+            ..
+        } = &first.payload
+        else {
+            panic!("expected table");
+        };
+        assert_eq!(*first_rows, 22);
+        assert!(*first_auto, "fragments keep the auto-fit mode");
+        assert!(
+            first_heights.iter().all(|h| (h - 31.5).abs() < 0.01),
+            "{first_heights:?}"
+        );
+        assert!((first.height - first_heights.iter().sum::<f32>()).abs() < 0.01);
+        assert!((first.height - 693.0).abs() < 0.01, "{}", first.height);
+
+        let continuation = &doc.pages[1].elements[&2];
+        let ElementPayload::Table {
+            rows: continuation_rows,
+            row_heights: continuation_heights,
+            auto_row_heights: continuation_auto,
+            ..
+        } = &continuation.payload
+        else {
+            panic!("expected table");
+        };
+        assert_eq!(*continuation_rows, 8);
+        assert!(*continuation_auto);
+        assert!(continuation_heights.iter().all(|h| (h - 31.5).abs() < 0.01));
+        assert!((continuation.height - 252.0).abs() < 0.01);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn auto_paginate_keeps_legacy_stored_heights_and_refreshes_fitting_auto_tables() {
+        // Legacy table with the same content and generously small stored heights: Auto-Paginate
+        // must keep the stored heights and see the table as fitting.
+        let mut legacy_doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let mut legacy = table_element_for_test(1, 30, 2, 20.0, 36.0);
+        fill_test_table_cells(&mut legacy, "abcdefghijklmnopqrst");
+        legacy_doc.pages[0].elements.insert(1, legacy);
+        legacy_doc.next_element_id = 2;
+        let before = serde_json::to_string(&legacy_doc).unwrap();
+        let report = auto_paginate_tables_in_document(&mut legacy_doc);
+        assert!(!report.changed());
+        assert_eq!(report.tables_resized, 0);
+        assert_eq!(report.tables_split, 0);
+        assert_eq!(report.tables_fit_skipped, 1);
+        assert_eq!(serde_json::to_string(&legacy_doc).unwrap(), before);
+
+        // A short auto-mode table that fits still gets its stale heights refreshed; no pages are
+        // inserted and the run reports a change (so the caller records one undo step).
+        let mut auto_doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let mut table = table_element_for_test(1, 2, 2, 20.0, 100.0);
+        set_test_table_auto_row_heights(&mut table, true);
+        fill_test_table_cells(&mut table, "abcdefghijklmnopqrst");
+        auto_doc.pages[0].elements.insert(1, table);
+        auto_doc.next_element_id = 2;
+        let report = auto_paginate_tables_in_document(&mut auto_doc);
+        assert!(report.changed());
+        assert_eq!(report.tables_resized, 1);
+        assert_eq!(report.tables_split, 0);
+        assert_eq!(report.pages_inserted, 0);
+        assert_eq!(report.tables_fit_skipped, 1);
+        assert_eq!(auto_doc.pages.len(), 1);
+        let refreshed = &auto_doc.pages[0].elements[&1];
+        let ElementPayload::Table { row_heights, .. } = &refreshed.payload else {
+            panic!("expected table");
+        };
+        assert!(row_heights.iter().all(|h| (h - 31.5).abs() < 0.01));
+        assert!((refreshed.height - 63.0).abs() < 0.01);
+
+        // Master-page auto tables are never paginated or refreshed by Auto-Paginate Tables.
+        let mut master_doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let mut master = table_element_for_test(2, 2, 2, 20.0, 36.0);
+        set_test_table_auto_row_heights(&mut master, true);
+        fill_test_table_cells(&mut master, "abcdefghijklmnopqrst");
+        master_doc.master_page.elements.insert(2, master);
+        let report = auto_paginate_tables_in_document(&mut master_doc);
+        assert!(!report.changed());
+        assert_eq!(report.tables_resized, 0);
+        assert_eq!(report.tables_split, 0);
+        assert_eq!(report.master_tables_skipped, 1);
+        let master_heights = match &master_doc.master_page.elements[&2].payload {
+            ElementPayload::Table { row_heights, .. } => row_heights.clone(),
+            _ => panic!("expected table"),
+        };
+        assert_eq!(master_heights, vec![20.0, 20.0]);
+    }
+
+    #[test]
+    fn split_table_across_pages_plans_auto_mode_with_effective_content_heights() {
+        let content = "abcdefghijklmnopqrst";
+        // Legacy table: stored 20 pt rows (600 total) fit, so no split and heights are untouched.
+        let mut legacy_doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let mut legacy = table_element_for_test(1, 30, 2, 20.0, 36.0);
+        fill_test_table_cells(&mut legacy, content);
+        legacy_doc.pages[0].elements.insert(1, legacy);
+        legacy_doc.next_element_id = 2;
+        assert!(split_table_across_pages(&mut legacy_doc, 0, 1).is_none());
+        assert_eq!(legacy_doc.pages.len(), 1);
+        match &legacy_doc.pages[0].elements[&1].payload {
+            ElementPayload::Table { row_heights, .. } => {
+                assert!(row_heights.iter().all(|h| (*h - 20.0).abs() < 0.01));
+            }
+            _ => panic!("expected table"),
+        }
+
+        // Auto-mode table with the same stale stored heights is planned from content heights.
+        let mut auto_doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let mut table = table_element_for_test(1, 30, 2, 20.0, 36.0);
+        set_test_table_auto_row_heights(&mut table, true);
+        fill_test_table_cells(&mut table, content);
+        auto_doc.pages[0].elements.insert(1, table);
+        auto_doc.next_element_id = 2;
+        let outcome = split_table_across_pages(&mut auto_doc, 0, 1).expect("auto table must split");
+        assert_eq!(outcome.fragment_count, 2);
+        assert_eq!(outcome.pages_inserted, 1);
+        assert_eq!(auto_doc.pages.len(), 2);
+        let first = &auto_doc.pages[0].elements[&1];
+        let ElementPayload::Table {
+            rows: first_rows,
+            row_heights: first_heights,
+            auto_row_heights: first_auto,
+            ..
+        } = &first.payload
+        else {
+            panic!("expected table");
+        };
+        assert_eq!(*first_rows, 22);
+        assert!(*first_auto);
+        assert!(first_heights.iter().all(|h| (h - 31.5).abs() < 0.01));
+        assert!((first.height - 693.0).abs() < 0.01);
+        let continuation = &auto_doc.pages[1].elements[&2];
+        let ElementPayload::Table {
+            rows: continuation_rows,
+            row_heights: continuation_heights,
+            ..
+        } = &continuation.payload
+        else {
+            panic!("expected table");
+        };
+        assert_eq!(*continuation_rows, 8);
+        assert!(continuation_heights.iter().all(|h| (h - 31.5).abs() < 0.01));
+        assert!((continuation.height - 252.0).abs() < 0.01);
+        assert!(auto_doc.validate_for_save().is_ok());
     }
 
     // ---- Style Manager app helpers -----------------------------------------

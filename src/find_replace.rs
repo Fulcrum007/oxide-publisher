@@ -473,6 +473,9 @@ fn replace_in_page(
             }
             _ => {}
         }
+        // Auto-mode tables keep their rows sized to the replaced content; legacy tables (auto
+        // off) are a no-op, preserving their stored heights exactly.
+        crate::table_ops::refresh_auto_fit_row_heights(elem);
     }
     count
 }
@@ -574,7 +577,7 @@ pub fn replace_hit_in_document(
     let Some(element) = element else {
         return false;
     };
-    match (&hit.target, &mut element.payload) {
+    let replaced = match (&hit.target, &mut element.payload) {
         (
             FindTarget::TextFrame,
             ElementPayload::TextFrame {
@@ -608,7 +611,13 @@ pub fn replace_hit_in_document(
             validated_replace_in_text(cell, None, hit.start, hit.end, query, replacement, options)
         }
         _ => false,
+    };
+    if replaced {
+        // A table-cell hit in an auto-mode table refreshes the row heights/frame height in the
+        // same replacement (the caller's single undo snapshot covers it).
+        crate::table_ops::refresh_auto_fit_row_heights(element);
     }
+    replaced
 }
 
 #[cfg(test)]
@@ -679,6 +688,7 @@ mod tests {
                 cells: cell_rows,
                 col_widths: vec![100.0; col_count],
                 row_heights: vec![20.0; row_count],
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 4.0,
                 border_color: [0, 0, 0, 255],
@@ -1499,6 +1509,87 @@ mod tests {
         let hits = find_all(&doc, "{#csv:Name}", &FindOptions::default());
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].target, FindTarget::TableCell { row: 0, col: 0 });
+    }
+
+    #[test]
+    fn table_replacements_refresh_auto_mode_rows_and_leave_legacy_heights() {
+        let long = "word ".repeat(40);
+        // Auto mode: replacing a short cell with wrapped content grows the row/frame height, and
+        // replacing it back shrinks them again.
+        let mut doc = blank_doc();
+        let mut table = table_frame(1, &[&["cat", "x"]]);
+        if let ElementPayload::Table {
+            auto_row_heights, ..
+        } = &mut table.payload
+        {
+            *auto_row_heights = true;
+        }
+        doc.pages[0].elements.insert(1, table);
+        assert_eq!(
+            replace_all_in_document(&mut doc, "cat", &long, &FindOptions::default()),
+            1
+        );
+        let grown = match &doc.pages[0].elements[&1].payload {
+            ElementPayload::Table { row_heights, .. } => row_heights.clone(),
+            _ => panic!("expected table"),
+        };
+        assert!(grown[0] > 20.0, "{grown:?}");
+        assert!(
+            (doc.pages[0].elements[&1].height - grown[0]).abs() < 0.01,
+            "frame height must follow the auto row height"
+        );
+        assert_eq!(
+            replace_all_in_document(&mut doc, &long, "cat", &FindOptions::default()),
+            1
+        );
+        let shrunk = match &doc.pages[0].elements[&1].payload {
+            ElementPayload::Table { row_heights, .. } => row_heights.clone(),
+            _ => panic!("expected table"),
+        };
+        assert!(shrunk[0] < grown[0], "{shrunk:?} vs {grown:?}");
+
+        // Single-hit replacement (used by the Find dialog) refreshes the same way.
+        let mut doc = blank_doc();
+        let mut table = table_frame(1, &[&["dog", "x"]]);
+        if let ElementPayload::Table {
+            auto_row_heights, ..
+        } = &mut table.payload
+        {
+            *auto_row_heights = true;
+        }
+        doc.pages[0].elements.insert(1, table);
+        let hit = find_all(&doc, "dog", &FindOptions::default())
+            .into_iter()
+            .next()
+            .expect("dog hit");
+        assert!(replace_hit_in_document(
+            &mut doc,
+            &hit,
+            "dog",
+            &long,
+            &FindOptions::default()
+        ));
+        let hit_heights = match &doc.pages[0].elements[&1].payload {
+            ElementPayload::Table { row_heights, .. } => row_heights.clone(),
+            _ => panic!("expected table"),
+        };
+        assert!(hit_heights[0] > 20.0, "{hit_heights:?}");
+
+        // Legacy tables keep their stored row heights even when the replaced text is much taller.
+        let mut legacy_doc = blank_doc();
+        legacy_doc.pages[0]
+            .elements
+            .insert(1, table_frame(1, &[&["cat", "x"]]));
+        assert_eq!(
+            replace_all_in_document(&mut legacy_doc, "cat", &long, &FindOptions::default()),
+            1
+        );
+        match &legacy_doc.pages[0].elements[&1].payload {
+            ElementPayload::Table { row_heights, .. } => {
+                assert_eq!(row_heights, &vec![20.0]);
+            }
+            _ => panic!("expected table"),
+        }
     }
 
     #[test]

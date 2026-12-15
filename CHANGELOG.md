@@ -1,5 +1,59 @@
 # Changelog
 
+## [1.21.0] — Content-driven table row auto-fit (2026-12-16)
+
+Tenth phase of the in-process gap work. No DLLs/dependencies/support files. Table JSON gains an
+optional `auto_row_heights` bool with serde default false/omitted-when-false (existing tables are
+unchanged; no schema bump).
+
+### Per-table auto-fit
+- New `ElementPayload::Table::auto_row_heights` (default false, omitted at false so untouched
+  legacy serialization is byte-identical). Hashed in both content fingerprints; repair preserves
+  the flag and refreshes stored auto heights/frame height. New tables (insert/canvas/paste/DOCX/CSV)
+  default false so existing layouts and expectations don't silently change; user opts in via the
+  inspector.
+- Shared 11 pt estimated layout core is reused (`auto_fit_rows`): row height = wrapped line count ×
+  13.75 pt + padding, min 16 pt/max 2000 pt; explicit newlines/Unicode/merge-aware widths handled.
+  Merged-cell origins wrap at summed column width; covered cells are ignored; vertical merge
+  deficits are distributed bottom-up across the spanned rows (each row capped). Frame height is set
+  to the exact sum so renderers do not rescale.
+- Enabling the mode immediately recalculates heights (one inspector undo/dirty step). While on:
+  cell-edit commits, add/remove row/col, merge/split, clipboard/CSV paste, CSV import, Auto-fit
+  Columns/Rows, column/frame width edits, canvas transform release, Find & Replace/spellcheck
+  replacement, repair and Auto-Paginate prepass refresh heights. Disabling keeps current heights
+  and stops recalculation. Manual per-row/frame height controls are disabled while auto mode is on;
+  vertical content-fit resizing snaps back on release. Multi-selection auto-mode edits apply to the
+  primary table only.
+- Auto-Paginate Tables now plans with effective heights: content-fit for auto-mode tables, stored
+  heights for legacy tables. Its report adds `tables_resized` when auto heights changed; split
+  fragments inherit the mode and store planned heights/frame height. Master tables can auto-fit via
+  edit paths but Auto-Paginate never refreshes/paginates them.
+- 11 new tests (574 total): serde default/non-bool rejection/repair refresh, fingerprint, merged/
+  vertical-span/min/newline/Unicode calculations, enable grow/shrink/no-op, disable freeze,
+  Find/Replace triggers, Auto-Paginate legacy-vs-auto planning, master behavior, split fragment
+  inheritance, multi-select primary-only. fmt/clippy clean.
+
+### Live verification
+- Opened the 55-row fixture, selected the table, scrolled to Row Heights and checked **Auto-fit rows
+  to content**. The table frame height changed 13.75 → 24.0625 in, row heights changed 18 →
+  31.5 pt and cells re-wrapped/reflowed to fit their content; the checkbox and tooltip show the
+  opt-in semantics. (This fixture's previous run had 55 fixed rows; enabling auto mode is a
+  deliberate document change.)
+- Installer smoke: silent install → `oxide-diag 1.21.0` → silent uninstall.
+
+### Known residuals
+- **Opt-in and per-table**: `auto_row_heights` defaults false; no global default/auto-enable for
+  new/imported tables. It uses an estimated shared layout (11 pt) rather than backend font metrics;
+  rows are capped at 2000 pt; very tall rows still rely on existing split warnings.
+- Triggers cover the instrumented UI/model paths; direct programmatic cell/structure/width
+  mutations bypass until the next trigger/repair/paginate. Multi-selection auto edits are primary
+  only. Master tables can auto-fit but are never auto-paginated.
+- Continuous page reflow, merging/shrinking table fragments after later edits, row manual-height
+  overrides while auto is on, and split chain synchronization remain out of scope. Auto-Paginate
+  still requires explicit invocation.
+- Remaining phases: next-style/paragraph controls; editable spreads/full sections; full WYSIWYG;
+  PDF/UA semantics/embedded fonts; named history, comments and advanced Find/paste.
+
 ## [1.20.0] — Page-numbering sections (2026-12-16)
 
 Ninth phase of the in-process gap work. No DLLs/dependencies/support files; optional `.oxpub`

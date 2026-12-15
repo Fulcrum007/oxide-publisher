@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.20.0
+# Oxide Studio Publisher Pro 1.21.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -49,7 +49,11 @@ the existing row splitter, with one undo and no continuous reflow. Version 1.20 
 sections**: section starts with their own format/start/show-on-first-page settings, section-aware
 `{#page}`/`{#p}`/`{#serial}` tokens, page-mutation coherence, and section management in the Page
 Numbering dialog. Per-section headers/footers/setups, masters and editable spreads remain future
-work. Version 1.5 "Productivity"
+work. Version 1.21 adds opt-in **content-driven table row auto-fit** (`auto_row_heights`): row
+heights/frame height follow wrapped 11 pt cell text, merge-aware, refreshed on cell edits, structure
+changes, column widths, CSV/paste, Find/Replace and Auto-Paginate; manual row heights are disabled
+while on. Existing tables stay on stored heights unless the Table inspector checkbox is enabled.
+Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -291,6 +295,14 @@ and the HIG/Fluent rationale.
   command and skipped/unfixable/limit cases reported. Fragments are ordinary Table elements
   storing the effective header count they contain; a later split of a continuation repeats its
   own stored headers once (no double repetition).
+  **Auto-fit rows to content** (Table inspector Row Heights; persisted `auto_row_heights`, default
+  false/omitted on legacy files): row heights and frame height follow wrapped 11 pt cell text using
+  the shared layout estimate, including merged-cell spanned widths and vertical-merge row-height
+  deficits. Enabling recalculates immediately; cell edits, structure changes, column widths,
+  CSV/paste, Find & Replace/spellcheck edits and Auto-Paginate Tables refresh them. Manual frame/
+  row heights are disabled while auto mode is on; disabling keeps current heights. Auto-Paginate
+  Tables uses content heights for auto-mode tables during planning/splitting (report notes tables
+  resized); legacy tables keep stored heights.
 - **Snippets & Custom Templates** (File/Insert → Templates & Snippets…): save the current
   selection as a reusable snippet (relative positions, groups and fresh IDs on insert), save the
   current document as a named template (also listed under File → New from Template), and delete
@@ -340,7 +352,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 563 unit tests at the time of writing
+cargo test                              # 574 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -457,12 +469,13 @@ configured. Without a certificate the artifacts are unsigned.
   canvas; vector export substitutes base-14 fonts and turns unsupported WinAnsi glyphs into `?`.
   Table cell text wraps in canvas, raster PDF and (since v1.11) vector PDF. The vector path uses
   a 10 pt base-14 estimate and centers multi-line blocks while canvas top-aligns, so line breaks
-  and vertical placement can differ; row heights do not auto-grow except via the estimated
-  Auto-fit rows command. Table pagination still produces explicit fragments: Word import splits
-  overflowing tables and repeats detected header rows; the per-table command and document-wide
-  Auto-Paginate Tables use stored row heights and header counts. There is no continuous reflow
-  after later edits, no merging/shrinking when rows later fit, and no content-aware row-height
-  planning different from the displayed stored heights.
+  and vertical placement can differ. Legacy tables use stored row heights (manual Auto-fit Rows
+  stays available); an opt-in Table inspector **Auto-fit rows to content** mode recalculates
+  content-driven heights and frame height on edits. Table pagination still produces explicit
+  fragments: Word import splits overflowing tables and repeats detected header rows; the per-table
+  command and document-wide Auto-Paginate Tables use stored heights for legacy tables and effective
+  content heights for auto-mode tables. There is no continuous reflow after later edits and no
+  merging/shrinking when rows later fit; auto mode does not create/move pages itself.
 - **Typography & table scope (v1.6).** These are intentionally focused implementations:
   - **Paragraph styles** are linked to story heads through `paragraph_style_id`. Saving a style
     updates linked frames; continuation frames always follow their head frame, so applying a
@@ -668,10 +681,10 @@ configured. Without a certificate the artifacts are unsigned.
   - **v1.13 table pagination**:
     - DOCX import splits overflowing tables automatically, but only at Word page/column flow
       boundaries and with repeated leading `tblHeader` rows. The native **Split Table Across Pages**
-      command is an explicit one-time operation: it uses current stored row heights (run
-      Auto-fit Rows first for content-accurate heights), inserts continuation pages after the
-      source page, does not reflow other objects or reuse later pages, and leaves page labels
-      unrenumbered. Repeated header rows are independent table rows—editing a header on one
+      command is an explicit one-time operation: legacy tables use stored row heights (run
+      Auto-fit Rows first for content-accurate heights); auto-mode tables use content-fit heights.
+      It inserts continuation pages after the source page, does not reflow other objects
+      or reuse later pages, and leaves page labels unrenumbered. Repeated header rows are independent table rows—editing a header on one
       fragment does not update its copies. Header counts are now persisted (`header_rows`, v1.19);
       a fragment stores the effective count it contains so a later split does not double-repeat.
       Later edits still do not auto-reflow.
@@ -681,12 +694,14 @@ configured. Without a certificate the artifacts are unsigned.
       zero repeated headers. Header and single rows taller than a page are best-effort and can
       overflow. Continuation fragments are not in the first fragment's group. Alt-row stripe phase
       can shift on native fragments because renderers stripe by local row parity; DOCX imports have
-      no table fills. Table text wrap metrics still differ between canvas/raster/vector PDF, and
-      rows still do not auto-grow after content edits (Auto-fit Rows remains a manual command).
+      no table fills. Table text wrap metrics still differ between canvas/raster/vector PDF. Rows
+      auto-grow/shrink after content edits only when the per-table auto-fit mode is enabled
+      (v1.21); legacy tables keep stored heights and Auto-fit Rows remains manual.
   - **v1.14 style-manager and editor-preview limits**:
-    - **Style Manager** edits named paragraph style definitions only: based-on inheritance now
-      exists, but next-style, character styles, table/object styles and paragraph spacing/keep/tabs
-      do not. Name/definition/base edits are staged and applied with one undo; shadow blur is
+    - **Style Manager** edits named paragraph style definitions only: based-on inheritance and the
+      Character Style Manager exist, but next-style, table/object styles and paragraph
+      spacing/keep/tabs do not. Name/definition/base edits are staged and applied with one undo;
+      shadow blur is
       preserved rather than editable; deletion is immediate (undoable) with no confirmation dialog.
       Usage counts include linked frames on pages/master; the manager does not rewrite frames that
       were detached or carry direct overrides. Changing a style uses the existing resolved
@@ -755,9 +770,9 @@ configured. Without a certificate the artifacts are unsigned.
       caps can skip tables, reported in the command status; a row taller than a page may split
       with warnings rather than loop. `header_rows` is persisted (0 on legacy files) and
       included in fingerprints/thumbnail hashes; fragments store the effective repeated count they
-      contain. The command uses **stored** row heights for capacity (manual Auto-fit Rows first for
-      content-accurate heights); it does not grow rows to fit content or use a different planning
-      height from display. Repeated header copies remain independent tables. Vertical merge/
+      contain. Legacy tables use **stored** row heights; v1.21 auto-mode tables recalculate
+      content-driven heights before planning, so split capacity and display agree. Repeated header
+      copies remain independent tables. Vertical merge/
       header fallbacks, alt-row stripe phase and stored-height row sizing remain as in v1.13.
       Undo/command wrapper is clone-based; pure/document-level behavior and split paths are tested,
       but the app-instance command is not unit-tested (live UI verified).
@@ -775,16 +790,28 @@ configured. Without a certificate the artifacts are unsigned.
       implemented. Section numbering is not printed inside PDF structure tags (PDF/UA tag
       semantics remain general). Command UI is clone/undo-session based; app-level tests cover
       fingerprint/reorder, and the editor path was live-verified.
-  - **Still external/backlog after v1.20:** next-style, paragraph controls (spacing/keep/tabs),
-    table/cell/object styles, continuous table reflow/merge and true content-driven row growth,
-    editable spreads, automatic page flow on overflow, per-section headers/footers and page
-    setups/odd-even/first-page variants, multiple master pages, fields/TOC/cross-references/
-    footnotes, comments/track changes, resize-handle snapping, advanced formatting/regex Find &
-    Replace, paste options, PDF/UA features (embedded fonts, heading/table roles, reading-order
-    controls/checker), PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version
-    history, command palette/custom shortcuts, batch background removal/batch relink, per-row merge
-    image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable
-    group-level numeric transforms in the inspector.
+  - **v1.21 table auto-fit limits**:
+    - **Opt-in, per table**: `auto_row_heights` defaults false; new/imported tables do not enable it
+      automatically, so legacy/new tables keep stored heights until the inspector checkbox is
+      checked. It uses the shared 11 pt estimated layout core, not GDI+/base-14 metrics; row height
+      is capped at 2000 pt, merged-cell widths and vertical-span deficits are handled, but the
+      estimate can differ from rendered wrap on other backends. When on, manual row/frame heights
+      are disabled/overridden and vertical canvas resizing snaps back to content; multi-selection
+      auto-mode edits apply to the primary table only. Disabling keeps the current heights.
+      Recalculation triggers cover cell edit commits, add/remove row/col, merge/split, paste/CSV,
+      column widths, transform release, Find/Replace, spellcheck and Auto-Paginate; direct
+      programmatic model mutation bypasses triggers until the next trigger/repair/paginate. Master
+      tables auto-fit on edit paths but Auto-Paginate never refreshes/paginates them. Continuous
+      page reflow/merge fragments after later edits remains out of scope.
+  - **Still external/backlog after v1.21:** next-style, paragraph controls (spacing/keep/tabs),
+    table/cell/object styles, continuous table reflow/merge, editable spreads, automatic page flow
+    on overflow, per-section headers/footers and page setups/odd-even/first-page variants, multiple
+    master pages, fields/TOC/cross-references/footnotes, comments/track changes, resize-handle
+    snapping, advanced formatting/regex Find & Replace, paste options, PDF/UA features (embedded
+    fonts, heading/table roles, reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/
+    PDF-X/embedded fonts, named/persisted version history, command palette/custom shortcuts, batch
+    background removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
+    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

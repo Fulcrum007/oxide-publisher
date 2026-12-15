@@ -4285,6 +4285,7 @@ impl OxidePublisherApp {
         // In-Place Inline Table Cell Editing
         if let Some((table_id, cell_r, cell_c)) = self.editing_table_cell {
             let mut finish_table_edit = false;
+            let mut table_cell_text_changed = false;
             {
                 let page = if self.doc.editing_master_page {
                     &mut self.doc.master_page
@@ -4422,6 +4423,7 @@ impl OxidePublisherApp {
                                 }
                                 if resp.changed() {
                                     cells[base_r][base_c] = cell_text;
+                                    table_cell_text_changed = true;
                                 }
                                 // End cell editing when focus is lost (clicked a panel/tab) so global
                                 // shortcuts aren't silently disabled by a stale editing_table_cell.
@@ -4459,6 +4461,18 @@ impl OxidePublisherApp {
                     }
                 } else {
                     finish_table_edit = true;
+                }
+            }
+            // Cell text commits on every change in the existing inline editor; refresh auto-mode
+            // row heights/frame height in the same edit (and the same pre-edit undo snapshot).
+            if table_cell_text_changed {
+                let page = if self.doc.editing_master_page {
+                    &mut self.doc.master_page
+                } else {
+                    &mut self.doc.pages[self.doc.active_page_idx]
+                };
+                if let Some(elem) = page.elements.get_mut(&table_id) {
+                    crate::table_ops::refresh_auto_fit_row_heights(elem);
                 }
             }
             if finish_table_edit {
@@ -4590,6 +4604,7 @@ impl OxidePublisherApp {
                         ],
                         col_widths: vec![w / 3.0, w / 3.0, w / 3.0],
                         row_heights: vec![h / 3.0, h / 3.0, h / 3.0],
+                        auto_row_heights: false,
                         header_rows: 0,
                         cell_padding_pt: 4.0_f32,
                         border_color: [180, 200, 225, 255],
@@ -6172,6 +6187,9 @@ impl OxidePublisherApp {
                                         }
                                     }
                                 }
+                                // Auto-fit table rows follow their content again once a transform
+                                // ends; legacy tables are untouched.
+                                crate::table_ops::refresh_auto_fit_row_heights(elem);
                             }
                         }
                         self.preflight_issues = PreflightEngine::audit(&self.doc);
@@ -11694,6 +11712,7 @@ mod tests {
                 ],
                 col_widths: vec![50.0, 50.0],
                 row_heights: vec![50.0, 50.0],
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 4.0,
                 border_color: [0, 0, 0, 255],
@@ -11961,6 +11980,7 @@ mod tests {
             cells: vec![vec![String::new(); 2]; 2],
             col_widths: vec![50.0, 50.0],
             row_heights: vec![25.0, 25.0],
+            auto_row_heights: false,
             header_rows: 0,
             cell_padding_pt: 4.0,
             border_color: [180, 200, 225, 255],

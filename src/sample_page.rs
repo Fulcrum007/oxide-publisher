@@ -273,6 +273,7 @@ pub fn sample_print_test_document() -> PublisherDocument {
             cells,
             col_widths,
             row_heights,
+            auto_row_heights: false,
             header_rows: 0,
             cell_padding_pt: 4.0,
             border_color: [40, 40, 40, 255],

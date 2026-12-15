@@ -6802,6 +6802,7 @@ mod tests {
                 cells,
                 col_widths,
                 row_heights,
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: padding,
                 border_color: [0, 0, 0, 255],

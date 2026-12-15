@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{MAX_TABLE_COLS, MAX_TABLE_ROWS};
+use crate::model::{ElementPayload, LayoutElement, MAX_TABLE_COLS, MAX_TABLE_ROWS};
 use crate::text_layout::{layout_text, TextLayoutInput, TextMeasurer};
 
 /// Fallback column width (pt) used when a caller has no usable track for a column.
@@ -41,6 +41,30 @@ pub const TABLE_LINE_HEIGHT_FACTOR: f32 = 1.25;
 
 /// Smallest track returned by the auto-fit helpers when every computed value would be zero.
 pub const MIN_TRACK_PT: f32 = 1.0;
+
+/// Minimum row height (pt) used by the persisted content-driven auto-fit mode. Matches the
+/// manual "Auto-fit Rows" command so enabling the mode and running the command agree.
+pub const AUTO_FIT_TABLE_MIN_ROW_HEIGHT_PT: f32 = 16.0;
+
+/// Maximum row height (pt) used by the persisted content-driven auto-fit mode. A row taller than
+/// this is clamped; the pagination helpers still warn when such a row cannot fit a page body.
+pub const AUTO_FIT_TABLE_MAX_ROW_HEIGHT_PT: f32 = 2000.0;
+
+/// Effective line height used by the persisted content-driven auto-fit mode (11 pt × 1.25),
+/// matching the manual "Auto-fit Rows" command and the table renderers.
+pub const AUTO_FIT_TABLE_LINE_HEIGHT_PT: f32 = TABLE_FONT_SIZE_PT * TABLE_LINE_HEIGHT_FACTOR;
+
+/// Average glyph advance (em) used by the deterministic table text-width estimate (preflight and
+/// the Auto-fit Columns / Rows commands use the same 0.55 em approximation).
+pub const TABLE_TEXT_MEASURE_EM: f32 = 0.55;
+
+/// Deterministic unwrapped width estimate (pt) for one line of table-cell text at 11 pt.
+///
+/// This is the same `chars * 11 pt * 0.55 em` approximation used by preflight and the manual
+/// Auto-fit Columns/Rows commands; the wrapped line count itself comes from [`layout_text`].
+pub fn approx_table_text_width(text: &str) -> f32 {
+    text.chars().count() as f32 * TABLE_FONT_SIZE_PT * TABLE_TEXT_MEASURE_EM
+}
 
 // ============================================================================
 // 1. Clipboard / CSV parsing
@@ -1138,6 +1162,7 @@ fn auto_fit_rows_impl(
     line_height_factor: f32,
     min_h: f32,
     max_h: f32,
+    merges: &[MergedCell],
     measure: &dyn Fn(&str) -> f32,
 ) -> Vec<f32> {
     let rows = rows.min(MAX_TABLE_ROWS);
@@ -1157,41 +1182,131 @@ fn auto_fit_rows_impl(
     };
     let line_height = (font_size * line_height_factor).max(0.01);
     let measurer = CallbackMeasurer { measure };
+    let normalized_merges = normalize_merges(rows, cols, merges);
+    // For each grid position, the index of the merge that covers it (`usize::MAX` when not
+    // merged). Covered cells are skipped; a merge origin uses the sum of its spanned column
+    // widths for wrapping and, for vertical spans, ensures the summed row heights can hold it.
+    // The common unmerged case avoids allocating a grid-sized lookup table.
+    let mut merge_at: Vec<usize> = if normalized_merges.is_empty() {
+        Vec::new()
+    } else {
+        vec![usize::MAX; rows.saturating_mul(cols)]
+    };
+    for (index, merge) in normalized_merges.iter().enumerate() {
+        let row_end = merge.row.saturating_add(merge.row_span).min(rows);
+        let col_end = merge.col.saturating_add(merge.col_span).min(cols);
+        for row in merge.row..row_end {
+            for col in merge.col..col_end {
+                if let Some(slot) = merge_at.get_mut(row * cols + col) {
+                    *slot = index;
+                }
+            }
+        }
+    }
+    let sanitized_widths: Vec<f32> = (0..cols)
+        .map(|col| {
+            col_widths
+                .get(col)
+                .copied()
+                .and_then(sanitize_track_candidate)
+                .unwrap_or(DEFAULT_COL_WIDTH_PT)
+        })
+        .collect();
+    let width_of = |start: usize, span: usize| -> f32 {
+        (start..start.saturating_add(span).min(cols))
+            .map(|col| {
+                sanitized_widths
+                    .get(col)
+                    .copied()
+                    .unwrap_or(DEFAULT_COL_WIDTH_PT)
+            })
+            .sum()
+    };
+    let lines_for = |text: &str, width: f32| -> usize {
+        if text.is_empty() {
+            1
+        } else {
+            let available_width = (width - 2.0 * pad).max(1.0);
+            let input = TextLayoutInput {
+                text,
+                frame_width: available_width,
+                frame_height: 0.0,
+                padding_pt: [0.0; 4],
+                columns: 1,
+                column_gutter_pt: 0.0,
+                font_size,
+                line_height_factor,
+                auto_shrink: false,
+            };
+            layout_text(&input, &measurer).total_lines.max(1)
+        }
+    };
+    let height_for = |lines: usize| -> f32 {
+        let raw = lines as f64 * line_height as f64 + pad as f64;
+        clamp_track(raw, min, max)
+    };
     let mut out: Vec<f32> = Vec::with_capacity(rows);
     for row_idx in 0..rows {
         let row_cells = cells.get(row_idx);
         let mut max_lines = 1usize;
         for col in 0..cols {
+            // Skip covered cells and origins of vertical merges (handled in the span pass);
+            // every other cell wraps using its effective (possibly horizontally merged) width.
+            let (span_cols, skip) = match merge_at.get(row_idx * cols + col).copied() {
+                Some(index) if index != usize::MAX => {
+                    let merge = &normalized_merges[index];
+                    if merge.row != row_idx || merge.col != col || merge.row_span > 1 {
+                        (1usize, true)
+                    } else {
+                        (merge.col_span.max(1), false)
+                    }
+                }
+                _ => (1usize, false),
+            };
+            if skip {
+                continue;
+            }
             let text = row_cells
                 .and_then(|row| row.get(col))
                 .map(String::as_str)
                 .unwrap_or("");
-            let lines = if text.is_empty() {
-                1
-            } else {
-                let col_width = col_widths
-                    .get(col)
-                    .copied()
-                    .and_then(sanitize_track_candidate)
-                    .unwrap_or(DEFAULT_COL_WIDTH_PT);
-                let available_width = (col_width - 2.0 * pad).max(1.0);
-                let input = TextLayoutInput {
-                    text,
-                    frame_width: available_width,
-                    frame_height: 0.0,
-                    padding_pt: [0.0; 4],
-                    columns: 1,
-                    column_gutter_pt: 0.0,
-                    font_size,
-                    line_height_factor,
-                    auto_shrink: false,
-                };
-                layout_text(&input, &measurer).total_lines.max(1)
-            };
+            let lines = lines_for(text, width_of(col, span_cols));
             max_lines = max_lines.max(lines);
         }
-        let raw = max_lines as f64 * line_height as f64 + pad as f64;
-        out.push(clamp_track(raw, min, max));
+        out.push(height_for(max_lines));
+    }
+    // Vertically merged cells: if the rows they span are together shorter than the wrapped
+    // content requires, distribute the deficit from the last spanned row upward, never exceeding
+    // each row's maximum. This makes the summed height cover the merged text without shrinking
+    // any row below its own content requirement.
+    for merge in &normalized_merges {
+        if merge.row_span <= 1 {
+            continue;
+        }
+        let row_end = merge.row.saturating_add(merge.row_span).min(rows);
+        if merge.row >= row_end {
+            continue;
+        }
+        let text = cells
+            .get(merge.row)
+            .and_then(|row| row.get(merge.col))
+            .map(String::as_str)
+            .unwrap_or("");
+        let required = height_for(lines_for(text, width_of(merge.col, merge.col_span.max(1))));
+        let current: f32 = out[merge.row..row_end].iter().sum();
+        let mut deficit = required - current;
+        if deficit <= 0.0001 {
+            continue;
+        }
+        for row_idx in (merge.row..row_end).rev() {
+            if deficit <= 0.0 {
+                break;
+            }
+            let room = (max - out[row_idx]).max(0.0);
+            let add = deficit.min(room);
+            out[row_idx] += add;
+            deficit -= add;
+        }
     }
     out
 }
@@ -1238,6 +1353,7 @@ pub fn auto_fit_rows(
         line_height_factor,
         min_h,
         max_h,
+        &[],
         measure,
     )
 }
@@ -1269,8 +1385,196 @@ pub fn auto_fit_rows_with_style(
         line_height_factor,
         min_h,
         max_h,
+        &[],
         measure,
     )
+}
+
+/// Auto-fit row heights while respecting merged cells.
+///
+/// Wrapping, padding, clamping and the line-height derivation are identical to [`auto_fit_rows`].
+/// Merged origins wrap using the summed width of every column they span (so a horizontal merge
+/// makes its text need fewer lines); covered cells are ignored even if they still contain stale
+/// text. A cell that spans multiple rows contributes its required height to the sum of those rows:
+/// if the rows' own content requirements are shorter, the deficit is added from the last spanned
+/// row upward without exceeding `max_h` on any row. Row heights are always finite and positive.
+#[allow(clippy::too_many_arguments)]
+pub fn auto_fit_rows_with_merges(
+    cells: &[Vec<String>],
+    rows: usize,
+    cols: usize,
+    col_widths: &[f32],
+    padding_pt: f32,
+    line_height_pt: f32,
+    min_h: f32,
+    max_h: f32,
+    merges: &[MergedCell],
+    measure: &dyn Fn(&str) -> f32,
+) -> Vec<f32> {
+    let line_height_factor = if line_height_pt.is_finite() && line_height_pt > 0.0 {
+        (line_height_pt / TABLE_FONT_SIZE_PT).clamp(0.05, 100.0)
+    } else {
+        TABLE_LINE_HEIGHT_FACTOR
+    };
+    auto_fit_rows_impl(
+        cells,
+        rows,
+        cols,
+        col_widths,
+        padding_pt,
+        TABLE_FONT_SIZE_PT,
+        line_height_factor,
+        min_h,
+        max_h,
+        merges,
+        measure,
+    )
+}
+
+/// Compute the content-driven row heights for a table using the persisted auto-fit rules:
+/// 11 pt text, 1.25 line height, the table's cell padding, the table's column widths (falling
+/// back to an equal share of `elem_width` when the tracks are missing) and merged-cell widths.
+///
+/// Missing/invalid column tracks use the same per-column fallback as [`auto_fit_rows`].
+fn auto_fit_table_row_heights(
+    elem_width: f32,
+    rows: usize,
+    cols: usize,
+    cells: &[Vec<String>],
+    col_widths: &[f32],
+    padding_pt: f32,
+    merged_cells: &[MergedCell],
+) -> Vec<f32> {
+    let widths = if cols > 0 && col_widths.len() == cols {
+        col_widths.to_vec()
+    } else {
+        vec![(elem_width / (cols.max(1) as f32)).max(4.0); cols]
+    };
+    auto_fit_rows_with_merges(
+        cells,
+        rows,
+        cols,
+        &widths,
+        padding_pt,
+        AUTO_FIT_TABLE_LINE_HEIGHT_PT,
+        AUTO_FIT_TABLE_MIN_ROW_HEIGHT_PT,
+        AUTO_FIT_TABLE_MAX_ROW_HEIGHT_PT,
+        merged_cells,
+        &approx_table_text_width,
+    )
+}
+
+/// Effective row heights a table occupies for rendering and pagination: the persisted
+/// content-driven heights when `auto_row_heights` is on, otherwise the stored `row_heights`.
+///
+/// This never mutates the element, so read-only planners (page-overflow checks, split
+/// availability) can use the same values a later split or refresh will store.
+pub fn effective_table_row_heights(elem: &LayoutElement) -> Vec<f32> {
+    let ElementPayload::Table {
+        rows,
+        cols,
+        cells,
+        col_widths,
+        row_heights,
+        cell_padding_pt,
+        merged_cells,
+        auto_row_heights,
+        ..
+    } = &elem.payload
+    else {
+        return Vec::new();
+    };
+    if *auto_row_heights {
+        auto_fit_table_row_heights(
+            elem.width,
+            *rows,
+            *cols,
+            cells,
+            col_widths,
+            *cell_padding_pt,
+            merged_cells,
+        )
+    } else {
+        row_heights.clone()
+    }
+}
+
+/// Recompute and store content-driven row heights (and the table frame height) for an auto-mode
+/// table. Returns true when a stored height changed. Legacy tables (`auto_row_heights == false`)
+/// and non-tables are left untouched (returns false).
+///
+/// The height is written as the exact sum of the stored row heights so renderers never have to
+/// rescale rows, and the frame grows/shrinks with the content. Row heights are clamped per row by
+/// the shared auto-fit rules (minimum 16 pt, maximum 2000 pt); a resulting row taller than a page
+/// body is left as-is so the existing pagination warnings/fallbacks still apply.
+pub fn refresh_auto_fit_row_heights(elem: &mut LayoutElement) -> bool {
+    let elem_width = elem.width;
+    let elem_height = elem.height;
+    let mut result: Option<(f32, bool)> = None;
+    if let ElementPayload::Table {
+        rows,
+        cols,
+        cells,
+        col_widths,
+        row_heights,
+        cell_padding_pt,
+        merged_cells,
+        auto_row_heights,
+        ..
+    } = &mut elem.payload
+    {
+        if *auto_row_heights {
+            let heights = auto_fit_table_row_heights(
+                elem_width,
+                *rows,
+                *cols,
+                cells,
+                col_widths,
+                *cell_padding_pt,
+                merged_cells,
+            );
+            let total: f32 = heights.iter().sum::<f32>().max(1.0);
+            let heights_changed = row_heights.len() != heights.len()
+                || row_heights
+                    .iter()
+                    .zip(&heights)
+                    .any(|(old, new)| old.to_bits() != new.to_bits());
+            let changed = heights_changed || elem_height.to_bits() != total.to_bits();
+            *row_heights = heights;
+            result = Some((total, changed));
+        }
+    }
+    if let Some((total, changed)) = result {
+        elem.height = total;
+        changed
+    } else {
+        false
+    }
+}
+
+/// Toggle the persisted content-driven row auto-fit mode on a table element.
+///
+/// Enabling immediately recomputes and stores the content-required row heights and frame height;
+/// disabling leaves the current heights exactly as they are and stops future recalculation.
+/// Returns true only when the mode flag actually changed (so the UI can record one undo step).
+pub fn set_table_auto_row_heights(elem: &mut LayoutElement, enabled: bool) -> bool {
+    let changed = match &mut elem.payload {
+        ElementPayload::Table {
+            auto_row_heights, ..
+        } => {
+            if *auto_row_heights == enabled {
+                false
+            } else {
+                *auto_row_heights = enabled;
+                true
+            }
+        }
+        _ => false,
+    };
+    if changed && enabled {
+        refresh_auto_fit_row_heights(elem);
+    }
+    changed
 }
 
 // ============================================================================
@@ -3267,6 +3571,266 @@ mod tests {
         assert_eq!(via_pt, vec![13.75 + 4.0]);
         assert_eq!(styled, vec![24.0]);
         assert_eq!(via_pt, vec![17.75]);
+    }
+
+    // ---- persisted content-driven auto-fit mode ----------------------------
+
+    fn auto_table_element(
+        rows_n: usize,
+        cols_n: usize,
+        cells: Vec<Vec<String>>,
+        col_widths: Vec<f32>,
+        row_heights: Vec<f32>,
+        padding_pt: f32,
+    ) -> LayoutElement {
+        let height = row_heights.iter().sum::<f32>().max(1.0);
+        let width = col_widths.iter().sum::<f32>().max(1.0);
+        LayoutElement {
+            id: 1,
+            name: "Auto table".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::Table {
+                rows: rows_n,
+                cols: cols_n,
+                cells,
+                col_widths,
+                row_heights,
+                auto_row_heights: false,
+                header_rows: 0,
+                cell_padding_pt: padding_pt,
+                border_color: [0, 0, 0, 255],
+                border_width: 1.0,
+                header_fill: None,
+                alt_row_fill: None,
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
+            },
+        }
+    }
+
+    fn auto_table_row_heights(elem: &LayoutElement) -> Vec<f32> {
+        match &elem.payload {
+            ElementPayload::Table { row_heights, .. } => row_heights.clone(),
+            _ => panic!("expected table"),
+        }
+    }
+
+    #[test]
+    fn auto_fit_rows_with_merges_uses_spanning_width_and_ignores_covered_cells() {
+        // 10 chars at 6 pt each = 60 pt. A 50 pt column leaves 42 pt for wrapping (2 lines),
+        // while a horizontal span over both 50 pt columns leaves 92 pt (1 line).
+        let cells = rows(&[&["abcdefghij", ""]]);
+        let plain = auto_fit_rows(
+            &cells,
+            1,
+            2,
+            &[50.0, 50.0],
+            4.0,
+            14.0,
+            5.0,
+            100.0,
+            &measure_chars,
+        );
+        assert_eq!(plain, vec![32.0]);
+        let merged = auto_fit_rows_with_merges(
+            &cells,
+            1,
+            2,
+            &[50.0, 50.0],
+            4.0,
+            14.0,
+            5.0,
+            100.0,
+            &[merge(0, 0, 1, 2)],
+            &measure_chars,
+        );
+        assert_eq!(merged, vec![18.0]);
+
+        // Stale text in a covered cell must not make the row taller.
+        let stale = rows(&[&["a", "abcdefghij"]]);
+        let heights = auto_fit_rows_with_merges(
+            &stale,
+            1,
+            2,
+            &[50.0, 50.0],
+            4.0,
+            14.0,
+            5.0,
+            100.0,
+            &[merge(0, 0, 1, 2)],
+            &measure_chars,
+        );
+        assert_eq!(heights, vec![18.0]);
+
+        // With no merges the new function is identical to the historical auto-fit.
+        assert_eq!(
+            auto_fit_rows_with_merges(
+                &stale,
+                1,
+                2,
+                &[50.0, 50.0],
+                4.0,
+                14.0,
+                5.0,
+                100.0,
+                &[],
+                &measure_chars
+            ),
+            auto_fit_rows(
+                &stale,
+                1,
+                2,
+                &[50.0, 50.0],
+                4.0,
+                14.0,
+                5.0,
+                100.0,
+                &measure_chars
+            )
+        );
+    }
+
+    #[test]
+    fn auto_fit_rows_with_merges_spreads_vertical_span_requirement_across_rows() {
+        // 26 chars at 7 chars/line = 4 lines * 14 pt + 4 pt = 60 pt; each row alone needs 18 pt.
+        let cells = rows(&[&["abcdefghijklmnopqrstuvwxyz"], &[""]]);
+        let heights = auto_fit_rows_with_merges(
+            &cells,
+            2,
+            1,
+            &[50.0],
+            4.0,
+            14.0,
+            5.0,
+            100.0,
+            &[merge(0, 0, 2, 1)],
+            &measure_chars,
+        );
+        assert!(
+            heights.iter().all(|height| *height >= 18.0 - 0.01),
+            "{heights:?}"
+        );
+        assert!(approx(heights.iter().sum::<f32>(), 60.0), "{heights:?}");
+
+        // Per-row maximum still clamps the spanned total to the rows' combined room (2 * 40).
+        let capped = auto_fit_rows_with_merges(
+            &cells,
+            2,
+            1,
+            &[50.0],
+            4.0,
+            14.0,
+            5.0,
+            40.0,
+            &[merge(0, 0, 2, 1)],
+            &measure_chars,
+        );
+        assert!(
+            capped.iter().all(|height| *height <= 40.0 + 0.01),
+            "{capped:?}"
+        );
+        assert!(approx(capped.iter().sum::<f32>(), 40.0), "{capped:?}");
+    }
+
+    #[test]
+    fn auto_mode_enable_grows_shrinks_and_disable_freezes_heights() {
+        let cells = rows(&[&["short"]]);
+        let mut elem = auto_table_element(1, 1, cells, vec![100.0], vec![10.0], 4.0);
+        // A legacy table is never recalculated by the generic refresh.
+        assert!(!refresh_auto_fit_row_heights(&mut elem));
+        assert_eq!(auto_table_row_heights(&elem), vec![10.0]);
+        assert_eq!(elem.height, 10.0);
+        assert_eq!(effective_table_row_heights(&elem), vec![10.0]);
+
+        // Enabling immediately grows the short stored row to its content height.
+        assert!(set_table_auto_row_heights(&mut elem, true));
+        let enabled = auto_table_row_heights(&elem);
+        assert!(enabled[0] > 10.0, "{enabled:?}");
+        assert!(approx(elem.height, enabled.iter().sum::<f32>()));
+        assert!(approx(effective_table_row_heights(&elem)[0], enabled[0]));
+        // Re-enabling and re-refreshing are no-ops.
+        assert!(!set_table_auto_row_heights(&mut elem, true));
+        assert!(!refresh_auto_fit_row_heights(&mut elem));
+
+        // Content edits grow and shrink the row and frame height (the edit paths call refresh).
+        if let ElementPayload::Table { cells, .. } = &mut elem.payload {
+            cells[0][0] = "x".repeat(100);
+        }
+        assert!(refresh_auto_fit_row_heights(&mut elem));
+        let grown = auto_table_row_heights(&elem);
+        assert!(grown[0] > enabled[0], "{grown:?}");
+        assert!(approx(elem.height, grown.iter().sum::<f32>()));
+        if let ElementPayload::Table { cells, .. } = &mut elem.payload {
+            cells[0][0] = "short".to_string();
+        }
+        assert!(refresh_auto_fit_row_heights(&mut elem));
+        let shrunk = auto_table_row_heights(&elem);
+        assert!(approx(shrunk[0], enabled[0]), "{shrunk:?}");
+        assert!(approx(elem.height, enabled.iter().sum::<f32>()));
+
+        // Disabling keeps the current heights and stops recalculation.
+        let before_disable = shrunk.clone();
+        assert!(set_table_auto_row_heights(&mut elem, false));
+        if let ElementPayload::Table { cells, .. } = &mut elem.payload {
+            cells[0][0] = "x".repeat(100);
+        }
+        assert!(!refresh_auto_fit_row_heights(&mut elem));
+        assert_eq!(auto_table_row_heights(&elem), before_disable);
+        assert_eq!(effective_table_row_heights(&elem), before_disable);
+        assert!(!set_table_auto_row_heights(&mut elem, false));
+    }
+
+    #[test]
+    fn auto_mode_minimum_newline_unicode_and_merged_width() {
+        // Empty text with zero padding: one 13.75 pt line, clamped to the 16 pt minimum.
+        let mut empty = auto_table_element(1, 1, rows(&[&[""]]), vec![100.0], vec![5.0], 0.0);
+        assert!(set_table_auto_row_heights(&mut empty, true));
+        assert_eq!(
+            auto_table_row_heights(&empty),
+            vec![AUTO_FIT_TABLE_MIN_ROW_HEIGHT_PT]
+        );
+
+        // Explicit newlines and Unicode text (Japanese glyphs) count one wrapped line each here.
+        let cells = rows(&[&["a\nb"], &["日本語"]]);
+        let mut multiline = auto_table_element(2, 1, cells, vec![100.0], vec![5.0, 5.0], 4.0);
+        assert!(set_table_auto_row_heights(&mut multiline, true));
+        let heights = auto_table_row_heights(&multiline);
+        assert!(approx(heights[0], 2.0 * 13.75 + 4.0), "{heights:?}");
+        assert!(approx(heights[1], 13.75 + 4.0), "{heights:?}");
+        assert!(approx(multiline.height, heights.iter().sum::<f32>()));
+
+        // A horizontal merge widens wrapping: the 10-char cell fits on one line across two 50 pt
+        // columns, so refresh shrinks a stored 32 pt row to 17.75 pt.
+        let mut merged = auto_table_element(
+            1,
+            2,
+            rows(&[&["abcdefghij", ""]]),
+            vec![50.0, 50.0],
+            vec![32.0],
+            4.0,
+        );
+        if let ElementPayload::Table {
+            auto_row_heights,
+            merged_cells,
+            ..
+        } = &mut merged.payload
+        {
+            *auto_row_heights = true;
+            *merged_cells = vec![merge(0, 0, 1, 2)];
+        }
+        let effective = effective_table_row_heights(&merged);
+        assert!(approx(effective[0], 13.75 + 4.0), "{effective:?}");
+        assert!(refresh_auto_fit_row_heights(&mut merged));
+        assert!(approx(auto_table_row_heights(&merged)[0], 13.75 + 4.0));
     }
 
     // ---- row-level page pagination -----------------------------------------

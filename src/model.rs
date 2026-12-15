@@ -1487,6 +1487,13 @@ pub enum ElementPayload {
         col_widths: Vec<f32>,
         #[serde(default)]
         row_heights: Vec<f32>,
+        /// When true, row heights and the frame height follow the wrapped cell text and are
+        /// recomputed after content/column edits and before pagination. Legacy documents (and
+        /// newly created tables) default to false, keeping their stored heights and layout.
+        /// Omitted from serialized JSON while false so untouched legacy tables keep their exact
+        /// content baseline; no schema bump.
+        #[serde(default, skip_serializing_if = "is_false")]
+        auto_row_heights: bool,
         /// Number of leading rows that are header rows. When the table is split across pages by
         /// the one-time table pagination commands, these rows are repeated at the top of every
         /// continuation fragment. Every produced fragment stores the effective repeated-header
@@ -6437,6 +6444,11 @@ fn clamp_element(elem: &mut LayoutElement) {
             }
         }
     }
+    // Content-driven row sizing is derived state: an auto-mode table always stores the heights
+    // implied by its current cells/column widths. Repairing loaded or pasted elements therefore
+    // refreshes them here (legacy tables are a no-op). This keeps display, split planning and
+    // save-time validation consistent after hand-edited files or stale heights.
+    crate::table_ops::refresh_auto_fit_row_heights(elem);
 }
 
 /// Structural payload invariants shared by `validate_for_save` and paste sanitization.
@@ -7337,6 +7349,7 @@ impl PublisherDocument {
                 ],
                 col_widths: vec![180.0, 180.0, 180.0],
                 row_heights: vec![30.0, 30.0, 30.0],
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 5.0_f32,
                 border_color: [180, 200, 225, 255],
@@ -7684,6 +7697,7 @@ impl PublisherDocument {
                 ],
                 col_widths: vec![180.0, 240.0, 120.0],
                 row_heights: vec![22.0, 20.0, 20.0, 20.0],
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 6.0_f32,
                 border_color: [200, 215, 235, 255],
@@ -8516,6 +8530,7 @@ mod tests {
                 cells,
                 col_widths,
                 row_heights,
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 4.0,
                 border_color: [0, 0, 0, 255],
@@ -17605,6 +17620,122 @@ mod tests {
             _ => panic!("expected table"),
         }
         assert!(legacy_doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn table_auto_row_heights_serde_default_roundtrip_and_repair_refreshes() {
+        // Legacy payloads without the field load as off and serialize it away again.
+        let legacy = serde_json::json!({
+            "Table": {
+                "rows": 1,
+                "cols": 1,
+                "cells": [["x"]],
+                "col_widths": [50.0],
+                "row_heights": [20.0]
+            }
+        });
+        let payload: ElementPayload = serde_json::from_value(legacy).unwrap();
+        match &payload {
+            ElementPayload::Table {
+                auto_row_heights, ..
+            } => assert!(!*auto_row_heights, "missing field must default off"),
+            _ => panic!("expected table"),
+        }
+        let serialized = serde_json::to_value(&payload).unwrap();
+        assert!(
+            serialized["Table"].get("auto_row_heights").is_none(),
+            "off mode stays out of legacy JSON: {serialized}"
+        );
+
+        // Explicit true round-trips and is serialized.
+        let enabled: ElementPayload = serde_json::from_value(serde_json::json!({
+            "Table": {
+                "rows": 1,
+                "cols": 1,
+                "cells": [["x"]],
+                "col_widths": [50.0],
+                "row_heights": [20.0],
+                "auto_row_heights": true
+            }
+        }))
+        .unwrap();
+        match &enabled {
+            ElementPayload::Table {
+                auto_row_heights, ..
+            } => assert!(*auto_row_heights),
+            _ => panic!("expected table"),
+        }
+        let serialized = serde_json::to_string(&enabled).unwrap();
+        assert!(
+            serialized.contains("\"auto_row_heights\":true"),
+            "{serialized}"
+        );
+
+        // A non-boolean value is rejected by serde rather than silently coerced.
+        let bad = serde_json::json!({
+            "Table": {
+                "rows": 1,
+                "cols": 1,
+                "cells": [["x"]],
+                "col_widths": [50.0],
+                "row_heights": [20.0],
+                "auto_row_heights": "yes"
+            }
+        });
+        assert!(serde_json::from_value::<ElementPayload>(bad).is_err());
+
+        // Repair refreshes stale auto-mode heights and frame height; a legacy table keeps its
+        // stored heights exactly.
+        let mut doc = table_doc(1, 1, vec![], vec![]);
+        {
+            let elem = doc.pages[0].elements.get_mut(&1).unwrap();
+            elem.height = 5.0;
+            if let ElementPayload::Table {
+                cells,
+                row_heights,
+                auto_row_heights,
+                ..
+            } = &mut elem.payload
+            {
+                cells[0][0] = "word ".repeat(60);
+                *row_heights = vec![5.0];
+                *auto_row_heights = true;
+            }
+        }
+        doc.repair_loaded_document().unwrap();
+        let repaired = &doc.pages[0].elements[&1];
+        let (heights, auto) = match &repaired.payload {
+            ElementPayload::Table {
+                row_heights,
+                auto_row_heights,
+                ..
+            } => (row_heights.clone(), *auto_row_heights),
+            _ => panic!("expected table"),
+        };
+        assert!(auto, "repair must preserve the mode flag");
+        assert!(heights[0] > 5.0, "{heights:?}");
+        assert!(
+            (repaired.height - heights.iter().sum::<f32>()).abs() < 0.01,
+            "frame height {} must equal the row sum {:?}",
+            repaired.height,
+            heights
+        );
+        assert!(doc.validate_for_save().is_ok());
+
+        // A legacy table with valid but generous stored heights is not resized by repair.
+        let mut legacy_doc = table_doc(1, 1, vec![], vec![]);
+        let legacy_elem = legacy_doc.pages[0].elements.get_mut(&1).unwrap();
+        if let ElementPayload::Table { row_heights, .. } = &mut legacy_elem.payload {
+            *row_heights = vec![99.0];
+        }
+        legacy_doc.repair_loaded_document().unwrap();
+        assert_eq!(
+            match &legacy_doc.pages[0].elements[&1].payload {
+                ElementPayload::Table { row_heights, .. } => row_heights.clone(),
+                _ => panic!("expected table"),
+            },
+            vec![99.0]
+        );
     }
 
     #[test]

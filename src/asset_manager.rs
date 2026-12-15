@@ -856,6 +856,7 @@ mod tests {
                 cells: vec![vec!["Cell".to_string()]],
                 col_widths: vec![100.0],
                 row_heights: vec![40.0],
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 2.0,
                 border_color: [0, 0, 0, 255],

@@ -386,6 +386,28 @@ fn inspector_propagates_to_selection(selected_count: usize, is_single_group: boo
     selected_count > 1 && !is_single_group
 }
 
+/// Auto-mode table edits are primary-only in a multi-selection: the primary's content-driven
+/// height must not be copied onto other tables, whose rows/cells differ. Enabling, disabling or
+/// editing an auto-mode table therefore skips the generic inspector propagation (legacy table
+/// edits keep their historical propagation behavior).
+fn table_auto_rows_edit_is_primary_only(before: &LayoutElement, after: &LayoutElement) -> bool {
+    let before_auto = matches!(
+        &before.payload,
+        ElementPayload::Table {
+            auto_row_heights: true,
+            ..
+        }
+    );
+    let after_auto = matches!(
+        &after.payload,
+        ElementPayload::Table {
+            auto_row_heights: true,
+            ..
+        }
+    );
+    before_auto || after_auto
+}
+
 /// Pair index into `imposition::spread_pairs(page_count)` for the active page.
 fn spread_preview_pair_index(active_page_idx: usize, page_count: usize) -> usize {
     if page_count == 0 {
@@ -870,6 +892,11 @@ impl OxidePublisherApp {
         if !layout_element_changed(&edit.before, &edit.after) {
             return;
         }
+        // Turning auto-fit rows on/off changes the primary table's height; copying that height (or
+        // the mode) onto other selected tables would distort their own rows. Keep these edits on
+        // the primary table; legacy tables still propagate as before.
+        let propagate =
+            propagate && !table_auto_rows_edit_is_primary_only(&edit.before, &edit.after);
         // Propagate on every changed frame of a session (e.g. each step of a slider drag),
         // not only on the frame that opens the undo entry.
         if propagate {
@@ -2838,15 +2865,29 @@ impl eframe::App for OxidePublisherApp {
                         }
 
                         ui.label(ui_kit::text_label("H:"));
+                        let auto_rows_table = matches!(
+                            &elem.payload,
+                            ElementPayload::Table {
+                                auto_row_heights: true,
+                                ..
+                            }
+                        );
                         let mut h_v = u.from_points(elem.height);
-                        let h_r = ui.add(egui::DragValue::new(&mut h_v).speed(dim_spd).clamp_range(min_dim..=max_dim));
+                        let h_r = ui
+                            .add_enabled_ui(!auto_rows_table, |ui| {
+                                ui.add(egui::DragValue::new(&mut h_v).speed(dim_spd).clamp_range(min_dim..=max_dim))
+                            })
+                            .inner
+                            .on_disabled_hover_text(
+                                "Height follows wrapped cell content while Auto-fit rows is on",
+                            );
                         let h_changed = h_r.changed();
 
                         let aspect = (elem.width / elem.height.max(1.0)).max(0.001);
                         if w_changed {
                             let new_w = u.to_points(w_v).max(min_dim_pt);
                             elem.width = new_w;
-                            if is_aspect_locked {
+                            if is_aspect_locked && !auto_rows_table {
                                 elem.height = (new_w / aspect).max(min_dim_pt);
                             }
                         }
@@ -2858,21 +2899,28 @@ impl eframe::App for OxidePublisherApp {
                             }
                         }
                         if w_changed || h_changed {
-                            if let ElementPayload::Table { col_widths, row_heights, .. } = &mut elem.payload {
+                            let mut auto_table_edited = false;
+                            if let ElementPayload::Table { col_widths, row_heights, auto_row_heights, .. } = &mut elem.payload {
+                                auto_table_edited = *auto_row_heights;
                                 let sum_w: f32 = col_widths.iter().sum();
                                 if sum_w > 0.0_f32 {
                                     let sw = elem.width / sum_w;
                                     for cw in col_widths.iter_mut() { *cw *= sw; }
                                 }
-                                let sum_h: f32 = row_heights.iter().sum();
-                                if sum_h > 0.0_f32 {
-                                    let sh = elem.height / sum_h;
-                                    for rh in row_heights.iter_mut() { *rh *= sh; }
+                                if !auto_table_edited {
+                                    let sum_h: f32 = row_heights.iter().sum();
+                                    if sum_h > 0.0_f32 {
+                                        let sh = elem.height / sum_h;
+                                        for rh in row_heights.iter_mut() { *rh *= sh; }
+                                    }
                                 }
                             } else if let ElementPayload::PictureFrame { image_path: Some(ref p), ref crop, ref mut effective_dpi, .. } = elem.payload {
                                 if let Ok((ow, oh)) = image::image_dimensions(p) {
                                     *effective_dpi = calculate_effective_dpi(ow as usize, oh as usize, elem.width, elem.height, crop);
                                 }
+                            }
+                            if auto_table_edited {
+                                crate::table_ops::refresh_auto_fit_row_heights(elem);
                             }
                         }
 
@@ -3577,6 +3625,8 @@ impl eframe::App for OxidePublisherApp {
         let mut sb_paste_table_clipboard = false;
         let mut sb_autofit_table_columns = false;
         let mut sb_autofit_table_rows = false;
+        let mut sb_table_auto_refit = false;
+        let mut sb_table_auto_row_toggle: Option<bool> = None;
         let mut sb_merge_table_cells = false;
         let mut sb_split_table_cell = false;
         let mut sb_split_table_across_pages = false;
@@ -3821,8 +3871,26 @@ impl eframe::App for OxidePublisherApp {
                                                 ui.end_row();
 
                                                 ui.label(ui_kit::text_label("Height:"));
+                                                let auto_rows_table = matches!(
+                                                    &elem.payload,
+                                                    ElementPayload::Table {
+                                                        auto_row_heights: true,
+                                                        ..
+                                                    }
+                                                );
                                                 let mut h_v = u.from_points(elem.height);
-                                                let h_r = ui.add(egui::DragValue::new(&mut h_v).speed(dim_spd).clamp_range(min_dim..=max_dim));
+                                                let h_r = ui
+                                                    .add_enabled_ui(!auto_rows_table, |ui| {
+                                                        ui.add(
+                                                            egui::DragValue::new(&mut h_v)
+                                                                .speed(dim_spd)
+                                                                .clamp_range(min_dim..=max_dim),
+                                                        )
+                                                    })
+                                                    .inner
+                                                    .on_disabled_hover_text(
+                                                        "Height follows wrapped cell content while Auto-fit rows is on",
+                                                    );
                                                 let h_changed = h_r.changed();
                                                 ui.end_row();
 
@@ -3830,7 +3898,7 @@ impl eframe::App for OxidePublisherApp {
                                                 if w_changed {
                                                     let new_w = u.to_points(w_v).max(min_dim_pt);
                                                     elem.width = new_w;
-                                                    if is_aspect_locked {
+                                                    if is_aspect_locked && !auto_rows_table {
                                                         elem.height = (new_w / aspect).max(min_dim_pt);
                                                     }
                                                 }
@@ -3842,21 +3910,30 @@ impl eframe::App for OxidePublisherApp {
                                                     }
                                                 }
                                                 if w_changed || h_changed {
-                                                    if let ElementPayload::Table { col_widths, row_heights, .. } = &mut elem.payload {
+                                                    let mut auto_table_edited = false;
+                                                    if let ElementPayload::Table { col_widths, row_heights, auto_row_heights, .. } = &mut elem.payload {
+                                                        auto_table_edited = *auto_row_heights;
                                                         let sum_w: f32 = col_widths.iter().sum();
                                                         if sum_w > 0.0_f32 {
                                                             let sw = elem.width / sum_w;
                                                             for cw in col_widths.iter_mut() { *cw *= sw; }
                                                         }
-                                                        let sum_h: f32 = row_heights.iter().sum();
-                                                        if sum_h > 0.0_f32 {
-                                                            let sh = elem.height / sum_h;
-                                                            for rh in row_heights.iter_mut() { *rh *= sh; }
+                                                        if !auto_table_edited {
+                                                            let sum_h: f32 = row_heights.iter().sum();
+                                                            if sum_h > 0.0_f32 {
+                                                                let sh = elem.height / sum_h;
+                                                                for rh in row_heights.iter_mut() { *rh *= sh; }
+                                                            }
                                                         }
                                                     } else if let ElementPayload::PictureFrame { image_path: Some(ref p), ref crop, ref mut effective_dpi, .. } = elem.payload {
                                                         if let Ok((ow, oh)) = image::image_dimensions(p) {
                                                             *effective_dpi = calculate_effective_dpi(ow as usize, oh as usize, elem.width, elem.height, crop);
                                                         }
+                                                    }
+                                                    if auto_table_edited {
+                                                        // Width changes alter wrapping (height changes are
+                                                        // overridden by the content-driven height).
+                                                        sb_table_auto_refit = true;
                                                     }
                                                 }
 
@@ -4705,7 +4782,7 @@ impl eframe::App for OxidePublisherApp {
                                                 });
                                                 draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
-                                            ElementPayload::Table { rows, cols, cells, col_widths, row_heights, header_rows, border_color, border_width, header_fill, alt_row_fill, cell_formats, .. } => {
+                                            ElementPayload::Table { rows, cols, cells, col_widths, row_heights, auto_row_heights, header_rows, border_color, border_width, header_fill, alt_row_fill, cell_formats, .. } => {
                                                 while cells.len() < *rows { cells.push(vec![String::new(); *cols]); }
                                                 while cells.len() > *rows { cells.pop(); }
                                                 for row in cells.iter_mut() {
@@ -4887,16 +4964,37 @@ impl eframe::App for OxidePublisherApp {
                                                     }
                                                     if col_w_changed {
                                                         elem.width = col_widths.iter().sum();
+                                                        if *auto_row_heights {
+                                                            // Changing column widths changes wrapping; refresh the
+                                                            // content-driven row heights before the element snapshot.
+                                                            sb_table_auto_refit = true;
+                                                        }
                                                     }
 
                                                     ui_kit::section_rule(ui);
-                                                    ui.label(ui_kit::text_label("Row Heights (Adjust per row):"));
+                                                    ui.label(ui_kit::text_label("Row Heights:"));
+                                                    ui.horizontal(|ui| {
+                                                        let mut auto_v = *auto_row_heights;
+                                                        if ui
+                                                            .checkbox(&mut auto_v, "Auto-fit rows to content")
+                                                            .on_hover_text("When on, row heights and the table height follow the wrapped 11 pt cell text (merged cells use their merged width). Enabling recalculates heights immediately; later cell, column-width, merge, paste, CSV and find/replace edits recalc them too. Manual row heights are disabled while this is on. Turning it off keeps the current heights and stops recalculation. In a multi-selection, auto-mode table edits apply to the primary table only.")
+                                                            .changed()
+                                                        {
+                                                            sb_table_auto_row_toggle = Some(auto_v);
+                                                        }
+                                                    });
+                                                    if *auto_row_heights {
+                                                        ui.label(ui_kit::text_muted(
+                                                            &pal,
+                                                            "Row heights are derived from cell content; per-row height controls are disabled. Turn this off to keep the current heights and edit rows by hand.",
+                                                        ));
+                                                    }
                                                     let mut row_h_changed = false;
                                                     for r_idx in 0..*rows {
                                                         if let Some(rh) = row_heights.get_mut(r_idx) {
                                                             ui.horizontal(|ui| {
                                                                 ui.label(format!("Row {}:", r_idx + 1));
-                                                                if ui.add(egui::DragValue::new(rh).speed(1.0_f32).clamp_range(16.0..=400.0).suffix(" pt")).changed() {
+                                                                if ui.add_enabled(!*auto_row_heights, egui::DragValue::new(rh).speed(1.0_f32).clamp_range(16.0..=400.0).suffix(" pt")).changed() {
                                                                     row_h_changed = true;
                                                                 }
                                                             });
@@ -4968,6 +5066,12 @@ impl eframe::App for OxidePublisherApp {
                                                 });
                                                 draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
+                                        }
+                                        if let Some(enabled) = sb_table_auto_row_toggle.take() {
+                                            crate::table_ops::set_table_auto_row_heights(elem, enabled);
+                                        }
+                                        if sb_table_auto_refit {
+                                            crate::table_ops::refresh_auto_fit_row_heights(elem);
                                         }
                                         if let Some(before) = sb_elem_before {
                                             sb_undo = Some(InspectorEditUndo {
@@ -10042,7 +10146,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.20.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.21.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10199,7 +10303,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.20.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.21.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10240,6 +10344,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• Print Setup -> Tagged PDF (experimental) adds basic structure tags, image alt text and a document language for single-page Vector PDF exports. It is not PDF/UA: fonts are not embedded, tables are coarsely tagged, reading order is paint order, and N-up/booklet tagged exports are rejected.");
                                         ui.label("6. Bring in a Word document with File -> Import Word Document (.docx)... (or drop a .docx on the canvas); review the Word Import Report for approximations/skips and save the editable tab as a new .oxpub.");
                                         ui.label("• Long Word tables split by row at page/column boundaries with leading header rows repeated. For a native table, Properties -> Table -> Pagination -> Header rows to repeat (saved with the table) + Split Table Across Pages performs an explicit one-time split; Page -> Auto-Paginate Tables splits every overflowing native table. Later edits and other objects do not reflow automatically.");
+                                        ui.label("• Table Properties -> Row Heights -> Auto-fit rows to content (opt-in, per table) recalculates row/frame heights from wrapped 11 pt cell text on edits, structural changes, column widths, CSV/paste, Find/Replace and Auto-Paginate; manual row/frame heights are disabled while on. Legacy/new tables default off; disabling keeps the current heights. This does not continuously repaginate across pages.");
                                     }
                                     1 => {
                                         ui.heading(egui::RichText::new("Workspace & Interface").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -10807,6 +10912,42 @@ mod ui_helper_tests {
     }
 
     #[test]
+    fn auto_mode_table_edits_are_primary_only_in_multi_selections() {
+        let table = |auto_row_heights: bool| -> LayoutElement {
+            serde_json::from_value(serde_json::json!({
+                "id": 1,
+                "name": "Table 1",
+                "x": 0.0,
+                "y": 0.0,
+                "width": 100.0,
+                "height": 40.0,
+                "payload": {
+                    "Table": {
+                        "rows": 1,
+                        "cols": 1,
+                        "cells": [["x"]],
+                        "col_widths": [100.0],
+                        "row_heights": [20.0],
+                        "auto_row_heights": auto_row_heights
+                    }
+                }
+            }))
+            .unwrap()
+        };
+        let legacy = table(false);
+        let auto = table(true);
+        let mut moved_auto = auto.clone();
+        moved_auto.x = 50.0;
+        // Legacy table edits still propagate to the rest of the selection.
+        assert!(!table_auto_rows_edit_is_primary_only(&legacy, &legacy));
+        // Enabling, disabling and any edit of an auto-mode primary stay primary-only.
+        assert!(table_auto_rows_edit_is_primary_only(&legacy, &auto));
+        assert!(table_auto_rows_edit_is_primary_only(&auto, &legacy));
+        assert!(table_auto_rows_edit_is_primary_only(&auto, &auto));
+        assert!(table_auto_rows_edit_is_primary_only(&auto, &moved_auto));
+    }
+
+    #[test]
     fn toolbar_label_truncation_is_unicode_safe() {
         assert_eq!(truncate_for_toolbar("Short", 10), "Short");
         assert_eq!(truncate_for_toolbar("1234567890", 10), "1234567890");
@@ -11283,6 +11424,7 @@ mod ui_helper_tests {
                 cells: vec![vec!["One cell".to_string(), "Two words".to_string()]],
                 col_widths: vec![120.0, 120.0],
                 row_heights: vec![40.0],
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 4.0,
                 border_color: [0, 0, 0, 255],

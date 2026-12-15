@@ -2153,6 +2153,7 @@ mod tests {
                 cells: vec![vec!["cell".to_string()]],
                 col_widths: vec![w],
                 row_heights: vec![h],
+                auto_row_heights: false,
                 header_rows: 0,
                 cell_padding_pt: 2.0,
                 border_color: [0, 0, 0, 255],
