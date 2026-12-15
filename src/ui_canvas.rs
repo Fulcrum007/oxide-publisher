@@ -4958,67 +4958,23 @@ impl OxidePublisherApp {
                             self.selected_id = None;
                         }
                         self.selected_user_guide = None;
-                        let mut hit_ids: Vec<ElementId> = Vec::new();
-                        {
+                        // Marquee selection is strict containment: an element touching
+                        // or partially crossing the selection frame is not selected.
+                        // Groups are selected only when all of their editable members
+                        // are fully enclosed (see `marquee_selection_ids`).
+                        let add_ids = {
                             let elements = if self.doc.editing_master_page {
                                 &self.doc.master_page.elements
                             } else {
                                 &self.doc.pages[self.doc.active_page_idx].elements
                             };
-                            for (&eid, elem) in elements {
-                                let layer_ok = self
-                                    .doc
-                                    .layers
-                                    .iter()
-                                    .find(|l| l.id == elem.layer_id)
-                                    .map(|l| l.visible && !l.locked)
-                                    .unwrap_or(true);
-                                if elem.visible
-                                    && !elem.locked
-                                    && layer_ok
-                                    && m_doc.intersects(elem.rotated_aabb())
-                                {
-                                    hit_ids.push(eid);
-                                }
-                            }
-                        }
-                        // Expand groups, but only add editable members (never locked / layer-locked / hidden).
-                        let mut add_ids: Vec<ElementId> = Vec::new();
-                        {
-                            let page = if self.doc.editing_master_page {
-                                &self.doc.master_page
-                            } else {
-                                &self.doc.pages[self.doc.active_page_idx]
-                            };
-                            let group_members: Vec<(ElementId, u64)> = self
-                                .doc
-                                .element_groups
-                                .iter()
-                                .map(|(&id, &g)| (id, g))
-                                .collect();
-                            for hid in hit_ids {
-                                if let Some(&gid) = self.doc.element_groups.get(&hid) {
-                                    for &(mid, g) in &group_members {
-                                        if g == gid {
-                                            if let Some(me) = page.elements.get(&mid) {
-                                                let layer_ok = self
-                                                    .doc
-                                                    .layers
-                                                    .iter()
-                                                    .find(|l| l.id == me.layer_id)
-                                                    .map(|l| l.visible && !l.locked)
-                                                    .unwrap_or(true);
-                                                if me.visible && !me.locked && layer_ok {
-                                                    add_ids.push(mid);
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    add_ids.push(hid);
-                                }
-                            }
-                        }
+                            marquee_selection_ids(
+                                elements,
+                                &self.doc.layers,
+                                &self.doc.element_groups,
+                                m_doc,
+                            )
+                        };
                         for id in add_ids {
                             self.selected_ids.insert(id);
                         }
@@ -6448,6 +6404,74 @@ const LINE_THICKNESS_PT: f32 = 2.0_f32;
 
 /// Cubic bezier control points `(p0, p1, p2, p3)` used by the cloud shape paths.
 type CubicBezier = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
+
+/// True when the element's visible outline (its rotated AABB) lies completely
+/// inside the marquee rectangle. A marquee must fully enclose an object to
+/// select it; merely touching or partially crossing an edge is not enough.
+fn marquee_fully_contains(marquee: egui::Rect, elem: &LayoutElement) -> bool {
+    marquee.contains_rect(elem.rotated_aabb())
+}
+
+fn marquee_layer_allows_edit(elem: &LayoutElement, layers: &[DocumentLayer]) -> bool {
+    elem.visible
+        && !elem.locked
+        && layers
+            .iter()
+            .find(|l| l.id == elem.layer_id)
+            .map(|l| l.visible && !l.locked)
+            .unwrap_or(true)
+}
+
+/// Compute the element IDs selected by a marquee.
+///
+/// * An element is selected only if it is editable and **fully inside** the marquee.
+/// * A group is selected only if **all of its editable members** are fully inside; a
+///   group that only partially intersects the marquee selects nothing (avoiding
+///   half-selected groups and avoiding dragging in members that were outside the
+///   user's selection frame). Locked/hidden members are never selected and do not
+///   block the group.
+fn marquee_selection_ids(
+    elements: &BTreeMap<ElementId, LayoutElement>,
+    layers: &[DocumentLayer],
+    groups: &BTreeMap<ElementId, u64>,
+    marquee: egui::Rect,
+) -> Vec<ElementId> {
+    let editable_inside = |elem: &LayoutElement| {
+        marquee_layer_allows_edit(elem, layers) && marquee_fully_contains(marquee, elem)
+    };
+
+    let mut out: Vec<ElementId> = Vec::new();
+    for (&eid, elem) in elements {
+        if !editable_inside(elem) {
+            continue;
+        }
+        let Some(&gid) = groups.get(&eid) else {
+            out.push(eid);
+            continue;
+        };
+        let members: Vec<(&ElementId, &LayoutElement)> = groups
+            .iter()
+            .filter(|(_, g)| **g == gid)
+            .filter_map(|(mid, _)| elements.get(mid).map(|m| (mid, m)))
+            .collect();
+        // Every editable member must be fully enclosed; otherwise this group is
+        // only partially inside the marquee and must not be selected at all.
+        let all_editable_inside = members.iter().all(|(_, m)| {
+            !marquee_layer_allows_edit(m, layers) || marquee_fully_contains(marquee, m)
+        });
+        if !all_editable_inside {
+            continue;
+        }
+        for (mid, m) in members {
+            if marquee_layer_allows_edit(m, layers) {
+                out.push(*mid);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
 
 fn normalize_deg(deg: f32) -> f32 {
     if !deg.is_finite() {
@@ -8520,5 +8544,95 @@ mod tests {
         assert_eq!(format_utc_timestamp(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_utc_timestamp(1_700_000_000), "2023-11-14T22:13:20Z");
         assert_eq!(format_utc_timestamp(951_782_400), "2000-02-29T00:00:00Z");
+    }
+
+    fn marquee_elem(
+        id: ElementId,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        rotation_deg: f32,
+        locked: bool,
+    ) -> LayoutElement {
+        LayoutElement {
+            id,
+            name: format!("Marquee {id}"),
+            x,
+            y,
+            width,
+            height,
+            rotation_deg,
+            opacity: 1.0,
+            locked,
+            visible: true,
+            layer_id: 1,
+            payload: ElementPayload::Shape {
+                kind: ShapeKind::Rectangle { corner_radius: 0.0 },
+                fill: FillStyle::Solid([200, 200, 200, 255]),
+                stroke: StrokeStyle::default(),
+                shadow: ShadowEffect::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn marquee_selects_only_elements_fully_inside_the_frame() {
+        let layers = PublisherDocument::create_blank_document(PageFormat::A4Portrait).layers;
+        let mut elements = BTreeMap::new();
+        // Fully inside (16x16 at 10,10).
+        elements.insert(1, marquee_elem(1, 10.0, 10.0, 16.0, 16.0, 0.0, false));
+        // Partially intersected from the right: touches/crosses the marquee edge.
+        elements.insert(2, marquee_elem(2, 50.0, 10.0, 30.0, 16.0, 0.0, false));
+        // Partially intersected from below.
+        elements.insert(3, marquee_elem(3, 10.0, 60.0, 16.0, 30.0, 0.0, false));
+        // Completely outside.
+        elements.insert(4, marquee_elem(4, 80.0, 80.0, 10.0, 10.0, 0.0, false));
+        // Rotated element whose rotated AABB crosses the right edge (40..74 > 70).
+        elements.insert(5, marquee_elem(5, 60.0, 35.0, 20.0, 20.0, 45.0, false));
+        // Locked element fully inside must not be selected.
+        elements.insert(6, marquee_elem(6, 20.0, 25.0, 10.0, 10.0, 0.0, true));
+        // Exactly touching the inside edge: contained (right edge == marquee right).
+        elements.insert(7, marquee_elem(7, 54.0, 30.0, 16.0, 16.0, 0.0, false));
+
+        let marquee = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(70.0, 70.0));
+        let hits = marquee_selection_ids(&elements, &layers, &BTreeMap::new(), marquee);
+        assert_eq!(
+            hits,
+            vec![1, 7],
+            "only fully contained unlocked elements selected"
+        );
+
+        // A group that straddles the marquee edge selects nothing; a fully enclosed group
+        // selects all editable members. Locked members are ignored and do not block a group.
+        let mut grouped = BTreeMap::new();
+        grouped.insert(1, marquee_elem(1, 10.0, 10.0, 16.0, 16.0, 0.0, false));
+        grouped.insert(2, marquee_elem(2, 60.0, 10.0, 30.0, 16.0, 0.0, false)); // partial
+        grouped.insert(3, marquee_elem(3, 10.0, 40.0, 16.0, 16.0, 0.0, false));
+        grouped.insert(4, marquee_elem(4, 30.0, 40.0, 16.0, 16.0, 0.0, false));
+        grouped.insert(5, marquee_elem(5, 60.0, 40.0, 16.0, 16.0, 0.0, true)); // locked, inside
+        let mut groups = BTreeMap::new();
+        groups.insert(1, 100u64);
+        groups.insert(2, 100u64);
+        groups.insert(3, 200u64);
+        groups.insert(4, 200u64);
+        groups.insert(5, 200u64);
+        let hits = marquee_selection_ids(&grouped, &layers, &groups, marquee);
+        assert_eq!(
+            hits,
+            vec![3, 4],
+            "partial group 100 is skipped; enclosed group 200 selects editable members only"
+        );
+        // Hidden/locked members are never selected and do not block the remaining editable
+        // member; moving member 4 outside and hiding it leaves only member 3 selectable.
+        let mut hidden = grouped.clone();
+        hidden.get_mut(&4).unwrap().visible = false;
+        hidden.get_mut(&4).unwrap().x = 80.0;
+        let hits = marquee_selection_ids(&hidden, &layers, &groups, marquee);
+        assert_eq!(
+            hits,
+            vec![3],
+            "hidden members are ignored; member 3 is fully inside"
+        );
     }
 }

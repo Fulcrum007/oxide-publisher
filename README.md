@@ -18,6 +18,8 @@ preview, printer diagnostics, and CI/release/installer tooling.
 - Four prepress layers, alignment/distribution, grouping, rotation, picture cropping/flipping.
 - Multi-selection inspector: geometry, opacity and matching-payload styles/fills apply to the
   whole selection with one undo step (groups keep primary-only editing; see limitations).
+- Marquee selection is strict: an object is selected only when it is fully enclosed by the
+  dragging frame; groups are selected only when all editable members are enclosed.
 - On-demand preflight: overset text, missing/low-DPI images, hairlines, bleed, master content
   checked per page after token expansion.
 - N-up/step-and-repeat, sheet imposition, and a 2-up saddle-stitch **Booklet** layout mode with

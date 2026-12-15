@@ -37,6 +37,9 @@
 - Multi-selection inspector: geometry, opacity, text style, fills/strokes, picture color/crop/
   flip, and table border/padding edits now apply to the whole selection; text content, table
   cells and image paths are never copied. One undo snapshot restores all edited elements.
+- Marquee selection now selects an object only when it is fully enclosed by the selection
+  frame (previously any intersection selected it). A group is selected only when all of its
+  editable members are fully enclosed; locked/hidden members are ignored.
 - Page rename dialog and drag-reorder in the Pages deck.
 - Startup recovery prompt for an auto-saved session (mandatory Recover/Discard; autosave can no
   longer be silently overwritten or cleared before a choice is made).
