@@ -2523,6 +2523,17 @@ impl OxidePublisherApp {
                                     metrics,
                                     &self.valid_font_families,
                                 );
+                                if self.show_formatting_marks {
+                                    paint_rich_formatting_marks(
+                                        &painter,
+                                        &rich.lines,
+                                        r_screen,
+                                        zoom,
+                                        rad,
+                                        center,
+                                        pal.text_muted,
+                                    );
+                                }
                             }
                         }
                     }
@@ -2804,6 +2815,31 @@ impl OxidePublisherApp {
                                     }
                                 }
                             }
+                        }
+                        if self.show_formatting_marks
+                            && !is_being_edited
+                            && !text.trim().is_empty()
+                            && !text_layout.result.lines.is_empty()
+                        {
+                            let legacy_col_heights = text_column_heights(
+                                &text_layout.result.lines,
+                                col_count,
+                                metrics.padding[0],
+                            );
+                            paint_legacy_formatting_marks(
+                                &painter,
+                                &text_layout.result.lines,
+                                &text_layout.meta,
+                                r_screen,
+                                zoom,
+                                rad,
+                                center,
+                                metrics,
+                                style,
+                                *vertical_align,
+                                &legacy_col_heights,
+                                pal.text_muted,
+                            );
                         }
                     } // if !rich_active
 
@@ -4484,6 +4520,7 @@ impl OxidePublisherApp {
                         flow_next: None,
                         artistic: false,
                         auto_size: crate::model::TextAutoSize::Fixed,
+                        first_line_indent_pt: 0.0,
                     },
                     ToolKind::Table => ElementPayload::Table {
                         rows: 3,
@@ -9551,6 +9588,139 @@ fn paint_text_placeholder_hint(
 /// the same `CanvasTextAnchor` math as the legacy path. Unrotated text is clipped to its column
 /// and rotated text is unclipped, matching legacy parity.
 #[allow(clippy::too_many_arguments)]
+/// Draw one Word-style nonprinting mark at a frame-local point. The glyph stays upright even in a
+/// rotated frame, matching the "it's a diagnostic overlay, not part of the text" intent.
+fn paint_formatting_mark_at(
+    painter: &egui::Painter,
+    r_screen: egui::Rect,
+    zoom: f32,
+    rad: f32,
+    center: egui::Pos2,
+    local_x: f32,
+    local_y: f32,
+    glyph: &str,
+    color: egui::Color32,
+) {
+    let anchor = CanvasTextAnchor::new(
+        egui::pos2(
+            r_screen.left() + local_x * zoom,
+            r_screen.top() + local_y * zoom,
+        ),
+        rad != 0.0_f32,
+        rad,
+        center,
+    );
+    painter.text(
+        anchor.world(),
+        egui::Align2::LEFT_CENTER,
+        glyph,
+        egui::FontId::new(
+            (9.0_f32 * zoom).max(6.0_f32),
+            egui::FontFamily::Proportional,
+        ),
+        color,
+    );
+}
+
+/// Word-like Show/Hide marks on rich text: a pilcrow at the end of every paragraph and a middle
+/// dot for every space/tab cell. View-only; never exported.
+#[allow(clippy::too_many_arguments)]
+fn paint_rich_formatting_marks(
+    painter: &egui::Painter,
+    lines: &[crate::rich_text::RichLine],
+    r_screen: egui::Rect,
+    zoom: f32,
+    rad: f32,
+    center: egui::Pos2,
+    color: egui::Color32,
+) {
+    let dot_radius = (0.9_f32 * zoom).max(0.5_f32);
+    for line in lines {
+        let mark_y = line.y + line.height * 0.55_f32;
+        if line.is_last_in_paragraph {
+            paint_formatting_mark_at(
+                painter,
+                r_screen,
+                zoom,
+                rad,
+                center,
+                line.x + line.width + 2.0_f32,
+                mark_y,
+                "¶",
+                color,
+            );
+        }
+        for span in &line.spans {
+            if span.text.is_empty()
+                || !span
+                    .text
+                    .chars()
+                    .all(|ch| ch == ' ' || ch == '\t' || ch == '\u{00A0}')
+            {
+                continue;
+            }
+            let count = span.text.chars().count().max(1) as f32;
+            for index in 0..(count as usize) {
+                let local_x = span.x + span.width * (index as f32 + 0.5_f32) / count;
+                let anchor = CanvasTextAnchor::new(
+                    egui::pos2(
+                        r_screen.left() + local_x * zoom,
+                        r_screen.top() + mark_y * zoom,
+                    ),
+                    rad != 0.0_f32,
+                    rad,
+                    center,
+                );
+                painter.circle_filled(anchor.world(), dot_radius, color);
+            }
+        }
+    }
+}
+
+/// Show/Hide paragraph marks for the legacy plain-text painter. Space dots stay a rich-text
+/// refinement because legacy lines expose only one pre-measured string, not whitespace spans.
+#[allow(clippy::too_many_arguments)]
+fn paint_legacy_formatting_marks(
+    painter: &egui::Painter,
+    lines: &[text_layout::TextLayoutLine],
+    meta: &[text_layout::LineMeta],
+    r_screen: egui::Rect,
+    zoom: f32,
+    rad: f32,
+    center: egui::Pos2,
+    metrics: TextFrameMetrics,
+    style: &TextStyle,
+    vertical_align: VerticalAlign,
+    col_heights: &[f32],
+    color: egui::Color32,
+) {
+    for (index, line) in lines.iter().enumerate() {
+        if !meta
+            .get(index)
+            .map(|info| info.is_last_in_paragraph)
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let column = line.column.min(metrics.column_count.saturating_sub(1));
+        let used_h = col_heights.get(column).copied().unwrap_or(0.0_f32);
+        let v_shift = text_vertical_shift(vertical_align, metrics.content_height, used_h);
+        let align_offset = text_align_offset(style.align, metrics.column_width, line.width);
+        paint_formatting_mark_at(
+            painter,
+            r_screen,
+            zoom,
+            rad,
+            center,
+            line.x + align_offset + line.width + 2.0_f32,
+            line.y + v_shift + line.line_height * 0.55_f32,
+            "¶",
+            color,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_rich_text_lines(
     painter: &egui::Painter,
     elem_op: f32,
@@ -11067,6 +11237,7 @@ mod tests {
             hyphenate: false,
             no_wrap: false,
             wrap_obstacles: Vec::new(),
+            first_line_indent_pt: 0.0,
         };
         assert_eq!(metrics.column_count, input.resolved_columns());
         assert_eq!(metrics.column_count, spec.resolved_columns());
@@ -11154,6 +11325,7 @@ mod tests {
                 flow_next: None,
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
         let elements: BTreeMap<ElementId, LayoutElement> = BTreeMap::from([(1, frame)]);
@@ -11321,6 +11493,7 @@ mod tests {
                 flow_next: None,
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
         assert!(table_cell_at_doc_pt(&text, egui::pos2(5.0, 5.0)).is_none());
@@ -11672,6 +11845,7 @@ mod tests {
                 flow_next: None,
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
         // Center maps to the frame-local center regardless of rotation.

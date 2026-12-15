@@ -51,6 +51,7 @@ pub fn renders_with_rich_path(elem: &LayoutElement) -> bool {
             flow_next,
             artistic,
             auto_size,
+            first_line_indent_pt,
             ..
         } => {
             // Soft hyphens need the rich engine even in an otherwise plain frame, so painting,
@@ -64,6 +65,8 @@ pub fn renders_with_rich_path(elem: &LayoutElement) -> bool {
                 // that click mapping and the auto-size pass use.
                 || *artistic
                 || *auto_size != TextAutoSize::Fixed
+                // A non-zero first-line/hanging indent needs the rich first-line interval logic.
+                || *first_line_indent_pt != 0.0
         }
         _ => false,
     }
@@ -481,6 +484,7 @@ pub fn layout_story_for_frame(
             column_gutter_pt,
             vertical_align,
             padding_pt,
+            first_line_indent_pt,
             ..
         } = &elem.payload
         else {
@@ -499,6 +503,7 @@ pub fn layout_story_for_frame(
             hyphenate: head.hyphenate,
             no_wrap,
             wrap_obstacles,
+            first_line_indent_pt: *first_line_indent_pt,
         });
     }
     if specs.is_empty() {
@@ -780,6 +785,7 @@ pub fn text_frame_natural_size(
         columns,
         column_gutter_pt,
         padding_pt,
+        first_line_indent_pt,
         ..
     } = &elem.payload
     else {
@@ -820,6 +826,7 @@ pub fn text_frame_natural_size(
         hyphenate: head.hyphenate,
         // FitBoth always measures natural unwrapped text; FitHeight keeps artistic no-wrap.
         no_wrap: *artistic || fit_both,
+        first_line_indent_pt: *first_line_indent_pt,
         wrap_obstacles: {
             let mut story_ids = HashSet::new();
             story_ids.insert(frame_id);
@@ -859,6 +866,7 @@ pub fn text_frame_natural_size(
         // Natural content width: the rightmost edge of every line/span relative to the content's
         // left edge (not just `line.width`: alignment/justification offsets must not shrink it).
         let mut max_right = f32::NEG_INFINITY;
+        let mut max_line_width = 0.0_f32;
         for line in &layout.lines {
             let mut right = line.x + line.width;
             for span in &line.spans {
@@ -867,9 +875,20 @@ pub fn text_frame_natural_size(
             if right.is_finite() {
                 max_right = max_right.max(right);
             }
+            if line.width.is_finite() {
+                max_line_width = max_line_width.max(line.width);
+            }
         }
         let natural_content_width = if max_right.is_finite() {
-            (max_right - pad[3]).max(0.0)
+            let mut width = (max_right - pad[3]).max(0.0);
+            // With multiple columns a negative hanging indent is only usable in the first column;
+            // later columns clamp the first line to their own left edge. Do not shrink the natural
+            // width below the widest unwrapped line, or a first line placed in a later column would
+            // wrap after fitting (and could overflow the fitted height).
+            if cols > 1 {
+                width = width.max(max_line_width);
+            }
+            width
         } else {
             0.0
         };
@@ -1204,6 +1223,7 @@ mod tests {
                 flow_next: None,
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         }
     }
@@ -1790,6 +1810,16 @@ mod tests {
     fn set_text_padding(elem: &mut LayoutElement, padding: [f32; 4]) {
         if let ElementPayload::TextFrame { padding_pt, .. } = &mut elem.payload {
             *padding_pt = padding;
+        }
+    }
+
+    fn set_first_line_indent(elem: &mut LayoutElement, indent: f32) {
+        if let ElementPayload::TextFrame {
+            first_line_indent_pt,
+            ..
+        } = &mut elem.payload
+        {
+            *first_line_indent_pt = indent;
         }
     }
 
@@ -2423,5 +2453,258 @@ mod tests {
         let wrapped_both =
             text_frame_natural_size(&doc_both, &map_both, 0, 1, &m).expect("wrapped fit-both size");
         assert_eq!(wrapped_both, free_both);
+    }
+
+    // -----------------------------------------------------------------------
+    // First-line / hanging indentation
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn first_line_indent_routes_plain_frames_through_rich_path_and_layout() {
+        let m = click_measurer();
+        let mut frame = text_frame(1, "hello world\nsecond line", 0.0, 0.0, 100.0, 80.0);
+        assert!(!renders_with_rich_path(&frame));
+        set_first_line_indent(&mut frame, 12.0);
+        assert!(renders_with_rich_path(&frame));
+        set_first_line_indent(&mut frame, -12.0);
+        assert!(renders_with_rich_path(&frame));
+        set_first_line_indent(&mut frame, 0.0);
+        assert!(!renders_with_rich_path(&frame));
+
+        // 14pt @ 0.5em = 7pt/char. With a 30pt indent the first-line width is 70pt, so the 77pt
+        // explicit lines wrap; each paragraph's first line starts at 30 and its continuation at 0.
+        set_first_line_indent(&mut frame, 30.0);
+        let (doc, map) = doc_with_elems(vec![frame]);
+        let layout = layout_story_for_frame(&doc, &map, 0, 1, &m).expect("indented layout");
+        let line_texts: Vec<String> = layout
+            .lines
+            .iter()
+            .map(|line| line.spans.iter().map(|span| span.text.as_str()).collect())
+            .collect();
+        assert_eq!(line_texts, vec!["hello", "world", "second", "line"]);
+        for (index, line) in layout.lines.iter().enumerate() {
+            let expected_x = if index % 2 == 0 { 30.0 } else { 0.0 };
+            assert!(
+                (line.x - expected_x).abs() < 0.001,
+                "line {index} x={}",
+                line.x
+            );
+        }
+        assert!(!layout.overflow);
+    }
+
+    #[test]
+    fn fit_height_autosize_accounts_for_first_line_indent_and_is_idempotent() {
+        let m = click_measurer();
+        let text = "alpha beta gamma delta epsilon";
+        let mut plain = text_frame(1, text, 0.0, 0.0, 120.0, 10.0);
+        set_text_padding(&mut plain, [2.0, 3.0, 4.0, 5.0]);
+        set_auto_size(&mut plain, TextAutoSize::FitHeight);
+        let (doc_plain, map_plain) = doc_with_elems(vec![plain.clone()]);
+        let plain_size =
+            text_frame_natural_size(&doc_plain, &map_plain, 0, 1, &m).expect("plain natural size");
+        assert_eq!(plain_size, (120.0, 41.0));
+
+        let mut indented = plain.clone();
+        set_first_line_indent(&mut indented, 30.0);
+        assert!(renders_with_rich_path(&indented));
+        let (mut doc, map) = doc_with_elems(vec![indented]);
+        let indented_size =
+            text_frame_natural_size(&doc, &map, 0, 1, &m).expect("indented natural size");
+        assert_eq!(indented_size.0, 120.0, "FitHeight keeps the frame width");
+        assert_eq!(indented_size.1, 58.5);
+        assert!(
+            indented_size.1 > plain_size.1,
+            "the first-line indent must force more wrapping"
+        );
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_geometry(&doc, 1), (0.0, 0.0, 120.0, 58.5));
+        let layout = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m)
+            .expect("after fit-height");
+        assert!(!layout.overflow);
+        assert_eq!(layout.lines.len(), 3);
+        // Content-left = left padding 5; the paragraph's first line starts 30pt further right.
+        assert!((layout.lines[0].x - 35.0).abs() < 0.001);
+        for line in &layout.lines[1..] {
+            assert!((line.x - 5.0).abs() < 0.001);
+        }
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+
+        // A hanging indent widens the first line, so it can reduce the fitted height. Width 120
+        // with left padding 20 has a 97pt content width: without indent "alpha beta gamma" (112pt)
+        // does not fit (3 lines, 58.5pt high); hanging 20pt into the padding gives a 117pt first
+        // line, fitting it and reducing the height to 2 lines + 6pt padding = 41pt.
+        let mut hanging = plain.clone();
+        set_text_padding(&mut hanging, [2.0, 3.0, 4.0, 20.0]);
+        set_first_line_indent(&mut hanging, -20.0);
+        let (mut doc, map) = doc_with_elems(vec![hanging]);
+        let hanging_size =
+            text_frame_natural_size(&doc, &map, 0, 1, &m).expect("hanging natural size");
+        assert_eq!(hanging_size, (120.0, 41.0));
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_geometry(&doc, 1), (0.0, 0.0, 120.0, 41.0));
+        let layout = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m)
+            .expect("after hanging fit-height");
+        assert!(!layout.overflow);
+        assert_eq!(layout.lines.len(), 2);
+        assert!(layout.lines[0].x.abs() < 0.001);
+        assert!((layout.lines[1].x - 20.0).abs() < 0.001);
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+    }
+
+    #[test]
+    fn fit_both_autosize_accounts_for_positive_and_negative_first_line_indent() {
+        let m = click_measurer();
+
+        // Positive indent: "hello world" and "second line" are both 77pt wide and both are
+        // paragraph first lines, starting 5 (padding) + 30 (indent) = 35pt from the frame left.
+        // Natural content width = 35 + 77 - 5 = 107; frame width = 107 + 5 + 3 = 115.
+        let mut positive = text_frame(1, "hello world\nsecond line", 7.0, 8.0, 20.0, 10.0);
+        set_text_padding(&mut positive, [2.0, 3.0, 4.0, 5.0]);
+        set_auto_size(&mut positive, TextAutoSize::FitBoth);
+        set_first_line_indent(&mut positive, 30.0);
+        let (mut doc, _) = doc_with_elems(vec![positive]);
+        let elems = doc.pages[0].elements.clone();
+        assert_eq!(
+            text_frame_natural_size(&doc, &elems, 0, 1, &m),
+            Some((115.0, 41.0))
+        );
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_geometry(&doc, 1), (7.0, 8.0, 115.0, 41.0));
+        let layout = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m)
+            .expect("fitted positive indent");
+        assert_eq!(layout.lines.len(), 2);
+        assert!(!layout.overflow);
+        let frame_width = frame_in(&doc, 1).width;
+        for line in &layout.lines {
+            assert!((line.x - 35.0).abs() < 0.001, "line x={}", line.x);
+            assert!((line.width - 77.0).abs() < 0.001);
+            for span in &line.spans {
+                assert!(
+                    span.x + span.width <= frame_width - 3.0 + 0.001,
+                    "span clips the right padding: span right={} frame width={frame_width}",
+                    span.x + span.width
+                );
+            }
+        }
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+
+        // Negative hanging indent: the first line starts 10pt left of the 20pt content-left (its
+        // right edge is unchanged at 10 + 77 = 87), so the natural content width shrinks from 77
+        // to 67 and frame width from 102 to 92. Nothing clips at either frame edge after fitting.
+        let mut negative = text_frame(1, "hello world", 0.0, 0.0, 20.0, 10.0);
+        set_text_padding(&mut negative, [2.0, 5.0, 4.0, 20.0]);
+        set_auto_size(&mut negative, TextAutoSize::FitBoth);
+        set_first_line_indent(&mut negative, -10.0);
+        let (mut doc, _) = doc_with_elems(vec![negative]);
+        let elems = doc.pages[0].elements.clone();
+        assert_eq!(
+            text_frame_natural_size(&doc, &elems, 0, 1, &m),
+            Some((92.0, 23.5))
+        );
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_geometry(&doc, 1), (0.0, 0.0, 92.0, 23.5));
+        let layout = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m)
+            .expect("fitted negative indent");
+        assert_eq!(layout.lines.len(), 1);
+        assert!(!layout.overflow);
+        let line = &layout.lines[0];
+        assert!((line.x - 10.0).abs() < 0.001, "hanging line x={}", line.x);
+        assert!((line.width - 77.0).abs() < 0.001);
+        let frame_width = frame_in(&doc, 1).width;
+        assert!(line.spans.iter().all(|span| span.x >= -0.001));
+        assert!(line
+            .spans
+            .iter()
+            .all(|span| span.x + span.width <= frame_width - 5.0 + 0.001));
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+
+        // Multi-column negative indent: later columns cannot hang left, so the natural width must
+        // not shrink below the widest unwrapped line or a first line placed in column 1 would wrap
+        // and overflow the fitted height. Width = 77 * 2 columns + left 20 + right 5 = 179.
+        let mut multicol = text_frame(
+            1,
+            "hello world\nsecond line\nthird line\nfourth line",
+            0.0,
+            0.0,
+            20.0,
+            10.0,
+        );
+        set_text_padding(&mut multicol, [2.0, 5.0, 4.0, 20.0]);
+        if let ElementPayload::TextFrame {
+            columns,
+            column_gutter_pt,
+            ..
+        } = &mut multicol.payload
+        {
+            *columns = 2;
+            *column_gutter_pt = 0.0;
+        }
+        set_auto_size(&mut multicol, TextAutoSize::FitBoth);
+        set_first_line_indent(&mut multicol, -10.0);
+        let (mut doc, _) = doc_with_elems(vec![multicol]);
+        let elems = doc.pages[0].elements.clone();
+        let (natural_width, natural_height) =
+            text_frame_natural_size(&doc, &elems, 0, 1, &m).expect("multi-column natural size");
+        assert_eq!(natural_width, 179.0);
+        assert!(
+            (natural_height - 41.0).abs() < 0.01,
+            "two 17.5pt lines per column plus 6pt padding, got {natural_height}"
+        );
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        let fitted = frame_in(&doc, 1);
+        assert_eq!(fitted.width, 179.0);
+        assert!((fitted.height - 41.0).abs() < 0.01);
+        let layout = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m)
+            .expect("fitted multi-column negative indent");
+        assert_eq!(layout.lines.len(), 4);
+        assert!(!layout.overflow);
+        assert!(layout.lines.iter().any(|line| line.column == 1));
+        let frame_width = frame_in(&doc, 1).width;
+        for line in &layout.lines {
+            for span in &line.spans {
+                assert!(
+                    span.x + span.width <= frame_width - 5.0 + 0.001,
+                    "span clips the right padding"
+                );
+            }
+        }
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+    }
+
+    #[test]
+    fn story_offset_at_point_uses_first_line_indent_geometry() {
+        let m = click_measurer();
+        let mut frame = text_frame(1, "hello world", 0.0, 0.0, 200.0, 60.0);
+        set_text_padding(&mut frame, [0.0, 0.0, 0.0, 20.0]);
+        set_first_line_indent(&mut frame, 20.0);
+        let (doc, map) = doc_with_elems(vec![frame]);
+        // Content-left = padding 20; the first line starts at 20 + 20 = 40. At 7pt/char, x=61 is
+        // three characters into "hello".
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 61.0, 5.0, &m),
+            Some(3)
+        );
+        // A click left of the shifted line still resolves to the line's first caret boundary.
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 0.0, 5.0, &m),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn first_line_indent_applies_to_master_page_stories() {
+        let m = click_measurer();
+        let mut frame = text_frame(5, "hello world", 0.0, 0.0, 100.0, 60.0);
+        set_first_line_indent(&mut frame, 30.0);
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages = vec![DocumentPage::new(1, "Page 1".to_string())];
+        doc.master_page = DocumentPage::new(1, "Master".to_string());
+        doc.master_page.elements.insert(5, frame);
+        let layout = layout_story_for_frame(&doc, &doc.master_page.elements, 0, 5, &m)
+            .expect("master layout");
+        assert_eq!(layout.lines.len(), 2);
+        assert!((layout.lines[0].x - 30.0).abs() < 0.001);
+        assert!(layout.lines[1].x.abs() < 0.001);
     }
 }

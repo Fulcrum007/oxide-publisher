@@ -54,6 +54,10 @@ const MAX_GRADIENT_ANGLE_DEG: f32 = 3_600.0;
 const MAX_TEXT_COLUMNS: usize = 6;
 const MAX_TEXT_COLUMN_GUTTER_PT: f32 = 500.0;
 const MAX_TEXT_PADDING_PT: f32 = 500.0;
+/// Bounds for the signed first-line indent of a text frame (points). Positive values indent the
+/// first wrapped line of each paragraph to the right of the frame's normal content-left; negative
+/// values are hanging indents. Also used by the rich layout engine to sanitize its frame spec.
+pub(crate) const MAX_TEXT_FIRST_LINE_INDENT_PT: f32 = 1_000.0;
 const MAX_TABLE_PADDING_PT: f32 = 200.0;
 const MAX_TABLE_BORDER_PT: f32 = 100.0;
 const MAX_TABLE_TRACK_PT: f32 = 10_000.0;
@@ -1115,6 +1119,17 @@ pub enum ElementPayload {
         /// for standalone frames; threaded stories treat it as [`TextAutoSize::Fixed`].
         #[serde(default)]
         auto_size: TextAutoSize,
+        /// Signed first-line indent in points, applied to the first wrapped line of every explicit
+        /// paragraph. Positive values move the first line right of the frame's normal content-left
+        /// (frame left + left padding + column offset) and reduce its available width; negative
+        /// values are hanging indents that move the first line left (bounded by the frame/column)
+        /// and widen it. `0.0` keeps the historical layout; see [`crate::rich_text`] for the exact
+        /// clamp and alignment rules. Finite values are clamped to `±MAX_TEXT_FIRST_LINE_INDENT_PT`
+        /// during repair; non-finite values are rejected by the document finite check (the
+        /// low-level clamp defensively resets them to `0.0`). Legacy JSON without the field loads
+        /// as `0.0`.
+        #[serde(default)]
+        first_line_indent_pt: f32,
     },
     Shape {
         #[serde(default)]
@@ -4142,10 +4157,12 @@ fn check_element_finite(
             style,
             column_gutter_pt,
             padding_pt,
+            first_line_indent_pt,
             ..
         } => {
             check_text_style_finite(style, context)?;
             require_finite(*column_gutter_pt, context, "column_gutter_pt")?;
+            require_finite(*first_line_indent_pt, context, "first_line_indent_pt")?;
             for (idx, pad) in padding_pt.iter().enumerate() {
                 require_finite(*pad, context, &format!("padding_pt[{}]", idx))?;
             }
@@ -4897,12 +4914,22 @@ fn clamp_element(elem: &mut LayoutElement) {
             columns,
             column_gutter_pt,
             padding_pt,
+            first_line_indent_pt,
             text,
             runs,
             ..
         } => {
             *columns = (*columns).clamp(1, MAX_TEXT_COLUMNS);
             *column_gutter_pt = clamp_num(*column_gutter_pt, 0.0, MAX_TEXT_COLUMN_GUTTER_PT);
+            // Signed value: non-finite input is reset to 0 (not clamped to either bound).
+            *first_line_indent_pt = if first_line_indent_pt.is_finite() {
+                first_line_indent_pt.clamp(
+                    -MAX_TEXT_FIRST_LINE_INDENT_PT,
+                    MAX_TEXT_FIRST_LINE_INDENT_PT,
+                )
+            } else {
+                0.0
+            };
             for pad in padding_pt.iter_mut() {
                 *pad = clamp_num(*pad, 0.0, MAX_TEXT_PADDING_PT);
             }
@@ -5469,6 +5496,7 @@ impl PublisherDocument {
                 flow_next: None,
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
 
@@ -5544,6 +5572,7 @@ impl PublisherDocument {
                 flow_next: None,
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
 
@@ -5660,6 +5689,7 @@ impl PublisherDocument {
                 flow_next: None,
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
         master.elements.insert(master_footer.id, master_footer);
@@ -5774,6 +5804,7 @@ impl PublisherDocument {
                 flow_next: None,
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
 
@@ -5881,6 +5912,7 @@ impl PublisherDocument {
                 flow_next: None,
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
 
@@ -6073,6 +6105,7 @@ impl PublisherDocument {
                 flow_next: None,
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
 
@@ -6108,6 +6141,7 @@ impl PublisherDocument {
                 flow_next: None,
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
 
@@ -6273,6 +6307,7 @@ impl PublisherDocument {
                     flow_next: None,
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
+                    first_line_indent_pt: 0.0,
                 },
             };
 
@@ -6310,6 +6345,7 @@ impl PublisherDocument {
                     flow_next: None,
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
+                    first_line_indent_pt: 0.0,
                 },
             };
 
@@ -6376,6 +6412,7 @@ impl PublisherDocument {
                     flow_next: None,
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
+                    first_line_indent_pt: 0.0,
                 },
             };
 
@@ -6413,6 +6450,7 @@ impl PublisherDocument {
                     flow_next: None,
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
+                    first_line_indent_pt: 0.0,
                 },
             };
 
@@ -6450,6 +6488,7 @@ impl PublisherDocument {
                     flow_next: None,
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
+                    first_line_indent_pt: 0.0,
                 },
             };
 
@@ -6523,6 +6562,7 @@ impl PublisherDocument {
                     flow_next: None,
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
+                    first_line_indent_pt: 0.0,
                 },
             };
 
@@ -6656,6 +6696,7 @@ mod tests {
                 flow_next: None,
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         }
     }
@@ -7002,6 +7043,7 @@ mod tests {
                 flow_next,
                 artistic,
                 auto_size,
+                first_line_indent_pt,
             } => {
                 assert_eq!(text, "legacy");
                 assert_eq!(columns, 1);
@@ -7018,6 +7060,7 @@ mod tests {
                 assert_eq!(flow_next, None);
                 assert!(!artistic);
                 assert_eq!(auto_size, TextAutoSize::Fixed);
+                assert_eq!(first_line_indent_pt, 0.0);
             }
             _ => panic!("expected TextFrame"),
         }
@@ -7143,6 +7186,134 @@ mod tests {
         }))
         .is_err());
         assert_eq!(TextAutoSize::default(), TextAutoSize::Fixed);
+    }
+
+    #[test]
+    fn first_line_indent_defaults_clamps_validates_and_roundtrips() {
+        // Legacy JSON without the field loads as 0.0 (historical layout).
+        let mut payload: ElementPayload =
+            serde_json::from_value(serde_json::json!({ "TextFrame": { "text": "legacy" } }))
+                .unwrap();
+        let ElementPayload::TextFrame {
+            first_line_indent_pt,
+            ..
+        } = &mut payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(*first_line_indent_pt, 0.0);
+
+        // Signed value round-trips through JSON under the expected field name.
+        *first_line_indent_pt = -12.5;
+        let json = serde_json::to_value(&payload).unwrap();
+        assert_eq!(
+            json["TextFrame"]["first_line_indent_pt"],
+            serde_json::json!(-12.5)
+        );
+        let back: ElementPayload = serde_json::from_value(json).unwrap();
+        match back {
+            ElementPayload::TextFrame {
+                first_line_indent_pt,
+                ..
+            } => assert_eq!(first_line_indent_pt, -12.5),
+            _ => panic!("expected TextFrame"),
+        }
+
+        // Repair sanitizes finite values into the model bounds and resets non-finite values to 0.
+        let mut doc = doc_with_pages(1);
+        let mut text = text_element(1, "indent", 120.0, 60.0);
+        if let ElementPayload::TextFrame {
+            first_line_indent_pt,
+            ..
+        } = &mut text.payload
+        {
+            *first_line_indent_pt = 1.0e9;
+        }
+        doc.pages[0].elements.insert(1, text);
+        doc.next_element_id = 2;
+        doc.repair_loaded_document().unwrap();
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame {
+                first_line_indent_pt,
+                ..
+            } => assert_eq!(*first_line_indent_pt, MAX_TEXT_FIRST_LINE_INDENT_PT),
+            _ => panic!("expected TextFrame"),
+        }
+        for (raw, expected) in [
+            (-1.0e9, -MAX_TEXT_FIRST_LINE_INDENT_PT),
+            (7.25, 7.25),
+            (1.0e9, MAX_TEXT_FIRST_LINE_INDENT_PT),
+        ] {
+            let mut doc = doc_with_pages(1);
+            let mut text = text_element(1, "indent", 120.0, 60.0);
+            if let ElementPayload::TextFrame {
+                first_line_indent_pt,
+                ..
+            } = &mut text.payload
+            {
+                *first_line_indent_pt = raw;
+            }
+            doc.pages[0].elements.insert(1, text);
+            doc.next_element_id = 2;
+            doc.repair_loaded_document().unwrap();
+            match &doc.pages[0].elements[&1].payload {
+                ElementPayload::TextFrame {
+                    first_line_indent_pt,
+                    ..
+                } => assert_eq!(
+                    *first_line_indent_pt, expected,
+                    "raw first-line indent {raw} should sanitize to {expected}"
+                ),
+                _ => panic!("expected TextFrame"),
+            }
+            doc.validate_for_save()
+                .expect("repaired document must validate");
+        }
+
+        // Non-finite values are rejected by the up-front finite check (like every other model
+        // float), while the low-level clamp defensively resets them to 0 if it is ever called on
+        // such a value.
+        for raw in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut text = text_element(1, "indent", 120.0, 60.0);
+            if let ElementPayload::TextFrame {
+                first_line_indent_pt,
+                ..
+            } = &mut text.payload
+            {
+                *first_line_indent_pt = raw;
+            }
+            let mut doc = doc_with_pages(1);
+            doc.pages[0].elements.insert(1, text.clone());
+            doc.next_element_id = 2;
+            assert!(
+                doc.repair_loaded_document().is_err(),
+                "non-finite first-line indent {raw} must be rejected"
+            );
+            clamp_element(&mut text);
+            match &text.payload {
+                ElementPayload::TextFrame {
+                    first_line_indent_pt,
+                    ..
+                } => assert_eq!(*first_line_indent_pt, 0.0),
+                _ => panic!("expected TextFrame"),
+            }
+        }
+
+        // Save validation rejects a non-finite indent instead of serializing NaN/infinity.
+        let mut bad_payload = payload;
+        if let ElementPayload::TextFrame {
+            first_line_indent_pt,
+            ..
+        } = &mut bad_payload
+        {
+            *first_line_indent_pt = f32::NAN;
+        }
+        let mut doc = doc_with_pages(1);
+        let mut text = text_element(1, "bad", 120.0, 60.0);
+        text.payload = bad_payload;
+        doc.pages[0].elements.insert(1, text);
+        doc.next_element_id = 2;
+        assert!(doc.validate_for_save().is_err());
     }
 
     // ------------------------------------------------------------------
@@ -9265,6 +9436,18 @@ mod tests {
             (
                 "/pages/0/elements/1/payload/TextFrame/padding_pt/0",
                 serde_json::json!(1e39),
+            ),
+            (
+                "/pages/0/elements/1/payload/TextFrame/first_line_indent_pt",
+                serde_json::json!(1e39),
+            ),
+            (
+                "/pages/0/elements/1/payload/TextFrame/first_line_indent_pt",
+                serde_json::json!(-1e39),
+            ),
+            (
+                "/pages/0/elements/1/payload/TextFrame/first_line_indent_pt",
+                serde_json::json!("wide"),
             ),
             (
                 "/pages/0/elements/3/payload/Table/rows",

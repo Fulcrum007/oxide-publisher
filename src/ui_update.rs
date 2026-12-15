@@ -1900,6 +1900,7 @@ impl eframe::App for OxidePublisherApp {
                                                 flow_next: None,
                                                 artistic: false,
                                                 auto_size: crate::model::TextAutoSize::Fixed,
+                                                first_line_indent_pt: 0.0,
                                             },
                                         };
                                         let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
@@ -2000,6 +2001,23 @@ impl eframe::App for OxidePublisherApp {
                         .clicked()
                     {
                         self.show_snap_manager = true;
+                        ui.close_menu();
+                    }
+                    ui.checkbox(&mut self.show_formatting_marks, "Show Formatting Marks (¶)")
+                        .on_hover_text("Show paragraph marks and space dots on the pasteboard (view only; not printed)");
+                    ui.separator();
+                    if ui_kit::menu_item(ui, icons::SEARCH, "Navigation...", None)
+                        .on_hover_text("List headings from paragraph styles and jump to them")
+                        .clicked()
+                    {
+                        self.show_navigation_window = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::INFO, "Document Statistics...", None)
+                        .on_hover_text("Word/character counts, pages, frames, tables and images")
+                        .clicked()
+                    {
+                        self.show_document_stats = true;
                         ui.close_menu();
                     }
                     ui.separator();
@@ -3304,6 +3322,12 @@ impl eframe::App for OxidePublisherApp {
                                         None => (None, None),
                                     }
                                 };
+                                let sb_linked_style_snapshot: Option<(String, TextStyle)> =
+                                    sb_paragraph_style_id.and_then(|id| {
+                                        self.doc
+                                            .text_style_by_id(id)
+                                            .map(|style| (style.name.clone(), style.style.clone()))
+                                    });
                                 let sb_linked_style_name: Option<String> =
                                     sb_paragraph_style_id.map(|id| {
                                         self.doc
@@ -3610,7 +3634,7 @@ impl eframe::App for OxidePublisherApp {
                                                 });
                                                 draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
-                                            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, hyphenate, artistic, auto_size, .. } => {
+                                            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, hyphenate, artistic, auto_size, runs, first_line_indent_pt, .. } => {
                                                 let is_continuation = sb_text_flow.as_ref().map(|info| info.is_continuation).unwrap_or(false);
                                                 if is_continuation {
                                                     ui.label(ui_kit::text_muted(
@@ -3743,9 +3767,26 @@ impl eframe::App for OxidePublisherApp {
                                                             sizing_changed = true;
                                                         }
                                                     });
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(ui_kit::text_label("First-line indent:"));
+                                                        if ui
+                                                            .add(
+                                                                egui::DragValue::new(first_line_indent_pt)
+                                                                    .speed(0.5_f32)
+                                                                    .clamp_range(-1000.0_f32..=1000.0_f32)
+                                                                    .suffix(" pt"),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Positive indents the first line of each paragraph; negative creates a hanging indent (first line further left, subsequent lines at the frame's normal left). 0 = flush.",
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            sizing_changed = true;
+                                                        }
+                                                    });
                                                     ui.label(ui_kit::text_muted(
                                                         &pal,
-                                                        "Fit frame height keeps the width and grows/shrinks height to all lines. Fit frame text (W & H) uses the natural unwrapped size. Auto-size and Artistic apply to standalone frames; linked stories keep their frame geometry. Ctrl+Z restores geometry changes.",
+                                                        "Fit frame height keeps the width and grows/shrinks height to all lines. Fit frame text (W & H) uses the natural unwrapped size. Auto-size and Artistic apply to standalone frames; linked stories keep their frame geometry. First-line indent applies to each paragraph in this story (negative = hanging) and is used by the Word importer. Ctrl+Z restores geometry changes.",
                                                     ));
                                                     if sizing_changed {
                                                         clear_editing_text_id = true;
@@ -4040,6 +4081,52 @@ impl eframe::App for OxidePublisherApp {
                                                         }
                                                     });
                                                 }
+                                                let _ = ui_kit::section(ui, &pal, icons::INFO, "Reveal Formatting", false, |ui| {
+                                                    ui.label(format!(
+                                                        "Paragraph style: {}",
+                                                        sb_linked_style_name.as_deref().unwrap_or("None (direct formatting)")
+                                                    ));
+                                                    ui.label(format!(
+                                                        "Font: {}  {:.1} pt  •  line height {:.2}×  •  align {:?}",
+                                                        style.font_family, style.font_size, style.line_height_factor, style.align
+                                                    ));
+                                                    ui.label(format!(
+                                                        "Colour: #{:02X}{:02X}{:02X}{:02X}  •  Bold {}  Italic {}  Underline {}  Strike {}",
+                                                        style.color[0], style.color[1], style.color[2], style.color[3],
+                                                        style.bold, style.italic, style.underline, style.strikethrough
+                                                    ));
+                                                    if let Some((_, named)) = &sb_linked_style_snapshot {
+                                                        ui.label(direct_format_overrides_summary(style, named));
+                                                    } else {
+                                                        ui.label("No paragraph style linked — all typography here is direct formatting.");
+                                                    }
+                                                    ui.label(format!(
+                                                        "Inline runs: {}  •  Columns: {}  •  Gutter {:.1} pt  •  Padding T{:.1}/R{:.1}/B{:.1}/L{:.1} pt  •  First-line indent {:.1} pt",
+                                                        runs.len(),
+                                                        columns,
+                                                        column_gutter_pt,
+                                                        padding_pt[0], padding_pt[1], padding_pt[2], padding_pt[3],
+                                                        first_line_indent_pt
+                                                    ));
+                                                    ui.label(format!(
+                                                        "Auto-size: {}  •  Artistic: {}  •  Hyphenate: {}  •  Wrap: {}/{}",
+                                                        match auto_size {
+                                                            crate::model::TextAutoSize::Fixed => "Fixed",
+                                                            crate::model::TextAutoSize::FitHeight => "Fit height to text",
+                                                            crate::model::TextAutoSize::FitBoth => "Fit frame to text (W & H)",
+                                                        },
+                                                        if *artistic { "on" } else { "off" },
+                                                        if *hyphenate { "on" } else { "off" },
+                                                        elem.text_wrap.mode.label(),
+                                                        elem.text_wrap.side.label()
+                                                    ));
+                                                    if sb_text_flow.as_ref().map(|f| f.is_continuation).unwrap_or(false) {
+                                                        ui.label(ui_kit::text_muted(
+                                                            &pal,
+                                                            "Continuation frame: character/paragraph formatting comes from the story head; frame geometry and wrap are local.",
+                                                        ));
+                                                    }
+                                                });
                                                 draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
                                             ElementPayload::PictureFrame {
@@ -7824,6 +7911,118 @@ impl eframe::App for OxidePublisherApp {
         }
 
         // ====================================================================
+        // NAVIGATION / OUTLINE WINDOW
+        // ====================================================================
+        if self.show_navigation_window {
+            let mut open = true;
+            let mut jump: Option<(usize, ElementId)> = None;
+            let headings = navigation_headings(&self.doc);
+            egui::Window::new(format!("{}  Navigation", icons::SEARCH))
+                .id(egui::Id::new("Oxide Navigation Window"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(340.0_f32)
+                .default_height(420.0_f32)
+                .show(ctx, |ui| {
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "Headings come from paragraph styles (Heading 1–6, Title, Subtitle) and bold large text. Click one to jump to its page and frame.",
+                    ));
+                    ui.separator();
+                    if headings.is_empty() {
+                        ui.label("No headings found yet. Apply a named Heading paragraph style (or use Insert → Heading / Artistic Text) to build the outline.");
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (page, id, level, label) in &headings {
+                                    let indent = (*level as f32) * 12.0_f32;
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(indent);
+                                        let selected = self.doc.active_page_idx == *page
+                                            && self.selected_id == Some(*id);
+                                        let text = format!("P{}  {}", page + 1, label);
+                                        if ui.selectable_label(selected, text).clicked() {
+                                            jump = Some((*page, *id));
+                                        }
+                                    });
+                                }
+                            });
+                    }
+                });
+            if let Some((page_idx, id)) = jump {
+                if page_idx < self.doc.pages.len() {
+                    self.doc.active_page_idx = page_idx;
+                    self.doc.editing_master_page = false;
+                    self.selected_page_indices.clear();
+                    self.selected_page_indices.insert(page_idx);
+                    self.page_selection_anchor = Some(page_idx);
+                    self.scroll_to_page_idx = Some(page_idx);
+                    self.clear_transient_modes();
+                    self.select_single(Some(id));
+                    self.editing_text_id = None;
+                    self.editing_table_cell = None;
+                    let name = self
+                        .doc
+                        .pages
+                        .get(page_idx)
+                        .and_then(|p| p.elements.get(&id))
+                        .map(|e| e.name.clone())
+                        .unwrap_or_else(|| "Heading".to_string());
+                    self.notify(format!("Jumped to '{}' on page {}", name, page_idx + 1));
+                }
+            }
+            if !open {
+                self.show_navigation_window = false;
+            }
+        }
+
+        // ====================================================================
+        // DOCUMENT STATISTICS
+        // ====================================================================
+        if self.show_document_stats {
+            let mut open = true;
+            let stats = document_statistics(&self.doc);
+            egui::Window::new(format!("{}  Document Statistics", icons::INFO))
+                .id(egui::Id::new("Oxide Document Statistics"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(320.0_f32)
+                .show(ctx, |ui| {
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "Counts cover normal pages (not master-page items); tokens count as text.",
+                    ));
+                    ui.separator();
+                    egui::Grid::new("doc_stats_grid")
+                        .num_columns(2)
+                        .spacing([20.0_f32, 6.0_f32])
+                        .show(ui, |ui| {
+                            let rows = [
+                                ("Pages", stats.pages),
+                                ("Text frames", stats.text_frames),
+                                ("Tables", stats.tables),
+                                ("Pictures", stats.pictures),
+                                ("Shapes", stats.shapes),
+                                ("Words", stats.words),
+                                ("Characters (with spaces)", stats.characters),
+                                ("Characters (no spaces)", stats.characters_no_spaces),
+                            ];
+                            for (label, value) in rows {
+                                ui.label(label);
+                                ui.label(egui::RichText::new(value.to_string()).strong());
+                                ui.end_row();
+                            }
+                        });
+                });
+            if !open {
+                self.show_document_stats = false;
+            }
+        }
+
+        // ====================================================================
         // WORD DOCX IMPORT REPORT
         // ====================================================================
         if self.show_docx_import_report {
@@ -7898,7 +8097,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.9.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.10.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -8055,7 +8254,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.9.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.10.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -8141,6 +8340,8 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. Double-click selects a word; Esc finishes editing.");
                                         ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Fit text to frame (shrink font)'.");
                                         ui.label("• Text type: Frame text wraps to the frame; Artistic text never wraps and grows/shrinks with its content. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H). These apply to standalone frames; Insert -> Artistic Text creates one immediately.");
+                                        ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field.");
+                                        ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
                                         ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; the inline editor overlay does not preview the wrap (the committed page and exports show it).");
                                         ui.label("• Two-Tone Typography: Add a Text Outline (rendered cleanly behind glyph fills with rounded joints) and Text Drop Shadow.");
@@ -8171,6 +8372,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• Open Page -> Layout Guides to configure column/row grids with gutters and center dividers, or convert them into draggable ruler guidelines.");
                                         ui.label("• Magnetic Snapping aligns dragged objects and new guides to page edges, margins, page/object centres, ruler/layout guides, grid ticks, and neighboring objects.");
                                         ui.label("• Open View -> Interaction & Snapping... to toggle the master switch and each candidate (page edges/centres, margins, column/row guides, ruler guides, alignment grid, object edges/centres) and adjust the screen-pixel threshold. Guide candidates require the guide layer to be visible; grid snapping can be enabled even when the grid is hidden.");
+                                        ui.label("• View -> Navigation... lists headings inferred from Heading 1-6/Title/Subtitle paragraph styles (or bold large text) and jumps to the page/frame on click. View -> Document Statistics... reports pages, objects, words and characters for normal pages.");
                                         ui.label("• Use the Arrange menu or top toolbar to align relative to Margin Guides or Other Objects, and to distribute 3+ objects evenly.");
                                         ui.add_space(6.0_f32);
 
@@ -8303,6 +8505,194 @@ impl eframe::App for OxidePublisherApp {
 
         // Expire inspector edit sessions once focus / pointer interaction ends.
         edit_session_maintain(ctx);
+    }
+}
+
+/// Infer a Word-style outline level for a text frame. Prefers named paragraph styles ("Heading 1",
+/// "Title", "Subtitle", ...); falls back to bold/large type so native Insert Heading and Artistic
+/// Text frames appear even without a linked paragraph style. Returns `None` for body text.
+fn heading_level_for_frame(doc: &PublisherDocument, elem: &LayoutElement) -> Option<u8> {
+    let ElementPayload::TextFrame {
+        text,
+        style,
+        paragraph_style_id,
+        flow_prev,
+        ..
+    } = &elem.payload
+    else {
+        return None;
+    };
+    if flow_prev.is_some() || text.trim().is_empty() {
+        return None;
+    }
+    if let Some(style_id) = paragraph_style_id {
+        if let Some(named) = doc.text_style_by_id(*style_id) {
+            let lower = named.name.trim().to_ascii_lowercase();
+            if lower == "title" {
+                return Some(0);
+            }
+            if lower == "subtitle" {
+                return Some(1);
+            }
+            if lower.starts_with("heading") {
+                let level = lower
+                    .chars()
+                    .filter(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse::<u8>()
+                    .unwrap_or(1);
+                return Some(level.clamp(1, 6));
+            }
+            if let Some(rest) = lower.strip_prefix('h') {
+                if let Ok(level) = rest.trim().parse::<u8>() {
+                    if (1..=6).contains(&level) {
+                        return Some(level);
+                    }
+                }
+            }
+        }
+    }
+    if style.bold && style.font_size >= 24.0 {
+        Some(1)
+    } else if style.bold && style.font_size >= 16.0 {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Collect headings for the Navigation window across all normal pages, sorted by page then
+/// reading position. Each entry is `(page_index, element_id, level, label)`.
+fn navigation_headings(doc: &PublisherDocument) -> Vec<(usize, ElementId, u8, String)> {
+    let mut hits = Vec::new();
+    for (page_idx, page) in doc.pages.iter().enumerate() {
+        for (&id, elem) in &page.elements {
+            if !elem.visible {
+                continue;
+            }
+            let Some(level) = heading_level_for_frame(doc, elem) else {
+                continue;
+            };
+            let label = match &elem.payload {
+                ElementPayload::TextFrame { text, .. } => {
+                    let line = text
+                        .lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or("");
+                    let mut label: String = line.chars().take(72).collect();
+                    if line.chars().count() > 72 {
+                        label.push('…');
+                    }
+                    label
+                }
+                _ => continue,
+            };
+            hits.push((page_idx, id, level, label, elem.y, elem.x));
+        }
+    }
+    hits.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.4.partial_cmp(&b.4).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.5.partial_cmp(&b.5).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.1.cmp(&b.1))
+    });
+    hits.into_iter()
+        .map(|(page, id, level, label, _, _)| (page, id, level, label))
+        .collect()
+}
+
+#[derive(Default)]
+struct DocumentStatistics {
+    pages: usize,
+    words: usize,
+    characters: usize,
+    characters_no_spaces: usize,
+    text_frames: usize,
+    tables: usize,
+    pictures: usize,
+    shapes: usize,
+}
+
+fn document_statistics(doc: &PublisherDocument) -> DocumentStatistics {
+    let mut stats = DocumentStatistics {
+        pages: doc.pages.len(),
+        ..DocumentStatistics::default()
+    };
+    for page in &doc.pages {
+        for elem in page.elements.values() {
+            match &elem.payload {
+                ElementPayload::TextFrame { text, .. } => {
+                    stats.text_frames += 1;
+                    add_text_statistics(&mut stats, text);
+                }
+                ElementPayload::Table { cells, .. } => {
+                    stats.tables += 1;
+                    for row in cells {
+                        for cell in row {
+                            add_text_statistics(&mut stats, cell);
+                        }
+                    }
+                }
+                ElementPayload::PictureFrame { .. } => stats.pictures += 1,
+                ElementPayload::Shape { .. } => stats.shapes += 1,
+            }
+        }
+    }
+    stats
+}
+
+fn add_text_statistics(stats: &mut DocumentStatistics, text: &str) {
+    stats.words += text.split_whitespace().count();
+    stats.characters += text.chars().count();
+    stats.characters_no_spaces += text.chars().filter(|c| !c.is_whitespace()).count();
+}
+
+/// Compare the frame's current TextStyle against its linked paragraph style snapshot and describe
+/// the direct overrides in human terms (for the Reveal Formatting section).
+fn direct_format_overrides_summary(frame: &TextStyle, named: &TextStyle) -> String {
+    let mut parts: Vec<&'static str> = Vec::new();
+    if frame.font_family != named.font_family {
+        parts.push("font");
+    }
+    if (frame.font_size - named.font_size).abs() > 0.01_f32 {
+        parts.push("size");
+    }
+    if (frame.line_height_factor - named.line_height_factor).abs() > 0.001_f32 {
+        parts.push("line height");
+    }
+    if frame.color != named.color {
+        parts.push("colour");
+    }
+    if frame.align != named.align {
+        parts.push("alignment");
+    }
+    if frame.bold != named.bold {
+        parts.push("bold");
+    }
+    if frame.italic != named.italic {
+        parts.push("italic");
+    }
+    if frame.underline != named.underline {
+        parts.push("underline");
+    }
+    if frame.strikethrough != named.strikethrough {
+        parts.push("strikethrough");
+    }
+    if (frame.outline_width - named.outline_width).abs() > 0.01_f32
+        || frame.outline_color != named.outline_color
+    {
+        parts.push("outline");
+    }
+    if frame.shadow != named.shadow {
+        parts.push("shadow");
+    }
+    if frame.auto_shrink_to_fit != named.auto_shrink_to_fit {
+        parts.push("fit text to frame");
+    }
+    if parts.is_empty() {
+        "No direct overrides — this frame matches its paragraph style.".to_string()
+    } else {
+        format!("Direct overrides: {}", parts.join(", "))
     }
 }
 
@@ -8730,5 +9120,144 @@ mod ui_helper_tests {
         ] {
             assert!(!pdf_quality_label(q).is_empty());
         }
+    }
+
+    fn word_style_frame(
+        id: ElementId,
+        text: &str,
+        style: TextStyle,
+        paragraph_style_id: Option<u64>,
+        flow_prev: Option<ElementId>,
+    ) -> LayoutElement {
+        LayoutElement {
+            id,
+            name: format!("Frame {id}"),
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 80.0,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::TextFrame {
+                text: text.to_string(),
+                style,
+                columns: 1,
+                column_gutter_pt: 0.0,
+                padding_pt: [2.0; 4],
+                vertical_align: VerticalAlign::Top,
+                is_overset: false,
+                paragraph_style_id,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev,
+                flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
+            },
+        }
+    }
+
+    #[test]
+    fn navigation_headings_use_named_styles_and_bold_large_fallback() {
+        let mut doc = PublisherDocument::default();
+        doc.text_styles.push(DocumentTextStyle {
+            id: 900,
+            name: "Heading 2".to_string(),
+            style: TextStyle::default(),
+        });
+        let named = word_style_frame(1, "Section title", TextStyle::default(), Some(900), None);
+        assert_eq!(heading_level_for_frame(&doc, &named), Some(2));
+        let title_style = |name: &str| DocumentTextStyle {
+            id: 901,
+            name: name.to_string(),
+            style: TextStyle::default(),
+        };
+        doc.text_styles.push(title_style("Title"));
+        let title = word_style_frame(2, "Book Title", TextStyle::default(), Some(901), None);
+        assert_eq!(heading_level_for_frame(&doc, &title), Some(0));
+        let big = TextStyle {
+            font_size: 30.0,
+            bold: true,
+            ..TextStyle::default()
+        };
+        let heuristic = word_style_frame(3, "Big bold heading", big, None, None);
+        assert_eq!(heading_level_for_frame(&doc, &heuristic), Some(1));
+        let body = word_style_frame(4, "Normal body text", TextStyle::default(), None, None);
+        assert_eq!(heading_level_for_frame(&doc, &body), None);
+        let continuation =
+            word_style_frame(5, "Continues", TextStyle::default(), Some(900), Some(1));
+        assert_eq!(heading_level_for_frame(&doc, &continuation), None);
+
+        // Navigation list is sorted by page then y and skips empty/continuation frames.
+        for frame in [named, title, heuristic, body, continuation] {
+            doc.pages[0].elements.insert(frame.id, frame);
+        }
+        let hits = navigation_headings(&doc);
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().all(|(page, _, _, _)| *page == 0));
+        assert!(hits.iter().all(|(_, _, level, _)| *level <= 2));
+    }
+
+    #[test]
+    fn document_statistics_counts_text_and_table_cells() {
+        let mut doc = PublisherDocument::default();
+        let frame = word_style_frame(1, "Hello world\nAgain", TextStyle::default(), None, None);
+        doc.pages[0].elements.insert(1, frame);
+        let table = LayoutElement {
+            id: 2,
+            name: "Table".to_string(),
+            x: 0.0,
+            y: 200.0,
+            width: 240.0,
+            height: 80.0,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::Table {
+                rows: 1,
+                cols: 2,
+                cells: vec![vec!["One cell".to_string(), "Two words".to_string()]],
+                col_widths: vec![120.0, 120.0],
+                row_heights: vec![40.0],
+                cell_padding_pt: 4.0,
+                border_color: [0, 0, 0, 255],
+                border_width: 0.5,
+                header_fill: None,
+                alt_row_fill: None,
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
+            },
+        };
+        doc.pages[0].elements.insert(2, table);
+        let stats = document_statistics(&doc);
+        assert_eq!(stats.pages, 1);
+        assert_eq!(stats.text_frames, 1);
+        assert_eq!(stats.tables, 1);
+        assert_eq!(stats.words, 7);
+        assert_eq!(
+            stats.characters,
+            "Hello world\nAgain".chars().count() + "One cellTwo words".chars().count()
+        );
+    }
+
+    #[test]
+    fn direct_override_summary_lists_changes_and_matches() {
+        let named = TextStyle::default();
+        assert!(direct_format_overrides_summary(&named, &named).contains("matches"));
+        let frame = TextStyle {
+            font_size: 21.0,
+            bold: true,
+            ..TextStyle::default()
+        };
+        let summary = direct_format_overrides_summary(&frame, &named);
+        assert!(summary.contains("size") && summary.contains("bold"));
     }
 }

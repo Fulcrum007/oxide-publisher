@@ -80,6 +80,24 @@
 //!   paragraph is always emitted as exactly one line, and leading/trailing whitespace follows the
 //!   same rules as a single unwrapped paragraph (trailing whitespace is still dropped).
 //!
+//! # First-line / hanging indentation
+//!
+//! `FlowFrameSpec::first_line_indent_pt` is a **signed** offset applied to the first wrapped line
+//! of every explicit paragraph (including empty paragraphs). The normal content-left of a column is
+//! `left padding + column offset`; continuation lines and the default (indent `0.0`) start there.
+//! A positive indent moves the paragraph's first-line interval right by the indent, keeping the
+//! right edge at the column's right edge; the indent is clamped so the first-line interval keeps
+//! at least `MIN_FIRST_LINE_WIDTH_PT` (or the whole column when the column is narrower than that).
+//! A negative indent is a hanging indent: the first-line interval extends left by `-indent`,
+//! clamped to the frame's left edge (`0`) in column 0 (so it may use the frame's left padding but
+//! never leaves the frame) and to that column's own left edge in later columns (so it never
+//! enters the gutter or overlaps a previous column). Alignment and justification happen inside the
+//! first line's shifted interval; wrapping/hyphenation/character-breaking and wrap obstacles use
+//! the first line's interval exactly like any other line, and obstacle intervals are subtracted
+//! from the shifted interval. If a paragraph's first line lands in a later linked frame or column,
+//! that line receives the indent of the frame it is laid out in; a continuation line never does.
+//! Layouts with every frame's indent sanitizing to `0.0` take the historical, bit-identical path.
+//!
 //! # Columns, alignment and overflow
 //!
 //! * Lines are assigned greedily to columns top-to-bottom, left-to-right. A line is placed in the
@@ -161,6 +179,7 @@
 
 use crate::model::{
     HorizontalAlign, TextStyle, TextWrapMode, TextWrapSettings, TextWrapSide, VerticalAlign,
+    MAX_TEXT_FIRST_LINE_INDENT_PT,
 };
 use hyphenation::{Hyphenator, Language, Load, Standard};
 use std::borrow::Cow;
@@ -173,6 +192,9 @@ pub const MIN_AUTO_SHRINK_FONT_PT: f32 = 5.0;
 pub const MAX_RICH_COLUMNS: usize = 6;
 /// Hard cap on the number of lines emitted by one [`layout_rich_frames`] call.
 pub const MAX_RICH_TOTAL_LINES: usize = 20_000;
+/// Largest magnitude accepted for [`FlowFrameSpec::first_line_indent_pt`] (points). Non-finite
+/// values sanitize to `0.0`.
+pub const MAX_FIRST_LINE_INDENT_PT: f32 = MAX_TEXT_FIRST_LINE_INDENT_PT;
 
 /// Tolerance for width/height fit comparisons (points).
 const EPS: f32 = 0.001;
@@ -197,6 +219,9 @@ const MIN_LINE_HEIGHT_FACTOR: f32 = 0.05;
 const MAX_LINE_HEIGHT_FACTOR: f32 = 100.0;
 /// Minimum line box height, matching `text_layout`'s `(font * factor).max(0.01)`.
 const MIN_LINE_HEIGHT_PT: f32 = 0.01;
+/// Minimum usable width of a paragraph's first-line interval when a positive first-line indent
+/// would otherwise consume the whole column (points). Columns narrower than this keep their width.
+const MIN_FIRST_LINE_WIDTH_PT: f32 = 1.0;
 
 /// Measures one span of text rendered in one style.
 ///
@@ -257,6 +282,13 @@ pub struct FlowFrameSpec {
     /// non-finite and `None`-mode entries are ignored by the engine. An empty list (the default)
     /// keeps the historical layout path bit-for-bit unchanged.
     pub wrap_obstacles: Vec<WrapObstacle>,
+    /// Signed first-line indent in points (default `0.0` keeps the historical layout path). Applied
+    /// to the first wrapped line of every explicit paragraph: positive values indent that line to
+    /// the right of the column's normal content-left (reducing its width, right edge unchanged);
+    /// negative values are hanging indents that move it left and widen it, clamped to the frame's
+    /// left edge in column 0 and to the column's own left edge in later columns. See the module
+    /// docs for the exact clamps, alignment and obstacle rules.
+    pub first_line_indent_pt: f32,
 }
 
 impl Default for FlowFrameSpec {
@@ -272,6 +304,7 @@ impl Default for FlowFrameSpec {
             hyphenate: false,
             no_wrap: false,
             wrap_obstacles: Vec::new(),
+            first_line_indent_pt: 0.0,
         }
     }
 }
@@ -413,6 +446,17 @@ impl FlowFrameSpec {
         let col = column.min(cols.saturating_sub(1));
         self.padding()[3] + col as f32 * (self.column_width() + self.column_gutter())
     }
+
+    /// First-line indent sanitized to finite and clamped to `±MAX_FIRST_LINE_INDENT_PT`; non-finite
+    /// values sanitize to `0.0`.
+    pub fn first_line_indent(&self) -> f32 {
+        if self.first_line_indent_pt.is_finite() {
+            self.first_line_indent_pt
+                .clamp(-MAX_FIRST_LINE_INDENT_PT, MAX_FIRST_LINE_INDENT_PT)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// One laid-out span of text: a word segment or a whitespace run, with its final geometry.
@@ -505,8 +549,11 @@ pub fn layout_rich_frames(
     let has_wrap_obstacles = frames
         .iter()
         .any(|frame| frame.wrap_obstacles.iter().any(|o| o.sanitized().is_some()));
+    // A non-zero first-line indent needs the wrap-aware engine's per-line interval logic (even
+    // without obstacles); the historical batch engine remains the bit-identical path for indent 0.
+    let has_first_line_indent = frames.iter().any(|frame| frame.first_line_indent() != 0.0);
     if frames.len() == 1 {
-        if has_wrap_obstacles {
+        if has_wrap_obstacles || has_first_line_indent {
             vec![layout_single_frame_wrapping(
                 text,
                 &segments,
@@ -523,7 +570,7 @@ pub fn layout_rich_frames(
                 measurer,
             )]
         }
-    } else if has_wrap_obstacles {
+    } else if has_wrap_obstacles || has_first_line_indent {
         layout_multi_frame_wrapping(text, &segments, &base_clean, frames, measurer)
     } else {
         layout_multi_frame(text, &segments, &base_clean, frames, measurer)
@@ -2315,6 +2362,31 @@ impl FrameGeometry {
         let col = column.min(self.cols.saturating_sub(1));
         self.pad[3] + col as f32 * (self.col_w + self.gutter)
     }
+
+    /// Horizontal interval available to a line of `column`: the normal column content interval, or
+    /// the signed first-line interval when `first_line` is true.
+    ///
+    /// * Positive indents move the left edge right, keep the column's right edge and never shrink
+    ///   the interval below `min(col_w, MIN_FIRST_LINE_WIDTH_PT)`.
+    /// * Negative indents move the left edge left: column 0 may use the frame's left padding down
+    ///   to frame-local `0`; later columns clamp to their own left edge. The right edge is fixed.
+    fn line_interval(&self, column: usize, first_line: bool, indent: f32) -> (f32, f32) {
+        let col = column.min(self.cols.saturating_sub(1));
+        let col_x = self.column_x(col);
+        let col_right = col_x + self.col_w;
+        if !first_line || indent == 0.0 || self.col_w <= EPS {
+            return (col_x, col_right);
+        }
+        if indent > 0.0 {
+            let min_width = self.col_w.min(MIN_FIRST_LINE_WIDTH_PT);
+            let max_left = (col_right - min_width).max(col_x);
+            ((col_x + indent).min(max_left), col_right)
+        } else {
+            // Hanging: use the frame's left padding in column 0, never another column's space.
+            let left_limit = if col == 0 { 0.0 } else { col_x };
+            ((col_x + indent).max(left_limit), col_right)
+        }
+    }
 }
 
 /// Wrapping width for one frame: the column width, or infinity when automatic wrapping is
@@ -2445,26 +2517,28 @@ struct BandAvailability {
     next_y: Option<f32>,
 }
 
-/// Compute the x intervals of `col_x..col_x + col_w` available to a line whose frame-local vertical
-/// band is `band_top..band_bottom`.
+/// Compute the x intervals of `line_x..line_x + line_w` available to a line whose frame-local
+/// vertical band is `band_top..band_bottom`. The horizontal range is the normal column interval or
+/// a first-line interval shifted by `FlowFrameSpec::first_line_indent_pt`; obstacles are subtracted
+/// from (and clipped to) that range exactly like a normal line.
 fn available_band(
     obstacles: &[WrapObstacle],
-    col_x: f32,
-    col_w: f32,
+    line_x: f32,
+    line_w: f32,
     band_top: f32,
     band_bottom: f32,
 ) -> BandAvailability {
-    let col_right = col_x + col_w;
+    let line_right = line_x + line_w;
     let mut out = BandAvailability {
-        intervals: if col_w > EPS {
-            vec![(col_x, col_right)]
+        intervals: if line_w > EPS {
+            vec![(line_x, line_right)]
         } else {
             Vec::new()
         },
         prefer_largest_gap: false,
         next_y: None,
     };
-    if col_w <= EPS {
+    if line_w <= EPS {
         return out;
     }
     for obstacle in obstacles {
@@ -2479,7 +2553,7 @@ fn available_band(
         // effect on it, including for Jump (which otherwise blocks the full band).
         let bounds_left = obstacle.x - obstacle.left_pt;
         let bounds_right = obstacle.x + obstacle.width + obstacle.right_pt;
-        if bounds_right <= col_x + EPS || bounds_left >= col_right - EPS {
+        if bounds_right <= line_x + EPS || bounds_left >= line_right - EPS {
             continue;
         }
         out.next_y = Some(match out.next_y {
@@ -2500,7 +2574,7 @@ fn available_band(
             continue;
         };
         // An obstacle horizontally outside this column has no effect on it.
-        if ex1 <= col_x + EPS || ex0 >= col_right - EPS {
+        if ex1 <= line_x + EPS || ex0 >= line_right - EPS {
             continue;
         }
         match obstacle.side {
@@ -2532,8 +2606,8 @@ fn available_band(
         }
     }
     out.intervals.retain_mut(|(a, b)| {
-        *a = a.max(col_x);
-        *b = b.min(col_right);
+        *a = a.max(line_x);
+        *b = b.min(line_right);
         *b - *a > EPS
     });
     out
@@ -2546,8 +2620,8 @@ fn choose_interval(
     intervals: &[(f32, f32)],
     prefer_largest_gap: bool,
     align: HorizontalAlign,
-    col_x: f32,
-    col_w: f32,
+    line_x: f32,
+    line_w: f32,
 ) -> Option<(f32, f32)> {
     if intervals.is_empty() {
         return None;
@@ -2568,7 +2642,7 @@ fn choose_interval(
         HorizontalAlign::Left | HorizontalAlign::Justified => Some(intervals[0]),
         HorizontalAlign::Right => intervals.last().copied(),
         HorizontalAlign::Center => {
-            let center = col_x + col_w * 0.5;
+            let center = line_x + line_w * 0.5;
             let mut best = intervals[0];
             for &interval in &intervals[1..] {
                 let best_center = (best.0 + best.1) * 0.5;
@@ -2893,8 +2967,12 @@ fn wrap_line_in_column(
     story_max_h: f32,
 ) -> LineAttemptResult {
     let col = column.min(geo.cols.saturating_sub(1));
-    let col_x = geo.column_x(col);
     let full_width = geo.col_w;
+    // Whether the next line opens a paragraph decides its horizontal interval: the first line of a
+    // paragraph uses the signed first-line indent, every other line uses the normal column.
+    let first_line = cursor.first_line;
+    let (line_x, line_right) = geo.line_interval(col, first_line, frame.first_line_indent());
+    let line_width = (line_right - line_x).max(0.0);
     let start_y = if start_y.is_finite() {
         start_y.max(0.0)
     } else {
@@ -2907,7 +2985,7 @@ fn wrap_line_in_column(
         let width = if frame.no_wrap {
             f32::INFINITY
         } else {
-            full_width
+            line_width
         };
         let mut trial = *cursor;
         let Some(wrapped) = next_wrapped_line(ctx, &mut trial, width) else {
@@ -2924,8 +3002,8 @@ fn wrap_line_in_column(
             wrapped,
             height,
             y_within: start_y,
-            x: col_x,
-            width: full_width,
+            x: line_x,
+            width: line_width,
         });
     }
 
@@ -2943,7 +3021,7 @@ fn wrap_line_in_column(
         loop {
             let band_top = pad_top + shift + y;
             let band_bottom = band_top + attempt_h;
-            let availability = available_band(obstacles, col_x, full_width, band_top, band_bottom);
+            let availability = available_band(obstacles, line_x, line_width, band_top, band_bottom);
             let chosen = if prefer_widest {
                 widest_interval(&availability.intervals)
             } else {
@@ -2951,8 +3029,8 @@ fn wrap_line_in_column(
                     &availability.intervals,
                     availability.prefer_largest_gap,
                     align,
-                    col_x,
-                    full_width,
+                    line_x,
+                    line_width,
                 )
             };
             let Some((interval_x, interval_right)) = chosen else {
@@ -3011,8 +3089,7 @@ fn wrap_line_in_column(
             // the widest available interval, and if even that is too narrow skip below the blocker.
             let content_width = wrapped_content_width(ctx, &wrapped);
             if content_width > interval_w + EPS {
-                let full_column =
-                    interval_x <= col_x + EPS && interval_right >= col_x + full_width - EPS;
+                let full_column = interval_x <= line_x + EPS && interval_right >= line_right - EPS;
                 // A glyph wider than the whole column keeps the historical behavior of sitting
                 // alone on its line; there is no obstacle band in the way for this interval.
                 if !full_column {
@@ -3871,12 +3948,19 @@ mod tests {
             hyphenate: false,
             no_wrap: false,
             wrap_obstacles: Vec::new(),
+            first_line_indent_pt: 0.0,
         }
     }
 
     fn hyphen_frame(width: f32, height: f32) -> FlowFrameSpec {
         let mut spec = frame(width, height);
         spec.hyphenate = true;
+        spec
+    }
+
+    fn indented_frame(width: f32, height: f32, indent: f32) -> FlowFrameSpec {
+        let mut spec = frame(width, height);
+        spec.first_line_indent_pt = indent;
         spec
     }
 
@@ -7216,5 +7300,459 @@ mod tests {
                 }
             }
         }
+    }
+
+    // =====================================================================
+    // First-line / hanging indentation
+    // =====================================================================
+
+    #[test]
+    fn first_line_indent_positive_applies_to_every_paragraph_only_once() {
+        let spec = indented_frame(100.0, 100.0, 20.0);
+        let layout = layout_one("one two three four\nfive six seven eight", &[], &spec);
+        assert_eq!(
+            texts(&layout),
+            vec!["one two three", "four", "five six seven", "eight"]
+        );
+        close(layout.lines[0].x, 20.0);
+        close(layout.lines[0].spans[0].x, 20.0);
+        assert!(!layout.lines[0].is_last_in_paragraph);
+        close(layout.lines[1].x, 0.0);
+        assert!(layout.lines[1].is_last_in_paragraph);
+        close(layout.lines[2].x, 20.0);
+        close(layout.lines[2].spans[0].x, 20.0);
+        assert!(!layout.lines[2].is_last_in_paragraph);
+        close(layout.lines[3].x, 0.0);
+        assert!(layout.lines[3].is_last_in_paragraph);
+
+        close(layout.lines[0].width, 65.0);
+        close(layout.lines[1].width, 20.0);
+        close(layout.lines[2].width, 70.0);
+        close(layout.lines[3].width, 25.0);
+        for line in &layout.lines {
+            for span in &line.spans {
+                assert!(span.x + span.width <= 100.0 + EPS);
+            }
+        }
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn hanging_indent_uses_left_padding_and_keeps_continuation_lines_at_normal_left() {
+        let mut spec = frame(100.0, 100.0);
+        spec.padding_pt = [0.0, 0.0, 0.0, 10.0];
+        spec.first_line_indent_pt = -10.0;
+        let text = "one two three fours five six seven eight nine\none two three fours";
+        let layout = layout_one(text, &[], &spec);
+        assert_eq!(
+            texts(&layout),
+            vec![
+                "one two three fours",
+                "five six seven",
+                "eight nine",
+                "one two three fours"
+            ]
+        );
+        // The hanging first line starts in the left padding and uses the wider interval.
+        close(layout.lines[0].x, 0.0);
+        close(layout.lines[0].width, 95.0);
+        assert!(layout.lines[0].spans.iter().all(|span| span.x >= -EPS));
+        // Continuation lines stay at the normal content-left (left padding).
+        close(layout.lines[1].x, 10.0);
+        close(layout.lines[2].x, 10.0);
+        assert!(layout.lines[1]
+            .spans
+            .iter()
+            .chain(layout.lines[2].spans.iter())
+            .all(|span| span.x >= 10.0 - EPS));
+        // The second paragraph's first line hangs again, even though it fits on one line.
+        close(layout.lines[3].x, 0.0);
+        close(layout.lines[3].width, 95.0);
+        assert!(layout.lines[3].is_last_in_paragraph);
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn negative_first_line_indent_clamps_to_frame_and_column_left_edges() {
+        // Column 0 may use the frame's left padding but never leaves the frame.
+        let mut spec = frame(100.0, 100.0);
+        spec.padding_pt = [0.0, 0.0, 0.0, 4.0];
+        spec.first_line_indent_pt = -300.0;
+        let layout = layout_one("one two three fours", &[], &spec);
+        close(layout.lines[0].x, 0.0);
+        assert!(layout
+            .lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .all(|span| span.x >= -EPS));
+        assert_finite_layout(&layout);
+
+        // Without left padding a hanging indent cannot move left: layout is unchanged.
+        let flat = indented_frame(100.0, 100.0, -50.0);
+        assert_eq!(
+            layout_one("one two three fours", &[], &flat),
+            layout_one("one two three fours", &[], &frame(100.0, 100.0))
+        );
+
+        // Later columns clamp to their own left edge, not into the gutter/previous column.
+        let mut cols = frame(100.0, 10.0);
+        cols.columns = 2;
+        cols.first_line_indent_pt = -20.0;
+        let layout = layout_one("aa\nbb", &[], &cols);
+        assert_eq!(layout.lines[0].column, 0);
+        close(layout.lines[0].x, 0.0);
+        assert_eq!(layout.lines[1].column, 1);
+        close(layout.lines[1].x, 50.0);
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn first_line_indent_respects_columns_and_continuation_lines() {
+        // Explicit paragraphs starting in each column each get their first-line indent.
+        let mut short = frame(100.0, 10.0);
+        short.columns = 2;
+        short.first_line_indent_pt = 20.0;
+        let layout = layout_one("aa\nbb\ncc", &[], &short);
+        assert_eq!(texts(&layout), vec!["aa", "bb", "cc"]);
+        assert_eq!(layout.lines[0].column, 0);
+        close(layout.lines[0].x, 20.0);
+        assert_eq!(layout.lines[1].column, 1);
+        close(layout.lines[1].x, 70.0);
+        assert_eq!(layout.lines[2].column, 1);
+        close(layout.lines[2].x, 70.0);
+        assert_finite_layout(&layout);
+
+        // A paragraph that wraps into the next column does not indent its continuation line there.
+        let mut long = frame(100.0, 20.0);
+        long.columns = 2;
+        long.first_line_indent_pt = 20.0;
+        let text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen";
+        let layout = layout_one(text, &[], &long);
+        assert_eq!(layout.lines[0].column, 0);
+        assert_eq!(line_text(&layout.lines[0]), "one");
+        close(layout.lines[0].x, 20.0);
+        assert_eq!(layout.lines[1].column, 0);
+        assert_eq!(line_text(&layout.lines[1]), "two three");
+        close(layout.lines[1].x, 0.0);
+        let first_in_col1 = layout
+            .lines
+            .iter()
+            .find(|line| line.column == 1)
+            .expect("story must reach column 1");
+        assert_eq!(line_text(first_in_col1), "four five");
+        close(first_in_col1.x, 50.0);
+        assert!(!first_in_col1.is_last_in_paragraph);
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn first_line_indent_aligns_and_justifies_inside_the_shifted_interval() {
+        let spec = indented_frame(100.0, 100.0, 30.0);
+
+        let mut center_style = base_style();
+        center_style.align = HorizontalAlign::Center;
+        let layouts = layout_with_base("aa bb", &center_style, &[], std::slice::from_ref(&spec));
+        // Natural width 25 in the shifted interval [30, 100] (width 70).
+        close(layouts[0].lines[0].x, 52.5);
+        close(layouts[0].lines[0].width, 25.0);
+
+        let mut right_style = base_style();
+        right_style.align = HorizontalAlign::Right;
+        let layouts = layout_with_base("aa bb", &right_style, &[], std::slice::from_ref(&spec));
+        close(layouts[0].lines[0].x, 75.0);
+        close(layouts[0].lines[0].width, 25.0);
+
+        let mut justified = base_style();
+        justified.align = HorizontalAlign::Justified;
+        let layouts = layout_with_base(
+            "aaa bbb ccc ddd eee fff",
+            &justified,
+            &[],
+            std::slice::from_ref(&spec),
+        );
+        let line = &layouts[0].lines[0];
+        assert_eq!(line_text(line), "aaa bbb ccc");
+        close(line.x, 30.0);
+        close(line.width, 70.0);
+        let right = line
+            .spans
+            .iter()
+            .map(|span| span.x + span.width)
+            .fold(f32::NEG_INFINITY, f32::max);
+        close(right, 100.0);
+        assert!(!line.is_last_in_paragraph);
+        let last = &layouts[0].lines[1];
+        assert!(last.is_last_in_paragraph);
+        close(last.x, 0.0);
+        assert_finite_layout(&layouts[0]);
+    }
+
+    #[test]
+    fn first_line_indent_respects_vertical_alignment() {
+        let mut spec = frame(100.0, 100.0);
+        spec.vertical_align = VerticalAlign::Center;
+        spec.first_line_indent_pt = 20.0;
+        let layout = layout_one(
+            "one two three four five six seven eight nine ten",
+            &[],
+            &spec,
+        );
+        assert_eq!(
+            texts(&layout),
+            vec!["one two three", "four five six seven", "eight nine ten"]
+        );
+        // Three 10pt lines centered in a 100pt frame: used 30, shift 35.
+        close(layout.lines[0].y, 35.0);
+        close(layout.lines[1].y, 45.0);
+        close(layout.lines[2].y, 55.0);
+        close(layout.lines[0].x, 20.0);
+        close(layout.lines[1].x, 0.0);
+        close(layout.lines[2].x, 0.0);
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn first_line_indent_works_with_soft_and_dictionary_hyphenation() {
+        // Soft hyphen: the wider normal width would fit "extraordinary" whole, but the narrowed
+        // first line must break at the explicit soft hyphen.
+        let spec = indented_frame(80.0, 100.0, 40.0);
+        let text = "extra\u{ad}ordinary";
+        let layout = layout_one(text, &[], &spec);
+        assert_eq!(texts(&layout), vec!["extra-", "ordinary"]);
+        close(layout.lines[0].x, 40.0);
+        close(layout.lines[1].x, 0.0);
+        assert_eq!(layout.lines[0].source_start, 0);
+        assert_eq!(layout.lines[0].source_end, 5);
+        assert_eq!(layout.lines[0].source_resume, 7);
+        assert_eq!(layout.lines[1].source_start, 7);
+        assert_eq!(layout.lines[1].source_resume, text.len());
+
+        // Dictionary hyphenation also wraps at the narrowed first-line width; the continuation
+        // line uses the normal full width.
+        let mut dict = hyphen_frame(80.0, 100.0);
+        dict.first_line_indent_pt = 40.0;
+        let layout = layout_one("extraordinary", &[], &dict);
+        assert!(layout.lines.len() >= 2);
+        assert!(line_text(&layout.lines[0]).ends_with('-'));
+        close(layout.lines[0].x, 40.0);
+        assert!(layout.lines[1..].iter().all(|line| line.x.abs() <= EPS));
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn first_line_indent_applies_to_empty_paragraph_lines() {
+        let spec = indented_frame(100.0, 100.0, 20.0);
+        let layout = layout_one("one\n\ntwo\n", &[], &spec);
+        assert_eq!(texts(&layout), vec!["one", "", "two", ""]);
+        for line in &layout.lines {
+            close(line.x, 20.0);
+            assert!(line.is_last_in_paragraph);
+        }
+        assert!(layout.lines[1].spans.is_empty());
+        assert_eq!(layout.lines[1].source_start, 4);
+        assert_eq!(layout.lines[1].source_end, 4);
+        assert_eq!(layout.lines[1].source_resume, 5);
+        // Trailing empty paragraph after the final newline.
+        assert_eq!(layout.lines[3].source_start, "one\n\ntwo\n".len());
+        assert_eq!(layout.lines[3].source_end, "one\n\ntwo\n".len());
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn first_line_indent_shifted_interval_is_checked_against_wrap_obstacles() {
+        let text = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv ww xx yy zz";
+
+        // The hanging first line reaches into the left padding; an obstacle there trims its
+        // shifted interval exactly like a normal line.
+        let mut spec = frame(100.0, 100.0);
+        spec.padding_pt = [0.0, 0.0, 0.0, 10.0];
+        spec.first_line_indent_pt = -10.0;
+        spec.wrap_obstacles = vec![obstacle(
+            0.0,
+            0.0,
+            8.0,
+            30.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let layout = layout_one(text, &[], &spec);
+        assert_lines_avoid_rect_obstacles(&layout, &spec.wrap_obstacles);
+        let first = &layout.lines[0];
+        close(first.x, 8.0);
+        assert!(first.spans.iter().all(|span| span.x >= 8.0 - EPS));
+        assert_finite_layout(&layout);
+        // Without the obstacle the same first line starts at frame-local 0 (left padding used).
+        let mut free = spec.clone();
+        free.wrap_obstacles.clear();
+        let free_layout = layout_one(text, &[], &free);
+        close(free_layout.lines[0].x, 0.0);
+
+        // Positive indent moves the first-line interval right; obstacles entirely left of it are
+        // ignored for the first line, while an obstacle in the shifted interval still applies.
+        let mut positive = frame(100.0, 100.0);
+        positive.first_line_indent_pt = 20.0;
+        positive.wrap_obstacles = vec![
+            obstacle(
+                0.0,
+                0.0,
+                10.0,
+                30.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+            ),
+            obstacle(
+                80.0,
+                0.0,
+                20.0,
+                30.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+            ),
+        ];
+        let layout = layout_one(text, &[], &positive);
+        assert_lines_avoid_rect_obstacles(&layout, &positive.wrap_obstacles);
+        let first = &layout.lines[0];
+        close(first.x, 20.0);
+        assert!(first
+            .spans
+            .iter()
+            .all(|span| span.x + span.width <= 80.0 + EPS));
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn first_line_indent_with_no_wrap_shifts_alignment_without_wrapping() {
+        let mut spec = frame(60.0, 100.0);
+        spec.no_wrap = true;
+        spec.first_line_indent_pt = 20.0;
+        let layout = layout_one("hello world", &[], &spec);
+        assert_eq!(texts(&layout), vec!["hello world"]);
+        close(layout.lines[0].x, 20.0);
+        close(layout.lines[0].width, 55.0);
+
+        // Center alignment uses the shifted interval [20, 60] (width 40) and may spill.
+        let mut center = base_style();
+        center.align = HorizontalAlign::Center;
+        let layouts = layout_with_base("hello world", &center, &[], std::slice::from_ref(&spec));
+        close(layouts[0].lines[0].x, 12.5);
+
+        // A hanging first line with no_wrap also uses the left padding.
+        let mut hanging = frame(60.0, 100.0);
+        hanging.no_wrap = true;
+        hanging.padding_pt = [0.0, 0.0, 0.0, 10.0];
+        hanging.first_line_indent_pt = -10.0;
+        let layout = layout_one("hello world", &[], &hanging);
+        close(layout.lines[0].x, 0.0);
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn auto_shrink_uses_the_first_line_indent_interval() {
+        // At the base 10pt size "hello world" (55pt wide) does not fit the 40pt first-line interval
+        // and wraps to two 10pt lines, overflowing the 10pt-high frame. Auto-shrink must fit the
+        // whole line into the narrowed first-line interval.
+        let mut spec = frame(60.0, 10.0);
+        spec.auto_shrink = true;
+        spec.first_line_indent_pt = 20.0;
+        let layout = layout_one("hello world", &[], &spec);
+        assert!(!layout.overflow);
+        assert_eq!(texts(&layout), vec!["hello world"]);
+        assert!(layout.font_size < 10.0);
+        assert!(5.5 * layout.font_size <= 40.0 + 0.2);
+        close(layout.lines[0].x, 20.0);
+        assert!(layout.lines[0].width <= 40.0 + 0.01);
+        assert_finite_layout(&layout);
+
+        // Without the indent the same frame fits at the requested 10pt size on one line.
+        let mut plain = frame(60.0, 10.0);
+        plain.auto_shrink = true;
+        let plain_layout = layout_one("hello world", &[], &plain);
+        assert_eq!(plain_layout.font_size, 10.0);
+        assert_eq!(texts(&plain_layout), vec!["hello world"]);
+    }
+
+    #[test]
+    fn first_line_indent_flows_correctly_across_linked_frames() {
+        let mut first = indented_frame(100.0, 10.0, 20.0);
+        first.columns = 1;
+        let mut second = indented_frame(100.0, 30.0, 20.0);
+        second.columns = 1;
+        let text = "one two three four five\nsix seven eight nine ten";
+        let layouts = layout_with_base(text, &base_style(), &[], &[first, second]);
+        assert_eq!(layouts.len(), 2);
+        let a = &layouts[0];
+        let b = &layouts[1];
+        assert_eq!(texts(a), vec!["one two three"]);
+        close(a.lines[0].x, 20.0);
+        assert!(a.has_more);
+        assert!(!a.overflow);
+        // Frame 2 first emits the continuation "four five" at the normal left, then the next
+        // paragraph's first line with the indent.
+        assert_eq!(texts(b), vec!["four five", "six seven eight", "nine ten"]);
+        close(b.lines[0].x, 0.0);
+        close(b.lines[1].x, 20.0);
+        close(b.lines[2].x, 0.0);
+        assert_finite_layout(a);
+        assert_finite_layout(b);
+
+        // A frame that fits zero lines passes the paragraph's first-line status to the next frame.
+        let zero = indented_frame(100.0, 0.0, 20.0);
+        let next = indented_frame(100.0, 20.0, 20.0);
+        let layouts = layout_with_base("one two three four", &base_style(), &[], &[zero, next]);
+        assert!(layouts[0].lines.is_empty());
+        assert!(layouts[0].has_more);
+        assert_eq!(texts(&layouts[1]), vec!["one two three", "four"]);
+        close(layouts[1].lines[0].x, 20.0);
+        close(layouts[1].lines[1].x, 0.0);
+    }
+
+    #[test]
+    fn source_mapping_uses_the_shifted_first_line_geometry() {
+        let spec = indented_frame(100.0, 100.0, 30.0);
+        let text = "hello world";
+        let layout = layout_one(text, &[], &spec);
+        let m = measurer();
+        // First-line spans start at x=30; 12pt into "hello" is caret offset 2 (as at x=12 in a
+        // frame without the indent).
+        assert_eq!(
+            source_offset_at_point_with_source(text, &layout.lines, 42.0, 5.0, &m),
+            Some(2)
+        );
+        assert_eq!(
+            source_offset_at_point_with_source(text, &layout.lines, 0.0, 5.0, &m),
+            Some(0)
+        );
+        let plain = layout_one(text, &[], &frame(100.0, 100.0));
+        assert_eq!(
+            source_offset_at_point_with_source(text, &plain.lines, 12.0, 5.0, &m),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn first_line_indent_sanitizes_nonfinite_and_extreme_values() {
+        assert_eq!(FlowFrameSpec::default().first_line_indent(), 0.0);
+        let text = "hello world foo bar";
+        let plain = layout_one(text, &[], &frame(100.0, 100.0));
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let spec = indented_frame(100.0, 100.0, bad);
+            assert_eq!(layout_one(text, &[], &spec), plain, "indent {bad}");
+        }
+
+        // Extreme positive: clamped to a 1pt first-line interval at the column's right edge.
+        let big = indented_frame(100.0, 100.0, 1.0e9);
+        let layout = layout_one(text, &[], &big);
+        assert_finite_layout(&layout);
+        close(layout.lines[0].x, 99.0);
+        assert_eq!(big.first_line_indent(), MAX_FIRST_LINE_INDENT_PT);
+
+        // Extreme negative: clamped to the frame's left edge (left padding = 10).
+        let mut small = frame(100.0, 100.0);
+        small.padding_pt = [0.0, 0.0, 0.0, 10.0];
+        small.first_line_indent_pt = -1.0e9;
+        let layout = layout_one(text, &[], &small);
+        assert_finite_layout(&layout);
+        close(layout.lines[0].x, 0.0);
+        assert_eq!(small.first_line_indent(), -MAX_FIRST_LINE_INDENT_PT);
     }
 }

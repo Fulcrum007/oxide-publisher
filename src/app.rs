@@ -168,6 +168,7 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             flow_next,
             artistic,
             auto_size,
+            first_line_indent_pt,
             ..
         } => {
             1u8.hash(h);
@@ -175,6 +176,7 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             paragraph_style_id.hash(h);
             artistic.hash(h);
             std::mem::discriminant(auto_size).hash(h);
+            first_line_indent_pt.to_bits().hash(h);
             for run in runs {
                 run.start.hash(h);
                 run.end.hash(h);
@@ -1095,6 +1097,11 @@ pub struct OxidePublisherApp {
     pub(crate) show_grid: bool,
     /// Interaction & snapping preferences window.
     pub(crate) show_snap_manager: bool,
+    /// Word-style document navigation (headings) and statistics windows.
+    pub(crate) show_navigation_window: bool,
+    pub(crate) show_document_stats: bool,
+    /// Draw nonprinting marks (paragraph marks, space dots) on the pasteboard.
+    pub(crate) show_formatting_marks: bool,
     /// Post-import report for the last Word DOCX import.
     pub(crate) show_docx_import_report: bool,
     pub(crate) docx_import_summary: String,
@@ -1398,6 +1405,9 @@ impl OxidePublisherApp {
             show_rulers: true,
             show_grid: false,
             show_snap_manager: false,
+            show_navigation_window: false,
+            show_document_stats: false,
+            show_formatting_marks: false,
             show_docx_import_report: false,
             docx_import_summary: String::new(),
             docx_import_warnings: Vec::new(),
@@ -3551,6 +3561,7 @@ impl OxidePublisherApp {
                         flow_next: None,
                         artistic: false,
                         auto_size: crate::model::TextAutoSize::Fixed,
+                        first_line_indent_pt: 0.0,
                     },
                 };
                 let page = if self.doc.editing_master_page {
@@ -3827,6 +3838,7 @@ impl OxidePublisherApp {
                 flow_next: None,
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -3880,6 +3892,7 @@ impl OxidePublisherApp {
                 flow_next: None,
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -3936,6 +3949,7 @@ impl OxidePublisherApp {
                 flow_next: None,
                 artistic: true,
                 auto_size: crate::model::TextAutoSize::FitBoth,
+                first_line_indent_pt: 0.0,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -3997,6 +4011,7 @@ impl OxidePublisherApp {
                 flow_next: None,
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -4058,6 +4073,7 @@ impl OxidePublisherApp {
                 flow_next: None,
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -8572,6 +8588,7 @@ impl OxidePublisherApp {
                 flow_next: None,
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
             },
         };
 

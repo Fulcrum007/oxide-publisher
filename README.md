@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.9.0
+# Oxide Studio Publisher Pro 1.10.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -16,7 +16,10 @@ and drawing a text frame enters editing immediately. Version 1.9 adds Affinity-i
 controls: artistic frame text with frame-to-text auto-size, Alt-click overlap cycling and
 group-member selection, an Interaction & Snapping manager with per-candidate controls, object text
 wrap (Square / Tight / Contour / Jump with side and distance controls), and editable Word DOCX
-import with a post-import warnings report. Version 1.5 "Productivity"
+import with a post-import warnings report. Version 1.10 adds Word-compatible **first-line and
+hanging indentation**, **Reveal Formatting**, a heading **Navigation** window, **Document
+Statistics** and **Formatting Marks (¶)**; the DOCX importer now maps first-line/hanging indents,
+anchored-image wrap settings and body PAGE/NUMPAGES fields. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -86,6 +89,23 @@ and the HIG/Fluent rationale.
   standalone frames; linked stories keep their geometry (the stored preference returns if
   unlinked). Fit frame height keeps the width and wraps; Fit both measures the natural unwrapped
   size (explicit newlines only).
+- **Word-style first-line / hanging indentation**: Inspector → Text & Typography → **First-line
+  indent** (signed points). Positive values indent the first wrapped line of every explicit
+  paragraph to the right of the frame's normal content-left; negative values create a **hanging
+  indent** whose first line extends left (clamped to the frame/column edge in column 0). Continuation
+  lines start at the normal left edge; columns, wrap obstacles, hyphenation, alignment/justification,
+  auto-size, linked stories and click mapping all use the shifted interval. A non-zero value routes
+  the frame through the rich layout; zero preserves the historical path exactly. The Word DOCX
+  importer now maps `w:firstLine`/`w:hanging` instead of warning, using left padding for hanging
+  indents so subsequent lines stay aligned.
+- **Word-style diagnostics and navigation**: **View → Show Formatting Marks (¶)** overlays pilcrows
+  at paragraph ends (and middle dots for spaces/tabs in rich text) on the pasteboard only—never
+  printed/exported. **Inspector → Reveal Formatting** shows the linked paragraph style, resolved
+  font/colour/alignment, direct overrides versus the style snapshot, inline-run/column/inset/
+  auto-size/artistic/wrap details and the first-line indent. **View → Navigation…** lists headings
+  inferred from Heading 1–6/Title/Subtitle paragraph styles (with a bold/large-type fallback) and
+  jumps to the page/frame on click. **View → Document Statistics…** reports pages, frames, tables,
+  pictures, shapes, words and characters for normal pages.
 - **Overlapping objects & group selection**: **Alt+click** cycles through objects/overlapping
   objects under the pointer (groups count as one unit) and shows an outline of the next target;
   the status bar reports `n/total`. **Ctrl+click** a grouped object selects that member for
@@ -108,11 +128,15 @@ and the HIG/Fluent rationale.
   canvas, preflight and PDF export agree; a story never wraps around itself or its own frames.
 - **Editable Word DOCX import**: File → Import Word Document (.docx)… or drag-drop a `.docx` file
   creates a new editable tab (treated as unsaved work). Imports paragraphs, heading/body styles,
-  direct character formatting, alignment, spacing/indents where representable, tables (cell
-  text/runs, merged cells, shading, borders, widths/heights), inline/anchored images (extracted as
-  assets), page size/margins, page and section breaks, and headers/footers where practical.
-  Unsupported Word features (first-line/hanging indents, table styles, true image-alpha contour
-  wrap, etc.) are listed in the post-import **Word Import Report** rather than silently dropped.
+  direct character formatting, alignment, spacing, left/right **and first-line/hanging indents**,
+  tables (cell text/runs, merged cells, shading, borders, widths/heights), inline/anchored images
+  (extracted as assets), page size/margins, page and section breaks, and headers/footers where
+  practical. Anchored pictures now map Word wrap modes to native **TextWrapSettings** (Square /
+  Tight / Contour / Jump; sides and distances; Tight/Through silhouettes approximated by
+  bounds/ellipse), and top-level body **PAGE/NUMPAGES** fields become editable `{#page}`/`{#total}`
+  tokens. Unsupported or approximated Word features (tab stops, keep/widow controls, table styles,
+  exact tight/through contours and image alpha, etc.) are listed in the post-import **Word Import
+  Report** rather than silently dropped.
 - **Frame-following story editing**: while editing a threaded story, the inline editor follows the
   caret into whichever linked frame holds it. Typing that fills the current frame continues in
   the next linked frame automatically (caret and editor jump forward with the text); editing
@@ -408,26 +432,55 @@ configured. Without a certificate the artifacts are unsigned.
       around itself or its own frames; obstacles are collected on the same page/master and require
       a visible layer. The inline editor overlay does not preview wrapping, and tables do not wrap
       text. PDF export, preflight and canvas share the wrapped layout.
+    - **v1.10 Word-compatibility additions**:
+      - **First-line / hanging indent** is signed on each TextFrame and applied to the first wrapped
+        line of every explicit paragraph. Positive values reduce the first line's interval; hanging
+        values extend it left, clamped to frame-local 0 in column 0 (later columns clamp to their
+        own left edge, so a hanging line cannot enter the gutter). Continuation lines use the
+        normal column left. Threaded stories use each frame's own value (a paragraph whose first
+        line lands in a continuation frame uses that frame's indent, not the head's). The model
+        clamps the stored value to ±1,000 pt; the rich engine sanitizes non-finite values. Tab
+        stops, keep-with-next/keep-together, widow/orphan control and paragraph spacing rules
+        remain unimplemented because frames are independent objects, not a paginated Word flow.
+      - **Formatting Marks** is a viewport-only diagnostic: paragraph pilcrows are shown in rich and
+        legacy main-canvas text (space/tab dots only in rich text because legacy lines expose one
+        pre-measured string), and nothing is exported or painted in the inline editor/dimmed master
+        underlay. **Reveal Formatting** describes the linked paragraph style and direct overrides
+        but does not compare every internal layout decision (e.g. hyphenation/justify flags).
+        **Navigation** infers headings from named paragraph styles or bold/large text; untagged
+        body text is not listed, and continuation frames/empty frames are skipped. **Document
+        Statistics** covers normal pages only (not master items) and counts tokens as text; it is
+        not a Word-style per-section/selection count.
     - **Word DOCX import** is a structural editable conversion, not a byte-for-byte Word layout
       clone: paragraphs become independent editable text frames (paragraph styles/direct formatting
       and runs are preserved where our model has equivalents), tables are reconstructed with
       merges/shading/formats, images are extracted as assets, and page size/margins/page breaks
-      drive page creation. Word-only layout features (first-line/hanging indents, table styles,
-      true image-alpha contour wrap, text boxes/shapes, fields, footnotes, SmartArt/charts,
-      equations, precise section columns and some header/footer constructs) are approximated or
-      skipped and listed in the Word Import Report. Line breaks use the approximate measurer;
-      paragraph frames are fixed-height estimates and independent, so editing one paragraph does
-      not reflow later paragraphs/pages automatically—expect to adjust pagination after import.
-      Tables never split across pages and a tall table can overflow; only the final section's page
+      drive page creation. First-line/hanging indents and anchored-image wrap settings are now
+      mapped to native fields (Tight/Through wrap silhouettes still fall back to bounds/ellipse),
+      and top-level body PAGE/NUMPAGES fields become tokens. Word-only layout features (tab stops,
+      keep/widow controls, table styles, true image-alpha contour wrap, text boxes/shapes,
+      footnotes, SmartArt/charts, equations, precise section columns and some header/footer
+      constructs) are approximated or skipped and listed in the Word Import Report. Line breaks use
+      the approximate measurer; paragraph frames are fixed-height estimates and independent, so
+      editing one paragraph does not reflow later paragraphs/pages automatically—expect to adjust
+      pagination after import. The paragraph-height estimate does not include the new first-line
+      indent, so an extreme positive indent can add a wrapped line beyond the estimated height;
+      tables never split across pages and a tall table can overflow; only the final section's page
       setup and non-differing default headers/footers are represented; footnotes/endnotes are
       appended as plain text; image crop/rotation/alpha and inline-image paragraph splitting are
-      not preserved. Source DOCX files are never modified; media extracts to
+      not preserved. Body PAGE/NUMPAGES mapping only applies to top-level fields with an empty or
+      ASCII-digit cached result; SECTIONPAGES, non-numeric/roman results, table-cell fields and
+      nested fields stay cached. Source DOCX files are never modified; media extracts to
       `<stem>_docx_assets` beside the source. If that folder cannot be created, embedded images are
       skipped and reported as a warning rather than failing the import.
-  - **Still external/backlog after v1.9:** PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts,
-    comments/review, versioned undo history, command palette/custom shortcuts, batch background
-    removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
-    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
+  - **Still external/backlog after v1.10:** style inheritance/next-style/edit-style UI, table
+    pagination/header-repeat and table/cell styles, multi-section page setups and
+    first/even/odd headers, fields/TOC/cross-references/footnotes, comments/track changes,
+    resize-handle snapping, advanced formatting/regex Find & Replace, paste options, accessibility
+    checks/tagged PDF, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, versioned undo history,
+    command palette/custom shortcuts, batch background removal/batch relink, per-row merge image
+    tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level
+    numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

@@ -1,5 +1,90 @@
 # Changelog
 
+## [1.10.0] — Word-compatible indentation, diagnostics & DOCX fidelity (2026-12-15)
+
+A compatibility-preserving Word-inspired follow-up. Zero-value defaults keep every existing
+`.oxpub` layout and visual output unchanged; the historical layout/text paths remain bit-identical
+when the new fields are off.
+
+### Word-style first-line and hanging indentation
+- New signed `first_line_indent_pt` on `ElementPayload::TextFrame` (default `0.0`, serde default) and
+  `FlowFrameSpec`; model finite checks and repair clamp finite values to ±1,000 pt and sanitize
+  non-finite values to 0. `renders_with_rich_path` now routes a non-zero value through the rich
+  layout, and click/source mapping uses the shifted first-line geometry.
+- The rich engine applies the signed offset to the **first wrapped line of every explicit
+  paragraph**: positive values indent it right (right edge fixed, minimum 1 pt first-line width);
+  negative values are hanging indents that extend left, clamped to the frame's left edge in
+  column 0 and to each later column's left edge. Continuation lines start at the normal content-left.
+  It composes with wrap obstacles, columns, hyphenation/soft hyphens, character breaking,
+  alignment/justification, vertical alignment, auto-shrink, auto-size (FitHeight/FitBoth),
+  threaded stories (per-frame value) and paragraph continuation across frames.
+- Inspector → Text & Typography now has **First-line indent** (signed pt, negative = hanging), and
+  **Reveal Formatting** reports the value. The Word DOCX importer maps `w:firstLine` and `w:hanging`:
+  positive values keep existing frame geometry, hanging indents move the left indent into frame
+  padding so normal lines stay put while the first line extends left; the old
+  "first-line/hanging indents are not represented" warning is gone. Applied to body and master
+  header/footer paragraph frames; table-cell text remains as before.
+- New/updated engine APIs: `MAX_FIRST_LINE_INDENT_PT`, `FlowFrameSpec::first_line_indent_pt`,
+  `FlowFrameSpec::first_line_indent()`, plus `text_frame_natural_size`/`autosize_text_frames_on_page`
+  and `layout_story_for_frame` carrying the field.
+
+### Word-style diagnostics and navigation (safe, additive)
+- **View → Show Formatting Marks (¶)**: viewport-only overlays pilcrows at paragraph ends and
+  middle dots for whitespace in rich text; legacy plain-text frames show paragraph marks (legacy
+  lines expose one pre-measured string, not whitespace spans). Never painted by export/print and
+  not shown in the inline editor or dimmed master underlay.
+- **Inspector → Reveal Formatting**: a collapsed section on text frames showing the linked paragraph
+  style, resolved font/size/line height/alignment/colour/decorations, a direct-override summary
+  against the style snapshot, inline-run count, columns/gutter/padding, auto-size/artistic/
+  hyphenate/wrap mode/side and first-line indent.
+- **View → Navigation…**: lists headings across normal pages inferred from Heading 1–6, Title,
+  Subtitle paragraph styles with a bold/large-type fallback; click an entry to set the active page,
+  select its frame and scroll there. Empty and continuation frames are skipped.
+- **View → Document Statistics…**: pages, text frames, tables, pictures, shapes, words, characters
+  (with/without spaces) for normal pages (master items excluded; tokens count as text).
+- New pure helpers (`heading_level_for_frame`, `navigation_headings`, `document_statistics`,
+  `direct_format_overrides_summary`) are unit-tested; helper tests cover named styles, Title,
+  heuristic fallback, continuation/empty filtering, word/character counts and override summaries.
+
+### DOCX importer fidelity fixes
+- **Anchored-image text wrap is now mapped** into native `TextWrapSettings`: `wrapSquare` → Square,
+  `wrapTight` → Tight, `wrapThrough` → Contour, `wrapTopAndBottom` → Jump, `wrapNone` → None;
+  `wrapText` bothSides/left/right/largest → BothSides/LeftSide/RightSide/LargestGap (unknown flags
+  warn and default to BothSides). Distances read wrap-element attributes first, then `wp:anchor`
+  distances, EMU → points, clamped; explicit zero is preserved and absent sides use the 6 pt model
+  default. Behind-text stays `None`/foreground with its existing warning. The stale "wrap not
+  mapped" warning was removed; Tight/Through approximation and unknown-wrap warnings remain.
+- **Body PAGE/NUMPAGES fields** now become `{#page}`/`{#total}` tokens where the cached result is
+  empty or ASCII digits (top-level fields only; table cells, nested fields, non-numeric/roman
+  results and SECTIONPAGES stay cached). Field token matching now checks only the leading field
+  code, so `IF PAGE`/`PAGEREF`/other fields keep their cached results; `fldSimple` uses the same
+  validation path.
+- **First-line/hanging indents** now map into the native field (see above); the importer's
+  paragraph-height estimate still excludes the first-line indent (extreme positive indents can
+  under-measure by a wrapped line).
+- Added 8 importer tests (wrap modes/sides/distances/behind-text, first-line/hanging geometry and
+  actual rich layout, body PAGE/NUMPAGES, split result runs, unrelated/SECTIONPAGES, nested fields);
+  total `cargo test`: **446 passed, 0 failed**.
+
+### Verification
+- **446 tests passed, 0 failed**; fmt and clippy clean on the final tree.
+- Live GUI (`target/release/ui-verification-v110/`): first-line/hanging fixture rendered correctly
+  in a two-paragraph frame; Show Formatting Marks displayed pilcrows; Navigation listed the bold
+  artistic heading and jumped/selected it; Document Statistics showed counts; imported
+  `indent_test.docx` showed the 0.5 in first-line indent and hanging-indent paragraph, with no
+  first-line warning in the import report.
+- Installer smoke: silent install → `oxide-diag 1.10.0` → silent uninstall; package docs hashes
+  verified.
+
+### Safe scope / deferred
+- Safe, additive features were implemented. Structural Word-parity items were left for separate,
+  larger releases because they would need new document models and pagination behavior: style
+  inheritance/next-style/edit-style UI, tab stops and keep/widow controls, table pagination/header
+  repeat and table/cell styles, multi-section page setups and odd/even/first headers,
+  fields/TOC/cross-references/footnotes, comments/track changes, advanced formatting/regex Find &
+  Replace, paste options, accessibility checks/tagged PDF, and resize-handle snapping. Known
+  residuals for the implemented set are listed in README.
+
 ## [1.9.0] — Affinity-inspired layout controls, text wrap & Word DOCX import (2026-12-15)
 
 A compatibility-preserving feature release built on the v1.8.0 single-click-editing tree. Existing

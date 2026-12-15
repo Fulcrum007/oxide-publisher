@@ -20,21 +20,24 @@
 //!
 //! This is a practical, not pixel-perfect, importer. Preserved: reading order, page size,
 //! margins/orientation, page/section/column breaks, paragraph alignment, spacing before/after,
-//! left/right indents, line spacing (approximated as a line-height factor), paragraph style
-//! chains and docDefaults, explicit/inherited run bold/italic/underline/strikethrough/font/size/
-//! colour, hyperlink text, tabs (expanded to spaces), soft line breaks, tables with
-//! gridSpan/vMerge, shading, cell margins/borders (approximated), row heights, inline and
-//! anchored images, list markers, simple header/footer text, readable text from text boxes,
-//! equations, SmartArt, footnotes/endnotes, and page-number fields in headers/footers.
+//! left/right and first-line/hanging indents, line spacing (approximated as a line-height
+//! factor), paragraph style chains and docDefaults, explicit/inherited run bold/italic/
+//! underline/strikethrough/font/size/colour, hyperlink text, tabs (expanded to spaces), soft
+//! line breaks, tables with gridSpan/vMerge, shading, cell margins/borders (approximated), row
+//! heights, inline and anchored images, list markers, simple header/footer text, readable text
+//! from text boxes, equations, SmartArt, footnotes/endnotes, anchored-image text wrap (mode, side
+//! and distances, with tight/through contours approximated by the picture bounds), and top-level
+//! PAGE/NUMPAGES fields in body paragraphs and headers/footers.
 //!
-//! Approximated or unsupported (each reported through [`DocxImportResult::warnings`]): first-line/
-//! hanging indents, tab stops, superscript/subscript/caps (text kept as-is), text wrapping around
-//! images, draw-order/z-order of anchored pictures, column/section-specific page setups (one page
-//! size/margin/column layout is used for the whole document), first-page/even-page headers and
-//! footers, tables inside headers/footers, images inside table cells or headers/footers, nested
-//! tables (flattened), rich inline formatting inside table cells (collapsed to a cell style),
-//! table header-row repetition, charts (skipped), shapes without text (skipped), OLE objects,
-//! external/linked media, and uncommon image formats (EMF/WMF/SVG).
+//! Approximated or unsupported (each reported through [`DocxImportResult::warnings`]): tab stops,
+//! superscript/subscript/caps (text kept as-is), exact tight/through wrap contours and wrap
+//! polygons, draw-order/z-order of anchored pictures (and behind-text stacking), column/section-
+//! specific page setups (one page size/margin/column layout is used for the whole document),
+//! first-page/even-page headers and footers, tables inside headers/footers, images inside table
+//! cells or headers/footers, nested tables (flattened), rich inline formatting inside table cells
+//! (collapsed to a cell style), table header-row repetition, charts (skipped), shapes without text
+//! (skipped), OLE objects, external/linked media, and uncommon image formats (EMF/WMF/SVG).
+//! SECTIONPAGES and other non-PAGE/NUMPAGES fields keep their cached result.
 //!
 //! Style "artistic/auto-size" text is intentionally left at [`TextAutoSize::Fixed`]; paragraph
 //! heights are computed by [`paragraph_frame_height`] so the lead can switch paragraph frames to
@@ -331,6 +334,8 @@ const MIN_CONTENT_PT: f32 = 36.0;
 const INLINE_IMAGE_GAP_PT: f32 = 4.0;
 const MAX_TEXT_BOX_DEPTH: usize = 12;
 const DEFAULT_TABLE_FONT_SIZE_PT: f32 = 11.0;
+/// Word first-line/hanging values below this (in points) are treated as "no indent".
+const FIRST_LINE_INDENT_EPSILON_PT: f32 = 0.01;
 
 // ============================================================================
 // Warning collection
@@ -782,6 +787,13 @@ fn parse_f32(raw: &str) -> Option<f32> {
 
 fn parse_twips(raw: &str) -> Option<f32> {
     parse_f32(raw).map(|value| value / TWIPS_PER_POINT)
+}
+
+/// Parse a DrawingML wrap distance (EMU) into points, clamped to the model's wrap range.
+/// `None` means the attribute was absent or not a finite number; an explicit `0` is kept.
+fn parse_emu_attr_pt(node: Option<&XmlNode>, attr: &str) -> Option<f32> {
+    let emu = parse_f32(node?.attr(attr)?)?;
+    Some((emu / EMU_PER_POINT).clamp(0.0, MAX_TEXT_WRAP_DISTANCE_PT))
 }
 
 /// OOXML on/off property: absent `w:val` means true; `0/false/off/none` mean false.
@@ -2097,6 +2109,48 @@ fn effective_indents(para: &ParaProps, column_width: f32) -> (f32, f32) {
     (left, right)
 }
 
+/// Convert a Word paragraph's left/right indents plus its signed first-line/hanging indent into
+/// frame geometry. Returns `(x_offset_from_column, frame_width, padding, first_line_indent_pt)`.
+///
+/// A positive `w:firstLine` needs no frame change: the layout engine moves only the first line
+/// right, so the existing frame x/width/padding are kept. A hanging indent (`w:hanging`, mapped
+/// to a negative value) must start left of the frame's normal content-left. When there is a left
+/// indent, its space is therefore moved from the frame x offset into the frame's left padding:
+/// the frame starts at the column origin, normal lines still start at the old content-left, and
+/// the negative first-line indent extends the first line back out (the engine clamps it to the
+/// frame's left edge). Without a left indent the current geometry already permits that.
+fn paragraph_frame_indent_geometry(
+    para: &ParaProps,
+    left_indent: f32,
+    right_indent: f32,
+    column_width: f32,
+) -> (f32, f32, [f32; 4], f32) {
+    let raw = para.first_line_pt.unwrap_or(0.0);
+    let first_line = if raw.is_finite() && raw.abs() > FIRST_LINE_INDENT_EPSILON_PT {
+        raw.clamp(
+            -MAX_TEXT_FIRST_LINE_INDENT_PT,
+            MAX_TEXT_FIRST_LINE_INDENT_PT,
+        )
+    } else {
+        0.0
+    };
+    if first_line < 0.0 && left_indent > 0.0 {
+        (
+            0.0,
+            (column_width - right_indent).max(24.0),
+            [0.0, 0.0, 0.0, left_indent],
+            first_line,
+        )
+    } else {
+        (
+            left_indent,
+            (column_width - left_indent - right_indent).max(24.0),
+            [0.0; 4],
+            first_line,
+        )
+    }
+}
+
 // ============================================================================
 // Paragraph content extraction
 // ============================================================================
@@ -2110,7 +2164,29 @@ struct AnchorSpec {
     v_offset_pt: Option<f32>,
     v_align: Option<String>,
     behind_text: bool,
-    wrap_mode: Option<String>,
+    wrap: Option<AnchorWrap>,
+    /// A `wrap*` child that is not one of Word's five standard wrap modes.
+    unsupported_wrap: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnchorWrapMode {
+    None,
+    Square,
+    Tight,
+    Through,
+    TopAndBottom,
+}
+
+#[derive(Clone, Debug)]
+struct AnchorWrap {
+    mode: AnchorWrapMode,
+    /// Raw `wrapText` flag, lower-cased (`bothSides`/`left`/`right`/`largest`).
+    wrap_text: Option<String>,
+    top_pt: Option<f32>,
+    bottom_pt: Option<f32>,
+    left_pt: Option<f32>,
+    right_pt: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -2120,7 +2196,9 @@ struct ImageSpec {
     height_pt: Option<f32>,
     name: String,
     descr: String,
-    anchor: Option<AnchorSpec>,
+    /// Anchored images only; boxed to keep `Piece` small (the wrap metadata made `AnchorSpec`
+    /// large enough to trip `clippy::large_enum_variant`).
+    anchor: Option<Box<AnchorSpec>>,
     flip_h: bool,
     flip_v: bool,
     linked: bool,
@@ -2149,18 +2227,34 @@ struct ParagraphExtraction<'a> {
 }
 
 fn page_field_token(instr: &str) -> Option<&'static str> {
-    let upper = instr.to_ascii_uppercase();
-    let tokens: Vec<&str> = upper.split_whitespace().collect();
-    if tokens
-        .iter()
-        .any(|token| *token == "NUMPAGES" || *token == "SECTIONPAGES")
+    // Only the field code itself counts. Switches (`\* ROMAN`), arguments and other field codes
+    // that merely mention PAGE (for example `IF PAGE > 1` or `PAGEREF`) must keep their cached
+    // result; SECTIONPAGES is not the publication page count either.
+    match instr
+        .split_whitespace()
+        .next()
+        .map(str::to_ascii_uppercase)
+        .as_deref()
     {
-        return Some("{#total}");
+        Some("PAGE") => Some("{#page}"),
+        Some("NUMPAGES") => Some("{#total}"),
+        _ => None,
     }
-    if tokens.contains(&"PAGE") {
-        return Some("{#page}");
+}
+
+/// True when a field's cached result is safe to replace with a dynamic token: it consists only
+/// of text and is either empty (no cached value) or a plain page number. Text such as a formula
+/// result, a list of numbers or a mixed label is left untouched.
+fn field_result_is_replaceable(result: &[Piece]) -> bool {
+    let mut text = String::new();
+    for piece in result {
+        match piece {
+            Piece::Text(chunk, _) => text.push_str(chunk),
+            _ => return false,
+        }
     }
-    None
+    let trimmed = text.trim();
+    trimmed.is_empty() || trimmed.chars().all(|ch| ch.is_ascii_digit())
 }
 
 fn extract_math_text(node: &XmlNode, out: &mut String) {
@@ -2220,6 +2314,13 @@ fn parse_anchor_spec(anchor: &XmlNode) -> AnchorSpec {
             .unwrap_or(false),
         ..AnchorSpec::default()
     };
+    // In WordprocessingML the wrap distances can live either on the wrap element or (more
+    // commonly) on the enclosing `wp:anchor` element. Parse the anchor values as the fallback
+    // for every wrap mode so real Word files keep their explicit (including zero) distances.
+    let anchor_top = parse_emu_attr_pt(Some(anchor), "distT");
+    let anchor_bottom = parse_emu_attr_pt(Some(anchor), "distB");
+    let anchor_left = parse_emu_attr_pt(Some(anchor), "distL");
+    let anchor_right = parse_emu_attr_pt(Some(anchor), "distR");
     for child in expand_children(anchor) {
         match child.name.as_str() {
             "positionH" => {
@@ -2260,17 +2361,110 @@ fn parse_anchor_spec(anchor: &XmlNode) -> AnchorSpec {
                     }
                 }
             }
-            name if name.starts_with("wrap") => {
-                spec.wrap_mode = if name == "wrapNone" {
-                    None
-                } else {
-                    Some(name.to_string())
+            "wrapNone" | "wrapSquare" | "wrapTight" | "wrapThrough" | "wrapTopAndBottom" => {
+                let mode = match child.name.as_str() {
+                    "wrapNone" => AnchorWrapMode::None,
+                    "wrapSquare" => AnchorWrapMode::Square,
+                    "wrapTight" => AnchorWrapMode::Tight,
+                    "wrapThrough" => AnchorWrapMode::Through,
+                    _ => AnchorWrapMode::TopAndBottom,
                 };
+                let wrap_text = child
+                    .attr("wrapText")
+                    .map(|value| value.trim().to_ascii_lowercase())
+                    .filter(|value| !value.is_empty());
+                spec.wrap = Some(AnchorWrap {
+                    mode,
+                    wrap_text,
+                    top_pt: parse_emu_attr_pt(Some(child), "distT").or(anchor_top),
+                    bottom_pt: parse_emu_attr_pt(Some(child), "distB").or(anchor_bottom),
+                    left_pt: parse_emu_attr_pt(Some(child), "distL").or(anchor_left),
+                    right_pt: parse_emu_attr_pt(Some(child), "distR").or(anchor_right),
+                });
+            }
+            name if name.starts_with("wrap") => {
+                spec.unsupported_wrap = Some(name.to_string());
             }
             _ => {}
         }
     }
     spec
+}
+
+/// Translate Word's anchored-image wrap metadata into the native obstacle settings.
+///
+/// Word's `wrapSquare`/`wrapTight`/`wrapThrough`/`wrapTopAndBottom` become
+/// `Square`/`Tight`/`Contour`/`Jump`; `wrapNone` and pictures behind text stay `None` (and are
+/// still imported as foreground pictures, as before). Missing wrap distances use the model
+/// default (`DEFAULT_TEXT_WRAP_DISTANCE_PT`), while distances Word explicitly wrote — including
+/// `0` — are preserved, converted from EMU to points and clamped to the model's valid range.
+fn anchor_text_wrap(anchor: &AnchorSpec) -> TextWrapSettings {
+    let Some(wrap) = anchor.wrap.as_ref() else {
+        return TextWrapSettings::default();
+    };
+    if anchor.behind_text {
+        return TextWrapSettings::default();
+    }
+    let mode = match wrap.mode {
+        AnchorWrapMode::None => return TextWrapSettings::default(),
+        AnchorWrapMode::Square => TextWrapMode::Square,
+        AnchorWrapMode::Tight => TextWrapMode::Tight,
+        AnchorWrapMode::Through => TextWrapMode::Contour,
+        AnchorWrapMode::TopAndBottom => TextWrapMode::Jump,
+    };
+    let side = match wrap.wrap_text.as_deref() {
+        None | Some("bothsides") => TextWrapSide::BothSides,
+        Some("left") => TextWrapSide::LeftSide,
+        Some("right") => TextWrapSide::RightSide,
+        Some("largest") => TextWrapSide::LargestGap,
+        // Unknown flags fall back to both sides; warnings are emitted while parsing the drawing.
+        Some(_) => TextWrapSide::BothSides,
+    };
+    TextWrapSettings {
+        mode,
+        side,
+        top_pt: wrap.top_pt.unwrap_or(DEFAULT_TEXT_WRAP_DISTANCE_PT),
+        bottom_pt: wrap.bottom_pt.unwrap_or(DEFAULT_TEXT_WRAP_DISTANCE_PT),
+        left_pt: wrap.left_pt.unwrap_or(DEFAULT_TEXT_WRAP_DISTANCE_PT),
+        right_pt: wrap.right_pt.unwrap_or(DEFAULT_TEXT_WRAP_DISTANCE_PT),
+    }
+    .sanitized()
+}
+
+/// Warnings that remain valid after wrapping is mapped: the mode is now represented, but exact
+/// contour geometry, unknown wrap flags/elements and behind-text stacking still are not.
+fn add_anchor_wrap_warnings(anchor: &AnchorSpec, warnings: &mut Warnings) {
+    if let Some(name) = &anchor.unsupported_wrap {
+        warnings.add(format!(
+            "DOCX text wrap element '{name}' is not supported; the picture was imported without text wrapping."
+        ));
+    }
+    let Some(wrap) = anchor.wrap.as_ref() else {
+        return;
+    };
+    if anchor.behind_text || wrap.mode == AnchorWrapMode::None {
+        return;
+    }
+    match wrap.mode {
+        AnchorWrapMode::Tight | AnchorWrapMode::Through => {
+            let label = if wrap.mode == AnchorWrapMode::Tight {
+                "wrapTight"
+            } else {
+                "wrapThrough"
+            };
+            warnings.add(format!(
+                "DOCX text wrap ('{label}') around a picture is approximated by the picture's bounds/ellipse; the exact wrap contour/through geometry is not preserved."
+            ));
+        }
+        _ => {}
+    }
+    if let Some(flag) = wrap.wrap_text.as_deref() {
+        if !matches!(flag, "bothsides" | "left" | "right" | "largest") {
+            warnings.add(format!(
+                "DOCX text wrap side flag '{flag}' is not supported; the picture was wrapped on both sides."
+            ));
+        }
+    }
 }
 
 fn parse_image_container(container: &XmlNode, anchored: bool) -> Option<ImageSpec> {
@@ -2323,7 +2517,7 @@ fn parse_image_container(container: &XmlNode, anchored: bool) -> Option<ImageSpe
         .map(|value| parse_toggle(Some(value)))
         .unwrap_or(false);
     let anchor = if anchored {
-        Some(parse_anchor_spec(container))
+        Some(Box::new(parse_anchor_spec(container)))
     } else {
         None
     };
@@ -2361,8 +2555,11 @@ impl<'a, 's, 'w> PieceExtractor<'a, 's, 'w> {
         }
     }
 
-    fn finish_field(&self, field: FieldState) -> Vec<Piece> {
-        if self.allow_page_tokens {
+    fn finish_field(&self, field: FieldState, is_top_level: bool) -> Vec<Piece> {
+        // Only a top-level field is rewritten. A nested field's result is part of its parent's
+        // cached value/instruction, and rewriting it there could change what the parent field
+        // means; leave nested fields as their cached text instead.
+        if self.allow_page_tokens && is_top_level && field_result_is_replaceable(&field.result) {
             if let Some(token) = page_field_token(&field.instr) {
                 let props = field
                     .result
@@ -2382,7 +2579,8 @@ impl<'a, 's, 'w> PieceExtractor<'a, 's, 'w> {
         let Some(field) = self.fields.pop() else {
             return;
         };
-        let pieces = self.finish_field(field);
+        let is_top_level = self.fields.is_empty();
+        let pieces = self.finish_field(field, is_top_level);
         if let Some(parent) = self.fields.last_mut() {
             if parent.in_result {
                 parent.result.extend(pieces);
@@ -2444,13 +2642,16 @@ impl<'a, 's, 'w> PieceExtractor<'a, 's, 'w> {
     }
 
     fn walk_simple_field(&mut self, node: &'a XmlNode) {
-        if self.allow_page_tokens {
-            if let Some(token) = page_field_token(node.attr("instr").unwrap_or("")) {
-                self.emit(Piece::Text(token.to_string(), self.base_run.clone()));
-                return;
-            }
-        }
+        // Treat a simple field like a complex field whose result is its element content. That
+        // keeps nested fields/simple fields on the same stack-based path and lets the cached
+        // result be validated before it is replaced by a token.
+        self.fields.push(FieldState {
+            instr: node.attr("instr").unwrap_or("").to_string(),
+            in_result: true,
+            result: Vec::new(),
+        });
         self.walk_paragraph_children(node);
+        self.close_field();
     }
 
     fn walk_run(&mut self, run: &'a XmlNode) {
@@ -2598,11 +2799,7 @@ impl<'a, 's, 'w> PieceExtractor<'a, 's, 'w> {
             let anchored = container.name == "anchor";
             if let Some(spec) = parse_image_container(container, anchored) {
                 if let Some(anchor) = &spec.anchor {
-                    if let Some(mode) = &anchor.wrap_mode {
-                        self.warnings.add(format!(
-                            "DOCX text wrap ('{mode}') around a picture is not mapped; the image was placed without wrapping text around it."
-                        ));
-                    }
+                    add_anchor_wrap_warnings(anchor, self.warnings);
                     if anchor.behind_text {
                         self.warnings.add(
                             "Images placed behind text are not supported; those images were placed as normal foreground images.",
@@ -2757,6 +2954,7 @@ fn make_text_frame_payload(
     columns: usize,
     padding_pt: [f32; 4],
     vertical_align: VerticalAlign,
+    first_line_indent_pt: f32,
 ) -> ElementPayload {
     ElementPayload::TextFrame {
         text,
@@ -2773,6 +2971,7 @@ fn make_text_frame_payload(
         flow_next: None,
         artistic: false,
         auto_size: TextAutoSize::Fixed,
+        first_line_indent_pt,
     }
 }
 
@@ -3461,6 +3660,7 @@ impl<'a> Importer<'a> {
                 1,
                 [0.0; 4],
                 VerticalAlign::Top,
+                0.0,
             ),
         };
         self.add_element(placement.page_idx, element);
@@ -3493,8 +3693,9 @@ impl<'a> Importer<'a> {
         let runs = self.build_text_runs(&pieces, base_resolved);
         let column_width = self.flow.column_width();
         let (left_indent, right_indent) = effective_indents(para, column_width);
-        let width = (column_width - left_indent - right_indent).max(24.0);
-        let height = paragraph_frame_height(&text, base_style, width, [0.0; 4]);
+        let (x_offset, width, padding, first_line_indent_pt) =
+            paragraph_frame_indent_geometry(para, left_indent, right_indent, column_width);
+        let height = paragraph_frame_height(&text, base_style, width, padding);
         let spacing_before = if *first_item { before } else { 0.0 };
         let Some(placement) = self.place_flow(height, spacing_before, 0.0) else {
             return false;
@@ -3503,7 +3704,7 @@ impl<'a> Importer<'a> {
             return false;
         };
         self.paragraph_counter += 1;
-        let x = placement.x + left_indent;
+        let x = placement.x + x_offset;
         let element = LayoutElement {
             id,
             name: format!("Word Paragraph {}", self.paragraph_counter),
@@ -3523,8 +3724,9 @@ impl<'a> Importer<'a> {
                 runs,
                 paragraph_style,
                 1,
-                [0.0; 4],
+                padding,
                 VerticalAlign::Top,
+                first_line_indent_pt,
             ),
         };
         self.add_element(placement.page_idx, element);
@@ -3630,7 +3832,7 @@ impl<'a> Importer<'a> {
             return;
         };
         self.image_counter += 1;
-        let element = make_picture_element(
+        let mut element = make_picture_element(
             id,
             format!("Word Image {} ({})", self.image_counter, asset.display_name),
             x,
@@ -3640,6 +3842,7 @@ impl<'a> Importer<'a> {
             spec,
             &asset,
         );
+        element.text_wrap = anchor_text_wrap(anchor);
         self.add_element(self.flow.page_idx, element);
     }
 
@@ -3786,15 +3989,6 @@ impl<'a> Importer<'a> {
                 "Right-to-left paragraph layout is not represented; the paragraph was imported left-to-right.",
             );
         }
-        if para
-            .first_line_pt
-            .map(|value| value.abs() > 0.5)
-            .unwrap_or(false)
-        {
-            self.warnings.add(
-                "First-line and hanging indents are not represented; paragraphs are flush at their left indent.",
-            );
-        }
         if para.tabs {
             self.warnings
                 .add("Custom tab stops are not preserved; tab characters were expanded to spaces.");
@@ -3803,7 +3997,7 @@ impl<'a> Importer<'a> {
             paragraph,
             &format.base_run,
             &self.styles,
-            false,
+            true,
             &mut self.warnings,
         );
         let ParagraphExtraction {
@@ -4806,8 +5000,9 @@ impl<'a> Importer<'a> {
                         frame.runs,
                         frame.paragraph_style_id,
                         1,
-                        [0.0; 4],
+                        frame.padding_pt,
                         VerticalAlign::Top,
+                        frame.first_line_indent_pt,
                     ),
                 };
                 self.doc.master_page.elements.insert(id, element);
@@ -4902,15 +5097,23 @@ impl<'a> Importer<'a> {
             let paragraph_style_id = self.paragraph_style_id_for(&format);
             let (left_indent, right_indent) =
                 effective_indents(&format.para, self.flow.content_width);
-            let width = (self.flow.content_width - left_indent - right_indent).max(24.0);
-            let height = paragraph_frame_height(&text, &style, width, [0.0; 4]);
+            let (x_offset, width, padding_pt, first_line_indent_pt) =
+                paragraph_frame_indent_geometry(
+                    &format.para,
+                    left_indent,
+                    right_indent,
+                    self.flow.content_width,
+                );
+            let height = paragraph_frame_height(&text, &style, width, padding_pt);
             frames.push(MasterFrame {
                 text,
                 runs,
                 style,
                 paragraph_style_id,
-                x_offset: left_indent,
+                x_offset,
                 width,
+                padding_pt,
+                first_line_indent_pt,
                 before: format.para.before_pt.unwrap_or(0.0).clamp(0.0, 400.0),
                 after: format.para.after_pt.unwrap_or(0.0).clamp(0.0, 400.0),
                 height,
@@ -5058,6 +5261,8 @@ struct MasterFrame {
     paragraph_style_id: Option<u64>,
     x_offset: f32,
     width: f32,
+    padding_pt: [f32; 4],
+    first_line_indent_pt: f32,
     before: f32,
     after: f32,
     height: f32,
@@ -5218,6 +5423,7 @@ fn flatten_body_blocks<'a>(node: &'a XmlNode, out: &mut Vec<&'a XmlNode>, warnin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rich_text::{layout_rich_frames, FlowFrameSpec, RichFrameLayout, RichTextMeasurer};
     use crate::table_ops::{format_at, MergedCell, TableCellAlign};
     use std::io::Write;
     use zip::write::SimpleFileOptions;
@@ -5370,9 +5576,184 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn anchored_drawing(rid: &str, cx: i64, cy: i64, pos_h: i64, pos_v: i64, wrap: &str) -> String {
+    fn anchored_drawing_with(
+        rid: &str,
+        cx: i64,
+        cy: i64,
+        pos_h: i64,
+        pos_v: i64,
+        behind_doc: bool,
+        wrap: &str,
+        wrap_attrs: &str,
+        anchor_dist: Option<[i64; 4]>,
+    ) -> String {
+        let distances = match anchor_dist {
+            Some([top, bottom, left, right]) => {
+                format!(r#"distT="{top}" distB="{bottom}" distL="{left}" distR="{right}" "#)
+            }
+            None => String::new(),
+        };
+        let wrap_attrs = if wrap_attrs.is_empty() {
+            String::new()
+        } else {
+            format!(" {wrap_attrs}")
+        };
+        let behind_doc = if behind_doc { 1 } else { 0 };
         format!(
-            r#"<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{pos_h}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{pos_v}</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:{wrap}/><wp:docPr id="2" name="AnchorPic" descr="Anchored image"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#
+            r#"<w:p><w:r><w:drawing><wp:anchor {distances}simplePos="0" relativeHeight="1" behindDoc="{behind_doc}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{pos_h}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{pos_v}</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:{wrap}{wrap_attrs}/><wp:docPr id="2" name="AnchorPic" descr="Anchored image"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="image1.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn anchored_drawing(rid: &str, cx: i64, cy: i64, pos_h: i64, pos_v: i64, wrap: &str) -> String {
+        anchored_drawing_with(
+            rid,
+            cx,
+            cy,
+            pos_h,
+            pos_v,
+            false,
+            wrap,
+            "",
+            Some([0, 0, 0, 0]),
+        )
+    }
+
+    fn import_anchored_body(body: &str) -> (DocxImportResult, PathBuf) {
+        let dir = unique_temp_dir("anchor_wrap");
+        let options = DocxImportOptions {
+            base_name: Some("Wrap Test".to_string()),
+            extract_assets_dir: Some(dir.clone()),
+            ..DocxImportOptions::default()
+        };
+        let parts = vec![
+            (
+                "word/document.xml".to_string(),
+                document_xml(body, LETTER_SECT).into_bytes(),
+            ),
+            (
+                "word/_rels/document.xml.rels".to_string(),
+                drawing_rels("media/image1.png").into_bytes(),
+            ),
+            ("word/styles.xml".to_string(), base_styles("").into_bytes()),
+            ("word/media/image1.png".to_string(), tiny_png()),
+        ];
+        let result = import_owned_parts(&parts, &options).expect("anchored picture import");
+        (result, dir)
+    }
+
+    fn anchored_picture(result: &DocxImportResult) -> &LayoutElement {
+        let pictures: Vec<&LayoutElement> = all_elements(result)
+            .into_iter()
+            .filter(|element| matches!(element.payload, ElementPayload::PictureFrame { .. }))
+            .collect();
+        assert_eq!(pictures.len(), 1, "expected exactly one anchored picture");
+        pictures[0]
+    }
+
+    struct FixedWidthMeasurer;
+
+    impl RichTextMeasurer for FixedWidthMeasurer {
+        fn measure(&self, text: &str, style: &TextStyle) -> f32 {
+            text.chars().count() as f32 * style.font_size * 0.5
+        }
+    }
+
+    fn layout_text_frame(frame: &LayoutElement) -> RichFrameLayout {
+        let ElementPayload::TextFrame {
+            text,
+            style,
+            padding_pt,
+            columns,
+            column_gutter_pt,
+            vertical_align,
+            hyphenate,
+            artistic,
+            first_line_indent_pt,
+            ..
+        } = &frame.payload
+        else {
+            panic!("text frame");
+        };
+        let spec = FlowFrameSpec {
+            width: frame.width,
+            height: frame.height,
+            padding_pt: *padding_pt,
+            columns: *columns,
+            column_gutter_pt: *column_gutter_pt,
+            vertical_align: *vertical_align,
+            auto_shrink: false,
+            hyphenate: *hyphenate,
+            no_wrap: *artistic,
+            wrap_obstacles: Vec::new(),
+            first_line_indent_pt: *first_line_indent_pt,
+        };
+        layout_rich_frames(text, style, &[], &[spec], &FixedWidthMeasurer)
+            .into_iter()
+            .next()
+            .expect("layout for one frame")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assert_indented_frame(
+        result: &DocxImportResult,
+        needle: &str,
+        expected_x: f32,
+        expected_width: f32,
+        expected_padding: [f32; 4],
+        expected_first_line_indent: f32,
+        expected_first_line_x: f32,
+        expected_continuation_x: f32,
+    ) {
+        let frame = find_frame(result, needle);
+        assert!(
+            (frame.x - expected_x).abs() < 0.01,
+            "{needle}: x {} != {expected_x}",
+            frame.x
+        );
+        assert!(
+            (frame.width - expected_width).abs() < 0.01,
+            "{needle}: width {} != {expected_width}",
+            frame.width
+        );
+        let ElementPayload::TextFrame {
+            padding_pt,
+            first_line_indent_pt,
+            ..
+        } = &frame.payload
+        else {
+            panic!("{needle}: text frame");
+        };
+        assert_eq!(*padding_pt, expected_padding, "{needle}: padding");
+        assert!(
+            (*first_line_indent_pt - expected_first_line_indent).abs() < 0.01,
+            "{needle}: first_line_indent_pt {first_line_indent_pt} != {expected_first_line_indent}"
+        );
+        let layout = layout_text_frame(frame);
+        assert!(
+            layout.lines.len() >= 2,
+            "{needle}: expected wrapped lines, got {:?}",
+            layout.lines
+        );
+        assert!(
+            (layout.lines[0].x - expected_first_line_x).abs() < 0.01,
+            "{needle}: first line x {} != {expected_first_line_x}",
+            layout.lines[0].x
+        );
+        assert!(
+            (layout.lines[1].x - expected_continuation_x).abs() < 0.01,
+            "{needle}: continuation line x {} != {expected_continuation_x}",
+            layout.lines[1].x
+        );
+    }
+
+    fn text_run(text: &str) -> String {
+        format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    }
+
+    fn complex_field_xml(instr: &str, result: &str) -> String {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{instr}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{result}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
         )
     }
 
@@ -5600,10 +5981,307 @@ mod tests {
         assert!(asset_name.ends_with(".png"));
         assert_eq!(result.asset_paths.len(), 1);
         assert!(result.asset_paths[0].exists());
+        // wrapSquare is now mapped into the native obstacle settings rather than warned about.
+        assert!(!result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("text wrap")));
+        assert_eq!(anchored.text_wrap.mode, TextWrapMode::Square);
+        assert_eq!(anchored.text_wrap.side, TextWrapSide::BothSides);
+        assert_eq!(inline.text_wrap, TextWrapSettings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maps_anchored_image_wrap_modes_sides_and_behind_text() {
+        let cases: &[(&str, &str, bool, TextWrapMode, TextWrapSide)] = &[
+            (
+                "wrapSquare",
+                "",
+                false,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+            ),
+            (
+                "wrapSquare",
+                r#"wrapText="left""#,
+                false,
+                TextWrapMode::Square,
+                TextWrapSide::LeftSide,
+            ),
+            (
+                "wrapSquare",
+                r#"wrapText="right""#,
+                false,
+                TextWrapMode::Square,
+                TextWrapSide::RightSide,
+            ),
+            (
+                "wrapSquare",
+                r#"wrapText="largest""#,
+                false,
+                TextWrapMode::Square,
+                TextWrapSide::LargestGap,
+            ),
+            (
+                "wrapSquare",
+                r#"wrapText="bothSides""#,
+                false,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+            ),
+            (
+                "wrapTight",
+                r#"wrapText="left""#,
+                false,
+                TextWrapMode::Tight,
+                TextWrapSide::LeftSide,
+            ),
+            (
+                "wrapThrough",
+                r#"wrapText="right""#,
+                false,
+                TextWrapMode::Contour,
+                TextWrapSide::RightSide,
+            ),
+            (
+                "wrapTopAndBottom",
+                "",
+                false,
+                TextWrapMode::Jump,
+                TextWrapSide::BothSides,
+            ),
+            (
+                "wrapNone",
+                "",
+                false,
+                TextWrapMode::None,
+                TextWrapSide::BothSides,
+            ),
+            (
+                "wrapSquare",
+                "",
+                true,
+                TextWrapMode::None,
+                TextWrapSide::BothSides,
+            ),
+            (
+                "wrapSquare",
+                r#"wrapText="left""#,
+                true,
+                TextWrapMode::None,
+                TextWrapSide::BothSides,
+            ),
+        ];
+        for &(wrap, wrap_attrs, behind_doc, expected_mode, expected_side) in cases {
+            let body = anchored_drawing_with(
+                "rIdImg1",
+                914_400,
+                457_200,
+                914_400,
+                1_828_800,
+                behind_doc,
+                wrap,
+                wrap_attrs,
+                Some([0, 0, 0, 0]),
+            );
+            let (result, dir) = import_anchored_body(&body);
+            let picture = anchored_picture(&result);
+            assert_eq!(
+                picture.text_wrap.mode, expected_mode,
+                "mode for {wrap} {wrap_attrs} (behind={behind_doc})"
+            );
+            assert_eq!(
+                picture.text_wrap.side, expected_side,
+                "side for {wrap} {wrap_attrs} (behind={behind_doc})"
+            );
+            assert!(
+                !result
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("not mapped")),
+                "stale wrap warning for {wrap} {wrap_attrs}: {:?}",
+                result.warnings
+            );
+            let has_approx_warning = result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("approximated"));
+            if !behind_doc && matches!(wrap, "wrapTight" | "wrapThrough") {
+                assert!(
+                    has_approx_warning,
+                    "tight/through geometry must keep an approximation warning"
+                );
+            } else {
+                assert!(
+                    !has_approx_warning,
+                    "no approximation warning expected for {wrap} {wrap_attrs}"
+                );
+            }
+            assert_eq!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("behind text")),
+                behind_doc,
+                "behind-text warning mismatch for {wrap} {wrap_attrs}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn warns_for_unsupported_wrap_elements_and_side_flags() {
+        let body = anchored_drawing_with(
+            "rIdImg1",
+            914_400,
+            457_200,
+            914_400,
+            1_828_800,
+            false,
+            "wrapPolygonLike",
+            "",
+            Some([0, 0, 0, 0]),
+        );
+        let (result, dir) = import_anchored_body(&body);
+        assert_eq!(
+            anchored_picture(&result).text_wrap,
+            TextWrapSettings::default()
+        );
+        assert!(result.warnings.iter().any(|warning| {
+            warning.contains("wrapPolygonLike") && warning.contains("not supported")
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let body = anchored_drawing_with(
+            "rIdImg1",
+            914_400,
+            457_200,
+            914_400,
+            1_828_800,
+            false,
+            "wrapSquare",
+            r#"wrapText="diagonal""#,
+            Some([0, 0, 0, 0]),
+        );
+        let (result, dir) = import_anchored_body(&body);
+        let wrap = &anchored_picture(&result).text_wrap;
+        assert_eq!(wrap.mode, TextWrapMode::Square);
+        assert_eq!(wrap.side, TextWrapSide::BothSides);
         assert!(result
             .warnings
             .iter()
-            .any(|warning| warning.contains("wrap")));
+            .any(|warning| warning.contains("diagonal") && warning.contains("both sides")));
+        assert!(!result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("not mapped")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maps_wrap_distances_from_anchor_and_wrap_element_and_clamps() {
+        // Wrap distances commonly live on wp:anchor; the wrap element has no distance attrs.
+        let body = anchored_drawing_with(
+            "rIdImg1",
+            914_400,
+            457_200,
+            914_400,
+            1_828_800,
+            false,
+            "wrapSquare",
+            r#"wrapText="right""#,
+            Some([127_000, 0, 190_500, 254_000]),
+        );
+        let (result, dir) = import_anchored_body(&body);
+        assert_eq!(
+            anchored_picture(&result).text_wrap,
+            TextWrapSettings {
+                mode: TextWrapMode::Square,
+                side: TextWrapSide::RightSide,
+                top_pt: 10.0,
+                bottom_pt: 0.0,
+                left_pt: 15.0,
+                right_pt: 20.0,
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Explicit wrap-element distances win over the anchor fallback.
+        let body = anchored_drawing_with(
+            "rIdImg1",
+            914_400,
+            457_200,
+            914_400,
+            1_828_800,
+            false,
+            "wrapSquare",
+            r#"wrapText="left" distT="12700" distB="25400" distL="38100" distR="50800""#,
+            Some([127_000, 127_000, 127_000, 127_000]),
+        );
+        let (result, dir) = import_anchored_body(&body);
+        assert_eq!(
+            anchored_picture(&result).text_wrap,
+            TextWrapSettings {
+                mode: TextWrapMode::Square,
+                side: TextWrapSide::LeftSide,
+                top_pt: 1.0,
+                bottom_pt: 2.0,
+                left_pt: 3.0,
+                right_pt: 4.0,
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // No distance anywhere uses the model default (6 pt); explicit zero stays zero.
+        let body = anchored_drawing_with(
+            "rIdImg1",
+            914_400,
+            457_200,
+            914_400,
+            1_828_800,
+            false,
+            "wrapSquare",
+            "",
+            Some([0, 0, 0, 0]),
+        )
+        .replace(r#"distT="0" distB="0" distL="0" distR="0""#, "");
+        let (result, dir) = import_anchored_body(&body);
+        assert_eq!(
+            anchored_picture(&result).text_wrap,
+            TextWrapSettings {
+                mode: TextWrapMode::Square,
+                side: TextWrapSide::BothSides,
+                ..TextWrapSettings::default()
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Negative distances clamp to zero, huge ones to the model maximum, and malformed ones
+        // fall back to the anchor value (6 pt here).
+        let body = anchored_drawing_with(
+            "rIdImg1",
+            914_400,
+            457_200,
+            914_400,
+            1_828_800,
+            false,
+            "wrapSquare",
+            r#"distT="-12700" distB="1e30" distL="not-a-number" distR="12700""#,
+            Some([0, 0, 76_200, 0]),
+        );
+        let (result, dir) = import_anchored_body(&body);
+        assert_eq!(
+            anchored_picture(&result).text_wrap,
+            TextWrapSettings {
+                mode: TextWrapMode::Square,
+                side: TextWrapSide::BothSides,
+                top_pt: 0.0,
+                bottom_pt: MAX_TEXT_WRAP_DISTANCE_PT,
+                left_pt: 6.0,
+                right_pt: 1.0,
+            }
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5672,6 +6350,213 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.contains("missing numbering definition")));
+    }
+
+    #[test]
+    fn maps_first_line_and_hanging_indents_into_frame_geometry() {
+        let long = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+        let body = format!(
+            concat!(
+                r#"<w:p><w:r><w:t xml:space="preserve">NoIndent {0}</w:t></w:r></w:p>"#,
+                r#"<w:p><w:pPr><w:ind w:left="720" w:firstLine="720"/></w:pPr><w:r><w:t xml:space="preserve">FirstLine {0}</w:t></w:r></w:p>"#,
+                r#"<w:p><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:r><w:t xml:space="preserve">HangingLeft {0}</w:t></w:r></w:p>"#,
+                r#"<w:p><w:pPr><w:ind w:hanging="360"/></w:pPr><w:r><w:t xml:space="preserve">HangingNoLeft {0}</w:t></w:r></w:p>"#,
+                r#"<w:p><w:pPr><w:ind w:firstLine="720"/></w:pPr><w:r><w:t xml:space="preserve">FirstLineOnly {0}</w:t></w:r></w:p>"#,
+                r#"<w:p><w:pPr><w:ind w:left="720" w:right="360" w:hanging="360"/></w:pPr><w:r><w:t xml:space="preserve">HangingRight {0}</w:t></w:r></w:p>"#,
+            ),
+            long
+        );
+        let result = import_text(&simple_parts_with_body(&body));
+
+        // No indent keeps the historical geometry: x = content-left, full content width.
+        assert_indented_frame(&result, "NoIndent ", 72.0, 468.0, [0.0; 4], 0.0, 0.0, 0.0);
+        // Positive firstLine (720 twips = 36 pt) shifts only the first line; with a left indent
+        // the frame x moves right as before and width shrinks by that left indent.
+        assert_indented_frame(
+            &result,
+            "FirstLine ",
+            108.0,
+            432.0,
+            [0.0; 4],
+            36.0,
+            36.0,
+            0.0,
+        );
+        // Hanging with a left indent: the 36 pt left indent lives in the left padding, the frame
+        // starts at the column edge, normal lines keep their old x, and the first line extends
+        // 18 pt (360 twips) left of them.
+        assert_indented_frame(
+            &result,
+            "HangingLeft ",
+            72.0,
+            468.0,
+            [0.0, 0.0, 0.0, 36.0],
+            -18.0,
+            18.0,
+            36.0,
+        );
+        // Hanging without a left indent keeps the normal frame geometry; the engine clamps the
+        // first line to the frame's left edge, so visible layout stays flush at the frame edge.
+        assert_indented_frame(
+            &result,
+            "HangingNoLeft ",
+            72.0,
+            468.0,
+            [0.0; 4],
+            -18.0,
+            0.0,
+            0.0,
+        );
+        // Positive firstLine without a left indent only sets the signed field.
+        assert_indented_frame(
+            &result,
+            "FirstLineOnly ",
+            72.0,
+            468.0,
+            [0.0; 4],
+            36.0,
+            36.0,
+            0.0,
+        );
+        // The right indent still narrows the hanging frame: width = column - right indent.
+        assert_indented_frame(
+            &result,
+            "HangingRight ",
+            72.0,
+            450.0,
+            [0.0, 0.0, 0.0, 36.0],
+            -18.0,
+            18.0,
+            36.0,
+        );
+        // The old approximation warning must be gone now that indents are mapped.
+        assert!(!result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("First-line and hanging indents")));
+    }
+
+    #[test]
+    fn maps_body_page_and_numpages_fields_to_dynamic_tokens() {
+        let body = format!(
+            r#"<w:p>{}{}{}{}{}</w:p><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>2</w:t></w:r></w:fldSimple><w:r><w:t xml:space="preserve"> / </w:t></w:r><w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>4</w:t></w:r></w:fldSimple></w:p>"#,
+            text_run("Page "),
+            complex_field_xml(" PAGE ", &text_run("1")),
+            text_run(" of "),
+            complex_field_xml(" NUMPAGES ", &text_run("3")),
+            text_run(".")
+        );
+        let result = import_text(&simple_parts_with_body(&body));
+        assert!(has_text(&result, "Page {#page} of {#total}."));
+        assert!(has_text(&result, "{#page} / {#total}"));
+        assert!(!has_text(&result, "Page 1 of 3"));
+        let frame = find_frame(&result, "Page {#page}");
+        let ElementPayload::TextFrame { text, runs, .. } = &frame.payload else {
+            panic!("text frame");
+        };
+        assert_eq!(text, "Page {#page} of {#total}.");
+        for run in runs {
+            assert!(text.is_char_boundary(run.start));
+            assert!(text.is_char_boundary(run.end));
+            assert!(run.start < run.end);
+        }
+    }
+
+    #[test]
+    fn maps_body_page_field_split_across_runs_without_duplicating_cached_result() {
+        let body = concat!(
+            r#"<w:p><w:r><w:t xml:space="preserve">1 </w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> PA</w:instrText></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve">GE \* MERGEFORMAT </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:rPr><w:b/></w:rPr><w:t>1</w:t></w:r><w:r><w:t>1</w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve"> 1</w:t></w:r></w:p>"#,
+        );
+        let result = import_text(&simple_parts_with_body(body));
+        assert!(has_text(&result, "1 {#page} 1"));
+        assert!(!has_text(&result, "{#page}{#page}"));
+        assert!(!has_text(&result, "111"));
+        let frame = find_frame(&result, "{#page}");
+        let ElementPayload::TextFrame {
+            text, style, runs, ..
+        } = &frame.payload
+        else {
+            panic!("text frame");
+        };
+        assert_eq!(text, "1 {#page} 1");
+        let token_start = text.find("{#page}").expect("token text");
+        let token_end = token_start + "{#page}".len();
+        let resolved =
+            crate::model::resolve_text_runs(text, style, runs, &result.document.character_styles);
+        assert!(
+            resolved.iter().any(|(start, end, run_style)| {
+                *start <= token_start && *end >= token_end && run_style.bold
+            }),
+            "the token should keep the cached result run formatting: {resolved:?}"
+        );
+    }
+
+    #[test]
+    fn keeps_unrelated_body_fields_cached_including_sectionpages() {
+        let body = concat!(
+            r#"<w:p><w:r><w:t xml:space="preserve">Section </w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SECTIONPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve"> / ref </w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGEREF _Toc1 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>4</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve"> / if </w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF PAGE &gt; 1 "1" "0" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve"> / date </w:t></w:r>"#,
+            r#"<w:fldSimple w:instr=" DATE "><w:r><w:t>2026-01-01</w:t></w:r></w:fldSimple>"#,
+            r#"</w:p>"#,
+        );
+        let result = import_text(&simple_parts_with_body(body));
+        assert!(has_text(
+            &result,
+            "Section 2 / ref 4 / if 1 / date 2026-01-01"
+        ));
+        assert!(!has_text(&result, "{#total}"));
+        assert!(!has_text(&result, "{#page}"));
+    }
+
+    #[test]
+    fn handles_nested_fields_without_rewriting_their_cached_results() {
+        // A nested PAGE field in the outer field's instruction contributes no visible text.
+        let nested_in_instruction = concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:t>1</w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> &gt; 1 "Yes" "No" </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:t>No</w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        let result = import_text(&simple_parts_with_body(nested_in_instruction));
+        assert!(has_text(&result, "No"));
+        assert!(!has_text(&result, "{#page}"));
+
+        // A nested PAGE field inside another field's cached result stays cached; rewriting it
+        // would alter the outer field's cached value.
+        let nested_in_result = concat!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> QUOTE </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+            r#"<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:t>1</w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:t>!</w:t></w:r>"#,
+            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        );
+        let result = import_text(&simple_parts_with_body(nested_in_result));
+        assert!(has_text(&result, "1!"));
+        assert!(!has_text(&result, "{#page}"));
     }
 
     #[test]
