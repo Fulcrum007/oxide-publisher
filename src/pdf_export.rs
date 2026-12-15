@@ -1566,9 +1566,11 @@ impl NativePageRasterizer {
                 // Rich/threaded text: resolve the story for this frame and bypass
                 // the legacy TextFrame layout. If resolution fails (e.g. a
                 // malformed payload), fall through to the legacy path below.
-                if renders_with_rich_path(elem) {
+                let elements_map = story_elements_for_frame(doc, elem);
+                if renders_with_rich_path(elem)
+                    || crate::text_story::page_has_text_wrap_obstacles(doc, elements_map)
+                {
                     let rich_measurer = GdipRichTextMeasurer::default();
-                    let elements_map = story_elements_for_frame(doc, elem);
                     if let Some(story) =
                         layout_story_for_frame(doc, elements_map, item_idx, elem.id, &rich_measurer)
                     {
@@ -4343,9 +4345,11 @@ impl NativePdfExport {
 
             // Rich/threaded text: resolve the story for this frame and bypass
             // the legacy TextFrame path. On resolution failure fall back safely.
-            if renders_with_rich_path(elem) {
+            let elements_map = story_elements_for_frame(doc, elem);
+            if renders_with_rich_path(elem)
+                || crate::text_story::page_has_text_wrap_obstacles(doc, elements_map)
+            {
                 let measurer = Base14RichTextMeasurer;
-                let elements_map = story_elements_for_frame(doc, elem);
                 if let Some(story) =
                     layout_story_for_frame(doc, elements_map, idx, elem.id, &measurer)
                 {
@@ -5912,6 +5916,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: text.to_string(),
                 style: TextStyle::default(),
@@ -5925,6 +5930,8 @@ mod tests {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         };
         doc.master_page.elements.insert(elem.id, elem);
@@ -6285,6 +6292,7 @@ mod tests {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::TextFrame {
                     text: template.to_string(),
                     style: TextStyle::default(),
@@ -6298,6 +6306,8 @@ mod tests {
                     hyphenate: false,
                     flow_prev: None,
                     flow_next: None,
+                    artistic: false,
+                    auto_size: crate::model::TextAutoSize::Fixed,
                 },
             };
             doc.pages[i].elements.insert(elem.id, elem);
@@ -6331,6 +6341,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: text.to_string(),
                 style,
@@ -6344,6 +6355,8 @@ mod tests {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         }
     }

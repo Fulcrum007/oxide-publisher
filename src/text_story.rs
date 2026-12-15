@@ -13,9 +13,12 @@
 
 use crate::model::{
     resolve_text_runs, CharacterStyleOverrides, DocumentCharacterStyle, ElementId, ElementPayload,
-    LayoutElement, PublisherDocument, TextStyle, TextStyleRun, VerticalAlign,
+    HorizontalAlign, LayoutElement, PublisherDocument, ShapeKind, TextAutoSize, TextStyle,
+    TextStyleRun, VerticalAlign,
 };
-use crate::rich_text::{self, FlowFrameSpec, RichLine, RichTextMeasurer, StyledRange};
+use crate::rich_text::{
+    self, FlowFrameSpec, RichLine, RichTextMeasurer, StyledRange, WrapObstacle,
+};
 use std::collections::{BTreeMap, HashSet};
 
 /// Resolved layout for one frame in a story chain.
@@ -46,6 +49,8 @@ pub fn renders_with_rich_path(elem: &LayoutElement) -> bool {
             hyphenate,
             flow_prev,
             flow_next,
+            artistic,
+            auto_size,
             ..
         } => {
             // Soft hyphens need the rich engine even in an otherwise plain frame, so painting,
@@ -55,9 +60,155 @@ pub fn renders_with_rich_path(elem: &LayoutElement) -> bool {
                 || flow_prev.is_some()
                 || flow_next.is_some()
                 || text.contains('\u{00AD}')
+                // Artistic text (no wrapping) and auto-size frames must use the same rich layout
+                // that click mapping and the auto-size pass use.
+                || *artistic
+                || *auto_size != TextAutoSize::Fixed
         }
         _ => false,
     }
+}
+
+/// True when `elem` itself acts as a text-wrap obstacle for other stories: it carries a wrap mode
+/// other than `None`, is visible, is not locked, and sits on a visible layer.
+///
+/// Locked elements and hidden elements/layers do not wrap text (matching the layout tests and the
+/// "hidden/locked ignored" contract). Layer lock state does not affect wrapping; only visibility
+/// does. Unknown layer ids are treated as visible, like preflight.
+fn element_is_wrap_obstacle(doc: &PublisherDocument, elem: &LayoutElement) -> bool {
+    if !elem.text_wrap.is_obstacle() || !elem.visible || elem.locked {
+        return false;
+    }
+    doc.layers
+        .iter()
+        .find(|layer| layer.id == elem.layer_id)
+        .map(|layer| layer.visible)
+        .unwrap_or(true)
+}
+
+/// True when the page (or master page, when `elements` is the master's map) contains at least one
+/// element that can wrap text: visible, unlocked and wrapping mode != `None`.
+///
+/// Callers that route plain text frames between the legacy `text_layout` path and the rich engine
+/// should use `renders_with_rich_path(elem) || page_has_text_wrap_obstacles(doc, elements_map)` so
+/// plain frames on pages with wrapping objects use the wrapped rich layout too.
+pub fn page_has_text_wrap_obstacles(
+    doc: &PublisherDocument,
+    elements: &BTreeMap<ElementId, LayoutElement>,
+) -> bool {
+    elements
+        .values()
+        .any(|elem| element_is_wrap_obstacle(doc, elem))
+}
+
+/// Transform a page-space AABB into a text frame's local coordinates (frame top-left = `(0, 0)`),
+/// inverse-rotating around the frame center when the frame itself is rotated. The obstacle's own
+/// rotation is already baked into `aabb` (the caller uses `LayoutElement::rotated_aabb`).
+fn page_aabb_to_frame_local(
+    frame: &LayoutElement,
+    aabb_min_x: f32,
+    aabb_min_y: f32,
+    aabb_max_x: f32,
+    aabb_max_y: f32,
+) -> (f32, f32, f32, f32) {
+    let width = if frame.width.is_finite() {
+        frame.width.max(0.0)
+    } else {
+        0.0
+    };
+    let height = if frame.height.is_finite() {
+        frame.height.max(0.0)
+    } else {
+        0.0
+    };
+    if frame.rotation_deg.is_finite() && frame.rotation_deg.abs() >= 0.001 {
+        let center_x = frame.x + width * 0.5;
+        let center_y = frame.y + height * 0.5;
+        let rad = (-frame.rotation_deg).to_radians();
+        let (cos, sin) = (rad.cos(), rad.sin());
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for (corner_x, corner_y) in [
+            (aabb_min_x, aabb_min_y),
+            (aabb_max_x, aabb_min_y),
+            (aabb_max_x, aabb_max_y),
+            (aabb_min_x, aabb_max_y),
+        ] {
+            let dx = corner_x - center_x;
+            let dy = corner_y - center_y;
+            let local_x = width * 0.5 + dx * cos - dy * sin;
+            let local_y = height * 0.5 + dx * sin + dy * cos;
+            min_x = min_x.min(local_x);
+            min_y = min_y.min(local_y);
+            max_x = max_x.max(local_x);
+            max_y = max_y.max(local_y);
+        }
+        (min_x, min_y, max_x, max_y)
+    } else {
+        (
+            aabb_min_x - frame.x,
+            aabb_min_y - frame.y,
+            aabb_max_x - frame.x,
+            aabb_max_y - frame.y,
+        )
+    }
+}
+
+/// Collect the wrap obstacles for `frame` from `elements` (the page or master-page map).
+///
+/// Excludes elements in the frame's own story (`story_ids`, which includes the frame itself and
+/// all frames of its threaded chain), hidden/locked elements, elements on hidden layers, and
+/// elements with wrap mode `None`. Obstacles outside the frame are harmless: the layout engine only
+/// consults an obstacle when a line band / column actually intersects it. Images and text
+/// frames/tables use their rotated AABB; Circle/Ellipse shapes additionally expose an ellipse
+/// silhouette for Tight/Contour.
+fn collect_wrap_obstacles(
+    doc: &PublisherDocument,
+    elements: &BTreeMap<ElementId, LayoutElement>,
+    frame: &LayoutElement,
+    story_ids: &HashSet<ElementId>,
+) -> Vec<WrapObstacle> {
+    let mut obstacles = Vec::new();
+    for (&id, elem) in elements {
+        if story_ids.contains(&id) {
+            continue;
+        }
+        if !element_is_wrap_obstacle(doc, elem) {
+            continue;
+        }
+        let aabb = elem.rotated_aabb();
+        let (local_min_x, local_min_y, local_max_x, local_max_y) =
+            page_aabb_to_frame_local(frame, aabb.min.x, aabb.min.y, aabb.max.x, aabb.max.y);
+        if !local_min_x.is_finite()
+            || !local_min_y.is_finite()
+            || !local_max_x.is_finite()
+            || !local_max_y.is_finite()
+        {
+            continue;
+        }
+        let obstacle = WrapObstacle::new(
+            local_min_x,
+            local_min_y,
+            (local_max_x - local_min_x).max(0.0),
+            (local_max_y - local_min_y).max(0.0),
+            &elem.text_wrap,
+        );
+        let is_ellipse = matches!(
+            &elem.payload,
+            ElementPayload::Shape {
+                kind: ShapeKind::Circle | ShapeKind::Ellipse,
+                ..
+            }
+        );
+        obstacles.push(if is_ellipse {
+            obstacle.with_ellipse()
+        } else {
+            obstacle
+        });
+    }
+    obstacles
 }
 
 /// Resolve a frame's story head and full chain (head first). Broken/cyclic links degrade to the
@@ -314,6 +465,13 @@ pub fn layout_story_for_frame(
     let empty_story = expanded.trim().is_empty();
 
     let mut specs: Vec<FlowFrameSpec> = Vec::with_capacity(chain.len());
+    // Artistic no-wrap and auto-shrink are only defined for a standalone (unthreaded) story.
+    let standalone_story = chain.len() == 1;
+    let no_wrap = standalone_story && text_frame_artistic_active(elements, head_id);
+    // Obstacles belong to the page/master map and wrap every text story on it except the story
+    // that owns the obstacle frames themselves. Each chain frame gets obstacles transformed into
+    // its own local coordinates.
+    let story_ids: HashSet<ElementId> = chain.iter().copied().collect();
     for id in &chain {
         let Some(elem) = elements.get(id) else {
             continue;
@@ -328,6 +486,7 @@ pub fn layout_story_for_frame(
         else {
             continue;
         };
+        let wrap_obstacles = collect_wrap_obstacles(doc, elements, elem, &story_ids);
         specs.push(FlowFrameSpec {
             width: elem.width,
             height: elem.height,
@@ -336,8 +495,10 @@ pub fn layout_story_for_frame(
             column_gutter_pt: *column_gutter_pt,
             vertical_align: *vertical_align,
             // Auto-shrink is defined for a single frame; linked stories keep a consistent size.
-            auto_shrink: head.style.auto_shrink_to_fit && chain.len() == 1,
+            auto_shrink: head.style.auto_shrink_to_fit && standalone_story,
             hyphenate: head.hyphenate,
+            no_wrap,
+            wrap_obstacles,
         });
     }
     if specs.is_empty() {
@@ -393,7 +554,7 @@ pub fn frame_overflow(
     frame_id: ElementId,
 ) -> Option<bool> {
     let elem = elements.get(&frame_id)?;
-    if !renders_with_rich_path(elem) {
+    if !renders_with_rich_path(elem) && !page_has_text_wrap_obstacles(doc, elements) {
         return None;
     }
     let measurer = ApproxRichMeasurer::default();
@@ -409,6 +570,420 @@ pub fn is_continuation(elements: &BTreeMap<ElementId, LayoutElement>, frame_id: 
 /// Convenience accessor: is `frame_id` a story head with at least one following frame?
 pub fn has_next_frame(elements: &BTreeMap<ElementId, LayoutElement>, frame_id: ElementId) -> bool {
     text_flow_next(elements, frame_id).is_some()
+}
+
+// ===========================================================================
+// Artistic text / auto-size
+// ===========================================================================
+
+/// Frame geometry used while measuring natural text sizes (points). It is large enough that every
+/// line produced by the rich engine fits vertically (so the single-frame layout emits all lines)
+/// while staying finite; the real frame size is computed from those lines.
+const AUTO_SIZE_MEASURE_EXTENT_PT: f32 = 1.0e12;
+/// Dimension comparison tolerance for the auto-size pass (points).
+const AUTO_SIZE_EPS_PT: f32 = 1.0e-4;
+
+/// True when `frame_id` is a text frame whose story is a standalone single frame: no
+/// `flow_prev`/`flow_next` links and a one-frame chain. Artistic no-wrap and auto-size are only
+/// honoured for such frames; linked stories ignore both.
+fn text_frame_is_standalone(
+    elements: &BTreeMap<ElementId, LayoutElement>,
+    frame_id: ElementId,
+) -> bool {
+    let Some(elem) = elements.get(&frame_id) else {
+        return false;
+    };
+    let ElementPayload::TextFrame {
+        flow_prev,
+        flow_next,
+        ..
+    } = &elem.payload
+    else {
+        return false;
+    };
+    flow_prev.is_none() && flow_next.is_none() && story_chain(elements, frame_id).1.len() == 1
+}
+
+/// Whether auto-size geometry is active for `frame_id`: the frame is a text frame with
+/// [`TextAutoSize::FitHeight`] or [`TextAutoSize::FitBoth`] and belongs to a standalone
+/// single-frame story. Linked stories and [`TextAutoSize::Fixed`] frames return `false`.
+pub fn text_frame_auto_size_active(
+    elements: &BTreeMap<ElementId, LayoutElement>,
+    frame_id: ElementId,
+) -> bool {
+    let Some(elem) = elements.get(&frame_id) else {
+        return false;
+    };
+    let ElementPayload::TextFrame { auto_size, .. } = &elem.payload else {
+        return false;
+    };
+    *auto_size != TextAutoSize::Fixed && text_frame_is_standalone(elements, frame_id)
+}
+
+/// Whether artistic (no-wrap) layout is active for `frame_id`. Linked stories ignore the artistic
+/// flag, so a frame in a threaded chain returns `false` even when its stored `artistic` is `true`.
+pub fn text_frame_artistic_active(
+    elements: &BTreeMap<ElementId, LayoutElement>,
+    frame_id: ElementId,
+) -> bool {
+    let Some(elem) = elements.get(&frame_id) else {
+        return false;
+    };
+    let ElementPayload::TextFrame { artistic, .. } = &elem.payload else {
+        return false;
+    };
+    *artistic && text_frame_is_standalone(elements, frame_id)
+}
+
+fn auto_size_finite_nonneg(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn auto_size_padding(padding_pt: [f32; 4]) -> [f32; 4] {
+    [
+        auto_size_finite_nonneg(padding_pt[0]),
+        auto_size_finite_nonneg(padding_pt[1]),
+        auto_size_finite_nonneg(padding_pt[2]),
+        auto_size_finite_nonneg(padding_pt[3]),
+    ]
+}
+
+fn auto_size_columns(columns: usize) -> usize {
+    columns.clamp(1, rich_text::MAX_RICH_COLUMNS)
+}
+
+/// Base font size sanitized exactly like the rich layout engine (invalid -> 12pt, 1..=2000pt).
+fn auto_size_font_size(font_size: f32) -> f32 {
+    if font_size.is_finite() && font_size > 0.0 {
+        font_size.clamp(1.0, 2_000.0)
+    } else {
+        12.0
+    }
+}
+
+/// Line-height factor sanitized exactly like the rich layout engine (invalid -> 1.0, 0.05..=100).
+fn auto_size_line_height_factor(factor: f32) -> f32 {
+    if factor.is_finite() && factor > 0.0 {
+        factor.clamp(0.05, 100.0)
+    } else {
+        1.0
+    }
+}
+
+fn auto_size_base_line_height(style: &TextStyle) -> f32 {
+    (auto_size_line_height_factor(style.line_height_factor) * auto_size_font_size(style.font_size))
+        .max(0.01)
+}
+
+/// Clamp a computed auto-size dimension to a finite, non-negative value within the model's
+/// element-dimension limit (the same limit `repair_loaded_document` enforces).
+fn auto_size_clamp_dimension(value: f32) -> f32 {
+    let max = crate::model::MAX_ELEMENT_DIM_PT;
+    if value.is_finite() {
+        value.clamp(0.0, max)
+    } else if value > 0.0 {
+        max
+    } else {
+        0.0
+    }
+}
+
+fn auto_size_dims_differ(old: f32, new: f32) -> bool {
+    !old.is_finite() || !new.is_finite() || (old - new).abs() > AUTO_SIZE_EPS_PT
+}
+
+/// Minimal content height that fits all `heights` (in reading order) into `columns` columns using
+/// the same greedy column-fill rule as the rich engine. The result is finite and at least the
+/// tallest line.
+fn auto_size_content_height(heights: &[f32], columns: usize) -> f32 {
+    let cols = auto_size_columns(columns);
+    let heights: Vec<f32> = heights
+        .iter()
+        .map(|height| auto_size_finite_nonneg(*height))
+        .collect();
+    if heights.is_empty() {
+        return 0.0;
+    }
+    let total: f32 = heights.iter().sum();
+    if cols == 1 {
+        return auto_size_finite_nonneg(total);
+    }
+    let tallest = heights.iter().copied().fold(0.0_f32, f32::max);
+    let fits = |cap: f32| -> bool {
+        let mut column = 0usize;
+        let mut used = 0.0_f32;
+        for &height in &heights {
+            if used + height <= cap + 0.001 {
+                used += height;
+            } else if column + 1 < cols && height <= cap + 0.001 {
+                column += 1;
+                used = height;
+            } else {
+                return false;
+            }
+        }
+        true
+    };
+    if fits(tallest) {
+        return tallest;
+    }
+    if !fits(total) {
+        // Cannot happen for finite heights (one column always holds everything); stay safe.
+        return auto_size_finite_nonneg(total);
+    }
+    let mut low = tallest;
+    let mut high = total;
+    for _ in 0..100 {
+        if high - low <= 0.001 {
+            break;
+        }
+        let mid = (low + high) * 0.5;
+        if fits(mid) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    high
+}
+
+/// Required `(width, height)` for a frame's active auto-size mode, or `None` when the frame is
+/// missing, not a text frame, uses [`TextAutoSize::Fixed`], or belongs to a linked story.
+///
+/// * [`TextAutoSize::FitHeight`]: width is the frame's current width (kept verbatim when valid),
+///   height is the height that fits every line wrapped at that width (the frame's columns,
+///   padding, gutter, hyphenation and vertical layout rules are respected).
+/// * [`TextAutoSize::FitBoth`]: the natural unwrapped size. Lines break only at explicit newlines;
+///   width is the widest laid-out line plus left/right padding (for multi-column frames each
+///   column gets the natural content width, so the text still does not wrap), and height fits all
+///   lines across the frame's columns plus top/bottom padding.
+/// * Empty (no laid-out lines) text uses one base line height as the natural content size.
+///
+/// The returned size is computed with the provided measurer at the story's requested font size;
+/// auto-shrink (`TextStyle::auto_shrink_to_fit`) is not applied while measuring. This function
+/// does not mutate the document.
+pub fn text_frame_natural_size(
+    doc: &PublisherDocument,
+    elements: &BTreeMap<ElementId, LayoutElement>,
+    page_index: usize,
+    frame_id: ElementId,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<(f32, f32)> {
+    let elem = elements.get(&frame_id)?;
+    let ElementPayload::TextFrame {
+        auto_size,
+        artistic,
+        columns,
+        column_gutter_pt,
+        padding_pt,
+        ..
+    } = &elem.payload
+    else {
+        return None;
+    };
+    if *auto_size == TextAutoSize::Fixed || !text_frame_is_standalone(elements, frame_id) {
+        return None;
+    }
+    let head = head_text(elements, frame_id)?;
+    let expanded = expand_story(doc, page_index, head.text, head.runs, head.style);
+    let pad = auto_size_padding(*padding_pt);
+    let cols = auto_size_columns(*columns);
+    let gutter = auto_size_finite_nonneg(*column_gutter_pt);
+    let base_line_height = auto_size_base_line_height(head.style);
+    let fit_both = *auto_size == TextAutoSize::FitBoth;
+
+    // Measure against a left-aligned copy of the base style so alignment/justification cannot
+    // inflate line extents; paragraph alignment is an output property, not part of natural size.
+    let mut measure_style = head.style.clone();
+    measure_style.align = HorizontalAlign::Left;
+    // FitBoth measures natural unwrapped lines in a generous width; FitHeight wraps at the frame's
+    // current width, so only its height is generous.
+    let measure_width = if fit_both {
+        AUTO_SIZE_MEASURE_EXTENT_PT
+    } else if elem.width.is_finite() {
+        elem.width.max(0.0)
+    } else {
+        0.0
+    };
+    let spec = FlowFrameSpec {
+        width: measure_width,
+        height: AUTO_SIZE_MEASURE_EXTENT_PT,
+        padding_pt: *padding_pt,
+        columns: *columns,
+        column_gutter_pt: *column_gutter_pt,
+        vertical_align: VerticalAlign::Top,
+        auto_shrink: false,
+        hyphenate: head.hyphenate,
+        // FitBoth always measures natural unwrapped text; FitHeight keeps artistic no-wrap.
+        no_wrap: *artistic || fit_both,
+        wrap_obstacles: {
+            let mut story_ids = HashSet::new();
+            story_ids.insert(frame_id);
+            collect_wrap_obstacles(doc, elements, elem, &story_ids)
+        },
+    };
+    let layouts = rich_text::layout_rich_frames(
+        &expanded.text,
+        &measure_style,
+        &expanded.styled,
+        &[spec],
+        measurer,
+    );
+    let layout = layouts.first()?;
+    let line_heights: Vec<f32> = layout.lines.iter().map(|line| line.height).collect();
+    let mut content_height = if line_heights.is_empty() {
+        base_line_height
+    } else {
+        auto_size_content_height(&line_heights, cols)
+    };
+    // Wrapped text can skip obstacle bands, leaving vertical gaps that a sum of line heights does
+    // not see. For the single-column case the measured layout's line bottoms already include those
+    // gaps. Multi-column FitHeight keeps the line-height-sum approximation (documented limit).
+    if !fit_both && cols == 1 && layout.lines.iter().any(|line| line.y > pad[0] + 0.0001) {
+        let bottom = layout
+            .lines
+            .iter()
+            .map(|line| line.y + line.height - pad[0])
+            .fold(0.0_f32, f32::max);
+        if bottom.is_finite() {
+            content_height = content_height.max(bottom);
+        }
+    }
+    let required_height = content_height + pad[0] + pad[2];
+
+    if fit_both {
+        // Natural content width: the rightmost edge of every line/span relative to the content's
+        // left edge (not just `line.width`: alignment/justification offsets must not shrink it).
+        let mut max_right = f32::NEG_INFINITY;
+        for line in &layout.lines {
+            let mut right = line.x + line.width;
+            for span in &line.spans {
+                right = right.max(span.x + span.width);
+            }
+            if right.is_finite() {
+                max_right = max_right.max(right);
+            }
+        }
+        let natural_content_width = if max_right.is_finite() {
+            (max_right - pad[3]).max(0.0)
+        } else {
+            0.0
+        };
+        // Empty/whitespace-only text still gets a clickable width of one base line height.
+        let natural_content_width = if natural_content_width > 0.0 {
+            natural_content_width
+        } else {
+            base_line_height
+        };
+        let content_width =
+            natural_content_width * cols as f32 + gutter * (cols.saturating_sub(1) as f32);
+        let required_width = content_width + pad[3] + pad[1];
+        Some((
+            auto_size_clamp_dimension(required_width),
+            auto_size_clamp_dimension(required_height),
+        ))
+    } else {
+        // FitHeight: the width stays fixed; only repair an invalid (non-finite/negative) width.
+        let width = if elem.width.is_finite() {
+            elem.width.max(0.0)
+        } else {
+            0.0
+        };
+        Some((width, auto_size_clamp_dimension(required_height)))
+    }
+}
+
+/// Auto-size every active text frame on the page (or the master page when `editing_master` is
+/// true), updating frame geometry in place. Only standalone single-frame stories with
+/// [`TextAutoSize::FitHeight`] or [`TextAutoSize::FitBoth`] are changed; continuation frames and
+/// linked chains are left untouched. `x`, `y` and rotation are never changed.
+///
+/// Returns the number of frames whose width or height actually changed. The pass is idempotent:
+/// a second call on the same document changes nothing and returns `0`. Layout work is one rich
+/// layout per active frame (plus the frames that need no change), so it scales with the number of
+/// auto-size frames, not the page size or story length beyond the layout itself.
+pub fn autosize_text_frames_on_page(
+    doc: &mut PublisherDocument,
+    page_index: usize,
+    editing_master: bool,
+    measurer: &dyn RichTextMeasurer,
+) -> usize {
+    let updates: Vec<(ElementId, f32, f32)> = {
+        let Some(page) = (if editing_master {
+            Some(&doc.master_page)
+        } else {
+            doc.pages.get(page_index)
+        }) else {
+            return 0;
+        };
+        let elements = &page.elements;
+        let mut updates = Vec::new();
+        for (&id, elem) in elements {
+            let ElementPayload::TextFrame { auto_size, .. } = &elem.payload else {
+                continue;
+            };
+            if *auto_size == TextAutoSize::Fixed || !text_frame_is_standalone(elements, id) {
+                continue;
+            }
+            let Some((width, height)) =
+                text_frame_natural_size(doc, elements, page_index, id, measurer)
+            else {
+                continue;
+            };
+            if auto_size_dims_differ(elem.width, width)
+                || auto_size_dims_differ(elem.height, height)
+            {
+                updates.push((id, width, height));
+            }
+        }
+        updates
+    };
+    let Some(page) = (if editing_master {
+        Some(&mut doc.master_page)
+    } else {
+        doc.pages.get_mut(page_index)
+    }) else {
+        return 0;
+    };
+    let mut changed = 0usize;
+    for (id, width, height) in updates {
+        let Some(elem) = page.elements.get_mut(&id) else {
+            continue;
+        };
+        let ElementPayload::TextFrame { auto_size, .. } = &elem.payload else {
+            continue;
+        };
+        let auto_size = *auto_size;
+        let mut frame_changed = false;
+        match auto_size {
+            TextAutoSize::FitBoth => {
+                if auto_size_dims_differ(elem.width, width) {
+                    elem.width = width;
+                    frame_changed = true;
+                }
+            }
+            TextAutoSize::FitHeight => {
+                // FitHeight keeps a valid width; only an invalid width is repaired.
+                if !elem.width.is_finite() || elem.width < 0.0 {
+                    elem.width = width;
+                    frame_changed = true;
+                }
+            }
+            TextAutoSize::Fixed => {}
+        }
+        if auto_size_dims_differ(elem.height, height) {
+            elem.height = height;
+            frame_changed = true;
+        }
+        if frame_changed {
+            changed += 1;
+        }
+    }
+    changed
 }
 
 /// Map a raw caret byte offset in a story head's text to the linked frame that should show the
@@ -595,7 +1170,10 @@ fn _vertical_align_marker(_: VerticalAlign) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{DocumentPage, PageFormat, TextStyleRun};
+    use crate::model::{
+        DocumentLayer, DocumentPage, PageFormat, TextStyleRun, TextWrapMode, TextWrapSettings,
+        TextWrapSide,
+    };
 
     fn text_frame(id: ElementId, text: &str, x: f32, y: f32, w: f32, h: f32) -> LayoutElement {
         LayoutElement {
@@ -610,6 +1188,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: text.to_string(),
                 style: TextStyle::default(),
@@ -623,6 +1202,84 @@ mod tests {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
+            },
+        }
+    }
+
+    fn wrap_settings(mode: TextWrapMode, side: TextWrapSide) -> TextWrapSettings {
+        TextWrapSettings {
+            mode,
+            side,
+            top_pt: 0.0,
+            bottom_pt: 0.0,
+            left_pt: 0.0,
+            right_pt: 0.0,
+        }
+    }
+
+    fn set_wrap(elem: &mut LayoutElement, mode: TextWrapMode, side: TextWrapSide) {
+        elem.text_wrap = wrap_settings(mode, side);
+    }
+
+    fn shape_frame(
+        id: ElementId,
+        kind: ShapeKind,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) -> LayoutElement {
+        LayoutElement {
+            id,
+            name: format!("Shape {id}"),
+            x,
+            y,
+            width: w,
+            height: h,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::Shape {
+                kind,
+                fill: Default::default(),
+                stroke: Default::default(),
+                shadow: Default::default(),
+            },
+        }
+    }
+
+    fn table_frame(id: ElementId, x: f32, y: f32, w: f32, h: f32) -> LayoutElement {
+        LayoutElement {
+            id,
+            name: format!("Table {id}"),
+            x,
+            y,
+            width: w,
+            height: h,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::Table {
+                rows: 1,
+                cols: 1,
+                cells: vec![vec!["cell".to_string()]],
+                col_widths: vec![w],
+                row_heights: vec![h],
+                cell_padding_pt: 2.0,
+                border_color: [0, 0, 0, 255],
+                border_width: 1.0,
+                header_fill: None,
+                alt_row_fill: None,
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
             },
         }
     }
@@ -1112,5 +1769,659 @@ mod tests {
             let offset = story_offset_at_point(&doc, &map, 0, 2, x, 5.0, &m).expect("mapped");
             assert!(raw.is_char_boundary(offset), "x={x} -> {offset}");
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Artistic text / auto-size
+    // -----------------------------------------------------------------------
+
+    fn set_auto_size(elem: &mut LayoutElement, mode: TextAutoSize) {
+        if let ElementPayload::TextFrame { auto_size, .. } = &mut elem.payload {
+            *auto_size = mode;
+        }
+    }
+
+    fn set_artistic(elem: &mut LayoutElement, on: bool) {
+        if let ElementPayload::TextFrame { artistic, .. } = &mut elem.payload {
+            *artistic = on;
+        }
+    }
+
+    fn set_text_padding(elem: &mut LayoutElement, padding: [f32; 4]) {
+        if let ElementPayload::TextFrame { padding_pt, .. } = &mut elem.payload {
+            *padding_pt = padding;
+        }
+    }
+
+    fn frame_in(doc: &PublisherDocument, id: ElementId) -> &LayoutElement {
+        doc.pages[0]
+            .elements
+            .get(&id)
+            .unwrap_or_else(|| panic!("missing text frame {id}"))
+    }
+
+    fn frame_geometry(doc: &PublisherDocument, id: ElementId) -> (f32, f32, f32, f32) {
+        let e = frame_in(doc, id);
+        (e.x, e.y, e.width, e.height)
+    }
+
+    #[test]
+    fn fit_height_autosize_grows_shrinks_and_is_idempotent() {
+        let m = click_measurer();
+        let mut frame = text_frame(1, "hello world again", 10.0, 20.0, 80.0, 10.0);
+        set_text_padding(&mut frame, [2.0, 3.0, 4.0, 5.0]);
+        set_auto_size(&mut frame, TextAutoSize::FitHeight);
+        frame.rotation_deg = 27.0;
+        let (mut doc, _) = doc_with_elems(vec![frame]);
+        let elems = doc.pages[0].elements.clone();
+        assert!(text_frame_auto_size_active(&elems, 1));
+        assert!(!text_frame_artistic_active(&elems, 1));
+
+        // At 80pt wide (72pt content) the text wraps to 3 lines of 17.5pt -> overflow at height 10.
+        let before = layout_story_for_frame(&doc, &elems, 0, 1, &m).expect("before layout");
+        assert_eq!(before.lines.len(), 3);
+        assert!(before.overflow);
+        assert_eq!(
+            text_frame_natural_size(&doc, &elems, 0, 1, &m),
+            Some((80.0, 58.5))
+        );
+
+        // Grow: width, position and rotation are untouched.
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_geometry(&doc, 1), (10.0, 20.0, 80.0, 58.5));
+        assert_eq!(frame_in(&doc, 1).rotation_deg, 27.0);
+        let after =
+            layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m).expect("after layout");
+        assert_eq!(after.lines.len(), 3);
+        assert!(!after.overflow, "all overflow lines must fit after fitting");
+
+        // Shrink back to the same required height when the frame is made taller.
+        doc.pages[0].elements.get_mut(&1).unwrap().height = 300.0;
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_geometry(&doc, 1), (10.0, 20.0, 80.0, 58.5));
+
+        // Idempotent: a repeated call changes nothing and reports 0.
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+        assert_eq!(frame_geometry(&doc, 1), (10.0, 20.0, 80.0, 58.5));
+
+        // Empty text: one base line height (14pt * 1.25 = 17.5pt) plus top/bottom padding.
+        let mut empty = text_frame(2, "", 0.0, 0.0, 80.0, 1.0);
+        set_text_padding(&mut empty, [2.0, 3.0, 4.0, 5.0]);
+        set_auto_size(&mut empty, TextAutoSize::FitHeight);
+        let (mut doc, _) = doc_with_elems(vec![empty]);
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_geometry(&doc, 2), (0.0, 0.0, 80.0, 23.5));
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+
+        // Frame-text fit-to-frame (auto-shrink) is independent and still shrinks in rich layout.
+        let mut shrink = text_frame(3, "hello world", 0.0, 0.0, 50.0, 20.0);
+        if let ElementPayload::TextFrame { style, .. } = &mut shrink.payload {
+            style.auto_shrink_to_fit = true;
+        }
+        let (doc, _) = doc_with_elems(vec![shrink.clone()]);
+        let layout = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 3, &m)
+            .expect("auto-shrink layout");
+        assert!(
+            layout.font_size < 14.0,
+            "auto-shrink should reduce the font size"
+        );
+        assert!(!layout.overflow);
+
+        // With FitHeight the frame is fitted at the requested size, so auto-shrink has nothing to
+        // shrink; both flags remain valid together and the result is stable.
+        set_auto_size(&mut shrink, TextAutoSize::FitHeight);
+        let (mut doc, _) = doc_with_elems(vec![shrink]);
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        let layout = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 3, &m)
+            .expect("fit-height layout");
+        assert!(!layout.overflow);
+        assert!((layout.font_size - 14.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn fit_both_autosize_uses_natural_unwrapped_size_for_artistic_and_frame_text() {
+        let m = click_measurer();
+        let text = "Wide heading line\nsecond";
+        for artistic in [true, false] {
+            let mut frame = text_frame(1, text, 7.0, 8.0, 20.0, 10.0);
+            set_text_padding(&mut frame, [2.0, 3.0, 4.0, 5.0]);
+            set_auto_size(&mut frame, TextAutoSize::FitBoth);
+            set_artistic(&mut frame, artistic);
+            frame.rotation_deg = 30.0;
+            let (mut doc, _) = doc_with_elems(vec![frame]);
+            let elems = doc.pages[0].elements.clone();
+            assert!(text_frame_auto_size_active(&elems, 1));
+            assert_eq!(text_frame_artistic_active(&elems, 1), artistic);
+            // Longest line "Wide heading line" = 17 chars * 7pt = 119pt; two 17.5pt lines.
+            assert_eq!(
+                text_frame_natural_size(&doc, &elems, 0, 1, &m),
+                Some((127.0, 41.0))
+            );
+            assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+            assert_eq!(frame_geometry(&doc, 1), (7.0, 8.0, 127.0, 41.0));
+            assert_eq!(frame_in(&doc, 1).rotation_deg, 30.0);
+            // FitBoth never wraps: even non-artistic frame text keeps both explicit lines.
+            let layout = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m)
+                .expect("fitted layout");
+            assert_eq!(layout.lines.len(), 2);
+            assert!(!layout.overflow);
+            assert!((layout.lines[0].width - 119.0).abs() < 0.001);
+            assert!((layout.lines[1].width - 42.0).abs() < 0.001);
+            // Repeated call is idempotent.
+            assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+            assert_eq!(frame_geometry(&doc, 1), (7.0, 8.0, 127.0, 41.0));
+        }
+
+        // Empty text uses one base line height for both natural dimensions plus padding.
+        let mut empty = text_frame(2, "", 0.0, 0.0, 20.0, 10.0);
+        set_text_padding(&mut empty, [2.0, 3.0, 4.0, 5.0]);
+        set_auto_size(&mut empty, TextAutoSize::FitBoth);
+        let (mut doc, _) = doc_with_elems(vec![empty]);
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_geometry(&doc, 2), (0.0, 0.0, 25.5, 23.5));
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+    }
+
+    #[test]
+    fn autosize_ignores_linked_continuations_and_dangling_links() {
+        let m = click_measurer();
+        let mut head = text_frame(1, "linked heading words", 0.0, 0.0, 40.0, 60.0);
+        set_auto_size(&mut head, TextAutoSize::FitHeight);
+        set_artistic(&mut head, true);
+        let mut cont = text_frame(2, "", 50.0, 0.0, 40.0, 20.0);
+        set_text_padding(&mut cont, [2.0; 4]);
+        set_auto_size(&mut cont, TextAutoSize::FitBoth);
+        set_artistic(&mut cont, true);
+        link_frames(&mut head, &mut cont);
+        let (mut doc, _) = doc_with_elems(vec![head, cont]);
+        let elems = doc.pages[0].elements.clone();
+        assert!(!text_frame_auto_size_active(&elems, 1));
+        assert!(!text_frame_auto_size_active(&elems, 2));
+        assert!(!text_frame_artistic_active(&elems, 1));
+        assert!(text_frame_natural_size(&doc, &elems, 0, 1, &m).is_none());
+        let before = (frame_geometry(&doc, 1), frame_geometry(&doc, 2));
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+        assert_eq!((frame_geometry(&doc, 1), frame_geometry(&doc, 2)), before);
+        // Linked stories ignore artistic no-wrap: the head wraps at its 40pt width.
+        let layout =
+            layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m).expect("linked layout");
+        assert!(
+            layout.lines.len() > 1,
+            "linked artistic head must still wrap (got {:?})",
+            layout.lines.iter().map(|l| l.width).collect::<Vec<_>>()
+        );
+        for line in &layout.lines {
+            assert!(
+                line.width <= 40.0 + 0.001,
+                "linked line must fit the column: {}",
+                line.width
+            );
+        }
+
+        // A dangling flow_next is still a flow link: auto-size is inactive even though the chain
+        // degrades to one frame.
+        let mut dangling = text_frame(3, "dangling", 0.0, 0.0, 30.0, 10.0);
+        set_auto_size(&mut dangling, TextAutoSize::FitBoth);
+        set_artistic(&mut dangling, true);
+        if let ElementPayload::TextFrame { flow_next, .. } = &mut dangling.payload {
+            *flow_next = Some(999);
+        }
+        let (mut doc, _) = doc_with_elems(vec![dangling]);
+        let elems = doc.pages[0].elements.clone();
+        assert!(!text_frame_auto_size_active(&elems, 3));
+        assert!(!text_frame_artistic_active(&elems, 3));
+        assert!(text_frame_natural_size(&doc, &elems, 0, 3, &m).is_none());
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+        assert_eq!(frame_geometry(&doc, 3), (0.0, 0.0, 30.0, 10.0));
+    }
+
+    #[test]
+    fn autosize_handles_master_page_and_invalid_geometry() {
+        let m = click_measurer();
+        let mut frame = text_frame(5, "master heading", 0.0, 0.0, 30.0, 10.0);
+        set_auto_size(&mut frame, TextAutoSize::FitBoth);
+        set_artistic(&mut frame, true);
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages = vec![DocumentPage::new(1, "Page 1".to_string())];
+        doc.master_page = DocumentPage::new(1, "Master".to_string());
+        doc.master_page.elements.insert(5, frame);
+        // Page mode does not touch the master page.
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+        assert_eq!(doc.master_page.elements[&5].width, 30.0);
+        // Master mode fits "master heading" (14 chars * 7pt = 98pt) to width 98, height 17.5.
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, true, &m), 1);
+        assert!((doc.master_page.elements[&5].width - 98.0).abs() < 0.001);
+        assert!((doc.master_page.elements[&5].height - 17.5).abs() < 0.001);
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, true, &m), 0);
+        // Out-of-range page index is a no-op.
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 99, false, &m), 0);
+
+        // Non-finite geometry is repaired to finite values without moving or rotating the frame.
+        let mut broken = text_frame(9, "hello", 5.0, 6.0, f32::NAN, f32::NAN);
+        set_auto_size(&mut broken, TextAutoSize::FitHeight);
+        broken.rotation_deg = 12.0;
+        let (mut doc, _) = doc_with_elems(vec![broken]);
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        let e = frame_in(&doc, 9);
+        assert_eq!((e.x, e.y, e.rotation_deg), (5.0, 6.0, 12.0));
+        assert!(e.width.is_finite() && e.width >= 0.0);
+        assert!(e.height.is_finite() && e.height > 0.0);
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+
+        // Natural-size API rejects Fixed, missing and non-text frames.
+        let mut fixed = text_frame(10, "fixed", 0.0, 0.0, 50.0, 20.0);
+        set_text_padding(&mut fixed, [1.0; 4]);
+        let mut shape = text_frame(11, "", 0.0, 0.0, 50.0, 20.0);
+        shape.payload = ElementPayload::Shape {
+            kind: crate::model::ShapeKind::Ellipse,
+            fill: Default::default(),
+            stroke: Default::default(),
+            shadow: Default::default(),
+        };
+        let (doc, _) = doc_with_elems(vec![fixed, shape]);
+        let elems = &doc.pages[0].elements;
+        assert!(text_frame_natural_size(&doc, elems, 0, 10, &m).is_none());
+        assert!(text_frame_natural_size(&doc, elems, 0, 11, &m).is_none());
+        assert!(text_frame_natural_size(&doc, elems, 0, 999, &m).is_none());
+        assert!(!text_frame_auto_size_active(elems, 10));
+    }
+
+    // -----------------------------------------------------------------------
+    // Text wrap around page obstacles
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn page_obstacles_wrap_plain_frames_and_honour_visibility_locks_and_story_membership() {
+        let m = click_measurer();
+        let text = "word word word word word word word word word word word word word word";
+        let frame = text_frame(1, text, 50.0, 50.0, 100.0, 300.0);
+        let (baseline_doc, baseline_map) = doc_with_elems(vec![frame.clone()]);
+        let baseline =
+            layout_story_for_frame(&baseline_doc, &baseline_map, 0, 1, &m).expect("baseline");
+        assert!(baseline.lines[0].width > 60.0);
+        assert!(!page_has_text_wrap_obstacles(&baseline_doc, &baseline_map));
+
+        // A plain frame (renders_with_rich_path == false) wraps when the page has an obstacle.
+        assert!(!renders_with_rich_path(&frame));
+        let mut obstacle = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            50.0,
+            50.0,
+            40.0,
+            40.0,
+        );
+        set_wrap(&mut obstacle, TextWrapMode::Square, TextWrapSide::BothSides);
+        let (doc, map) = doc_with_elems(vec![frame.clone(), obstacle.clone()]);
+        assert!(page_has_text_wrap_obstacles(&doc, &map));
+        let wrapped = layout_story_for_frame(&doc, &map, 0, 1, &m).expect("wrapped");
+        let beside: Vec<_> = wrapped.lines.iter().filter(|line| line.y < 40.0).collect();
+        assert!(!beside.is_empty());
+        for line in &beside {
+            for span in &line.spans {
+                assert!(
+                    span.x >= 40.0 - 0.01,
+                    "span entered the obstacle: x={}",
+                    span.x
+                );
+                assert!(span.x + span.width <= 100.0 + 0.01);
+            }
+        }
+        assert_ne!(wrapped.lines[0].width, baseline.lines[0].width);
+
+        let lines_of = |doc: &PublisherDocument, elements: &BTreeMap<ElementId, LayoutElement>| {
+            layout_story_for_frame(doc, elements, 0, 1, &m)
+                .expect("layout")
+                .lines
+        };
+
+        // Mode None is not an obstacle.
+        let mut none = obstacle.clone();
+        none.text_wrap = TextWrapSettings::default();
+        let (doc_none, map_none) = doc_with_elems(vec![frame.clone(), none]);
+        assert_eq!(lines_of(&doc_none, &map_none), baseline.lines);
+
+        // Hidden and locked obstacles are ignored.
+        let mut hidden = obstacle.clone();
+        hidden.visible = false;
+        let (doc_hidden, map_hidden) = doc_with_elems(vec![frame.clone(), hidden]);
+        assert_eq!(lines_of(&doc_hidden, &map_hidden), baseline.lines);
+        let mut locked = obstacle.clone();
+        locked.locked = true;
+        let (doc_locked, map_locked) = doc_with_elems(vec![frame.clone(), locked]);
+        assert_eq!(lines_of(&doc_locked, &map_locked), baseline.lines);
+
+        // An obstacle on a hidden layer is ignored; on a visible layer it wraps.
+        let mut on_hidden_layer = obstacle.clone();
+        on_hidden_layer.layer_id = 9;
+        let (mut doc_layer, map_layer) =
+            doc_with_elems(vec![frame.clone(), on_hidden_layer.clone()]);
+        doc_layer.layers.push(DocumentLayer {
+            id: 9,
+            name: "Hidden Layer".to_string(),
+            visible: false,
+            locked: false,
+            printable: true,
+            color_tag: [0; 4],
+        });
+        assert_eq!(lines_of(&doc_layer, &map_layer), baseline.lines);
+        assert!(!page_has_text_wrap_obstacles(&doc_layer, &map_layer));
+        doc_layer.layers.last_mut().unwrap().visible = true;
+        assert!(page_has_text_wrap_obstacles(&doc_layer, &map_layer));
+        assert_ne!(lines_of(&doc_layer, &map_layer), baseline.lines);
+
+        // The frame's own wrap settings never make it wrap around itself.
+        let mut self_wrapped = frame.clone();
+        set_wrap(
+            &mut self_wrapped,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let (doc_self, map_self) = doc_with_elems(vec![self_wrapped]);
+        assert_eq!(lines_of(&doc_self, &map_self), baseline.lines);
+
+        // A frame in the same threaded story is excluded even when it overlaps the head frame.
+        let mut head = frame.clone();
+        let mut tail = text_frame(2, "", 50.0, 50.0, 100.0, 100.0);
+        set_wrap(&mut tail, TextWrapMode::Square, TextWrapSide::BothSides);
+        link_frames(&mut head, &mut tail);
+        let (doc_story, map_story) = doc_with_elems(vec![head, tail]);
+        let head_layout =
+            layout_story_for_frame(&doc_story, &map_story, 0, 1, &m).expect("head layout");
+        assert_eq!(head_layout.lines, baseline.lines);
+    }
+
+    #[test]
+    fn text_frames_tables_and_ellipse_shapes_can_obstruct_text() {
+        let m = click_measurer();
+        let text = "word word word word word word word word word word word word";
+        let frame = text_frame(1, text, 50.0, 50.0, 100.0, 300.0);
+
+        // Another text frame and a table both act as rectangular obstacles.
+        let mut other_text = text_frame(2, "obstacle", 50.0, 50.0, 40.0, 40.0);
+        set_wrap(
+            &mut other_text,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let mut table = table_frame(3, 50.0, 50.0, 40.0, 40.0);
+        set_wrap(&mut table, TextWrapMode::Square, TextWrapSide::BothSides);
+        for obstacle_elem in [other_text, table] {
+            let (doc, map) = doc_with_elems(vec![frame.clone(), obstacle_elem]);
+            let layout = layout_story_for_frame(&doc, &map, 0, 1, &m).expect("layout");
+            let beside: Vec<_> = layout.lines.iter().filter(|line| line.y < 40.0).collect();
+            assert!(!beside.is_empty());
+            for line in beside {
+                for span in &line.spans {
+                    assert!(span.x >= 40.0 - 0.01);
+                }
+            }
+        }
+
+        // Circle/Ellipse with Tight uses the ellipse silhouette in text_story too. At line band
+        // y=35..52.5 the obstacle x=0..20, y=40..80 ellipse leaves the right interval at
+        // x = 10 + 10*sqrt(1 - (7.5/20)^2) = 19.27, while Square leaves it at x=20.
+        let text = "aaa bbb ccc ddd eee fff ggg hhh iii jjj";
+        let frame = text_frame(1, text, 0.0, 0.0, 100.0, 300.0);
+        let mut ellipse = shape_frame(2, ShapeKind::Ellipse, 0.0, 40.0, 20.0, 40.0);
+        ellipse.text_wrap = wrap_settings(TextWrapMode::Tight, TextWrapSide::BothSides);
+        let (doc_tight, map_tight) = doc_with_elems(vec![frame.clone(), ellipse.clone()]);
+        let tight = layout_story_for_frame(&doc_tight, &map_tight, 0, 1, &m).expect("tight");
+        ellipse.text_wrap = wrap_settings(TextWrapMode::Square, TextWrapSide::BothSides);
+        let (doc_square, map_square) = doc_with_elems(vec![frame.clone(), ellipse]);
+        let square = layout_story_for_frame(&doc_square, &map_square, 0, 1, &m).expect("square");
+        let tight_line = tight
+            .lines
+            .iter()
+            .find(|line| (line.y - 35.0).abs() <= 0.01)
+            .expect("third line");
+        let square_line = square
+            .lines
+            .iter()
+            .find(|line| (line.y - 35.0).abs() <= 0.01)
+            .expect("third line");
+        assert!((square_line.x - 20.0).abs() <= 0.02, "x={}", square_line.x);
+        assert!(
+            (tight_line.x - 19.27).abs() <= 0.05,
+            "tight x={} square x={}",
+            tight_line.x,
+            square_line.x
+        );
+        assert!(tight_line.x < square_line.x);
+    }
+
+    #[test]
+    fn rotated_obstacles_and_rotated_frames_transform_into_frame_local_space() {
+        let m = click_measurer();
+        let text = "word word word word word word word word word word word word";
+        let frame = text_frame(1, text, 100.0, 100.0, 100.0, 300.0);
+
+        // A 90-degree rotated 10x40 obstacle at page (130, 100) has the rotated AABB
+        // x=115..155, y=115..125 (local x=15..55, y=15..25).
+        let mut rotated = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            130.0,
+            100.0,
+            10.0,
+            40.0,
+        );
+        rotated.rotation_deg = 90.0;
+        set_wrap(&mut rotated, TextWrapMode::Square, TextWrapSide::BothSides);
+        let (doc_rotated, map_rotated) = doc_with_elems(vec![frame.clone(), rotated]);
+        let rotated_layout =
+            layout_story_for_frame(&doc_rotated, &map_rotated, 0, 1, &m).expect("rotated");
+
+        // Equivalent unrotated obstacle using that AABB in page coordinates.
+        let mut equivalent = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            115.0,
+            115.0,
+            40.0,
+            10.0,
+        );
+        set_wrap(
+            &mut equivalent,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let (doc_equiv, map_equiv) = doc_with_elems(vec![frame.clone(), equivalent]);
+        let equivalent_layout =
+            layout_story_for_frame(&doc_equiv, &map_equiv, 0, 1, &m).expect("equivalent");
+        assert_eq!(rotated_layout.lines, equivalent_layout.lines);
+
+        // The unrotated 10x40 AABB would be local x=30..40, y=0..40 and produces a different wrap.
+        let mut unrotated_aabb = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            130.0,
+            100.0,
+            10.0,
+            40.0,
+        );
+        set_wrap(
+            &mut unrotated_aabb,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let (doc_unrotated, map_unrotated) = doc_with_elems(vec![frame.clone(), unrotated_aabb]);
+        let unrotated_layout =
+            layout_story_for_frame(&doc_unrotated, &map_unrotated, 0, 1, &m).expect("unrotated");
+        assert_ne!(rotated_layout.lines, unrotated_layout.lines);
+
+        // A 90-degree rotated frame inverse-rotates the obstacle into its local coordinates.
+        // Frame (0,0,100,100) rotated 90 has centre (50,50); the page rectangle x=50..70, y=0..10
+        // maps to local x=0..10, y=30..50.
+        let mut rotated_frame = text_frame(1, text, 0.0, 0.0, 100.0, 100.0);
+        rotated_frame.rotation_deg = 90.0;
+        let mut page_obstacle = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            50.0,
+            0.0,
+            20.0,
+            10.0,
+        );
+        set_wrap(
+            &mut page_obstacle,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let (doc_rf, map_rf) = doc_with_elems(vec![rotated_frame, page_obstacle]);
+        let rotated_frame_layout =
+            layout_story_for_frame(&doc_rf, &map_rf, 0, 1, &m).expect("rotated frame");
+
+        let plain_frame = text_frame(1, text, 0.0, 0.0, 100.0, 100.0);
+        let mut local_obstacle = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            0.0,
+            30.0,
+            10.0,
+            20.0,
+        );
+        set_wrap(
+            &mut local_obstacle,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let (doc_pf, map_pf) = doc_with_elems(vec![plain_frame, local_obstacle]);
+        let plain_frame_layout =
+            layout_story_for_frame(&doc_pf, &map_pf, 0, 1, &m).expect("plain frame");
+        assert_eq!(rotated_frame_layout.lines, plain_frame_layout.lines);
+    }
+
+    #[test]
+    fn obstacles_on_other_pages_and_the_master_are_scoped_by_the_layout_map() {
+        let m = click_measurer();
+        let text = "word word word word word word word word word word word word";
+        let frame = text_frame(1, text, 50.0, 50.0, 100.0, 300.0);
+        let (mut doc, map) = doc_with_elems(vec![frame.clone()]);
+        let baseline = layout_story_for_frame(&doc, &map, 0, 1, &m).expect("baseline");
+
+        // An obstacle on page 2 does not affect page 1.
+        let mut page2_obstacle = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            50.0,
+            50.0,
+            40.0,
+            40.0,
+        );
+        set_wrap(
+            &mut page2_obstacle,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1].elements.insert(2, page2_obstacle.clone());
+        let page1 = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m).expect("page1");
+        assert_eq!(page1.lines, baseline.lines);
+        assert!(!page_has_text_wrap_obstacles(&doc, &doc.pages[0].elements));
+
+        // A master-page obstacle wraps master frames laid out for the master map but not page
+        // frames laid out for the page map.
+        let mut master_frame = text_frame(10, text, 50.0, 50.0, 100.0, 300.0);
+        master_frame.layer_id = 0;
+        let mut master_obstacle = shape_frame(
+            11,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            50.0,
+            50.0,
+            40.0,
+            40.0,
+        );
+        master_obstacle.layer_id = 0;
+        set_wrap(
+            &mut master_obstacle,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        doc.master_page.elements.insert(10, master_frame);
+        doc.master_page.elements.insert(11, master_obstacle);
+        let master_layout = layout_story_for_frame(&doc, &doc.master_page.elements, 0, 10, &m)
+            .expect("master layout");
+        let master_beside: Vec<_> = master_layout
+            .lines
+            .iter()
+            .filter(|line| line.y < 40.0)
+            .collect();
+        assert!(!master_beside.is_empty());
+        for line in master_beside {
+            for span in &line.spans {
+                assert!(span.x >= 40.0 - 0.01);
+            }
+        }
+        let page1_again =
+            layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m).expect("page1 again");
+        assert_eq!(page1_again.lines, baseline.lines);
+    }
+
+    #[test]
+    fn fit_height_autosize_accounts_for_wrap_obstacles_and_fit_both_stays_natural() {
+        let m = click_measurer();
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau";
+        let mut frame = text_frame(1, text, 50.0, 50.0, 100.0, 20.0);
+        set_auto_size(&mut frame, TextAutoSize::FitHeight);
+
+        let (doc_free, map_free) = doc_with_elems(vec![frame.clone()]);
+        let free_size =
+            text_frame_natural_size(&doc_free, &map_free, 0, 1, &m).expect("free natural size");
+
+        let mut obstacle = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            50.0,
+            50.0,
+            40.0,
+            400.0,
+        );
+        set_wrap(&mut obstacle, TextWrapMode::Square, TextWrapSide::BothSides);
+        let (mut doc, map) = doc_with_elems(vec![frame.clone(), obstacle]);
+        let wrapped_size =
+            text_frame_natural_size(&doc, &map, 0, 1, &m).expect("wrapped natural size");
+        assert_eq!(
+            wrapped_size.0, free_size.0,
+            "FitHeight keeps the frame width"
+        );
+        assert!(
+            wrapped_size.1 > free_size.1,
+            "wrapped text needs more height: free={} wrapped={}",
+            free_size.1,
+            wrapped_size.1
+        );
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 1);
+        assert_eq!(frame_in(&doc, 1).height, wrapped_size.1);
+        let after =
+            layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &m).expect("after autosize");
+        assert!(!after.overflow);
+        assert!(!after.lines.is_empty());
+        for line in after.lines.iter().filter(|line| line.y < 400.0) {
+            for span in &line.spans {
+                assert!(span.x >= 40.0 - 0.01);
+            }
+        }
+        assert_eq!(autosize_text_frames_on_page(&mut doc, 0, false, &m), 0);
+
+        // FitBoth measures natural unwrapped text and therefore ignores wrap obstacles.
+        let mut fit_both = text_frame(1, text, 50.0, 50.0, 100.0, 20.0);
+        set_auto_size(&mut fit_both, TextAutoSize::FitBoth);
+        let (doc_both_free, map_both_free) = doc_with_elems(vec![fit_both.clone()]);
+        let free_both = text_frame_natural_size(&doc_both_free, &map_both_free, 0, 1, &m)
+            .expect("free fit-both size");
+        let mut obstacle = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            50.0,
+            50.0,
+            40.0,
+            400.0,
+        );
+        set_wrap(&mut obstacle, TextWrapMode::Square, TextWrapSide::BothSides);
+        let (doc_both, map_both) = doc_with_elems(vec![fit_both, obstacle]);
+        let wrapped_both =
+            text_frame_natural_size(&doc_both, &map_both, 0, 1, &m).expect("wrapped fit-both size");
+        assert_eq!(wrapped_both, free_both);
     }
 }

@@ -1247,6 +1247,49 @@ pub fn open_project_file_dialog() -> Option<String> {
     }
 }
 
+/// Pick a Word `.docx` file to import as a new editable tab.
+pub fn open_docx_file_dialog() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let mut file_buf = vec![0u16; DIALOG_FILE_BUF_LEN];
+        let title: Vec<u16> = std::ffi::OsStr::new("Import Word Document (.docx)")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let filter: Vec<u16> = "Word Document (*.docx)\0*.docx\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = active_window_hwnd();
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_OPEN_FLAGS;
+
+        if unsafe { GetOpenFileNameW(&mut ofn) } != 0 {
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
+            let path = String::from_utf16_lossy(&file_buf[..len]);
+            if !path.is_empty() && std::path::Path::new(&path).exists() {
+                return Some(path);
+            }
+        } else {
+            report_commdlg_error();
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 pub fn save_image_proof_dialog(default_name: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     {

@@ -39,7 +39,7 @@ const MAX_PAGE_DIM_PT: f32 = 20_000.0; // ~278 in
 const MAX_PAGE_MARGIN_PT: f32 = 1_000.0;
 const MAX_BLEED_PT: f32 = 72.0;
 const MAX_ELEMENT_COORD_PT: f32 = 1_000_000.0;
-const MAX_ELEMENT_DIM_PT: f32 = 100_000.0;
+pub(crate) const MAX_ELEMENT_DIM_PT: f32 = 100_000.0;
 const MAX_ROTATION_DEG: f32 = 3_600.0;
 const MIN_FONT_SIZE_PT: f32 = 1.0;
 const MAX_FONT_SIZE_PT: f32 = 2_000.0;
@@ -340,6 +340,38 @@ pub enum VerticalAlign {
     Top,
     Center,
     Bottom,
+}
+
+/// How a text frame's geometry follows its story.
+///
+/// Auto-size modes are honoured only for a standalone frame whose story is not threaded (a frame
+/// with no `flow_prev`/`flow_next` links and a chain of length one). On threaded stories the
+/// layout treats the mode as [`TextAutoSize::Fixed`]; the stored value is kept so that unlinking a
+/// frame restores its preference. `artistic` is likewise ignored for threaded stories.
+///
+/// `artistic` (in [`ElementPayload::TextFrame`]) disables automatic wrapping: lines break only at
+/// explicit newlines and may overflow the frame width. The modes combine with it predictably:
+///
+/// * [`TextAutoSize::Fixed`]: frame geometry is user-controlled; with `artistic` the text simply
+///   does not wrap (long lines may spill past the frame edge).
+/// * [`TextAutoSize::FitHeight`]: width stays fixed; the frame height is set so every laid-out line
+///   fits (text still wraps unless `artistic` is set).
+/// * [`TextAutoSize::FitBoth`]: both width and height are set to the text's natural unwrapped size
+///   (explicit newlines still break lines); the frame grows/shrinks to the longest line's width
+///   and the sum of the line heights. This is the "heading/caption" mode and is the same with or
+///   without `artistic`; with `artistic` the fitted frame also keeps wrapping disabled.
+///
+/// Frame-text "fit text to frame" (font shrinking) is a separate option,
+/// [`TextStyle::auto_shrink_to_fit`]; auto-size never changes font sizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextAutoSize {
+    /// Frame geometry is user-controlled (legacy/default behavior).
+    #[default]
+    Fixed,
+    /// Width is fixed; height is fitted to all laid-out lines.
+    FitHeight,
+    /// Both width and height are fitted to the text's natural (unwrapped) size.
+    FitBoth,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1074,6 +1106,15 @@ pub enum ElementPayload {
         /// Next frame in a threaded-text chain (same page or master page only).
         #[serde(default)]
         flow_next: Option<ElementId>,
+        /// Artistic text: lines break only at explicit newlines and never wrap at the frame width.
+        /// Honoured only for standalone (unlinked) frames; ignored for threaded stories. See
+        /// [`TextAutoSize`].
+        #[serde(default)]
+        artistic: bool,
+        /// Whether this frame's geometry follows its story. See [`TextAutoSize`]. Honoured only
+        /// for standalone frames; threaded stories treat it as [`TextAutoSize::Fixed`].
+        #[serde(default)]
+        auto_size: TextAutoSize,
     },
     Shape {
         #[serde(default)]
@@ -1263,6 +1304,129 @@ impl Default for PageNumberingSettings {
     }
 }
 
+/// How a text frame flows around an obstacle element on the same page.
+///
+/// The setting lives on the **obstacle** element (`LayoutElement::text_wrap`); text frames
+/// themselves do not carry a wrap mode. Only elements whose mode is not [`TextWrapMode::None`]
+/// act as obstacles, so the default keeps every existing document/layout unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextWrapMode {
+    /// No text wrap: the element is not an obstacle.
+    #[default]
+    None,
+    /// Rectangular exclusion around the element's (rotated) bounds plus the wrap distances.
+    Square,
+    /// Tighter silhouette where available (Ellipse/Circle chord extents); otherwise bounds.
+    Tight,
+    /// Silhouette approximation. Ellipse/Circle use their outline; images, frames and other
+    /// shapes fall back to their bounds (image alpha is not sampled).
+    Contour,
+    /// Text skips the obstacle's whole vertical band and resumes at full width below it.
+    Jump,
+}
+
+impl TextWrapMode {
+    /// Human-readable label for Inspector/UI code.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Square => "Square",
+            Self::Tight => "Tight",
+            Self::Contour => "Contour",
+            Self::Jump => "Jump",
+        }
+    }
+}
+
+/// Which side(s) of the obstacle may receive wrapped text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextWrapSide {
+    /// Both sides of the obstacle are available to text.
+    #[default]
+    BothSides,
+    /// Text only in the region to the left of the obstacle.
+    LeftSide,
+    /// Text only in the region to the right of the obstacle.
+    RightSide,
+    /// Text only in the widest available interval on each wrapped line.
+    LargestGap,
+}
+
+impl TextWrapSide {
+    /// Human-readable label for Inspector/UI code.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BothSides => "Both Sides",
+            Self::LeftSide => "Left Side",
+            Self::RightSide => "Right Side",
+            Self::LargestGap => "Largest Gap",
+        }
+    }
+}
+
+/// Default wrap distance (pt) used when a new obstacle's distances are not specified. The
+/// distance only applies to elements with a wrap mode other than `None`, so the previous layout
+/// of existing documents is never affected.
+pub const DEFAULT_TEXT_WRAP_DISTANCE_PT: f32 = 6.0;
+/// Largest wrap distance accepted from a document / Inspector (pt).
+pub const MAX_TEXT_WRAP_DISTANCE_PT: f32 = 1_000.0;
+
+/// Text-wrap settings stored on an obstacle element.
+///
+/// `top_pt`/`bottom_pt` expand the obstacle's vertical band and `left_pt`/`right_pt` expand its
+/// horizontal exclusion. Distances are sanitized to finite values in
+/// `0..=MAX_TEXT_WRAP_DISTANCE_PT`; non-finite document values are rejected by
+/// `check_finite_values`, and the layout layer additionally clamps them defensively.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextWrapSettings {
+    pub mode: TextWrapMode,
+    pub side: TextWrapSide,
+    pub top_pt: f32,
+    pub bottom_pt: f32,
+    pub left_pt: f32,
+    pub right_pt: f32,
+}
+
+impl Default for TextWrapSettings {
+    fn default() -> Self {
+        Self {
+            mode: TextWrapMode::None,
+            side: TextWrapSide::BothSides,
+            top_pt: DEFAULT_TEXT_WRAP_DISTANCE_PT,
+            bottom_pt: DEFAULT_TEXT_WRAP_DISTANCE_PT,
+            left_pt: DEFAULT_TEXT_WRAP_DISTANCE_PT,
+            right_pt: DEFAULT_TEXT_WRAP_DISTANCE_PT,
+        }
+    }
+}
+
+impl TextWrapSettings {
+    /// True when this element should act as a text-wrap obstacle.
+    pub fn is_obstacle(&self) -> bool {
+        self.mode != TextWrapMode::None
+    }
+
+    /// Finite, non-negative, bounded copy of these settings (safe to use in layout).
+    pub fn sanitized(&self) -> Self {
+        let distance = |value: f32| -> f32 {
+            if value.is_finite() {
+                value.clamp(0.0, MAX_TEXT_WRAP_DISTANCE_PT)
+            } else {
+                0.0
+            }
+        };
+        Self {
+            mode: self.mode,
+            side: self.side,
+            top_pt: distance(self.top_pt),
+            bottom_pt: distance(self.bottom_pt),
+            left_pt: distance(self.left_pt),
+            right_pt: distance(self.right_pt),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LayoutElement {
     #[serde(default)]
@@ -1287,6 +1451,10 @@ pub struct LayoutElement {
     pub visible: bool,
     #[serde(default = "default_element_layer_id")]
     pub layer_id: u8,
+    /// Text-wrap behaviour when another text frame flows on the same page as this element.
+    /// Settings live on the obstacle; `None` (the default) means this element is not an obstacle.
+    #[serde(default)]
+    pub text_wrap: TextWrapSettings,
     pub payload: ElementPayload,
 }
 
@@ -1608,7 +1776,9 @@ impl PreflightEngine {
                     // Rich/threaded/hyphenated frames use the shared rich-story resolver so
                     // preflight, canvas and exporters agree on auto-flow and inline runs. Only the
                     // last frame of a threaded chain can report overflow.
-                    let rich_overflow = if crate::text_story::renders_with_rich_path(elem) {
+                    let rich_overflow = if crate::text_story::renders_with_rich_path(elem)
+                        || crate::text_story::page_has_text_wrap_obstacles(doc, &page.elements)
+                    {
                         Some(
                             crate::text_story::frame_overflow(
                                 doc,
@@ -2771,7 +2941,7 @@ impl PublisherDocument {
     /// Validate every floating-point field and report the first non-finite value with its exact
     /// location. This is called before repair and before saving: `serde_json` would otherwise
     /// serialize NaN/Infinity as `null`, producing a project file that can never be opened again.
-    fn check_finite_values(&self) -> Result<(), String> {
+    fn check_finite_values(&self, check_text_wrap: bool) -> Result<(), String> {
         if let PageFormat::Custom {
             width_pt,
             height_pt,
@@ -2832,12 +3002,12 @@ impl PublisherDocument {
         for (idx, page) in self.pages.iter().enumerate() {
             for (id, elem) in &page.elements {
                 let context = format!("Page {} element #{} ('{}')", idx + 1, id, elem.name);
-                check_element_finite(elem, &context)?;
+                check_element_finite(elem, &context, check_text_wrap)?;
             }
         }
         for (id, elem) in &self.master_page.elements {
             let context = format!("Master page element #{} ('{}')", id, elem.name);
-            check_element_finite(elem, &context)?;
+            check_element_finite(elem, &context, check_text_wrap)?;
         }
         for (idx, text_style) in self.text_styles.iter().enumerate() {
             let context = format!("Text style #{} ('{}')", idx + 1, text_style.name);
@@ -3213,11 +3383,13 @@ impl PublisherDocument {
     /// Repair a freshly deserialized document so the rest of the app can trust it.
     ///
     /// Non-finite floats are rejected (never silently written back as `null`); everything else is
-    /// clamped, de-duplicated or regenerated. Returns `Err` only for non-finite values or `u64`
-    /// ID exhaustion, and performs all such checks before mutating anything.
+    /// clamped, de-duplicated or regenerated. Text-wrap distances are the one exception: negative
+    /// or non-finite values are sanitized to finite, non-negative points instead of rejecting the
+    /// project. Returns `Err` only for other non-finite values or `u64` ID exhaustion, and
+    /// performs all such checks before mutating anything.
     pub fn repair_loaded_document(&mut self) -> Result<(), String> {
         // 1. Reject non-finite numbers up front.
-        self.check_finite_values()?;
+        self.check_finite_values(false)?;
 
         // 2. Validate every u64 increment up front so a repair can never fail halfway through.
         //    Duplicate element IDs are reassigned from `max existing + 1`; the new next_element_id
@@ -3388,7 +3560,7 @@ impl PublisherDocument {
     /// guarantees, so a save can never write a file that repair would have to alter or that would
     /// come back with lost content (duplicate IDs, mismatched table cells, stale groups, ...).
     pub fn validate_for_save(&self) -> Result<(), String> {
-        self.check_finite_values()?;
+        self.check_finite_values(true)?;
 
         if self.schema_version > CURRENT_SCHEMA_VERSION {
             return Err(format!(
@@ -3948,13 +4120,23 @@ fn validate_text_story_in_page(
     Ok(())
 }
 
-fn check_element_finite(elem: &LayoutElement, context: &str) -> Result<(), String> {
+fn check_element_finite(
+    elem: &LayoutElement,
+    context: &str,
+    check_text_wrap: bool,
+) -> Result<(), String> {
     require_finite(elem.x, context, "x")?;
     require_finite(elem.y, context, "y")?;
     require_finite(elem.width, context, "width")?;
     require_finite(elem.height, context, "height")?;
     require_finite(elem.rotation_deg, context, "rotation_deg")?;
     require_finite(elem.opacity, context, "opacity")?;
+    if check_text_wrap {
+        require_finite(elem.text_wrap.top_pt, context, "text_wrap.top_pt")?;
+        require_finite(elem.text_wrap.bottom_pt, context, "text_wrap.bottom_pt")?;
+        require_finite(elem.text_wrap.left_pt, context, "text_wrap.left_pt")?;
+        require_finite(elem.text_wrap.right_pt, context, "text_wrap.right_pt")?;
+    }
     match &elem.payload {
         ElementPayload::TextFrame {
             style,
@@ -4706,6 +4888,7 @@ fn clamp_element(elem: &mut LayoutElement) {
     elem.height = clamp_num(elem.height, 0.0, MAX_ELEMENT_DIM_PT);
     elem.rotation_deg = clamp_num(elem.rotation_deg, -MAX_ROTATION_DEG, MAX_ROTATION_DEG);
     elem.opacity = clamp_num(elem.opacity, 0.0, 1.0);
+    elem.text_wrap = elem.text_wrap.sanitized();
     let elem_width = elem.width;
     let elem_height = elem.height;
     match &mut elem.payload {
@@ -4997,7 +5180,7 @@ fn sanitize_pasted_element_with_context(
     mut elem: LayoutElement,
     context: &str,
 ) -> Result<LayoutElement, String> {
-    check_element_finite(&elem, context)?;
+    check_element_finite(&elem, context, true)?;
     check_pasted_table_limits(&elem, context)?;
     clamp_element(&mut elem);
     // `is_overset` is derived state; preflight recomputes it from the current document, so never
@@ -5265,6 +5448,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "OXIDE STUDIO PUBLISHER".to_string(),
                 style: TextStyle {
@@ -5283,6 +5467,8 @@ impl PublisherDocument {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
             },
         };
 
@@ -5298,6 +5484,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Shape {
                 kind: ShapeKind::RoundedRect {
                     corner_radius: 16.0_f32,
@@ -5336,6 +5523,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "Designed for commercial printing and prepress production, Oxide Studio Publisher provides high-precision multi-column layout guides, dual drafting rulers, N-up imposition, automated serial numbering, preflight inspection, and native PDF 1.7 export.".to_string(),
                 style: TextStyle {
@@ -5354,6 +5542,8 @@ impl PublisherDocument {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
             },
         };
 
@@ -5369,6 +5559,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Table {
                 rows: 3,
                 cols: 3,
@@ -5413,6 +5604,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 2,
+            text_wrap: Default::default(),
             payload: ElementPayload::Shape {
                 kind: ShapeKind::DimensionLine,
                 fill: FillStyle::None,
@@ -5447,6 +5639,7 @@ impl PublisherDocument {
             locked: true,
             visible: true,
             layer_id: 0,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "OXIDE STUDIO PUBLISHING • CONFIDENTIAL PREPRESS PROOF • PAGE 1".to_string(),
                 style: TextStyle {
@@ -5465,6 +5658,8 @@ impl PublisherDocument {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
             },
         };
         master.elements.insert(master_footer.id, master_footer);
@@ -5558,6 +5753,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "EXCLUSIVE SALON PROMOTION\nBook Online & Save Today".to_string(),
                 style: TextStyle {
@@ -5576,6 +5772,8 @@ impl PublisherDocument {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
             },
         };
 
@@ -5591,6 +5789,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Shape {
                 kind: ShapeKind::RoundedRect {
                     corner_radius: 8.0_f32,
@@ -5626,6 +5825,7 @@ impl PublisherDocument {
             locked: true,
             visible: true,
             layer_id: 3,
+            text_wrap: Default::default(),
             payload: ElementPayload::Shape {
                 kind: ShapeKind::Line,
                 fill: FillStyle::None,
@@ -5659,6 +5859,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "PREMIUM STYLING & TREATMENTS\nValid for all new & returning clients"
                     .to_string(),
@@ -5678,6 +5879,8 @@ impl PublisherDocument {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
             },
         };
 
@@ -5693,6 +5896,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Table {
                 rows: 4,
                 cols: 3,
@@ -5815,6 +6019,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Shape {
                 kind: ShapeKind::Rectangle {
                     corner_radius: 0.0_f32,
@@ -5847,6 +6052,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "ALEXANDER VANE".to_string(),
                 style: TextStyle {
@@ -5865,6 +6071,8 @@ impl PublisherDocument {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
             },
         };
 
@@ -5880,6 +6088,7 @@ impl PublisherDocument {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "Director of Prepress Engineering".to_string(),
                 style: TextStyle {
@@ -5897,6 +6106,8 @@ impl PublisherDocument {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
             },
         };
 
@@ -5976,6 +6187,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::Shape {
                     kind: ShapeKind::RoundedRect {
                         corner_radius: 14.0_f32,
@@ -6010,6 +6222,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::Shape {
                     kind: ShapeKind::Rectangle {
                         corner_radius: 4.0_f32,
@@ -6038,6 +6251,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::TextFrame {
                     text: "DELIVERY VEHICLES".to_string(),
                     style: TextStyle {
@@ -6057,6 +6271,8 @@ impl PublisherDocument {
                     hyphenate: false,
                     flow_prev: None,
                     flow_next: None,
+                    artistic: false,
+                    auto_size: TextAutoSize::Fixed,
                 },
             };
 
@@ -6072,6 +6288,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::TextFrame {
                     text: "2027".to_string(),
                     style: TextStyle {
@@ -6091,6 +6308,8 @@ impl PublisherDocument {
                     hyphenate: false,
                     flow_prev: None,
                     flow_next: None,
+                    artistic: false,
+                    auto_size: TextAutoSize::Fixed,
                 },
             };
 
@@ -6106,6 +6325,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::Shape {
                     kind: ShapeKind::Rectangle {
                         corner_radius: 2.0_f32,
@@ -6134,6 +6354,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::TextFrame {
                     text: "SERIAL NO.".to_string(),
                     style: TextStyle {
@@ -6153,6 +6374,8 @@ impl PublisherDocument {
                     hyphenate: false,
                     flow_prev: None,
                     flow_next: None,
+                    artistic: false,
+                    auto_size: TextAutoSize::Fixed,
                 },
             };
 
@@ -6168,6 +6391,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::TextFrame {
                     text: "{#serial}".to_string(),
                     style: TextStyle {
@@ -6187,6 +6411,8 @@ impl PublisherDocument {
                     hyphenate: false,
                     flow_prev: None,
                     flow_next: None,
+                    artistic: false,
+                    auto_size: TextAutoSize::Fixed,
                 },
             };
 
@@ -6202,6 +6428,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::TextFrame {
                     text: "VAN".to_string(),
                     style: TextStyle {
@@ -6221,6 +6448,8 @@ impl PublisherDocument {
                     hyphenate: false,
                     flow_prev: None,
                     flow_next: None,
+                    artistic: false,
+                    auto_size: TextAutoSize::Fixed,
                 },
             };
 
@@ -6236,6 +6465,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::PictureFrame {
                     asset_name: "bulacan_seals_and_badges.png".to_string(),
                     image_path: None,
@@ -6271,6 +6501,7 @@ impl PublisherDocument {
                 locked: false,
                 visible: true,
                 layer_id: 1,
+                text_wrap: Default::default(),
                 payload: ElementPayload::TextFrame {
                     text: "City Ordinance No. C-011 - Series of 2012".to_string(),
                     style: TextStyle {
@@ -6290,6 +6521,8 @@ impl PublisherDocument {
                     hyphenate: false,
                     flow_prev: None,
                     flow_next: None,
+                    artistic: false,
+                    auto_size: TextAutoSize::Fixed,
                 },
             };
 
@@ -6403,6 +6636,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: text.to_string(),
                 style: TextStyle {
@@ -6420,6 +6654,8 @@ mod tests {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
             },
         }
     }
@@ -6444,6 +6680,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Shape {
                 kind: ShapeKind::Rectangle { corner_radius: 0.0 },
                 fill: FillStyle::Solid([200, 200, 200, 255]),
@@ -6476,6 +6713,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Table {
                 rows,
                 cols,
@@ -6511,6 +6749,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::PictureFrame {
                 asset_name: "asset.png".to_string(),
                 image_path: path.map(|p| p.to_string()),
@@ -6761,6 +7000,8 @@ mod tests {
                 hyphenate,
                 flow_prev,
                 flow_next,
+                artistic,
+                auto_size,
             } => {
                 assert_eq!(text, "legacy");
                 assert_eq!(columns, 1);
@@ -6775,6 +7016,8 @@ mod tests {
                 assert!(!hyphenate);
                 assert_eq!(flow_prev, None);
                 assert_eq!(flow_next, None);
+                assert!(!artistic);
+                assert_eq!(auto_size, TextAutoSize::Fixed);
             }
             _ => panic!("expected TextFrame"),
         }
@@ -6857,6 +7100,49 @@ mod tests {
             }
             _ => panic!("expected Custom"),
         }
+    }
+
+    #[test]
+    fn text_auto_size_fields_default_for_legacy_json_and_roundtrip() {
+        // Legacy JSON without the new fields loads as Fixed frame text, not artistic.
+        let mut payload: ElementPayload =
+            serde_json::from_value(serde_json::json!({ "TextFrame": { "text": "legacy" } }))
+                .unwrap();
+        let ElementPayload::TextFrame {
+            artistic,
+            auto_size,
+            ..
+        } = &mut payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert!(!*artistic);
+        assert_eq!(*auto_size, TextAutoSize::Fixed);
+
+        // The new fields round-trip and are serialized with the variant names the UI will use.
+        *artistic = true;
+        *auto_size = TextAutoSize::FitBoth;
+        let json = serde_json::to_value(&payload).unwrap();
+        assert_eq!(json["TextFrame"]["artistic"], serde_json::json!(true));
+        assert_eq!(json["TextFrame"]["auto_size"], serde_json::json!("FitBoth"));
+        let back: ElementPayload = serde_json::from_value(json).unwrap();
+        match back {
+            ElementPayload::TextFrame {
+                artistic,
+                auto_size,
+                ..
+            } => {
+                assert!(artistic);
+                assert_eq!(auto_size, TextAutoSize::FitBoth);
+            }
+            _ => panic!("expected TextFrame"),
+        }
+        // Unknown values are rejected rather than silently becoming another mode.
+        assert!(serde_json::from_value::<ElementPayload>(serde_json::json!({
+            "TextFrame": { "text": "x", "auto_size": "FitWidth" }
+        }))
+        .is_err());
+        assert_eq!(TextAutoSize::default(), TextAutoSize::Fixed);
     }
 
     // ------------------------------------------------------------------
@@ -12466,6 +12752,60 @@ mod tests {
             .unwrap();
         assert_eq!(parsed.len(), 1);
         check(&parsed[0].payload);
+    }
+
+    #[test]
+    fn text_wrap_settings_defaults_serialize_and_sanitize() {
+        // Old documents without the field parse with defaults (mode None, 6pt distances).
+        let mut elem = text_element(1, "hello", 100.0, 50.0);
+        let mut value = serde_json::to_value(&elem).unwrap();
+        value.as_object_mut().unwrap().remove("text_wrap");
+        let parsed: LayoutElement = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.text_wrap, TextWrapSettings::default());
+        assert_eq!(parsed.text_wrap.mode, TextWrapMode::None);
+        assert_eq!(parsed.text_wrap.side, TextWrapSide::BothSides);
+        assert_eq!(parsed.text_wrap.top_pt, DEFAULT_TEXT_WRAP_DISTANCE_PT);
+        assert!(!parsed.text_wrap.is_obstacle());
+
+        // Settings round-trip through JSON.
+        elem.text_wrap = TextWrapSettings {
+            mode: TextWrapMode::Tight,
+            side: TextWrapSide::LargestGap,
+            top_pt: 1.0,
+            bottom_pt: 2.0,
+            left_pt: 3.0,
+            right_pt: 4.0,
+        };
+        let json = serde_json::to_string(&elem).unwrap();
+        let back: LayoutElement = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.text_wrap, elem.text_wrap);
+        assert!(back.text_wrap.is_obstacle());
+
+        // Negative/non-finite distances are sanitized by repair instead of rejecting the project.
+        let mut doc = blank_doc();
+        let mut elem2 = text_element(2, "x", 50.0, 30.0);
+        elem2.text_wrap = TextWrapSettings {
+            mode: TextWrapMode::Square,
+            side: TextWrapSide::BothSides,
+            top_pt: -5.0,
+            bottom_pt: f32::NAN,
+            left_pt: f32::INFINITY,
+            right_pt: 50_000.0,
+        };
+        doc.pages[0].elements.insert(2, elem2);
+        doc.repair_loaded_document().unwrap();
+        let repaired = &doc.pages[0].elements[&2].text_wrap;
+        assert_eq!(repaired.mode, TextWrapMode::Square);
+        assert_eq!(repaired.top_pt, 0.0);
+        assert_eq!(repaired.bottom_pt, 0.0);
+        assert_eq!(repaired.left_pt, 0.0);
+        assert_eq!(repaired.right_pt, MAX_TEXT_WRAP_DISTANCE_PT);
+
+        // Saving still refuses non-finite distances (never writes non-finite values).
+        let mut invalid = text_element(3, "x", 20.0, 20.0);
+        invalid.text_wrap.top_pt = f32::NAN;
+        doc.pages[0].elements.insert(3, invalid);
+        assert!(doc.validate_for_save().is_err());
     }
 }
 

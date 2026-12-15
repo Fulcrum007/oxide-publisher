@@ -632,6 +632,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: text.to_string(),
                 style: TextStyle::default(),
@@ -645,6 +646,8 @@ mod tests {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         }
     }
@@ -668,6 +671,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Table {
                 rows: row_count,
                 cols: col_count,

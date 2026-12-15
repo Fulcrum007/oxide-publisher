@@ -1595,6 +1595,18 @@ impl eframe::App for OxidePublisherApp {
                         self.open_project();
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(
+                        ui,
+                        icons::OPEN,
+                        "Import Word Document (.docx)...",
+                        None,
+                    )
+                    .on_hover_text("Convert Word paragraphs, styles, tables, images and page setup into editable Publisher pages")
+                    .clicked()
+                    {
+                        self.import_docx();
+                        ui.close_menu();
+                    }
                     if !self.studio_settings.recent_files.is_empty() {
                         let recents = self.studio_settings.recent_files.clone();
                         ui.menu_button(format!("{}  Recent Projects {}", icons::CLOCK, icons::CHEVRON_DOWN), |ui| {
@@ -1778,6 +1790,18 @@ impl eframe::App for OxidePublisherApp {
                         self.insert_heading();
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(
+                        ui,
+                        icons::TEXT,
+                        "Artistic Text (auto-size)",
+                        None,
+                    )
+                    .on_hover_text("Single-line heading/caption that grows and shrinks with its text without wrapping")
+                    .clicked()
+                    {
+                        self.insert_artistic_text();
+                        ui.close_menu();
+                    }
                     if ui_kit::menu_item(ui, icons::TABLE, "Table Grid (3 × 3)", None).clicked() {
                         self.insert_table_direct(3, 3);
                         ui.close_menu();
@@ -1860,6 +1884,7 @@ impl eframe::App for OxidePublisherApp {
                                             locked: false,
                                             visible: true,
                                             layer_id: self.doc.active_layer_id,
+                                            text_wrap: Default::default(),
                                             payload: ElementPayload::TextFrame {
                                                 text: token.clone(),
                                                 style: TextStyle::default(),
@@ -1873,6 +1898,8 @@ impl eframe::App for OxidePublisherApp {
                                                 hyphenate: false,
                                                 flow_prev: None,
                                                 flow_next: None,
+                                                artistic: false,
+                                                auto_size: crate::model::TextAutoSize::Fixed,
                                             },
                                         };
                                         let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
@@ -1905,6 +1932,7 @@ impl eframe::App for OxidePublisherApp {
                             locked: false,
                             visible: true,
                             layer_id: self.doc.active_layer_id,
+                            text_wrap: Default::default(),
                             payload: ElementPayload::PictureFrame {
                                 asset_name: "image_frame.png".to_string(),
                                 image_path: None,
@@ -1961,7 +1989,19 @@ impl eframe::App for OxidePublisherApp {
                     ui.checkbox(&mut self.doc.guides.show_baseline_guides, "Typographic Baseline Grid");
                     ui.checkbox(&mut self.doc.guides.show_user_guides, "Ruler Guidelines (Ctrl+;)");
                     ui.checkbox(&mut self.doc.show_master_items, "Show Master Page Items");
-                    ui.checkbox(&mut self.magnetic_snapping, "Magnetic Snapping");
+                    if ui
+                        .checkbox(&mut self.studio_settings.magnetic_snapping, "Magnetic Snapping")
+                        .changed()
+                    {
+                        self.studio_settings.save();
+                    }
+                    if ui_kit::menu_item(ui, icons::SETTINGS, "Interaction & Snapping...", None)
+                        .on_hover_text("Auto-select inside groups, snap candidates and snap threshold")
+                        .clicked()
+                    {
+                        self.show_snap_manager = true;
+                        ui.close_menu();
+                    }
                     ui.separator();
                     let is_master = self.doc.editing_master_page;
                     if ui_kit::menu_item(
@@ -3082,6 +3122,7 @@ impl eframe::App for OxidePublisherApp {
                             locked: false,
                             visible: true,
                             layer_id: self.doc.active_layer_id,
+                            text_wrap: Default::default(),
                             payload: ElementPayload::PictureFrame {
                                 asset_name: "image_frame.png".to_string(),
                                 image_path: None,
@@ -3567,8 +3608,9 @@ impl eframe::App for OxidePublisherApp {
                                                         });
                                                     }
                                                 });
+                                                draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
-                                            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, hyphenate, .. } => {
+                                            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, hyphenate, artistic, auto_size, .. } => {
                                                 let is_continuation = sb_text_flow.as_ref().map(|info| info.is_continuation).unwrap_or(false);
                                                 if is_continuation {
                                                     ui.label(ui_kit::text_muted(
@@ -3637,14 +3679,79 @@ impl eframe::App for OxidePublisherApp {
                                                         }
                                                     });
                                                     ui.horizontal(|ui| {
-                                                        if ui.checkbox(&mut style.auto_shrink_to_fit, "Auto-shrink to fit frame")
-                                                            .on_hover_text("Automatically reduce font size when text overflows frame boundaries")
+                                                        if ui.checkbox(&mut style.auto_shrink_to_fit, "Fit text to frame (shrink font)")
+                                                            .on_hover_text("Automatically reduce font size when text overflows frame boundaries (the frame stays the same size)")
                                                             .changed()
                                                         {
                                                             clear_editing_text_id = true;
                                                             ui.ctx().request_repaint();
                                                         }
                                                     });
+                                                    ui.separator();
+                                                    let mut sizing_changed = false;
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(ui_kit::text_label("Text type:"));
+                                                        if ui.selectable_label(!*artistic, "Frame text")
+                                                            .on_hover_text("Wraps to the frame width; reposition/resize the frame to control the flow")
+                                                            .clicked()
+                                                            && *artistic
+                                                        {
+                                                            *artistic = false;
+                                                            sizing_changed = true;
+                                                        }
+                                                        if ui.selectable_label(*artistic, "Artistic")
+                                                            .on_hover_text("Single-line heading/caption that never wraps and grows/shrinks with its text")
+                                                            .clicked()
+                                                            && !*artistic
+                                                        {
+                                                            *artistic = true;
+                                                            if *auto_size == crate::model::TextAutoSize::Fixed {
+                                                                *auto_size = crate::model::TextAutoSize::FitBoth;
+                                                            }
+                                                            sizing_changed = true;
+                                                        }
+                                                    });
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(ui_kit::text_label("Auto-size:"));
+                                                        let mut size_mode = *auto_size;
+                                                        egui::ComboBox::from_id_source("sb_text_auto_size_cb")
+                                                            .selected_text(match size_mode {
+                                                                crate::model::TextAutoSize::Fixed => "Fixed frame size",
+                                                                crate::model::TextAutoSize::FitHeight => "Fit frame height to text",
+                                                                crate::model::TextAutoSize::FitBoth => "Fit frame to text (W & H)",
+                                                            })
+                                                            .width(190.0_f32)
+                                                            .show_ui(ui, |ui| {
+                                                                ui.selectable_value(
+                                                                    &mut size_mode,
+                                                                    crate::model::TextAutoSize::Fixed,
+                                                                    "Fixed frame size",
+                                                                );
+                                                                ui.selectable_value(
+                                                                    &mut size_mode,
+                                                                    crate::model::TextAutoSize::FitHeight,
+                                                                    "Fit frame height to text",
+                                                                );
+                                                                ui.selectable_value(
+                                                                    &mut size_mode,
+                                                                    crate::model::TextAutoSize::FitBoth,
+                                                                    "Fit frame to text (W & H)",
+                                                                );
+                                                            });
+                                                        if size_mode != *auto_size {
+                                                            *auto_size = size_mode;
+                                                            sizing_changed = true;
+                                                        }
+                                                    });
+                                                    ui.label(ui_kit::text_muted(
+                                                        &pal,
+                                                        "Fit frame height keeps the width and grows/shrinks height to all lines. Fit frame text (W & H) uses the natural unwrapped size. Auto-size and Artistic apply to standalone frames; linked stories keep their frame geometry. Ctrl+Z restores geometry changes.",
+                                                    ));
+                                                    if sizing_changed {
+                                                        clear_editing_text_id = true;
+                                                        ui.ctx().request_repaint();
+                                                    }
+                                                    ui.separator();
                                                     ui.horizontal(|ui| {
                                                         ui.label(ui_kit::text_label("Outline:"));
                                                         if ui.add(egui::DragValue::new(&mut style.outline_width).speed(0.25_f32).clamp_range(0.0..=12.0).suffix(" pt")).changed() {
@@ -3933,6 +4040,7 @@ impl eframe::App for OxidePublisherApp {
                                                         }
                                                     });
                                                 }
+                                                draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
                                             ElementPayload::PictureFrame {
                                                 asset_name,
@@ -4069,6 +4177,7 @@ impl eframe::App for OxidePublisherApp {
                                                         });
                                                     }
                                                 });
+                                                draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
                                             ElementPayload::Table { rows, cols, cells, col_widths, row_heights, border_color, border_width, header_fill, alt_row_fill, cell_formats, .. } => {
                                                 while cells.len() < *rows { cells.push(vec![String::new(); *cols]); }
@@ -4292,6 +4401,7 @@ impl eframe::App for OxidePublisherApp {
                                                         *alt_row_fill = if has_af { Some([248, 250, 254, 255]) } else { None };
                                                     }
                                                 });
+                                                draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
                                         }
                                         if let Some(before) = sb_elem_before {
@@ -7614,6 +7724,147 @@ impl eframe::App for OxidePublisherApp {
         }
 
         // ====================================================================
+        // INTERACTION & SNAPPING MANAGER
+        // ====================================================================
+        if self.show_snap_manager {
+            let mut open = true;
+            let mut changed = false;
+            let settings = &mut self.studio_settings;
+            egui::Window::new(format!("{}  Interaction & Snapping", icons::SETTINGS))
+                .id(egui::Id::new("Oxide Interaction and Snapping Manager"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(360.0_f32)
+                .show(ctx, |ui| {
+                    ui.label(egui::RichText::new("Selection").font(semibold_font(12.5_f32)));
+                    changed |= ui
+                        .checkbox(
+                            &mut settings.auto_select_inside_groups,
+                            "Auto-select objects inside groups",
+                        )
+                        .on_hover_text(
+                            "When on, a plain click on a grouped object selects that member for property editing. Off: the group is selected; Ctrl+click picks the member. Dragging a member still moves the whole group.",
+                        )
+                        .changed();
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "Alt+click cycles through overlapping objects under the pointer. Ctrl+click picks a group member. Shift+click keeps group multi-select.",
+                    ));
+                    ui.add_space(6.0_f32);
+                    ui.separator();
+                    ui.label(egui::RichText::new("Snap candidates").font(semibold_font(12.5_f32)));
+                    changed |= ui
+                        .checkbox(&mut settings.magnetic_snapping, "Magnetic snapping (master)")
+                        .changed();
+                    ui.add_enabled_ui(settings.magnetic_snapping, |ui| {
+                        changed |= ui
+                            .checkbox(&mut settings.snap_to_page_edges, "Page edges")
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut settings.snap_to_page_centers, "Page centres")
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut settings.snap_to_margins, "Margins")
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut settings.snap_to_column_guides,
+                                "Column & row layout guides",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut settings.snap_to_guides, "Ruler guides")
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut settings.snap_to_grid, "Alignment grid")
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut settings.snap_to_object_edges, "Object edges")
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut settings.snap_to_object_centers, "Object centres")
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut settings.snap_threshold_px, 2.0_f32..=24.0_f32)
+                                    .text("Threshold (screen px)"),
+                            )
+                            .on_hover_text(
+                                "How close the pointer must be before a candidate snaps, measured in screen pixels; zooming out widens the document-space threshold.",
+                            )
+                            .changed();
+                    });
+                    ui.add_space(4.0_f32);
+                    if ui_kit::secondary_button(ui, &pal, None, "Reset snapping & selection")
+                        .on_hover_text("Restore the default snap candidates and group selection behavior")
+                        .clicked()
+                    {
+                        let defaults = StudioSettings::default();
+                        settings.magnetic_snapping = defaults.magnetic_snapping;
+                        settings.snap_to_page_edges = defaults.snap_to_page_edges;
+                        settings.snap_to_page_centers = defaults.snap_to_page_centers;
+                        settings.snap_to_margins = defaults.snap_to_margins;
+                        settings.snap_to_column_guides = defaults.snap_to_column_guides;
+                        settings.snap_to_guides = defaults.snap_to_guides;
+                        settings.snap_to_grid = defaults.snap_to_grid;
+                        settings.snap_to_object_edges = defaults.snap_to_object_edges;
+                        settings.snap_to_object_centers = defaults.snap_to_object_centers;
+                        settings.snap_threshold_px = defaults.snap_threshold_px;
+                        settings.auto_select_inside_groups = defaults.auto_select_inside_groups;
+                        changed = true;
+                    }
+                });
+            if changed {
+                self.studio_settings.save();
+            }
+            if !open {
+                self.show_snap_manager = false;
+            }
+        }
+
+        // ====================================================================
+        // WORD DOCX IMPORT REPORT
+        // ====================================================================
+        if self.show_docx_import_report {
+            let mut open = true;
+            let mut close_requested = false;
+            let summary = &self.docx_import_summary;
+            let warnings = &self.docx_import_warnings;
+            egui::Window::new(format!("{}  Word Import Report", icons::INFO))
+                .id(egui::Id::new("Oxide DOCX Import Report"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(560.0_f32)
+                .default_height(380.0_f32)
+                .show(ctx, |ui| {
+                    ui.label(egui::RichText::new(summary).strong());
+                    ui.add_space(4.0_f32);
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "The document is editable. Items below were approximated, flattened or skipped; check them before publishing.",
+                    ));
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0_f32)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for warning in warnings {
+                                ui.label(format!("• {}", warning));
+                            }
+                        });
+                    ui.add_space(4.0_f32);
+                    if ui_kit::secondary_button(ui, &pal, None, "Close").clicked() {
+                        close_requested = true;
+                    }
+                });
+            if close_requested || !open {
+                self.show_docx_import_report = false;
+            }
+        }
+
+        // ====================================================================
         // ABOUT OXIDE STUDIO PUBLISHER MODAL
         // ====================================================================
         if self.show_about_dialog {
@@ -7647,7 +7898,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.2.7  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.9.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -7804,7 +8055,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.2.7\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.9.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -7842,6 +8093,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("3. Place text, images, tables, and vector shapes using the left tool rail or Insert menu.");
                                         ui.label("4. Review the Print / Preflight deck in the right inspector to catch low-DPI images, overset text, or bleed gaps.");
                                         ui.label("5. Open File -> Print & Multi-Up Layout Setup (Ctrl+P) to tile onto your target paper and print or export PDF (Ctrl+E).");
+                                        ui.label("6. Bring in a Word document with File -> Import Word Document (.docx)... (or drop a .docx on the canvas); review the Word Import Report for approximations/skips and save the editable tab as a new .oxpub.");
                                     }
                                     1 => {
                                         ui.heading(egui::RichText::new("Workspace & Interface").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -7887,7 +8139,10 @@ impl eframe::App for OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Text Frames & Typography").font(semibold_font(12.5_f32)));
                                         ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. Double-click selects a word; Esc finishes editing.");
-                                        ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Auto-shrink to fit frame'.");
+                                        ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Fit text to frame (shrink font)'.");
+                                        ui.label("• Text type: Frame text wraps to the frame; Artistic text never wraps and grows/shrinks with its content. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H). These apply to standalone frames; Insert -> Artistic Text creates one immediately.");
+                                        ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
+                                        ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; the inline editor overlay does not preview the wrap (the committed page and exports show it).");
                                         ui.label("• Two-Tone Typography: Add a Text Outline (rendered cleanly behind glyph fills with rounded joints) and Text Drop Shadow.");
                                         ui.label("• System fonts are indexed in oxide_font_cache.json and lazy-loaded on demand. Use File -> Rebuild Font Cache after installing new Windows fonts.");
                                         ui.add_space(6.0_f32);
@@ -7914,7 +8169,8 @@ impl eframe::App for OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Layout Grid Guides & Magnetic Snapping").font(semibold_font(12.5_f32)));
                                         ui.label("• Open Page -> Layout Guides to configure column/row grids with gutters and center dividers, or convert them into draggable ruler guidelines.");
-                                        ui.label("• Magnetic Snapping aligns dragged objects to page edges, margins, centers, guidelines, grid ticks, and neighboring objects.");
+                                        ui.label("• Magnetic Snapping aligns dragged objects and new guides to page edges, margins, page/object centres, ruler/layout guides, grid ticks, and neighboring objects.");
+                                        ui.label("• Open View -> Interaction & Snapping... to toggle the master switch and each candidate (page edges/centres, margins, column/row guides, ruler guides, alignment grid, object edges/centres) and adjust the screen-pixel threshold. Guide candidates require the guide layer to be visible; grid snapping can be enabled even when the grid is hidden.");
                                         ui.label("• Use the Arrange menu or top toolbar to align relative to Margin Guides or Other Objects, and to distribute 3+ objects evenly.");
                                         ui.add_space(6.0_f32);
 
@@ -8048,6 +8304,143 @@ impl eframe::App for OxidePublisherApp {
         // Expire inspector edit sessions once focus / pointer interaction ends.
         edit_session_maintain(ctx);
     }
+}
+
+/// Inspector section for object text wrap (stored on the obstacle element). Returns true when a
+/// control changed so callers could invalidate cached layout/preflight state if desired.
+fn draw_text_wrap_section(
+    ui: &mut egui::Ui,
+    pal: &StudioPalette,
+    wrap: &mut crate::model::TextWrapSettings,
+) -> bool {
+    let mut changed = false;
+    let _ = ui_kit::section(ui, pal, icons::TEXT, "Text Wrap", false, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(ui_kit::text_label("Mode:"));
+            let mut mode = wrap.mode;
+            egui::ComboBox::from_id_source("sb_text_wrap_mode_cb")
+                .selected_text(mode.label())
+                .width(120.0_f32)
+                .show_ui(ui, |ui| {
+                    for choice in [
+                        crate::model::TextWrapMode::None,
+                        crate::model::TextWrapMode::Square,
+                        crate::model::TextWrapMode::Tight,
+                        crate::model::TextWrapMode::Contour,
+                        crate::model::TextWrapMode::Jump,
+                    ] {
+                        changed |= ui
+                            .selectable_value(&mut mode, choice, choice.label())
+                            .changed();
+                    }
+                });
+            if mode != wrap.mode {
+                wrap.mode = mode;
+                changed = true;
+            }
+        });
+        if wrap.mode == crate::model::TextWrapMode::None {
+            ui.label(ui_kit::text_muted(
+                pal,
+                "None: this object does not affect text flow. Pick a mode to make nearby text frames on the same page flow around it.",
+            ));
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(ui_kit::text_label("Text on:"));
+            let mut side = wrap.side;
+            egui::ComboBox::from_id_source("sb_text_wrap_side_cb")
+                .selected_text(side.label())
+                .width(120.0_f32)
+                .show_ui(ui, |ui| {
+                    for choice in [
+                        crate::model::TextWrapSide::BothSides,
+                        crate::model::TextWrapSide::LeftSide,
+                        crate::model::TextWrapSide::RightSide,
+                        crate::model::TextWrapSide::LargestGap,
+                    ] {
+                        changed |= ui
+                            .selectable_value(&mut side, choice, choice.label())
+                            .changed();
+                    }
+                });
+            if side != wrap.side {
+                wrap.side = side;
+                changed = true;
+            }
+        });
+        ui.label(ui_kit::text_label("Distance from object:"));
+        ui.horizontal(|ui| {
+            ui.label("Top:");
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut wrap.top_pt)
+                        .speed(0.25_f32)
+                        .clamp_range(0.0_f32..=1000.0_f32)
+                        .suffix(" pt"),
+                )
+                .changed();
+            ui.label("Bottom:");
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut wrap.bottom_pt)
+                        .speed(0.25_f32)
+                        .clamp_range(0.0_f32..=1000.0_f32)
+                        .suffix(" pt"),
+                )
+                .changed();
+        });
+        ui.horizontal(|ui| {
+            ui.label("Left:");
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut wrap.left_pt)
+                        .speed(0.25_f32)
+                        .clamp_range(0.0_f32..=1000.0_f32)
+                        .suffix(" pt"),
+                )
+                .changed();
+            ui.label("Right:");
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut wrap.right_pt)
+                        .speed(0.25_f32)
+                        .clamp_range(0.0_f32..=1000.0_f32)
+                        .suffix(" pt"),
+                )
+                .changed();
+        });
+        if ui_kit::ghost_button(ui, pal, Some(icons::ROTATE_CCW), "Reset distances to 6 pt")
+            .clicked()
+        {
+            wrap.top_pt = crate::model::DEFAULT_TEXT_WRAP_DISTANCE_PT;
+            wrap.bottom_pt = crate::model::DEFAULT_TEXT_WRAP_DISTANCE_PT;
+            wrap.left_pt = crate::model::DEFAULT_TEXT_WRAP_DISTANCE_PT;
+            wrap.right_pt = crate::model::DEFAULT_TEXT_WRAP_DISTANCE_PT;
+            changed = true;
+        }
+        let detail = match wrap.mode {
+            crate::model::TextWrapMode::Square => {
+                "Square: text wraps around the object's bounding box. Distances expand the exclusion."
+            }
+            crate::model::TextWrapMode::Tight => {
+                "Tight: uses an Ellipse/Circle silhouette where applicable; other objects use their bounds."
+            }
+            crate::model::TextWrapMode::Contour => {
+                "Contour: approximates Ellipse/Circle outlines; images, frames and other shapes fall back to bounds (image alpha is not sampled)."
+            }
+            crate::model::TextWrapMode::Jump => {
+                "Jump: text skips the object's full vertical band and resumes at full width below it."
+            }
+            crate::model::TextWrapMode::None => "",
+        };
+        ui.label(ui_kit::text_muted(pal, detail));
+        ui.label(ui_kit::text_muted(
+            pal,
+            "Applies to text frames on this page through the shared layout (canvas, preflight, PDF). The inline editor does not preview wrapping. Same-story frames never wrap around themselves.",
+        ));
+    });
+    changed
 }
 
 #[cfg(test)]

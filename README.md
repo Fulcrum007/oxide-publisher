@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.8.0
+# Oxide Studio Publisher Pro 1.9.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -12,7 +12,11 @@ editing follow the caret: typing at the end of one linked frame continues in the
 frame, and the fit/overset check always uses the whole frame chain. Version 1.8.0 adds
 **Publisher-style direct text editing**: click inside a text frame to place the caret at that
 character, click its border (or Ctrl+click) to select the frame, double-click to select a word,
-and drawing a text frame enters editing immediately. Version 1.5 "Productivity"
+and drawing a text frame enters editing immediately. Version 1.9 adds Affinity-inspired layout
+controls: artistic frame text with frame-to-text auto-size, Alt-click overlap cycling and
+group-member selection, an Interaction & Snapping manager with per-candidate controls, object text
+wrap (Square / Tight / Contour / Jump with side and distance controls), and editable Word DOCX
+import with a post-import warnings report. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -73,6 +77,42 @@ and the HIG/Fluent rationale.
     unedited frames does not fill the undo history. Creating a text frame pushes one snapshot for
     the frame and defers a second (empty-frame) base, so Undo first removes typed text and a second
     Undo removes the frame.
+- **Artistic text & auto-size (Affinity-inspired)**: Insert → Artistic Text creates a heading/caption
+  that does not wrap and grows/shrinks with its content. Any text frame can switch between **Frame
+  text** and **Artistic** in Inspector → Text & Typography, and choose **Fixed frame size**, **Fit
+  frame height to text**, or **Fit frame to text (W & H)**. The canvas applies auto-size every idle
+  frame (skipped mid-drag) so the frame follows typing, style changes and wrapping; **Fit text to
+  frame (shrink font)** remains the separate auto-shrink option. Auto-size and Artistic apply to
+  standalone frames; linked stories keep their geometry (the stored preference returns if
+  unlinked). Fit frame height keeps the width and wraps; Fit both measures the natural unwrapped
+  size (explicit newlines only).
+- **Overlapping objects & group selection**: **Alt+click** cycles through objects/overlapping
+  objects under the pointer (groups count as one unit) and shows an outline of the next target;
+  the status bar reports `n/total`. **Ctrl+click** a grouped object selects that member for
+  property editing without breaking the group; when **Auto-select objects inside groups** is on
+  (View → Interaction & Snapping…), a plain click selects the member too. Dragging a selected
+  member still moves the whole group, and Shift+click keeps group multi-select.
+- **Interaction & Snapping manager** (View → Interaction & Snapping…): a master Magnetic Snapping
+  switch plus per-candidate toggles for Page edges, Page centres, Margins, Column & row layout
+  guides, Ruler guides, Alignment grid, Object edges and Object centres, and a screen-pixel snap
+  threshold slider. Settings persist in app data. Guide creation snaps with the same candidates;
+  snapping to the alignment grid is independent of whether the grid is painted, while guide
+  candidates are only active when their guide layer is visible. Move drags show live snapped guide
+  lines for the active target.
+- **Object text wrap**: any selected picture, shape, text frame or table can become a wrap obstacle
+  via Inspector → Text Wrap. Modes: **Square** (bounds), **Tight** (ellipse/circle silhouette where
+  applicable, otherwise bounds), **Contour** (ellipse/circle outline approximation; images/frames
+  fall back to bounds) and **Jump** (text skips the object's vertical band). Sides: Both Sides,
+  Left Side, Right Side or Largest Gap, with independent top/bottom/left/right distances. Text
+  frames on the same page flow around visible obstacles through the shared rich/threaded layout, so
+  canvas, preflight and PDF export agree; a story never wraps around itself or its own frames.
+- **Editable Word DOCX import**: File → Import Word Document (.docx)… or drag-drop a `.docx` file
+  creates a new editable tab (treated as unsaved work). Imports paragraphs, heading/body styles,
+  direct character formatting, alignment, spacing/indents where representable, tables (cell
+  text/runs, merged cells, shading, borders, widths/heights), inline/anchored images (extracted as
+  assets), page size/margins, page and section breaks, and headers/footers where practical.
+  Unsupported Word features (first-line/hanging indents, table styles, true image-alpha contour
+  wrap, etc.) are listed in the post-import **Word Import Report** rather than silently dropped.
 - **Frame-following story editing**: while editing a threaded story, the inline editor follows the
   caret into whichever linked frame holds it. Typing that fills the current frame continues in
   the next linked frame automatically (caret and editor jump forward with the text); editing
@@ -335,8 +375,56 @@ configured. Without a certificate the artifacts are unsigned.
     only visible/unlocked editable objects, and expands groups so a group is never partially
     selected (so selecting all images may also include non-image members of a group that contains
     images). `Same Type` compares payload type and, for shapes, the shape kind.
-  - **Still external/backlog after v1.6:** PDF/IDML/DOCX/RTF import (editable import was
-    deliberately dropped in favour of native text/table work), CMYK/ICC/PDF-X/embedded fonts,
+  - **v1.9 layout additions**:
+    - **Artistic text & auto-size** apply to standalone single-frame stories only; linked frames
+      ignore them (the stored setting returns if unlinked). The auto-size pass runs before canvas
+      layout on idle frames and is skipped mid-drag, so manually resizing an auto-size frame snaps
+      back to the fitted size on the next idle frame—switch it to Fixed to resize freely. Fit frame
+      height wraps at the current width; Fit frame to text (W & H) measures natural unwrapped
+      lines and can become very wide (multi-column FitBoth multiplies the natural width by the
+      column count). The inline editor overlay and the dimmed master-page underlay still use the
+      plain layout path, so no-wrap/rich breaks may differ there while editing or peeking at
+      master items; committed page layout and export use the rich path. Extreme text beyond the
+      model's 100,000 pt dimension cap or the engine's 20,000-line cap can still overflow/truncate.
+    - **Overlap cycling / group members**: Alt+click cycles visible editable objects (groups count
+      as one unit unless Auto-select inside groups is on) and clears a prior text edit; Alt+click
+      inside the active TextEdit belongs to the editor. Ctrl+click/Auto-select leaf-selects a
+      member for property editing, but dragging or resizing still transforms the whole group and
+      multi-object Inspector edits keep their existing primary-only group behavior. Alt+click does
+      not drag-duplicate or cycle locked/hidden objects. Plain group selection and Shift+click
+      group behavior are unchanged when Auto-select is off (the default).
+    - **Snapping manager**: the candidate toggles apply to object move drags and new guide
+      placement, not resize-handle snapping (which uses guides/page/margins as before); guide
+      candidates are active only while their layer is visible, the alignment grid can snap while
+      hidden, and the threshold is measured in screen pixels. Snap settings are global app
+      preferences (not per-document), and there is no profile/import-export yet.
+    - **Text wrap** is a line-level rectangular/ellipse approximation: Square uses bounds, Tight
+      uses an Ellipse/Circle chord where applicable (otherwise bounds), Contour uses the
+      Ellipse/Circle outline and falls back to bounds for images, frames and other shapes (image
+      alpha is not sampled), and Jump skips the obstacle's vertical band. Distances expand the
+      obstacle; sides, Largest Gap and multiple obstacles are supported. Both Sides makes both
+      available intervals eligible per line and alignment (or Largest Gap) picks one, rather than
+      filling two independent text columns around the object in the same line. A story never wraps
+      around itself or its own frames; obstacles are collected on the same page/master and require
+      a visible layer. The inline editor overlay does not preview wrapping, and tables do not wrap
+      text. PDF export, preflight and canvas share the wrapped layout.
+    - **Word DOCX import** is a structural editable conversion, not a byte-for-byte Word layout
+      clone: paragraphs become independent editable text frames (paragraph styles/direct formatting
+      and runs are preserved where our model has equivalents), tables are reconstructed with
+      merges/shading/formats, images are extracted as assets, and page size/margins/page breaks
+      drive page creation. Word-only layout features (first-line/hanging indents, table styles,
+      true image-alpha contour wrap, text boxes/shapes, fields, footnotes, SmartArt/charts,
+      equations, precise section columns and some header/footer constructs) are approximated or
+      skipped and listed in the Word Import Report. Line breaks use the approximate measurer;
+      paragraph frames are fixed-height estimates and independent, so editing one paragraph does
+      not reflow later paragraphs/pages automatically—expect to adjust pagination after import.
+      Tables never split across pages and a tall table can overflow; only the final section's page
+      setup and non-differing default headers/footers are represented; footnotes/endnotes are
+      appended as plain text; image crop/rotation/alpha and inline-image paragraph splitting are
+      not preserved. Source DOCX files are never modified; media extracts to
+      `<stem>_docx_assets` beside the source. If that folder cannot be created, embedded images are
+      skipped and reported as a warning rather than failing the import.
+  - **Still external/backlog after v1.9:** PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts,
     comments/review, versioned undo history, command palette/custom shortcuts, batch background
     removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
     duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.

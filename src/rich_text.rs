@@ -74,6 +74,11 @@
 //!   `(line_height_factor * max_font_size_on_line).max(0.01)`, where the maximum considers the
 //!   base font size and every span style on the line (including whitespace spans). A run's own
 //!   `line_height_factor` is ignored. Auto-shrink scales all font sizes by the same factor.
+//! * `FlowFrameSpec::no_wrap` (artistic text) disables automatic wrapping: only explicit newlines
+//!   break lines, no hyphenation or character breaking occurs, and a line may be wider than the
+//!   frame's content width (the frame's vertical overflow rules still apply). With `no_wrap`, a
+//!   paragraph is always emitted as exactly one line, and leading/trailing whitespace follows the
+//!   same rules as a single unwrapped paragraph (trailing whitespace is still dropped).
 //!
 //! # Columns, alignment and overflow
 //!
@@ -154,7 +159,9 @@
 //! for a line ending inside a dictionary-hyphenated or character-broken word (or the very end of
 //! the story). For an empty line, `source_start == source_end` and the resume is after the newline.
 
-use crate::model::{HorizontalAlign, TextStyle, VerticalAlign};
+use crate::model::{
+    HorizontalAlign, TextStyle, TextWrapMode, TextWrapSettings, TextWrapSide, VerticalAlign,
+};
 use hyphenation::{Hyphenator, Language, Load, Standard};
 use std::borrow::Cow;
 use std::collections::BinaryHeap;
@@ -238,6 +245,131 @@ pub struct FlowFrameSpec {
     /// Enable English (US) dictionary hyphenation for this frame. Explicit soft hyphens are always
     /// honoured, regardless of this flag.
     pub hyphenate: bool,
+    /// Disable automatic wrapping: lines break only at explicit newlines and may extend past the
+    /// frame's content width. Alignment still uses the frame's column width, so over-wide lines
+    /// spill symmetrically (`Center`) or to the left (`Right`) exactly like any other over-wide
+    /// line. Hyphenation is never needed (and never applied) when wrapping is disabled. The
+    /// default is `false`.
+    pub no_wrap: bool,
+    /// Text-wrap obstacles in **frame-local** points (frame top-left = `(0, 0)`). Obstacles are
+    /// collected by the caller (`text_story::layout_story_for_frame`) from the page elements and
+    /// filtered for visibility/layers, the frame's own story and frame overlap. Off-screen,
+    /// non-finite and `None`-mode entries are ignored by the engine. An empty list (the default)
+    /// keeps the historical layout path bit-for-bit unchanged.
+    pub wrap_obstacles: Vec<WrapObstacle>,
+}
+
+impl Default for FlowFrameSpec {
+    fn default() -> Self {
+        Self {
+            width: 0.0,
+            height: 0.0,
+            padding_pt: [0.0; 4],
+            columns: 1,
+            column_gutter_pt: 0.0,
+            vertical_align: VerticalAlign::Top,
+            auto_shrink: false,
+            hyphenate: false,
+            no_wrap: false,
+            wrap_obstacles: Vec::new(),
+        }
+    }
+}
+
+/// Silhouette approximation used by [`TextWrapMode::Tight`] and [`TextWrapMode::Contour`].
+///
+/// The engine only distinguishes rectangular bounds from an axis-aligned ellipse inscribed in the
+/// obstacle's rotated AABB. Image alpha, bezier outlines of stars/hearts/etc. and rotated ellipses
+/// are intentionally approximated by the bounds; callers pick `Ellipse` for Circle/Ellipse shape
+/// payloads (see `text_story`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WrapShape {
+    /// Rectangular silhouette (bounds plus wrap distances).
+    #[default]
+    Rect,
+    /// Ellipse/Circle silhouette approximated by its chord extents inside the rotated AABB.
+    Ellipse,
+}
+
+/// One text-wrap obstacle in frame-local document points.
+///
+/// `x`/`y`/`width`/`height` describe the obstacle's rotated axis-aligned bounding box, already
+/// translated into the text frame's local coordinate system. `mode`/`side`/distances mirror
+/// `TextWrapSettings` on the obstacle element. `mode == None` entries are ignored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WrapObstacle {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub mode: TextWrapMode,
+    pub side: TextWrapSide,
+    pub top_pt: f32,
+    pub bottom_pt: f32,
+    pub left_pt: f32,
+    pub right_pt: f32,
+    pub shape: WrapShape,
+}
+
+impl WrapObstacle {
+    /// Build a rectangular obstacle from an element's bounds and wrap settings.
+    pub fn new(x: f32, y: f32, width: f32, height: f32, settings: &TextWrapSettings) -> Self {
+        let settings = settings.sanitized();
+        Self {
+            x,
+            y,
+            width,
+            height,
+            mode: settings.mode,
+            side: settings.side,
+            top_pt: settings.top_pt,
+            bottom_pt: settings.bottom_pt,
+            left_pt: settings.left_pt,
+            right_pt: settings.right_pt,
+            shape: WrapShape::Rect,
+        }
+    }
+
+    /// Mark this obstacle as an ellipse/circle for Tight/Contour silhouette approximations.
+    pub fn with_ellipse(mut self) -> Self {
+        self.shape = WrapShape::Ellipse;
+        self
+    }
+
+    /// Finite, non-negative, non-degenerate copy of this obstacle (`None` for unusable entries).
+    fn sanitized(&self) -> Option<Self> {
+        let finite = |value: f32| value.is_finite();
+        if !finite(self.x)
+            || !finite(self.y)
+            || !finite(self.width)
+            || !finite(self.height)
+            || self.width <= EPS
+            || self.height <= EPS
+            || self.mode == TextWrapMode::None
+        {
+            return None;
+        }
+        let distance = |value: f32| {
+            if value.is_finite() {
+                value.clamp(0.0, crate::model::MAX_TEXT_WRAP_DISTANCE_PT)
+            } else {
+                0.0
+            }
+        };
+        Some(Self {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+            mode: self.mode,
+            side: self.side,
+            top_pt: distance(self.top_pt),
+            bottom_pt: distance(self.bottom_pt),
+            left_pt: distance(self.left_pt),
+            right_pt: distance(self.right_pt),
+            shape: self.shape,
+        })
+    }
 }
 
 impl FlowFrameSpec {
@@ -370,14 +502,29 @@ pub fn layout_rich_frames(
     }
     let base_clean = sanitize_base_style(base);
     let segments = build_style_segments(text, &base_clean, runs);
+    let has_wrap_obstacles = frames
+        .iter()
+        .any(|frame| frame.wrap_obstacles.iter().any(|o| o.sanitized().is_some()));
     if frames.len() == 1 {
-        vec![layout_single_frame(
-            text,
-            &segments,
-            &base_clean,
-            &frames[0],
-            measurer,
-        )]
+        if has_wrap_obstacles {
+            vec![layout_single_frame_wrapping(
+                text,
+                &segments,
+                &base_clean,
+                &frames[0],
+                measurer,
+            )]
+        } else {
+            vec![layout_single_frame(
+                text,
+                &segments,
+                &base_clean,
+                &frames[0],
+                measurer,
+            )]
+        }
+    } else if has_wrap_obstacles {
+        layout_multi_frame_wrapping(text, &segments, &base_clean, frames, measurer)
     } else {
         layout_multi_frame(text, &segments, &base_clean, frames, measurer)
     }
@@ -1898,6 +2045,12 @@ struct EmittedLine {
     wrapped_index: usize,
     column: usize,
     y_within: f32,
+    /// Left edge of the horizontal interval the line is aligned/justified within (frame-local).
+    /// For layouts without wrap obstacles this is the column's left edge.
+    align_x: f32,
+    /// Width of the alignment/justification interval. For layouts without wrap obstacles this is
+    /// the column width.
+    align_w: f32,
 }
 
 // ===========================================================================
@@ -2086,6 +2239,22 @@ fn build_frame_lines(
         .iter()
         .map(|&used| vertical_shift(vertical_align, geo.content_h, used))
         .collect();
+    build_frame_lines_with_shifts(ctx, geo, align, wrapped, heights, emitted, &shifts)
+}
+
+/// Same as [`build_frame_lines`] but with the per-column vertical shifts already resolved (used by
+/// the wrap-obstacle engine, whose column extents include vertical gaps skipped around obstacles
+/// and therefore cannot be recomputed from line heights alone).
+#[allow(clippy::too_many_arguments)]
+fn build_frame_lines_with_shifts(
+    ctx: &StyleCtx<'_>,
+    geo: &FrameGeometry,
+    align: HorizontalAlign,
+    wrapped: &[WrappedLine],
+    heights: &[f32],
+    emitted: &[EmittedLine],
+    shifts: &[f32],
+) -> Vec<RichLine> {
     let mut lines: Vec<RichLine> = Vec::with_capacity(emitted.len());
     for line in emitted {
         let Some(wrapped_line) = wrapped.get(line.wrapped_index) else {
@@ -2096,15 +2265,14 @@ fn build_frame_lines(
         };
         let column = line.column.min(geo.cols - 1);
         let y = geo.pad[0] + shifts.get(column).copied().unwrap_or(0.0) + line.y_within;
-        let col_x = geo.column_x(column);
         lines.push(build_rich_line(
             ctx,
             wrapped_line,
             height,
             column,
             y,
-            col_x,
-            geo.col_w,
+            line.align_x,
+            line.align_w,
             align,
         ));
     }
@@ -2149,6 +2317,1173 @@ impl FrameGeometry {
     }
 }
 
+/// Wrapping width for one frame: the column width, or infinity when automatic wrapping is
+/// disabled. `f32::INFINITY` makes every finite word/span fit, so the wrapper emits one line per
+/// explicit paragraph without hyphenating or character-breaking.
+fn wrap_width(frame: &FlowFrameSpec, geo: &FrameGeometry) -> f32 {
+    if frame.no_wrap {
+        f32::INFINITY
+    } else {
+        geo.col_w
+    }
+}
+
+// ===========================================================================
+// Text wrap around obstacles
+// ===========================================================================
+//
+// The historical engine wraps the whole story first (into lines of constant column width) and
+// places the lines afterwards. Obstacles make the available width depend on each line's vertical
+// position, so the wrap-aware engine below interleaves wrapping and placement:
+//
+// 1. A [`LineCursor`] produces one wrapped line at a time (same break/hyphenation rules as the
+//    batch wrapper, and bit-identical output for a fixed width).
+// 2. For the candidate line the engine computes the available horizontal interval(s) of the
+//    column at that line's vertical band. If the line's actual height (which depends on the
+//    styles it contains) exceeds the probe height, the line is re-wrapped with a taller probe;
+//    the probe height only ever grows, so the final band is at least the line's real band and the
+//    line can never overlap an obstacle's exclusion band.
+// 3. If no interval is wide enough (or a Jump obstacle intersects the band) the line is pushed
+//    down to the bottom of the earliest blocking obstacle. If a whole column is blocked the line
+//    flows to the next column (or overflows below the frame in the last column).
+// 4. Each line is aligned/justified inside its chosen interval (not the full column).
+// 5. Vertical alignment is a fixed point: the pass runs with per-column shifts, then the shifts
+//    are recomputed from the pass's column extents and the pass repeats (bounded), so a
+//    Center/Bottom aligned frame still avoids obstacles at the shifted positions.
+//
+// Documented limits: each wrapped line uses one contiguous interval. `BothSides` exposes both
+// sides but a single line cannot be split across the object, so the interval is chosen according
+// to alignment (left/justified -> leftmost, right -> rightmost, center -> nearest the column
+// center); `LargestGap` always takes the widest interval. Tight/Contour only tighten Ellipse /
+// Circle shapes (chord extents); images (alpha ignored), text frames, tables and other shapes
+// use their bounds. Rotated obstacles are represented by their rotated AABB.
+
+/// Maximum number of fixed-point passes used to settle per-column vertical alignment.
+const MAX_WRAP_SHIFT_PASSES: usize = 8;
+/// Tolerance for considering a vertical-alignment shift settled (points).
+const WRAP_SHIFT_EPS: f32 = 0.01;
+/// Tolerance for vertical-band overlap tests (points).
+const WRAP_BAND_EPS: f32 = 0.001;
+
+fn sanitized_obstacles(obstacles: &[WrapObstacle]) -> Vec<WrapObstacle> {
+    obstacles
+        .iter()
+        .filter_map(|obstacle| obstacle.sanitized())
+        .collect()
+}
+
+/// Subtract the half-open x range `ex0..ex1` from sorted, disjoint intervals.
+fn subtract_x_interval(intervals: &mut Vec<(f32, f32)>, ex0: f32, ex1: f32) {
+    if ex1 <= ex0 {
+        return;
+    }
+    let mut out: Vec<(f32, f32)> = Vec::with_capacity(intervals.len() + 1);
+    for &(a, b) in intervals.iter() {
+        if ex1 <= a || ex0 >= b {
+            out.push((a, b));
+            continue;
+        }
+        if ex0 > a {
+            out.push((a, ex0));
+        }
+        if ex1 < b {
+            out.push((ex1, b));
+        }
+    }
+    *intervals = out;
+}
+
+/// Horizontal exclusion of an ellipse obstacle at a vertical band (frame-local points).
+///
+/// The ellipse is the axis-aligned ellipse inscribed in the obstacle bounds. Wrap distances extend
+/// its vertical semi-axis (top/bottom) and add horizontal margins (left/right). The widest chord
+/// inside the line's vertical band is used, so a line whose band only clips the top of the ellipse
+/// gets a narrower exclusion. Returns `None` when the band misses the silhouette.
+fn ellipse_x_exclusion(
+    obstacle: &WrapObstacle,
+    band_top: f32,
+    band_bottom: f32,
+) -> Option<(f32, f32)> {
+    let rx = obstacle.width * 0.5;
+    let ry = obstacle.height * 0.5;
+    if rx <= EPS || ry <= EPS {
+        return None;
+    }
+    let cx = obstacle.x + rx;
+    let cy = obstacle.y + ry;
+    // The chord is widest at the band sample closest to the ellipse's centre line.
+    let probe = cy.clamp(band_top, band_bottom);
+    let limit = if probe <= cy {
+        ry + obstacle.top_pt
+    } else {
+        ry + obstacle.bottom_pt
+    };
+    if limit <= EPS {
+        return None;
+    }
+    let ratio = (probe - cy).abs() / limit;
+    if ratio >= 1.0 {
+        return None;
+    }
+    let half = rx * (1.0 - ratio * ratio).max(0.0).sqrt();
+    if !half.is_finite() || half <= 0.0 {
+        return None;
+    }
+    let ex0 = cx - half - obstacle.left_pt;
+    let ex1 = cx + half + obstacle.right_pt;
+    (ex1 > ex0).then_some((ex0, ex1))
+}
+
+/// Available horizontal intervals for one line band in a column, plus the earliest frame-local y
+/// at which a blocked line can resume.
+#[derive(Clone, Debug, Default)]
+struct BandAvailability {
+    intervals: Vec<(f32, f32)>,
+    /// At least one `LargestGap` obstacle intersects the band.
+    prefer_largest_gap: bool,
+    /// Minimum bottom (frame-local, distances applied) of obstacles intersecting the band.
+    next_y: Option<f32>,
+}
+
+/// Compute the x intervals of `col_x..col_x + col_w` available to a line whose frame-local vertical
+/// band is `band_top..band_bottom`.
+fn available_band(
+    obstacles: &[WrapObstacle],
+    col_x: f32,
+    col_w: f32,
+    band_top: f32,
+    band_bottom: f32,
+) -> BandAvailability {
+    let col_right = col_x + col_w;
+    let mut out = BandAvailability {
+        intervals: if col_w > EPS {
+            vec![(col_x, col_right)]
+        } else {
+            Vec::new()
+        },
+        prefer_largest_gap: false,
+        next_y: None,
+    };
+    if col_w <= EPS {
+        return out;
+    }
+    for obstacle in obstacles {
+        let vertical_top = obstacle.y - obstacle.top_pt;
+        let vertical_bottom = obstacle.y + obstacle.height + obstacle.bottom_pt;
+        if !(band_bottom > vertical_top + WRAP_BAND_EPS
+            && band_top < vertical_bottom - WRAP_BAND_EPS)
+        {
+            continue;
+        }
+        // An obstacle whose (distance-expanded) bounds are horizontally outside this column has no
+        // effect on it, including for Jump (which otherwise blocks the full band).
+        let bounds_left = obstacle.x - obstacle.left_pt;
+        let bounds_right = obstacle.x + obstacle.width + obstacle.right_pt;
+        if bounds_right <= col_x + EPS || bounds_left >= col_right - EPS {
+            continue;
+        }
+        out.next_y = Some(match out.next_y {
+            Some(existing) => existing.min(vertical_bottom),
+            None => vertical_bottom,
+        });
+        if obstacle.mode == TextWrapMode::Jump {
+            out.intervals.clear();
+            continue;
+        }
+        let exclusion = match (obstacle.mode, obstacle.shape) {
+            (TextWrapMode::Tight | TextWrapMode::Contour, WrapShape::Ellipse) => {
+                ellipse_x_exclusion(obstacle, band_top, band_bottom)
+            }
+            _ => Some((bounds_left, bounds_right)),
+        };
+        let Some((ex0, ex1)) = exclusion else {
+            continue;
+        };
+        // An obstacle horizontally outside this column has no effect on it.
+        if ex1 <= col_x + EPS || ex0 >= col_right - EPS {
+            continue;
+        }
+        match obstacle.side {
+            TextWrapSide::BothSides => subtract_x_interval(&mut out.intervals, ex0, ex1),
+            TextWrapSide::LargestGap => {
+                subtract_x_interval(&mut out.intervals, ex0, ex1);
+                out.prefer_largest_gap = true;
+            }
+            TextWrapSide::LeftSide => {
+                out.intervals = out
+                    .intervals
+                    .iter()
+                    .filter_map(|&(a, b)| {
+                        let new_b = b.min(ex0);
+                        (new_b - a > EPS).then_some((a, new_b))
+                    })
+                    .collect();
+            }
+            TextWrapSide::RightSide => {
+                out.intervals = out
+                    .intervals
+                    .iter()
+                    .filter_map(|&(a, b)| {
+                        let new_a = a.max(ex1);
+                        (b - new_a > EPS).then_some((new_a, b))
+                    })
+                    .collect();
+            }
+        }
+    }
+    out.intervals.retain_mut(|(a, b)| {
+        *a = a.max(col_x);
+        *b = b.min(col_right);
+        *b - *a > EPS
+    });
+    out
+}
+
+/// Choose the interval for one line. `LargestGap` takes the widest interval; otherwise the
+/// alignment picks among intervals split by `BothSides` obstacles (left/justified: leftmost,
+/// right: rightmost, center: nearest the column center, ties widest then leftmost).
+fn choose_interval(
+    intervals: &[(f32, f32)],
+    prefer_largest_gap: bool,
+    align: HorizontalAlign,
+    col_x: f32,
+    col_w: f32,
+) -> Option<(f32, f32)> {
+    if intervals.is_empty() {
+        return None;
+    }
+    if intervals.len() == 1 {
+        return Some(intervals[0]);
+    }
+    if prefer_largest_gap {
+        let mut best = intervals[0];
+        for &interval in &intervals[1..] {
+            if interval.1 - interval.0 > best.1 - best.0 + EPS {
+                best = interval;
+            }
+        }
+        return Some(best);
+    }
+    match align {
+        HorizontalAlign::Left | HorizontalAlign::Justified => Some(intervals[0]),
+        HorizontalAlign::Right => intervals.last().copied(),
+        HorizontalAlign::Center => {
+            let center = col_x + col_w * 0.5;
+            let mut best = intervals[0];
+            for &interval in &intervals[1..] {
+                let best_center = (best.0 + best.1) * 0.5;
+                let interval_center = (interval.0 + interval.1) * 0.5;
+                let best_dist = (best_center - center).abs();
+                let dist = (interval_center - center).abs();
+                let better = dist + EPS < best_dist
+                    || ((dist - best_dist).abs() <= EPS
+                        && (interval.1 - interval.0) > (best.1 - best.0) + EPS);
+                if better {
+                    best = interval;
+                }
+            }
+            Some(best)
+        }
+    }
+}
+
+/// Widest of the (already filtered) available intervals; ties prefer the leftmost.
+fn widest_interval(intervals: &[(f32, f32)]) -> Option<(f32, f32)> {
+    let mut best: Option<(f32, f32)> = None;
+    for &interval in intervals {
+        match best {
+            Some(current) if interval.1 - interval.0 <= current.1 - current.0 + EPS => {}
+            _ => best = Some(interval),
+        }
+    }
+    best
+}
+
+/// Natural rendered width of a wrapped line, including an inserted hyphen when present.
+fn wrapped_content_width(ctx: &StyleCtx<'_>, wrapped: &WrappedLine) -> f32 {
+    let mut width = measure_range(ctx, wrapped.raw_start, wrapped.raw_end);
+    if wrapped.append_hyphen {
+        if let Some(byte) = last_visible_byte(ctx.text, wrapped.raw_start, wrapped.raw_end) {
+            if let Some(style) = style_at_byte(ctx.segments, byte) {
+                width += measure_hyphen(ctx, style);
+            }
+        }
+    }
+    if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Sanitized base line height (same formula as [`line_height_for`] on an empty range).
+fn base_line_height(ctx: &StyleCtx<'_>) -> f32 {
+    let height = ctx.base_factor * ctx.scaled_base_font();
+    if height.is_finite() && height > MIN_LINE_HEIGHT_PT {
+        height
+    } else {
+        MIN_LINE_HEIGHT_PT
+    }
+}
+
+/// Upper bound on any line height in this layout (base + every style segment), used to bound the
+/// height-probe loop.
+fn story_max_line_height(ctx: &StyleCtx<'_>) -> f32 {
+    let mut max_font = ctx.scaled_base_font();
+    for segment in ctx.segments {
+        let font = segment.style.font_size * ctx.scale;
+        if font.is_finite() && font > max_font {
+            max_font = font;
+        }
+    }
+    let height = ctx.base_factor * max_font;
+    if height.is_finite() && height > MIN_LINE_HEIGHT_PT {
+        height
+    } else {
+        MIN_LINE_HEIGHT_PT
+    }
+}
+
+/// Incremental story cursor used by the wrap-aware engine. Produces the same lines as the batch
+/// wrapper when the width is constant, while letting the caller probe a different width for each
+/// line (and discard/re-wrap the line by restoring a copy of the cursor).
+#[derive(Clone, Copy, Debug)]
+struct LineCursor {
+    /// Next byte within the current paragraph to search for a word.
+    pos: usize,
+    /// End of the current paragraph (excluding `\r`/`\n`).
+    para_end: usize,
+    /// Byte offset after the paragraph's newline (or `para_end` at story end).
+    resume_after: usize,
+    /// True while the paragraph has not emitted a line yet.
+    first_line: bool,
+    /// True once the whole story (including trailing empty paragraphs) has been produced.
+    finished: bool,
+}
+
+impl LineCursor {
+    fn new(text: &str) -> Self {
+        if text.is_empty() {
+            return Self {
+                pos: 0,
+                para_end: 0,
+                resume_after: 0,
+                first_line: false,
+                finished: true,
+            };
+        }
+        Self::start_paragraph(text, 0)
+    }
+
+    fn start_paragraph(text: &str, start: usize) -> Self {
+        let (para_end, newline_len) = find_paragraph_end(text, start);
+        Self {
+            pos: start,
+            para_end,
+            resume_after: para_end + newline_len,
+            first_line: true,
+            finished: false,
+        }
+    }
+
+    fn finish_paragraph(&mut self, text: &str) {
+        if self.resume_after > self.para_end {
+            *self = Self::start_paragraph(text, self.resume_after);
+        } else {
+            self.finished = true;
+        }
+    }
+}
+
+/// Result of placing one word on an empty line at a given width.
+enum WordPlacement {
+    /// The whole word fits and stays on the current line.
+    Whole,
+    /// A hyphenated or character-broken prefix fills the line; the word continues at `resume`.
+    Break(WrappedLine),
+}
+
+/// Wrap one word that starts an empty line, mirroring [`place_word_on_empty_line`] for a single
+/// emitted line.
+fn place_word_on_empty_line_incremental(
+    ctx: &StyleCtx<'_>,
+    word_start: usize,
+    word_end: usize,
+    width: f32,
+) -> WordPlacement {
+    if measure_range(ctx, word_start, word_end) <= width + EPS {
+        return WordPlacement::Whole;
+    }
+    if let Some(hyphen) = find_hyphen_break(ctx, word_start, word_end, width) {
+        if hyphen.resume > word_start && hyphen.resume < word_end {
+            return WordPlacement::Break(WrappedLine {
+                raw_start: word_start,
+                raw_end: hyphen.prefix_end,
+                append_hyphen: true,
+                resume: hyphen.resume,
+                is_last_in_paragraph: false,
+            });
+        }
+    }
+    let chunk_end = longest_char_prefix(ctx, word_start, word_end, width);
+    if chunk_end <= word_start || chunk_end >= word_end {
+        return WordPlacement::Whole;
+    }
+    WordPlacement::Break(WrappedLine {
+        raw_start: word_start,
+        raw_end: chunk_end,
+        append_hyphen: false,
+        resume: chunk_end,
+        is_last_in_paragraph: false,
+    })
+}
+
+/// Produce the next wrapped line at `width`, advancing `cursor`. Returns `None` only when the
+/// cursor is finished (no more story content).
+fn next_wrapped_line(
+    ctx: &StyleCtx<'_>,
+    cursor: &mut LineCursor,
+    width: f32,
+) -> Option<WrappedLine> {
+    if cursor.finished {
+        return None;
+    }
+    let text = ctx.text;
+    let para_end = cursor.para_end;
+    let mut first_token = true;
+    let mut current: Option<RawLine> = None;
+
+    for token in WordTokens::new(text, cursor.pos, para_end) {
+        if first_token {
+            first_token = false;
+            // Leading whitespace is preserved only on the paragraph's first line and only when it
+            // fits together with the first word.
+            if cursor.first_line
+                && measure_range(ctx, token.gap_start, token.word_end) <= width + EPS
+            {
+                current = Some(RawLine {
+                    start: token.gap_start,
+                    end: token.word_end,
+                });
+                continue;
+            }
+            match place_word_on_empty_line_incremental(ctx, token.word_start, token.word_end, width)
+            {
+                WordPlacement::Whole => {
+                    current = Some(RawLine {
+                        start: token.word_start,
+                        end: token.word_end,
+                    });
+                    continue;
+                }
+                WordPlacement::Break(line) => {
+                    cursor.pos = line.resume;
+                    cursor.first_line = false;
+                    return Some(line);
+                }
+            }
+        }
+
+        // Defensive: every word placed on an empty line leaves the line or emits it above.
+        let Some(line) = current else {
+            match place_word_on_empty_line_incremental(ctx, token.word_start, token.word_end, width)
+            {
+                WordPlacement::Whole => {
+                    current = Some(RawLine {
+                        start: token.word_start,
+                        end: token.word_end,
+                    });
+                    continue;
+                }
+                WordPlacement::Break(line) => {
+                    cursor.pos = line.resume;
+                    cursor.first_line = false;
+                    return Some(line);
+                }
+            }
+        };
+
+        if measure_range(ctx, line.start, token.word_end) <= width + EPS {
+            current = Some(RawLine {
+                start: line.start,
+                end: token.word_end,
+            });
+            continue;
+        }
+        // Flush the current line and drop the separator at the wrap boundary.
+        cursor.pos = token.word_start;
+        cursor.first_line = false;
+        return Some(WrappedLine {
+            raw_start: line.start,
+            raw_end: line.end,
+            append_hyphen: false,
+            resume: token.word_start,
+            is_last_in_paragraph: false,
+        });
+    }
+
+    match current {
+        Some(line) => {
+            let resume_after = cursor.resume_after;
+            cursor.finish_paragraph(text);
+            Some(WrappedLine {
+                raw_start: line.start,
+                raw_end: line.end,
+                append_hyphen: false,
+                resume: resume_after,
+                is_last_in_paragraph: true,
+            })
+        }
+        None => {
+            if cursor.first_line {
+                // Empty paragraph (including a trailing empty paragraph after a final newline).
+                let para_end = cursor.para_end;
+                let resume_after = cursor.resume_after;
+                cursor.finish_paragraph(text);
+                Some(WrappedLine {
+                    raw_start: para_end,
+                    raw_end: para_end,
+                    append_hyphen: false,
+                    resume: resume_after,
+                    is_last_in_paragraph: true,
+                })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// One wrapped line placed at a content-box y in a column (no column transition yet).
+#[derive(Clone, Copy, Debug)]
+struct LineAttempt {
+    wrapped: WrappedLine,
+    height: f32,
+    /// Content-box y (frame padding and vertical shift excluded).
+    y_within: f32,
+    /// Left edge of the line's chosen interval (frame-local).
+    x: f32,
+    /// Width of the line's chosen interval.
+    width: f32,
+}
+
+enum LineAttemptResult {
+    Line(LineAttempt),
+    /// The cursor is finished: no more text.
+    Exhausted,
+    /// No interval could be found and no push-down target exists.
+    Blocked,
+}
+
+/// Wrap the next line for a column at content-box y `start_y`, avoiding obstacles. On success the
+/// cursor is advanced past the wrapped line; on `Exhausted` it is finished; on `Blocked` it is
+/// unchanged. The height-probe loop only grows the band, so the returned line's actual height never
+/// exceeds the band its interval was computed for.
+#[allow(clippy::too_many_arguments)]
+fn wrap_line_in_column(
+    ctx: &StyleCtx<'_>,
+    cursor: &mut LineCursor,
+    obstacles: &[WrapObstacle],
+    geo: &FrameGeometry,
+    frame: &FlowFrameSpec,
+    column: usize,
+    start_y: f32,
+    shift: f32,
+    align: HorizontalAlign,
+    story_max_h: f32,
+) -> LineAttemptResult {
+    let col = column.min(geo.cols.saturating_sub(1));
+    let col_x = geo.column_x(col);
+    let full_width = geo.col_w;
+    let start_y = if start_y.is_finite() {
+        start_y.max(0.0)
+    } else {
+        0.0
+    };
+
+    // Artistic text never auto-wraps, and frames without a usable column width keep the historical
+    // zero-width behavior; neither wraps around obstacles.
+    if obstacles.is_empty() || frame.no_wrap || full_width <= EPS {
+        let width = if frame.no_wrap {
+            f32::INFINITY
+        } else {
+            full_width
+        };
+        let mut trial = *cursor;
+        let Some(wrapped) = next_wrapped_line(ctx, &mut trial, width) else {
+            *cursor = trial;
+            return if cursor.finished {
+                LineAttemptResult::Exhausted
+            } else {
+                LineAttemptResult::Blocked
+            };
+        };
+        *cursor = trial;
+        let height = line_height_for(ctx, wrapped.raw_start, wrapped.raw_end);
+        return LineAttemptResult::Line(LineAttempt {
+            wrapped,
+            height,
+            y_within: start_y,
+            x: col_x,
+            width: full_width,
+        });
+    }
+
+    let pad_top = geo.pad[0];
+    let mut y = start_y;
+    let max_pushes = obstacles.len().saturating_mul(2).saturating_add(8);
+    let mut pushes = 0usize;
+    loop {
+        if !y.is_finite() {
+            return LineAttemptResult::Blocked;
+        }
+        let mut attempt_h = base_line_height(ctx);
+        let mut wraps = 0usize;
+        let mut prefer_widest = false;
+        loop {
+            let band_top = pad_top + shift + y;
+            let band_bottom = band_top + attempt_h;
+            let availability = available_band(obstacles, col_x, full_width, band_top, band_bottom);
+            let chosen = if prefer_widest {
+                widest_interval(&availability.intervals)
+            } else {
+                choose_interval(
+                    &availability.intervals,
+                    availability.prefer_largest_gap,
+                    align,
+                    col_x,
+                    full_width,
+                )
+            };
+            let Some((interval_x, interval_right)) = chosen else {
+                // No usable interval at this y: jump below the earliest blocking obstacle.
+                let Some(next_frame_y) = availability.next_y else {
+                    return LineAttemptResult::Blocked;
+                };
+                let next_y = next_frame_y - pad_top - shift;
+                y = if next_y.is_finite() {
+                    next_y.max(y + 0.001)
+                } else {
+                    y + 1.0
+                };
+                pushes += 1;
+                if pushes > max_pushes {
+                    return LineAttemptResult::Blocked;
+                }
+                break;
+            };
+            let interval_w = (interval_right - interval_x).max(0.0);
+            let mut trial = *cursor;
+            let Some(wrapped) = next_wrapped_line(ctx, &mut trial, interval_w) else {
+                *cursor = trial;
+                return if cursor.finished {
+                    LineAttemptResult::Exhausted
+                } else {
+                    LineAttemptResult::Blocked
+                };
+            };
+            let actual_h = line_height_for(ctx, wrapped.raw_start, wrapped.raw_end);
+            if actual_h > attempt_h + EPS {
+                // The line contains taller text than the probe assumed: widen the probed band and
+                // re-wrap. The band only grows, so the final interval is at least as restrictive as
+                // the one the accepted content was wrapped for.
+                attempt_h = if story_max_h.is_finite() && story_max_h >= actual_h {
+                    story_max_h
+                } else {
+                    actual_h
+                };
+                prefer_widest = false;
+                wraps += 1;
+                if wraps > 128 {
+                    // Height is bounded by story_max_h, so this is only a floating-point escape.
+                    *cursor = trial;
+                    return LineAttemptResult::Line(LineAttempt {
+                        wrapped,
+                        height: actual_h,
+                        y_within: y,
+                        x: interval_x,
+                        width: interval_w,
+                    });
+                }
+                continue;
+            }
+            // A single glyph wider than the interval must not spill into the obstacle. Retry with
+            // the widest available interval, and if even that is too narrow skip below the blocker.
+            let content_width = wrapped_content_width(ctx, &wrapped);
+            if content_width > interval_w + EPS {
+                let full_column =
+                    interval_x <= col_x + EPS && interval_right >= col_x + full_width - EPS;
+                // A glyph wider than the whole column keeps the historical behavior of sitting
+                // alone on its line; there is no obstacle band in the way for this interval.
+                if !full_column {
+                    if !prefer_widest {
+                        if let Some((widest_x, widest_right)) =
+                            widest_interval(&availability.intervals)
+                        {
+                            if widest_right - widest_x > interval_w + EPS {
+                                prefer_widest = true;
+                                continue;
+                            }
+                        }
+                    }
+                    let Some(next_frame_y) = availability.next_y else {
+                        return LineAttemptResult::Blocked;
+                    };
+                    let next_y = next_frame_y - pad_top - shift;
+                    y = if next_y.is_finite() {
+                        next_y.max(y + 0.001)
+                    } else {
+                        y + 1.0
+                    };
+                    pushes += 1;
+                    if pushes > max_pushes {
+                        return LineAttemptResult::Blocked;
+                    }
+                    break;
+                }
+            }
+            *cursor = trial;
+            return LineAttemptResult::Line(LineAttempt {
+                wrapped,
+                height: actual_h,
+                y_within: y,
+                x: interval_x,
+                width: interval_w,
+            });
+        }
+    }
+}
+
+/// One wrap-aware single-frame pass with fixed per-column vertical shifts.
+#[allow(clippy::too_many_arguments)]
+fn single_frame_wrap_pass(
+    ctx: &StyleCtx<'_>,
+    frame: &FlowFrameSpec,
+    geo: &FrameGeometry,
+    obstacles: &[WrapObstacle],
+    shifts: &[f32],
+    align: HorizontalAlign,
+    story_max_h: f32,
+) -> (Vec<RichLine>, Vec<f32>, bool) {
+    let cols = geo.cols;
+    let mut cursor = LineCursor::new(ctx.text);
+    let mut wrapped: Vec<WrappedLine> = Vec::new();
+    let mut heights: Vec<f32> = Vec::new();
+    let mut emitted: Vec<EmittedLine> = Vec::new();
+    let mut column_used = vec![0.0_f32; cols];
+    let mut column = 0usize;
+    let mut used = 0.0_f32;
+    let mut overflow_mode = false;
+    let mut overflow_cursor = 0.0_f32;
+    let mut overflow = false;
+    let shift_for = |col: usize| shifts.get(col).copied().unwrap_or(0.0);
+
+    while !cursor.finished && emitted.len() < MAX_RICH_TOTAL_LINES {
+        if overflow_mode {
+            let last = cols - 1;
+            let result = wrap_line_in_column(
+                ctx,
+                &mut cursor,
+                obstacles,
+                geo,
+                frame,
+                last,
+                overflow_cursor,
+                shift_for(last),
+                align,
+                story_max_h,
+            );
+            match result {
+                LineAttemptResult::Line(attempt) => {
+                    let index = wrapped.len();
+                    wrapped.push(attempt.wrapped);
+                    heights.push(attempt.height);
+                    let bottom = attempt.y_within + attempt.height;
+                    overflow_cursor = bottom;
+                    column_used[last] = bottom;
+                    emitted.push(EmittedLine {
+                        wrapped_index: index,
+                        column: last,
+                        y_within: attempt.y_within,
+                        align_x: attempt.x,
+                        align_w: attempt.width,
+                    });
+                    overflow = true;
+                }
+                LineAttemptResult::Exhausted => break,
+                LineAttemptResult::Blocked => {
+                    overflow = true;
+                    break;
+                }
+            }
+            continue;
+        }
+
+        let mut placed = false;
+        let mut exhausted = false;
+        let mut index = column;
+        while index < cols {
+            let start_y = if index == column { used } else { 0.0 };
+            let before = cursor;
+            let result = wrap_line_in_column(
+                ctx,
+                &mut cursor,
+                obstacles,
+                geo,
+                frame,
+                index,
+                start_y,
+                shift_for(index),
+                align,
+                story_max_h,
+            );
+            match result {
+                LineAttemptResult::Line(attempt)
+                    if attempt.y_within + attempt.height <= geo.content_h + EPS =>
+                {
+                    let wrapped_index = wrapped.len();
+                    wrapped.push(attempt.wrapped);
+                    heights.push(attempt.height);
+                    column = index;
+                    used = attempt.y_within + attempt.height;
+                    column_used[index] = used;
+                    emitted.push(EmittedLine {
+                        wrapped_index,
+                        column: index,
+                        y_within: attempt.y_within,
+                        align_x: attempt.x,
+                        align_w: attempt.width,
+                    });
+                    placed = true;
+                    break;
+                }
+                LineAttemptResult::Line(_) | LineAttemptResult::Blocked => {
+                    // Does not fit this column (or cannot be placed here): try the next column.
+                    cursor = before;
+                }
+                LineAttemptResult::Exhausted => {
+                    exhausted = true;
+                    break;
+                }
+            }
+            index += 1;
+        }
+        if placed || exhausted {
+            if exhausted {
+                // The cursor is finished; the while condition exits.
+                continue;
+            }
+            continue;
+        }
+        // Nothing fits in any remaining column: continue in the last column below the frame.
+        overflow_cursor = if column == cols - 1 { used } else { 0.0 };
+        column = cols - 1;
+        overflow_mode = true;
+        overflow = true;
+    }
+
+    let truncated = !cursor.finished;
+    overflow = overflow || truncated;
+    let lines =
+        build_frame_lines_with_shifts(ctx, geo, align, &wrapped, &heights, &emitted, shifts);
+    (lines, column_used, overflow)
+}
+
+/// Wrap-aware single-frame layout at one font size (no auto-shrink).
+fn layout_single_frame_wrapping_at(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frame: &FlowFrameSpec,
+    measurer: &dyn RichTextMeasurer,
+    font_size: f32,
+) -> RichFrameLayout {
+    let geo = FrameGeometry::from_spec(frame);
+    let ctx = single_frame_ctx(text, segments, base, frame, measurer, font_size);
+    let obstacles = sanitized_obstacles(&frame.wrap_obstacles);
+    let story_max_h = story_max_line_height(&ctx);
+    let mut shifts = vec![0.0_f32; geo.cols];
+    let mut last: Option<(Vec<RichLine>, bool)> = None;
+    for _ in 0..MAX_WRAP_SHIFT_PASSES {
+        let (lines, column_used, overflow) = single_frame_wrap_pass(
+            &ctx,
+            frame,
+            &geo,
+            &obstacles,
+            &shifts,
+            base.align,
+            story_max_h,
+        );
+        let next_shifts: Vec<f32> = column_used
+            .iter()
+            .map(|&used| vertical_shift(frame.vertical_align, geo.content_h, used))
+            .collect();
+        let stable = shifts
+            .iter()
+            .zip(&next_shifts)
+            .all(|(a, b)| (a - b).abs() <= WRAP_SHIFT_EPS);
+        last = Some((lines, overflow));
+        if stable {
+            break;
+        }
+        shifts = next_shifts;
+    }
+    let (lines, overflow) = last.unwrap_or((Vec::new(), false));
+    RichFrameLayout {
+        lines,
+        font_size: ctx.scaled_base_font(),
+        overflow,
+        has_more: overflow,
+    }
+}
+
+/// Wrap-aware single-frame layout including auto-shrink (single-frame rules match the historical
+/// engine: linked stories never auto-shrink).
+fn layout_single_frame_wrapping(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frame: &FlowFrameSpec,
+    measurer: &dyn RichTextMeasurer,
+) -> RichFrameLayout {
+    let base_font = base.font_size;
+    let mut chosen = base_font;
+    if frame.auto_shrink && !text.is_empty() {
+        let min_font = MIN_AUTO_SHRINK_FONT_PT.min(base_font);
+        if min_font < base_font {
+            let at_base =
+                layout_single_frame_wrapping_at(text, segments, base, frame, measurer, base_font);
+            if at_base.overflow {
+                let at_min = layout_single_frame_wrapping_at(
+                    text, segments, base, frame, measurer, min_font,
+                );
+                if at_min.overflow {
+                    chosen = min_font;
+                } else {
+                    let mut low = min_font;
+                    let mut high = base_font;
+                    while high - low > SHRINK_STOP_PT {
+                        let mid = (low + high) * 0.5;
+                        let layout = layout_single_frame_wrapping_at(
+                            text, segments, base, frame, measurer, mid,
+                        );
+                        if layout.overflow {
+                            high = mid;
+                        } else {
+                            low = mid;
+                        }
+                    }
+                    chosen = low;
+                }
+            }
+        }
+    }
+    layout_single_frame_wrapping_at(text, segments, base, frame, measurer, chosen)
+}
+
+/// One wrap-aware linked-frame pass with fixed per-frame/per-column vertical shifts.
+fn multi_frame_wrap_pass(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frames: &[FlowFrameSpec],
+    measurer: &dyn RichTextMeasurer,
+    shifts_by_frame: &[Vec<f32>],
+) -> (Vec<RichFrameLayout>, Vec<Vec<f32>>) {
+    let total_frames = frames.len();
+    let mut layouts: Vec<RichFrameLayout> = Vec::with_capacity(total_frames);
+    let mut used_by_frame: Vec<Vec<f32>> = Vec::with_capacity(total_frames);
+    let mut cursor = LineCursor::new(text);
+    let mut emitted_total = 0usize;
+
+    for (frame_index, frame) in frames.iter().enumerate() {
+        let is_last = frame_index + 1 == total_frames;
+        let geo = FrameGeometry::from_spec(frame);
+        let ctx = StyleCtx {
+            text,
+            segments,
+            base_font: base.font_size,
+            base_factor: base.line_height_factor,
+            scale: 1.0,
+            hyphenate: frame.hyphenate,
+            measurer,
+        };
+        let obstacles = sanitized_obstacles(&frame.wrap_obstacles);
+        let story_max_h = story_max_line_height(&ctx);
+        let shifts = shifts_by_frame
+            .get(frame_index)
+            .map(|values| values.as_slice())
+            .unwrap_or(&[]);
+        let shift_for = |col: usize| shifts.get(col).copied().unwrap_or(0.0);
+        let mut wrapped: Vec<WrappedLine> = Vec::new();
+        let mut heights: Vec<f32> = Vec::new();
+        let mut emitted: Vec<EmittedLine> = Vec::new();
+        let mut column_used = vec![0.0_f32; geo.cols];
+        let budget = MAX_RICH_TOTAL_LINES.saturating_sub(emitted_total);
+        let mut column = 0usize;
+        let mut used = 0.0_f32;
+        let mut accepted = 0usize;
+        let mut first_attempt: Option<LineAttempt> = None;
+
+        if budget > 0 {
+            while !cursor.finished && accepted < budget {
+                let mut placed = false;
+                let mut exhausted = false;
+                let mut index = column;
+                while index < geo.cols {
+                    let start_y = if index == column { used } else { 0.0 };
+                    let before = cursor;
+                    let result = wrap_line_in_column(
+                        &ctx,
+                        &mut cursor,
+                        &obstacles,
+                        &geo,
+                        frame,
+                        index,
+                        start_y,
+                        shift_for(index),
+                        base.align,
+                        story_max_h,
+                    );
+                    match result {
+                        LineAttemptResult::Line(attempt) => {
+                            if accepted == 0 && column == 0 && index == 0 {
+                                first_attempt = Some(attempt);
+                            }
+                            if attempt.y_within + attempt.height <= geo.content_h + EPS {
+                                let wrapped_index = wrapped.len();
+                                wrapped.push(attempt.wrapped);
+                                heights.push(attempt.height);
+                                column = index;
+                                used = attempt.y_within + attempt.height;
+                                column_used[index] = used;
+                                emitted.push(EmittedLine {
+                                    wrapped_index,
+                                    column: index,
+                                    y_within: attempt.y_within,
+                                    align_x: attempt.x,
+                                    align_w: attempt.width,
+                                });
+                                accepted += 1;
+                                emitted_total += 1;
+                                placed = true;
+                                break;
+                            }
+                            cursor = before;
+                        }
+                        LineAttemptResult::Exhausted => {
+                            exhausted = true;
+                            break;
+                        }
+                        LineAttemptResult::Blocked => {
+                            cursor = before;
+                        }
+                    }
+                    index += 1;
+                }
+                if placed {
+                    continue;
+                }
+                if exhausted {
+                    continue;
+                }
+                // The line does not fit this frame; it flows to the next frame (or is overset on
+                // the last frame).
+                break;
+            }
+        }
+
+        let has_more = !cursor.finished;
+        let overflow: bool;
+        if is_last {
+            if accepted == 0 && has_more {
+                // Nothing fits: expose the first wrapped line as an overset marker (at the y the
+                // wrap engine actually produced, which may be pushed below a blocking obstacle).
+                if let Some(attempt) = first_attempt {
+                    let wrapped_index = wrapped.len();
+                    wrapped.push(attempt.wrapped);
+                    heights.push(attempt.height);
+                    column_used[0] = attempt.y_within + attempt.height;
+                    emitted.push(EmittedLine {
+                        wrapped_index,
+                        column: 0,
+                        y_within: attempt.y_within,
+                        align_x: attempt.x,
+                        align_w: attempt.width,
+                    });
+                }
+                overflow = true;
+            } else {
+                overflow = has_more;
+            }
+        } else {
+            overflow = false;
+        }
+
+        let lines = build_frame_lines_with_shifts(
+            &ctx, &geo, base.align, &wrapped, &heights, &emitted, shifts,
+        );
+        layouts.push(RichFrameLayout {
+            lines,
+            font_size: base.font_size,
+            overflow,
+            has_more,
+        });
+        used_by_frame.push(column_used);
+    }
+    (layouts, used_by_frame)
+}
+
+/// Wrap-aware linked-frame layout (auto-shrink ignored, matching the historical engine).
+fn layout_multi_frame_wrapping(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frames: &[FlowFrameSpec],
+    measurer: &dyn RichTextMeasurer,
+) -> Vec<RichFrameLayout> {
+    let mut shifts: Vec<Vec<f32>> = frames
+        .iter()
+        .map(|frame| vec![0.0_f32; FrameGeometry::from_spec(frame).cols])
+        .collect();
+    let mut last_layouts: Vec<RichFrameLayout> = Vec::new();
+    for _ in 0..MAX_WRAP_SHIFT_PASSES {
+        let (layouts, used_by_frame) =
+            multi_frame_wrap_pass(text, segments, base, frames, measurer, &shifts);
+        let mut next_shifts: Vec<Vec<f32>> = Vec::with_capacity(frames.len());
+        let mut stable = true;
+        for (frame_index, frame) in frames.iter().enumerate() {
+            let geo = FrameGeometry::from_spec(frame);
+            let used = used_by_frame.get(frame_index);
+            let next: Vec<f32> = (0..geo.cols)
+                .map(|col| {
+                    let used_h = used
+                        .and_then(|values| values.get(col))
+                        .copied()
+                        .unwrap_or(0.0);
+                    vertical_shift(frame.vertical_align, geo.content_h, used_h)
+                })
+                .collect();
+            let previous = &shifts[frame_index];
+            if previous.len() != next.len()
+                || previous
+                    .iter()
+                    .zip(&next)
+                    .any(|(a, b)| (a - b).abs() > WRAP_SHIFT_EPS)
+            {
+                stable = false;
+            }
+            next_shifts.push(next);
+        }
+        last_layouts = layouts;
+        if stable {
+            break;
+        }
+        shifts = next_shifts;
+    }
+    last_layouts
+}
+
 // ===========================================================================
 // Single-frame layout (auto-shrink + full output)
 // ===========================================================================
@@ -2185,7 +3520,7 @@ fn single_frame_overflow_at(
     font_size: f32,
 ) -> bool {
     let ctx = single_frame_ctx(text, segments, base, frame, measurer, font_size);
-    let outcome = wrap_remaining(&ctx, 0, geo.col_w, MAX_RICH_TOTAL_LINES);
+    let outcome = wrap_remaining(&ctx, 0, wrap_width(frame, geo), MAX_RICH_TOTAL_LINES);
     let heights: Vec<f32> = outcome
         .lines
         .iter()
@@ -2208,7 +3543,7 @@ fn single_frame_layout_at(
     font_size: f32,
 ) -> RichFrameLayout {
     let ctx = single_frame_ctx(text, segments, base, frame, measurer, font_size);
-    let outcome = wrap_remaining(&ctx, 0, geo.col_w, MAX_RICH_TOTAL_LINES);
+    let outcome = wrap_remaining(&ctx, 0, wrap_width(frame, geo), MAX_RICH_TOTAL_LINES);
     let heights: Vec<f32> = outcome
         .lines
         .iter()
@@ -2230,6 +3565,8 @@ fn single_frame_layout_at(
                 wrapped_index: index,
                 column,
                 y_within,
+                align_x: geo.column_x(column),
+                align_w: geo.col_w,
             }
         })
         .collect();
@@ -2357,7 +3694,12 @@ fn layout_multi_frame(
                 (Vec::new(), false)
             }
         } else {
-            let outcome = wrap_remaining(&ctx, offset.min(text.len()), geo.col_w, budget);
+            let outcome = wrap_remaining(
+                &ctx,
+                offset.min(text.len()),
+                wrap_width(frame, &geo),
+                budget,
+            );
             (outcome.lines, outcome.truncated)
         };
 
@@ -2374,6 +3716,8 @@ fn layout_multi_frame(
                 wrapped_index,
                 column,
                 y_within,
+                align_x: geo.column_x(column),
+                align_w: geo.col_w,
             })
             .collect();
         let fit_remaining = placement.stop_index.is_some() || truncated;
@@ -2389,6 +3733,8 @@ fn layout_multi_frame(
                     wrapped_index: 0,
                     column: 0,
                     y_within: 0.0,
+                    align_x: geo.column_x(0),
+                    align_w: geo.col_w,
                 });
             }
             let remaining = if wrapped.is_empty() {
@@ -2478,7 +3824,10 @@ fn layout_multi_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{HorizontalAlign, ShadowEffect, TextStyle, VerticalAlign};
+    use crate::model::{
+        HorizontalAlign, ShadowEffect, TextStyle, TextWrapMode, TextWrapSettings, TextWrapSide,
+        VerticalAlign,
+    };
     use crate::text_layout::{layout_text, ApproxTextMeasurer, TextLayoutInput};
 
     /// Deterministic measurer used by most tests. 0.5em per character; 0.7em for bold; the
@@ -2520,6 +3869,8 @@ mod tests {
             vertical_align: VerticalAlign::Top,
             auto_shrink: false,
             hyphenate: false,
+            no_wrap: false,
+            wrap_obstacles: Vec::new(),
         }
     }
 
@@ -3511,6 +4862,48 @@ mod tests {
         let negative = frame(-50.0, -20.0);
         close(negative.content_width(), 0.0);
         close(negative.content_height(), 0.0);
+    }
+
+    #[test]
+    fn no_wrap_breaks_only_at_newlines_and_lets_lines_exceed_the_frame() {
+        let base = base_style(); // 10pt, 5pt per character, 10pt line height
+        let mut spec = frame(50.0, 30.0);
+        spec.no_wrap = true;
+        spec.hyphenate = true;
+        let layout = &layout_with_base(
+            "hello world\nhyphenation ends\n\nlast",
+            &base,
+            &[],
+            std::slice::from_ref(&spec),
+        )[0];
+        assert_eq!(
+            texts(layout),
+            vec!["hello world", "hyphenation ends", "", "last"]
+        );
+        // No hyphenation and no character breaking: each paragraph is one over-wide line.
+        assert_eq!(layout.lines.len(), 4);
+        close(layout.lines[0].width, 55.0);
+        close(layout.lines[1].width, 80.0);
+        assert!(layout.lines[0].width > spec.column_width());
+        // Only three 10pt lines fit the 30pt frame; the fourth overflows vertically.
+        assert!(layout.overflow);
+        assert!(layout.has_more);
+        // The wrapped (default) layout of the same text breaks the long first paragraph.
+        let wrapped = frame(50.0, 400.0);
+        let wrapped = &layout_with_base("hello world", &base, &[], &[wrapped])[0];
+        assert!(wrapped.lines.len() > 1);
+        // Soft hyphens are still removed (and never used as breaks) with no_wrap.
+        let mut soft = frame(30.0, 100.0);
+        soft.no_wrap = true;
+        let layout = &layout_with_base("hy\u{00AD}phen\u{00AD}ation", &base, &[], &[soft])[0];
+        assert_eq!(texts(layout), vec!["hyphenation"]);
+        assert_eq!(layout.lines.len(), 1);
+        assert!(!layout.overflow);
+        // Trailing newline still produces a final empty paragraph.
+        let layout = &layout_with_base("a\n", &base, &[], &[spec])[0];
+        assert_eq!(texts(layout), vec!["a", ""]);
+        assert_eq!(layout.lines.len(), 2);
+        assert_eq!(layout.lines[1].height, 10.0);
     }
 
     #[test]
@@ -4762,6 +6155,1066 @@ mod tests {
                 offset == 0 || offset == 8,
                 "x={x} mapped to {offset} (not a source boundary)"
             );
+        }
+    }
+
+    // =====================================================================
+    // Text wrap around obstacles
+    // =====================================================================
+
+    fn wrap_settings(mode: TextWrapMode, side: TextWrapSide) -> TextWrapSettings {
+        TextWrapSettings {
+            mode,
+            side,
+            top_pt: 0.0,
+            bottom_pt: 0.0,
+            left_pt: 0.0,
+            right_pt: 0.0,
+        }
+    }
+
+    fn obstacle(
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        mode: TextWrapMode,
+        side: TextWrapSide,
+    ) -> WrapObstacle {
+        WrapObstacle::new(x, y, width, height, &wrap_settings(mode, side))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn obstacle_with_distances(
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        mode: TextWrapMode,
+        side: TextWrapSide,
+        top: f32,
+        bottom: f32,
+        left: f32,
+        right: f32,
+    ) -> WrapObstacle {
+        WrapObstacle::new(
+            x,
+            y,
+            width,
+            height,
+            &TextWrapSettings {
+                mode,
+                side,
+                top_pt: top,
+                bottom_pt: bottom,
+                left_pt: left,
+                right_pt: right,
+            },
+        )
+    }
+
+    /// Verify that no rendered span of a line intersects the distance-expanded rectangular
+    /// exclusion of any obstacle whose vertical band the line overlaps. Ellipse silhouettes are
+    /// tested separately because text may legitimately sit in their AABB corners.
+    fn assert_lines_avoid_rect_obstacles(layout: &RichFrameLayout, obstacles: &[WrapObstacle]) {
+        for line in &layout.lines {
+            let line_top = line.y;
+            let line_bottom = line.y + line.height;
+            for obs in obstacles {
+                if obs.mode == TextWrapMode::None || obs.shape != WrapShape::Rect {
+                    continue;
+                }
+                let obs_top = obs.y - obs.top_pt;
+                let obs_bottom = obs.y + obs.height + obs.bottom_pt;
+                if !(line_bottom > obs_top + 0.001 && line_top < obs_bottom - 0.001) {
+                    continue;
+                }
+                let obs_left = obs.x - obs.left_pt;
+                let obs_right = obs.x + obs.width + obs.right_pt;
+                for span in &line.spans {
+                    let span_left = span.x;
+                    let span_right = span.x + span.width;
+                    assert!(
+                        span_right <= obs_left + 0.01 || span_left >= obs_right - 0.01,
+                        "line y={line_top}..{line_bottom} span x={span_left}..{span_right} overlaps obstacle x={obs_left}..{obs_right} (mode {:?}, side {:?})",
+                        obs.mode,
+                        obs.side
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_engine_matches_historical_engine_when_no_obstacles_are_present() {
+        let m = measurer();
+        let base = base_style();
+        let base_clean = sanitize_base_style(&base);
+        let check = |text: &str, runs: &[StyledRange], frames: &[FlowFrameSpec], label: &str| {
+            let segments = build_style_segments(text, &base_clean, runs);
+            if frames.len() == 1 {
+                let old = layout_single_frame(text, &segments, &base_clean, &frames[0], &m);
+                let new =
+                    layout_single_frame_wrapping(text, &segments, &base_clean, &frames[0], &m);
+                assert_eq!(old, new, "single-frame mismatch: {label}");
+            } else {
+                let old = layout_multi_frame(text, &segments, &base_clean, frames, &m);
+                let new = layout_multi_frame_wrapping(text, &segments, &base_clean, frames, &m);
+                assert_eq!(old, new, "multi-frame mismatch: {label}");
+            }
+        };
+
+        let text = "hello world foo bar baz qux quux corge grault garply waldo fred plugh xyzzy thud\nsecond paragraph with more words to wrap around";
+        let mut plain = frame(70.0, 100.0);
+        check(text, &[], &[plain.clone()], "plain single");
+
+        plain.auto_shrink = true;
+        check(text, &[], &[plain.clone()], "auto-shrink single");
+        plain.auto_shrink = false;
+        plain.columns = 2;
+        plain.column_gutter_pt = 10.0;
+        plain.vertical_align = VerticalAlign::Center;
+        check(text, &[], &[plain.clone()], "two columns center");
+        plain.vertical_align = VerticalAlign::Bottom;
+        check(text, &[], &[plain.clone()], "two columns bottom");
+        plain.vertical_align = VerticalAlign::Top;
+        plain.columns = 1;
+        plain.column_gutter_pt = 0.0;
+
+        let hyphen = hyphen_frame(40.0, 120.0);
+        check(
+            "extraordinary internationalization hyphenation acknowledgment",
+            &[],
+            std::slice::from_ref(&hyphen),
+            "dictionary hyphenation",
+        );
+        check(
+            "soft\u{ad}hyphen\u{ad}ation test",
+            &[],
+            std::slice::from_ref(&hyphen),
+            "soft hyphen",
+        );
+
+        let mut no_wrap = frame(40.0, 120.0);
+        no_wrap.no_wrap = true;
+        check(
+            "a very long unwrapped line\nsecond line",
+            &[],
+            &[no_wrap],
+            "no wrap",
+        );
+
+        let mut first = frame(60.0, 40.0);
+        first.vertical_align = VerticalAlign::Center;
+        let mut second = hyphen_frame(50.0, 40.0);
+        second.columns = 2;
+        second.column_gutter_pt = 5.0;
+        second.vertical_align = VerticalAlign::Bottom;
+        check(
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau",
+            &[],
+            &[first.clone(), second.clone()],
+            "linked flow",
+        );
+        check(
+            "one two\n",
+            &[],
+            &[first.clone(), second.clone()],
+            "trailing newline flow",
+        );
+        check(
+            "\n\nhello\n\nworld\n\n",
+            &[],
+            &[first, second],
+            "empty paragraphs flow",
+        );
+
+        // Mixed-size styled runs still match when no obstacle is present (the new engine takes
+        // the no-obstacle fast path and must not probe heights differently).
+        let mut big = base.clone();
+        big.font_size = 24.0;
+        let runs = vec![run_of(6, 11, &big)];
+        check(
+            "hello world foo bar baz qux quux corge grault",
+            &runs,
+            &[frame(80.0, 100.0)],
+            "mixed run sizes",
+        );
+    }
+
+    #[test]
+    fn square_wrap_shrinks_lines_beside_rect_and_restores_full_width_below() {
+        let text =
+            "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt";
+        let free = layout_one(text, &[], &frame(100.0, 500.0));
+        assert!(free.lines[0].width > 40.0 + EPS);
+
+        let obs = obstacle(
+            40.0,
+            0.0,
+            40.0,
+            50.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let mut spec = frame(100.0, 500.0);
+        spec.wrap_obstacles = vec![obs];
+        let layout = layout_one(text, &[], &spec);
+        assert_lines_avoid_rect_obstacles(&layout, &spec.wrap_obstacles);
+
+        let beside: Vec<_> = layout.lines.iter().filter(|line| line.y < 50.0).collect();
+        assert!(!beside.is_empty());
+        for line in &beside {
+            assert!(line.y + line.height <= 50.0 + EPS);
+            // Both sides are exposed; default left alignment picks the 40pt left interval.
+            assert!(line.width <= 40.0 + EPS);
+            assert!(line.x <= EPS);
+            for span in &line.spans {
+                assert!(span.x + span.width <= 40.0 + EPS);
+            }
+        }
+        let below: Vec<_> = layout.lines.iter().filter(|line| line.y >= 50.0).collect();
+        assert!(!below.is_empty());
+        assert!(
+            below.iter().any(|line| line.width > 40.0 + EPS),
+            "text below the obstacle must return to full width"
+        );
+    }
+
+    #[test]
+    fn wrap_sides_restrict_text_to_the_requested_interval() {
+        let text = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll";
+        let make = |side: TextWrapSide| {
+            let mut spec = frame(100.0, 300.0);
+            spec.wrap_obstacles = vec![obstacle(30.0, 0.0, 20.0, 30.0, TextWrapMode::Square, side)];
+            let layout = layout_one(text, &[], &spec);
+            assert_lines_avoid_rect_obstacles(&layout, &spec.wrap_obstacles);
+            layout
+        };
+
+        let left = make(TextWrapSide::LeftSide);
+        let left_beside: Vec<_> = left.lines.iter().filter(|line| line.y < 30.0).collect();
+        assert!(!left_beside.is_empty());
+        for line in left_beside {
+            for span in &line.spans {
+                assert!(span.x + span.width <= 30.0 + 0.01);
+            }
+        }
+
+        let right = make(TextWrapSide::RightSide);
+        let right_beside: Vec<_> = right.lines.iter().filter(|line| line.y < 30.0).collect();
+        assert!(!right_beside.is_empty());
+        for line in right_beside {
+            assert!(line.x >= 50.0 - 0.01);
+            for span in &line.spans {
+                assert!(span.x >= 50.0 - 0.01);
+                assert!(span.x + span.width <= 100.0 + 0.01);
+            }
+        }
+
+        // BothSides with left alignment uses the left interval ([0, 30]); LargestGap chooses the
+        // wider right interval ([50, 100]).
+        let both = make(TextWrapSide::BothSides);
+        let both_beside: Vec<_> = both.lines.iter().filter(|line| line.y < 30.0).collect();
+        assert!(!both_beside.is_empty());
+        for line in both_beside {
+            assert!(line.x <= EPS);
+            for span in &line.spans {
+                assert!(span.x + span.width <= 30.0 + 0.01);
+            }
+        }
+        let largest = make(TextWrapSide::LargestGap);
+        let largest_beside: Vec<_> = largest.lines.iter().filter(|line| line.y < 30.0).collect();
+        assert!(!largest_beside.is_empty());
+        for line in largest_beside {
+            assert!((line.x - 50.0).abs() <= 0.01);
+            for span in &line.spans {
+                assert!(span.x >= 50.0 - 0.01);
+                assert!(span.x + span.width <= 100.0 + 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_both_sides_follows_alignment_when_intervals_are_split() {
+        let text = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp";
+        let mut base = base_style();
+        base.align = HorizontalAlign::Right;
+        let mut spec = frame(100.0, 300.0);
+        spec.wrap_obstacles = vec![obstacle(
+            30.0,
+            0.0,
+            20.0,
+            40.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let layout = layout_with_base(text, &base, &[], &[spec]);
+        let layout = &layout[0];
+        let beside: Vec<_> = layout.lines.iter().filter(|line| line.y < 40.0).collect();
+        assert!(!beside.is_empty());
+        for line in beside {
+            // Right alignment selects the rightmost interval ([50, 100]).
+            assert!(line.x >= 50.0 - 0.01);
+            assert!(line.x + line.width <= 100.0 + 0.01);
+        }
+    }
+
+    #[test]
+    fn justification_and_alignment_happen_inside_the_chosen_interval() {
+        let text = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv ww xx yy zz";
+        let mut base = base_style();
+        base.align = HorizontalAlign::Justified;
+        let mut spec = frame(100.0, 300.0);
+        spec.wrap_obstacles = vec![obstacle(
+            0.0,
+            0.0,
+            40.0,
+            100.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let layouts = layout_with_base(text, &base, &[], &[spec.clone()]);
+        let layout = &layouts[0];
+        let beside: Vec<_> = layout.lines.iter().filter(|line| line.y < 100.0).collect();
+        assert!(beside.len() >= 2);
+        for line in &beside {
+            // The only interval is [40, 100]: non-last lines stretch to the interval's right edge.
+            assert!((line.x - 40.0).abs() <= 0.01);
+            for span in &line.spans {
+                assert!(span.x >= 40.0 - 0.01);
+                assert!(span.x + span.width <= 100.0 + 0.01);
+            }
+            if !line.is_last_in_paragraph {
+                assert!((line.width - 60.0).abs() <= 0.05, "width={}", line.width);
+            }
+        }
+        assert_lines_avoid_rect_obstacles(layout, &spec.wrap_obstacles);
+
+        // Centered text chooses the interval nearest the column centre and centers inside it.
+        let mut centered_base = base_style();
+        centered_base.align = HorizontalAlign::Center;
+        let mut centered_spec = frame(100.0, 300.0);
+        centered_spec.wrap_obstacles = vec![obstacle(
+            30.0,
+            0.0,
+            20.0,
+            100.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let layouts = layout_with_base(text, &centered_base, &[], &[centered_spec]);
+        let layout = &layouts[0];
+        let beside: Vec<_> = layout.lines.iter().filter(|line| line.y < 100.0).collect();
+        assert!(!beside.is_empty());
+        for line in beside {
+            // Left interval [0, 30] centre 15 is 35 from the column centre (50); right interval
+            // [50, 100] centre 75 is 25 away, so the right interval wins and the line is centered
+            // inside it.
+            assert!(line.x >= 50.0 - 0.01);
+            assert!(line.x + line.width <= 100.0 + 0.01);
+        }
+    }
+
+    #[test]
+    fn square_wrap_honours_top_bottom_left_and_right_distances() {
+        let text = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt";
+
+        // Top distance: the rectangle starts at y=20, but top_pt=5 expands its band to y=15, so the
+        // line at y=10..20 is already narrowed.
+        let no_top = {
+            let mut spec = frame(100.0, 300.0);
+            spec.wrap_obstacles = vec![obstacle(
+                40.0,
+                20.0,
+                20.0,
+                10.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+            )];
+            layout_one(text, &[], &spec)
+        };
+        let with_top = {
+            let mut spec = frame(100.0, 300.0);
+            spec.wrap_obstacles = vec![obstacle_with_distances(
+                40.0,
+                20.0,
+                20.0,
+                10.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+                5.0,
+                0.0,
+                0.0,
+                0.0,
+            )];
+            layout_one(text, &[], &spec)
+        };
+        let line_at = |layout: &RichFrameLayout, y: f32| {
+            layout
+                .lines
+                .iter()
+                .find(|line| (line.y - y).abs() <= EPS)
+                .expect("line at y")
+                .clone()
+        };
+        assert!(line_at(&no_top, 10.0).width > 40.0 + EPS);
+        assert!(line_at(&with_top, 10.0).width <= 40.0 + EPS);
+        assert_lines_avoid_rect_obstacles(
+            &with_top,
+            &[obstacle_with_distances(
+                40.0,
+                20.0,
+                20.0,
+                10.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+                5.0,
+                0.0,
+                0.0,
+                0.0,
+            )],
+        );
+
+        // Bottom distance: the rectangle ends at y=10, but bottom_pt=5 keeps the line at y=10..20
+        // narrowed.
+        let no_bottom = {
+            let mut spec = frame(100.0, 300.0);
+            spec.wrap_obstacles = vec![obstacle(
+                40.0,
+                0.0,
+                20.0,
+                10.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+            )];
+            layout_one(text, &[], &spec)
+        };
+        let with_bottom = {
+            let mut spec = frame(100.0, 300.0);
+            spec.wrap_obstacles = vec![obstacle_with_distances(
+                40.0,
+                0.0,
+                20.0,
+                10.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+                0.0,
+                5.0,
+                0.0,
+                0.0,
+            )];
+            layout_one(text, &[], &spec)
+        };
+        assert!(line_at(&no_bottom, 10.0).width > 40.0 + EPS);
+        assert!(line_at(&with_bottom, 10.0).width <= 40.0 + EPS);
+
+        // Left distance expands the exclusion to the left: left_pt=10 leaves only 30pt on the left
+        // ("aa bb" = 25pt fits, "aa bb cc" = 40pt does not); without it 40pt is available.
+        let no_left = {
+            let mut spec = frame(100.0, 300.0);
+            spec.wrap_obstacles = vec![obstacle(
+                40.0,
+                0.0,
+                20.0,
+                80.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+            )];
+            layout_one(text, &[], &spec)
+        };
+        let with_left = {
+            let mut spec = frame(100.0, 300.0);
+            spec.wrap_obstacles = vec![obstacle_with_distances(
+                40.0,
+                0.0,
+                20.0,
+                80.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+                0.0,
+                0.0,
+                10.0,
+                0.0,
+            )];
+            layout_one(text, &[], &spec)
+        };
+        assert!(no_left.lines[0].width > 30.0 + EPS);
+        assert!(with_left.lines[0].width <= 30.0 + EPS);
+        for span in &with_left.lines[0].spans {
+            assert!(span.x + span.width <= 30.0 + 0.01);
+        }
+
+        // Right distance with right alignment: right_pt=10 moves the right interval's left edge
+        // from 40 to 50, so the first line starts at x=50 instead of x=40.
+        let mut base = base_style();
+        base.align = HorizontalAlign::Right;
+        let no_right = {
+            let mut spec = frame(100.0, 300.0);
+            spec.wrap_obstacles = vec![obstacle(
+                20.0,
+                0.0,
+                20.0,
+                80.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+            )];
+            layout_with_base(text, &base, &[], &[spec]).remove(0)
+        };
+        let with_right = {
+            let mut spec = frame(100.0, 300.0);
+            spec.wrap_obstacles = vec![obstacle_with_distances(
+                20.0,
+                0.0,
+                20.0,
+                80.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+                0.0,
+                0.0,
+                0.0,
+                10.0,
+            )];
+            layout_with_base(text, &base, &[], &[spec]).remove(0)
+        };
+        // Right alignment inside [40, 100]: "aa bb cc dd" (55pt) fits, so line.x = 100 - 55 = 45.
+        // With right_pt=10 the interval is [50, 100] (50pt): only "aa bb cc" (40pt) fits, so
+        // line.x = 100 - 40 = 60.
+        assert!(
+            (no_right.lines[0].x - 45.0).abs() <= 0.01,
+            "x={}",
+            no_right.lines[0].x
+        );
+        assert!(
+            (with_right.lines[0].x - 60.0).abs() <= 0.01,
+            "x={}",
+            with_right.lines[0].x
+        );
+        assert!(with_right.lines[0].width <= 50.0 + EPS);
+    }
+
+    #[test]
+    fn multiple_obstacles_split_and_merge_intervals() {
+        // Two overlapping obstacles create a union exclusion [10, 40] for y in 20..50.
+        let obs_a = obstacle(
+            10.0,
+            0.0,
+            20.0,
+            50.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let obs_b = obstacle(
+            25.0,
+            20.0,
+            15.0,
+            40.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let mut spec = frame(100.0, 400.0);
+        spec.wrap_obstacles = vec![obs_a, obs_b];
+        let text = "a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t";
+        let layout = layout_one(text, &[], &spec);
+        assert_lines_avoid_rect_obstacles(&layout, &spec.wrap_obstacles);
+        // Between y=20 and y=50 only 10pt is free on the left, so single letters flow one per line
+        // there and no span enters x=10..40.
+        for line in layout
+            .lines
+            .iter()
+            .filter(|line| line.y >= 20.0 - EPS && line.y < 50.0 - EPS)
+        {
+            for span in &line.spans {
+                assert!(span.x + span.width <= 10.0 + 0.01 || span.x >= 40.0 - 0.01);
+            }
+        }
+        // After both obstacles the text returns to the full 100pt width.
+        let below: Vec<_> = layout.lines.iter().filter(|line| line.y >= 60.0).collect();
+        assert!(below.iter().any(|line| line.width > 40.0 + EPS));
+
+        // Two side-by-side obstacles leave only a 10pt gap while both bands intersect; a word
+        // wider than that gap pushes the line below both obstacles instead of overlapping them.
+        let left_obs = obstacle(
+            0.0,
+            0.0,
+            45.0,
+            20.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let right_obs = obstacle(
+            55.0,
+            0.0,
+            45.0,
+            20.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let mut narrow = frame(100.0, 200.0);
+        narrow.wrap_obstacles = vec![left_obs, right_obs];
+        let layout = layout_one("wwww\nxxxx\nyyyy\nzzzz", &[], &narrow);
+        assert_lines_avoid_rect_obstacles(&layout, &narrow.wrap_obstacles);
+        let first_below = layout
+            .lines
+            .iter()
+            .find(|line| line.y >= 20.0 - EPS)
+            .expect("some line pushed below the obstacles");
+        assert!((first_below.y - 20.0).abs() <= 0.01);
+    }
+
+    #[test]
+    fn jump_mode_skips_the_obstacle_band_at_full_width() {
+        let text = "aaaa\nbbbb\ncccc\ndddd\neeee\nffff\ngggg";
+        let obs = obstacle(
+            20.0,
+            20.0,
+            30.0,
+            30.0,
+            TextWrapMode::Jump,
+            TextWrapSide::BothSides,
+        );
+        let mut spec = frame(100.0, 200.0);
+        spec.wrap_obstacles = vec![obs];
+        let layout = layout_one(text, &[], &spec);
+        let ys: Vec<f32> = layout.lines.iter().map(|line| line.y).collect();
+        assert_eq!(ys, vec![0.0, 10.0, 50.0, 60.0, 70.0, 80.0, 90.0]);
+        for line in &layout.lines {
+            // Full width: the lines are not narrowed, only the band y=20..50 is left empty.
+            assert!((line.width - 20.0).abs() <= EPS);
+            assert!(line.x <= EPS);
+        }
+        assert_lines_avoid_rect_obstacles(&layout, &spec.wrap_obstacles);
+        // Side settings do not change Jump: the band is skipped regardless.
+        let mut side_spec = frame(100.0, 200.0);
+        side_spec.wrap_obstacles = vec![obstacle(
+            20.0,
+            20.0,
+            30.0,
+            30.0,
+            TextWrapMode::Jump,
+            TextWrapSide::LeftSide,
+        )];
+        let side_layout = layout_one(text, &[], &side_spec);
+        assert_eq!(
+            side_layout
+                .lines
+                .iter()
+                .map(|line| line.y)
+                .collect::<Vec<_>>(),
+            vec![0.0, 10.0, 50.0, 60.0, 70.0, 80.0, 90.0]
+        );
+    }
+
+    #[test]
+    fn tight_and_contour_use_ellipse_chords_and_fall_back_to_bounds_otherwise() {
+        let ellipse = |mode: TextWrapMode| {
+            WrapObstacle::new(
+                30.0,
+                40.0,
+                40.0,
+                40.0,
+                &wrap_settings(mode, TextWrapSide::BothSides),
+            )
+            .with_ellipse()
+        };
+        // At y=40..50 the ellipse (centre y=60, ry=20) has half-chord 20*sqrt(3)/2 = 17.32.
+        let band = available_band(&[ellipse(TextWrapMode::Tight)], 0.0, 100.0, 40.0, 50.0);
+        assert_eq!(band.intervals.len(), 2);
+        assert!((band.intervals[0].1 - (50.0 - 17.320_508)).abs() <= 0.01);
+        assert!((band.intervals[1].0 - (50.0 + 17.320_508)).abs() <= 0.01);
+        let square = available_band(&[ellipse(TextWrapMode::Square)], 0.0, 100.0, 40.0, 50.0);
+        assert!((square.intervals[0].1 - 30.0).abs() <= EPS);
+        let contour = available_band(&[ellipse(TextWrapMode::Contour)], 0.0, 100.0, 40.0, 50.0);
+        assert_eq!(contour.intervals, band.intervals);
+        // Across the ellipse centre the chord is the full width: same as the bounds.
+        let center = available_band(&[ellipse(TextWrapMode::Tight)], 0.0, 100.0, 50.0, 70.0);
+        assert!((center.intervals[0].1 - 30.0).abs() <= EPS);
+        // A rectangular obstacle never tightens.
+        let rect = obstacle(
+            30.0,
+            40.0,
+            40.0,
+            40.0,
+            TextWrapMode::Tight,
+            TextWrapSide::BothSides,
+        );
+        let rect_band = available_band(&[rect], 0.0, 100.0, 40.0, 50.0);
+        assert!((rect_band.intervals[0].1 - 30.0).abs() <= EPS);
+
+        // Layout-level: with the obstacle tight against the left edge, the ellipse lets the line
+        // start at x=1.34 instead of x=0.. (square pushes it to x=20).
+        let text = "x\nx\nx\nx\nx\nx\nx";
+        let mut spec = frame(100.0, 200.0);
+        spec.wrap_obstacles = vec![WrapObstacle::new(
+            0.0,
+            40.0,
+            20.0,
+            40.0,
+            &wrap_settings(TextWrapMode::Tight, TextWrapSide::BothSides),
+        )
+        .with_ellipse()];
+        let tight = layout_one(text, &[], &spec);
+        let line_at_40 = tight
+            .lines
+            .iter()
+            .find(|line| (line.y - 40.0).abs() <= EPS)
+            .unwrap();
+        // Half-chord at y=40..50 for rx=10, ry=20, probe y=50 (ratio 0.5) is 8.66, so the right
+        // interval starts at 10 + 8.66 = 18.66.
+        assert!((line_at_40.x - 18.66).abs() <= 0.02, "x={}", line_at_40.x);
+        assert!(line_at_40.x < 20.0);
+        spec.wrap_obstacles = vec![obstacle(
+            0.0,
+            40.0,
+            20.0,
+            40.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let square_layout = layout_one(text, &[], &spec);
+        let square_at_40 = square_layout
+            .lines
+            .iter()
+            .find(|line| (line.y - 40.0).abs() <= EPS)
+            .unwrap();
+        assert!((square_at_40.x - 20.0).abs() <= EPS);
+    }
+
+    #[test]
+    fn wrap_handles_obstacles_outside_the_frame_jump_none_and_malformed_inputs() {
+        let text = "hello world foo bar baz qux quux corge grault garply waldo";
+        let plain = layout_one(text, &[], &frame(100.0, 200.0));
+
+        // Obstacles outside the frame's column or vertical extent have no effect.
+        for obs in [
+            obstacle(
+                200.0,
+                0.0,
+                50.0,
+                50.0,
+                TextWrapMode::Square,
+                TextWrapSide::BothSides,
+            ),
+            obstacle(
+                200.0,
+                0.0,
+                50.0,
+                50.0,
+                TextWrapMode::Jump,
+                TextWrapSide::BothSides,
+            ),
+            obstacle(
+                0.0,
+                0.0,
+                50.0,
+                50.0,
+                TextWrapMode::Square,
+                TextWrapSide::RightSide,
+            ),
+            obstacle(
+                0.0,
+                0.0,
+                50.0,
+                50.0,
+                TextWrapMode::Jump,
+                TextWrapSide::BothSides,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (index, obs) = obs;
+            // Index 2/3 sit over the frame, so only the "outside" cases (0/1) must be identical.
+            if index >= 2 {
+                continue;
+            }
+            let mut spec = frame(100.0, 200.0);
+            spec.wrap_obstacles = vec![obs];
+            let layout = layout_one(text, &[], &spec);
+            assert_eq!(
+                layout, plain,
+                "outside obstacle #{index} changed the layout"
+            );
+        }
+        // A Jump obstacle wholly below the frame does not affect the lines inside it.
+        let mut below = frame(100.0, 200.0);
+        below.wrap_obstacles = vec![obstacle(
+            0.0,
+            500.0,
+            50.0,
+            50.0,
+            TextWrapMode::Jump,
+            TextWrapSide::BothSides,
+        )];
+        assert_eq!(layout_one(text, &[], &below), plain);
+
+        // Any element with mode None is not an obstacle.
+        let mut none_spec = frame(100.0, 200.0);
+        none_spec.wrap_obstacles = vec![obstacle(
+            0.0,
+            0.0,
+            50.0,
+            100.0,
+            TextWrapMode::None,
+            TextWrapSide::BothSides,
+        )];
+        assert_eq!(layout_one(text, &[], &none_spec), plain);
+
+        // Malformed obstacles (NaN/infinity/zero size) are ignored instead of producing NaN geometry.
+        let mut malformed = frame(100.0, 200.0);
+        malformed.wrap_obstacles = vec![
+            WrapObstacle::new(
+                f32::NAN,
+                0.0,
+                10.0,
+                10.0,
+                &wrap_settings(TextWrapMode::Square, TextWrapSide::BothSides),
+            ),
+            WrapObstacle::new(
+                0.0,
+                0.0,
+                f32::INFINITY,
+                10.0,
+                &wrap_settings(TextWrapMode::Square, TextWrapSide::BothSides),
+            ),
+            WrapObstacle::new(
+                0.0,
+                0.0,
+                0.0,
+                10.0,
+                &wrap_settings(TextWrapMode::Square, TextWrapSide::BothSides),
+            ),
+        ];
+        let layout = layout_one(text, &[], &malformed);
+        assert_eq!(layout, plain);
+        assert_finite_layout(&layout);
+
+        // Malformed frame dimensions plus a real obstacle stay finite and terminate.
+        let mut malformed_frame = frame(f32::NAN, f32::NAN);
+        malformed_frame.padding_pt = [f32::NAN, -3.0, 2.0, f32::INFINITY];
+        malformed_frame.column_gutter_pt = f32::NAN;
+        malformed_frame.columns = 0;
+        malformed_frame.wrap_obstacles = vec![obstacle(
+            0.0,
+            0.0,
+            30.0,
+            30.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let layout = layout_one(text, &[], &malformed_frame);
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn wrap_keeps_the_historical_single_glyph_behavior_when_obstacles_are_elsewhere() {
+        // Column narrower than one glyph (5pt) with an unrelated obstacle on the page: the old
+        // engine places one glyph per line; the wrap engine must not drop the text or report
+        // truncation just because the content is wider than the interval.
+        let mut spec = frame(4.0, 100.0);
+        spec.wrap_obstacles = vec![obstacle(
+            50.0,
+            0.0,
+            10.0,
+            10.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let layout = layout_one("aaa bbb", &[], &spec);
+        assert_eq!(texts(&layout), vec!["a", "a", "a", "b", "b", "b"]);
+        assert!(!layout.overflow);
+        assert!(layout.lines.iter().all(|line| line.width <= 5.0 + EPS));
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn wrap_works_with_hyphenation_threaded_frames_columns_and_vertical_alignment() {
+        // Hyphenated long word wraps inside the left interval and never crosses the obstacle.
+        let obs = obstacle(
+            50.0,
+            0.0,
+            50.0,
+            20.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let mut hyphen = hyphen_frame(100.0, 120.0);
+        hyphen.hyphenate = true;
+        hyphen.wrap_obstacles = vec![obs];
+        let layout = layout_one(
+            "extraordinary internationalization acknowledgment",
+            &[],
+            &hyphen,
+        );
+        assert_lines_avoid_rect_obstacles(&layout, &hyphen.wrap_obstacles);
+        let beside: Vec<_> = layout.lines.iter().filter(|line| line.y < 20.0).collect();
+        assert!(!beside.is_empty());
+        assert!(beside.iter().all(|line| line.width <= 50.0 + EPS));
+
+        // Soft hyphens still break correctly inside a narrowed interval.
+        let mut soft = frame(100.0, 120.0);
+        soft.wrap_obstacles = vec![obstacle(
+            50.0,
+            0.0,
+            50.0,
+            20.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let soft_layout = layout_one("soft\u{ad}hyphen\u{ad}ation", &[], &soft);
+        assert_lines_avoid_rect_obstacles(&soft_layout, &soft.wrap_obstacles);
+        assert!(soft_layout.lines.iter().any(|line| {
+            line.spans.iter().any(|span| span.text.contains('-'))
+                || line.source_resume < "soft\u{ad}hyphen\u{ad}ation".len()
+        }));
+
+        // Threaded frames each get their own obstacles; text flows from the first (narrow) frame to
+        // the second (full-width) frame.
+        let first_obstacle = obstacle(
+            40.0,
+            0.0,
+            60.0,
+            100.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let mut first = frame(100.0, 40.0);
+        first.wrap_obstacles = vec![first_obstacle];
+        let second = frame(100.0, 100.0);
+        let text =
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron";
+        let layouts = layout_with_base(text, &base_style(), &[], &[first, second]);
+        assert_eq!(layouts.len(), 2);
+        assert_lines_avoid_rect_obstacles(&layouts[0], &[first_obstacle]);
+        assert!(layouts[0].lines.iter().all(|line| line.width <= 40.0 + EPS));
+        assert!(layouts[1].lines.iter().any(|line| line.width > 40.0 + EPS));
+        // A body line in the second frame is a continuation of the story (the first frame's text
+        // resumes in the second), so the combined source ranges cover the story.
+        let first_last = layouts[0].lines.last().unwrap();
+        let second_first = layouts[1].lines.first().unwrap();
+        assert!(second_first.source_start >= first_last.source_start);
+        assert!(second_first.source_resume > 0);
+
+        // Vertical alignment: centered text still avoids obstacles after the shift.
+        let obs = obstacle(
+            30.0,
+            0.0,
+            40.0,
+            100.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let mut centered = frame(100.0, 200.0);
+        centered.vertical_align = VerticalAlign::Center;
+        centered.wrap_obstacles = vec![obs];
+        let centered_layout = layout_one(
+            "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt",
+            &[],
+            &centered,
+        );
+        assert_lines_avoid_rect_obstacles(&centered_layout, &centered.wrap_obstacles);
+        assert_finite_layout(&centered_layout);
+        assert!(!centered_layout.lines.is_empty());
+        // The block is shifted down from the top (used height < 200 so Center shift > 0).
+        assert!(centered_layout.lines[0].y > 0.0);
+
+        // Multi-column + obstacles: no line overlaps the obstacle and the story continues into the
+        // second column.
+        let mut columns = frame(120.0, 60.0);
+        columns.columns = 2;
+        columns.column_gutter_pt = 10.0;
+        columns.wrap_obstacles = vec![obstacle(
+            0.0,
+            0.0,
+            30.0,
+            30.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let columns_layout = layout_one(
+            "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv ww xx yy zz",
+            &[],
+            &columns,
+        );
+        assert_lines_avoid_rect_obstacles(&columns_layout, &columns.wrap_obstacles);
+        assert!(columns_layout.lines.iter().any(|line| line.column == 1));
+    }
+
+    #[test]
+    fn wrap_preserves_auto_shrink_and_fit_height_measurement() {
+        // Auto-shrink: the right interval is only 40pt wide and the frame is short, so the engine
+        // must shrink the font until all lines fit; the obstacle must still be avoided.
+        let obs = obstacle(
+            0.0,
+            0.0,
+            60.0,
+            100.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        );
+        let mut spec = frame(100.0, 100.0);
+        spec.auto_shrink = true;
+        spec.wrap_obstacles = vec![obs];
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+        let layout = layout_one(text, &[], &spec);
+        assert!(!layout.overflow, "auto-shrink should fit the text");
+        assert!(layout.font_size <= 10.0 + EPS);
+        assert_finite_layout(&layout);
+        assert_lines_avoid_rect_obstacles(&layout, &spec.wrap_obstacles);
+        for line in &layout.lines {
+            for span in &line.spans {
+                assert!(span.x >= 60.0 - 0.01);
+            }
+        }
+
+        // A frame with a huge obstacle covering the entire width eventually emits overflow lines
+        // below the obstacle instead of looping forever.
+        let mut blocked = frame(100.0, 50.0);
+        blocked.wrap_obstacles = vec![obstacle(
+            0.0,
+            0.0,
+            100.0,
+            20.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        let layout = layout_one("aaaa\nbbbb\ncccc\ndddd\neeee\nffff", &[], &blocked);
+        assert!(layout.overflow);
+        assert_finite_layout(&layout);
+        assert_lines_avoid_rect_obstacles(&layout, &blocked.wrap_obstacles);
+        assert!(layout.lines.iter().all(|line| line.y >= 20.0 - EPS));
+    }
+
+    #[test]
+    fn wrap_grid_never_overlaps_rect_obstacles_or_produces_nonfinite_geometry() {
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+        let modes = [
+            TextWrapMode::Square,
+            TextWrapMode::Tight,
+            TextWrapMode::Contour,
+            TextWrapMode::Jump,
+        ];
+        let sides = [
+            TextWrapSide::BothSides,
+            TextWrapSide::LeftSide,
+            TextWrapSide::RightSide,
+            TextWrapSide::LargestGap,
+        ];
+        for mode in modes {
+            for side in sides {
+                for x in [0.0_f32, 15.0, 35.0, 60.0, 90.0, 150.0] {
+                    for y in [0.0_f32, 25.0, 60.0, 120.0] {
+                        let mut spec = frame(100.0, 70.0);
+                        spec.wrap_obstacles = vec![obstacle(x, y, 25.0, 35.0, mode, side)];
+                        let layout = layout_one(text, &[], &spec);
+                        assert_finite_layout(&layout);
+                        assert_lines_avoid_rect_obstacles(&layout, &spec.wrap_obstacles);
+                        if layout.overflow {
+                            assert!(layout.has_more);
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -1,5 +1,137 @@
 # Changelog
 
+## [1.9.0] — Affinity-inspired layout controls, text wrap & Word DOCX import (2026-12-15)
+
+A compatibility-preserving feature release built on the v1.8.0 single-click-editing tree. Existing
+`.oxpub` files load with all new fields defaulted to the old behavior.
+
+### Artistic text and frame-to-text auto-size
+- New `TextAutoSize { Fixed, FitHeight, FitBoth }` on every TextFrame plus an `artistic` flag
+  (serde defaults keep legacy files Fixed/non-artistic).
+- **Insert → Artistic Text (auto-size)** creates a no-wrap heading/caption frame that immediately
+  enters editing, like Heading/Body Text. The Inspector **Text & Typography** section now offers
+  **Frame text / Artistic** and **Auto-size: Fixed frame size / Fit frame height to text / Fit frame
+  to text (W & H)**; the existing auto-shrink option is labelled **Fit text to frame (shrink font)**.
+- A canvas auto-size pass runs before layout and hit-testing on idle frames: FitHeight keeps width
+  and fits all wrapped lines across columns; FitBoth measures natural unwrapped size (explicit
+  newlines only, longest line + padding); empty text gets one base line height. The pass skips
+  active drags and is idempotent; it never moves x/y or rotation. Auto-size and Artistic apply only
+  to standalone single-frame stories; linked chains ignore them (the preference returns if unlinked).
+- `FlowFrameSpec.no_wrap` makes the rich engine break only at explicit newlines for artistic text;
+  `renders_with_rich_path` routes artistic/auto-size frames through the shared rich layout, so
+  canvas, click mapping, preflight and PDF agree. New engine APIs:
+  `text_frame_auto_size_active`, `text_frame_artistic_active`, `text_frame_natural_size`,
+  `autosize_text_frames_on_page`.
+- Content hashing for dirty/undo tracking now includes `artistic`/`auto_size`.
+
+### Overlapping-object cycling and inside-group selection
+- **Alt+click** cycles focused visible/editable objects under the pointer from topmost to deepest
+  and wraps; groups count as one unit when Auto-select inside groups is off. While Alt is held the
+  canvas outlines the next target; the status bar reports `Selected 'name' (n/total overlapping ·
+  Alt+click cycles)`. Alt+click press does not start a drag and ends inline text editing; clicks
+  inside the active TextEdit remain owned by the editor.
+- **Ctrl+click** a grouped object leaf-selects that member (Inspector shows the individual object)
+  for property editing; **View → Interaction & Snapping… → Auto-select objects inside groups**
+  makes a plain click do the same. A new `select_leaf_single` helper selects exactly one member
+  without expanding the group. Dragging/resizing a leaf-selected member still expands to and
+  transforms the whole group (groups cannot be torn apart accidentally); Shift+click keeps whole
+  group multi-select. Group selection stays the default when Auto-select is off.
+
+### Interaction & Snapping manager
+- New persisted `StudioSettings` preferences: magnetic-snapping master, snap threshold (screen px,
+  clamped 2–24), and per-candidate toggles for **Page edges, Page centres, Margins, Column & row
+  layout guides, Ruler guides, Alignment grid, Object edges, Object centres**, plus Auto-select
+  inside groups. The View menu exposes the master toggle and a new **Interaction & Snapping…**
+  window with all controls, a threshold slider and Reset; changes save immediately.
+- Move-drag snapping now builds X/Y candidates through filtered collectors; grid candidates are
+  independent of whether the alignment grid is painted, guide candidates require their guide layer
+  to be visible, and object targets honour edge/centre toggles. The threshold uses the user's
+  screen-pixel value converted by zoom instead of a fixed document threshold. Live snaps still draw
+  the existing rose guide lines, and the manager explains what each target means.
+- New-guide creation (ruler drags) uses the same candidates and threshold, so guides snap to page,
+  margins, centres, guide/layout grids and the alignment grid according to the active toggles.
+- Pure helpers (`snap_threshold_doc`, `alignment_grid_step_pt`, `collect_x_snap_targets`,
+  `collect_y_snap_targets`, `push_grid_snap_targets`, `snap_guide_position`, `next_overlap_index`)
+  are unit-tested.
+
+### Object text wrap
+- New `TextWrapSettings` on every `LayoutElement` (mode, side, top/bottom/left/right distance;
+  defaults mode None, side BothSides, 6 pt distances), with
+  `TextWrapMode { None, Square, Tight, Contour, Jump }` and
+  `TextWrapSide { BothSides, LeftSide, RightSide, LargestGap }`.
+- Inspector → **Text Wrap** works for selected pictures, shapes, text frames and tables. Mode None
+  turns wrapping off; Square uses the object's (rotated) bounds expanded by distances; Tight uses
+  an Ellipse/Circle chord where applicable and bounds otherwise; Contour approximates an
+  Ellipse/Circle outline and falls back to bounds for images/frames/other shapes; Jump makes text
+  skip the obstacle's full vertical band. Sides restrict/resolve the available interval per line;
+  BothSides makes both intervals eligible and alignment (or LargestGap) chooses one. A Reset button
+  restores 6 pt distances.
+- The shared rich engine now does wrap-aware line layout (single-frame, multi-frame/threaded,
+  columns, hyphenation, justification, auto-shrink and auto-size included). `text_story` collects
+  obstacles from the same page (or master) into frame-local coordinates, excluding the frame's own
+  story, hidden/locked objects and hidden layers; `page_has_text_wrap_obstacles` routes otherwise
+  plain frames through the rich engine. Canvas (main paint), preflight and both PDF paths use the
+  same wrapped layout; the legacy inline-editor overlay and dimmed master underlay do not preview
+  wrapping (documented residual).
+- New rich API: `WrapObstacle`, `FlowFrameSpec.wrap_obstacles`; `text_story` APIs
+  `page_has_text_wrap_obstacles` and the existing layout APIs now carry wrap data.
+
+### Editable Word DOCX import
+- **File → Import Word Document (.docx)…** (and drag-drop `.docx` files) imports into a new
+  editable tab, marks it as unsaved work, and opens a scrollable **Word Import Report** when the
+  importer emits approximation/skip warnings. A new `docx_import` module (ZIP + quick-xml) provides
+  `DocxImportOptions`, `DocxImportResult`, `import_docx` and `import_docx_bytes`.
+- Supported: page size/orientation/margins/gutter and page-numbering start; page/column breaks,
+  pageBreakBefore and next/continuous/odd/even section breaks; paragraphs mapped to independent
+  editable frames with docDefaults + paragraph styles (basedOn) + direct pPr, alignment, spacing,
+  indents, line rules, heading fallback sizes; inline runs (bold/italic/underline/strike/font/size/
+  colour, theme fonts, character styles, direct overrides, hyperlinks, tabs, breaks, symbols);
+  imported paragraph styles registered and linked, per-run differences stored as deduplicated
+  character-style overrides; bullet/decimal/letter/roman lists with multilevel counters; tables
+  reconstructed with grid widths, row heights, gridSpan/vMerge merges, shading, borders, cell
+  padding/alignment and dominant-run cell formats; inline and anchored images extracted as assets
+  (deduped, PNG/JPEG/GIF/BMP/TIFF/WebP plus sniffing) with extent/pixel sizing and anchor offsets;
+  simple default headers/footers mapped to master frames with `{#page}`/`{#total}` token fields;
+  readable-text fallbacks for text boxes, equations, SmartArt, footnotes/endnotes; tracked
+  insertions kept/deletions omitted; repair+validate before returning the document.
+- Explicitly warned/approximated: first-line/hanging indents, tab stops, superscripts/caps and most
+  paragraph shading/borders/character spacing; Word table styles, header-row repeat, nested tables
+  and figures inside cells; tables never split across pages and may overflow; image crop/rotation/
+  alpha-contour wrap; first/even headers and non-final section setups; field results in the body;
+  footnote/endnote content appended as plain text; equations/SmartArt/text boxes lose styling;
+  charts/OLE/shapes without text skipped; comments/custom XML/watermarks/macros/encrypted DOCX and
+  binary `.doc`. Known hard caps (500 pages default/10k max, 25k elements, 512×512 table, 200 unique
+  warnings shown) protect memory. Paragraph frames are fixed-height estimates today (auto-height
+  fitting is isolated in `paragraph_frame_height`/`make_text_frame_payload` for a later pass).
+
+### Verification
+- **415 tests passed, 0 failed**; fmt and clippy clean (full count re-checked on the final tree).
+- Live GUI verification (`target/release/ui-verification-v190/`): fixture with artistic heading and
+  overlapping grouped/ungrouped shapes; artistic heading edited from `Growing Heading` to
+  `Growing qqHeading` and its auto-size frame grew live; Alt+click selected `Blue Top` (1/2 then
+  group 2/2) and wrapped; Ctrl+click and Auto-select leaf-selected the grouped red member; the
+  Interaction & Snapping manager opened with all candidate toggles; a shape drag snapped its X to
+  the 0.50 in margin; a plain paragraph wrapped beside a Square-mode ellipse with the new Text Wrap
+  Inspector controls; Word import of a python-docx report produced 2 pages, 7 text frames, 1 table
+  and 1 extracted image with run formatting, merged/shaded table cells and a warnings report.
+- Installer smoke: silent install → `oxide-diag 1.9.0` → uninstall (final artifact verification
+  recorded in the release notes/evidence README).
+
+### Known residuals (also in README)
+- Artistic/auto-size: single-frame stories only; auto-size overrides manual resize while active;
+  editor overlay and dimmed master underlay remain plain-layout previews; FitBoth natural width
+  can become very wide; model/engine dimension and line caps still apply.
+- Selection: Alt+click does not drag-duplicate or select locked/hidden objects; leaf-selected group
+  members still transform the whole group; Auto-select is global app preference, off by default.
+- Snapping: candidate toggles cover move drags and new guides, not resize handles; no profiles;
+  guide candidates require visible guide layers; grid snapping can work while the grid is hidden.
+- Text wrap: line-level interval approximation, not contour tracing or alpha sampling; BothSides
+  picks one interval per line using alignment/largest gap rather than filling two columns; inline
+  editor and tables do not preview wrapping; obstacle collection is same-page only.
+- DOCX: structural editable conversion, not 1:1 Word layout; independent paragraph frames do not
+  reflow across paragraphs/pages; line breaks use the approximate measurer; see the report and
+  README for the full support matrix. PDF/IDML/RTF import remain out of scope.
+
 ## [1.8.0] — Publisher-style single-click text editing (2026-12-15)
 
 Makes text frames directly editable the way Publisher is: a single click inside the text places

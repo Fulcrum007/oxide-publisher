@@ -5,6 +5,7 @@
 //! entry point (`src/main.rs`) is intentionally thin.
 
 pub mod app;
+pub mod docx_import;
 pub mod find_replace;
 pub mod icons;
 pub mod imposition;

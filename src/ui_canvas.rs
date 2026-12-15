@@ -107,6 +107,51 @@ impl OxidePublisherApp {
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let canvas_rect = response.rect;
         let pal = self.palette();
+        // Affinity-style frame-to-text sizing: keep standalone auto-size/artistic text frames in
+        // sync with their content before layout, hit-testing and painting. Skip while a drag is in
+        // flight so a manual handle drag is not fought mid-gesture; the next idle frame re-fits.
+        if self.active_drag.is_none() {
+            let page_index = self.doc.active_page_idx;
+            let editing_master = self.doc.editing_master_page;
+            let has_auto_size = {
+                let elements = if editing_master {
+                    &self.doc.master_page.elements
+                } else {
+                    self.doc
+                        .pages
+                        .get(page_index)
+                        .map(|p| &p.elements)
+                        .unwrap_or(&self.doc.master_page.elements)
+                };
+                elements.iter().any(|(&id, elem)| {
+                    matches!(
+                        elem.payload,
+                        ElementPayload::TextFrame { auto_size, .. }
+                            if auto_size != crate::model::TextAutoSize::Fixed
+                    ) && crate::text_story::text_frame_auto_size_active(elements, id)
+                })
+            };
+            if has_auto_size {
+                // The measurer borrows the font-family set; clone it so the document can be
+                // mutated by the auto-size pass in the same frame.
+                let valid_families = self.valid_font_families.clone();
+                let measurer = EguiRichTextMeasurer {
+                    ctx: ui.ctx(),
+                    valid_font_families: &valid_families,
+                    zoom: self.viewport.zoom,
+                };
+                let changed = crate::text_story::autosize_text_frames_on_page(
+                    &mut self.doc,
+                    page_index,
+                    editing_master,
+                    &measurer,
+                );
+                if changed > 0 {
+                    self.preflight_dirty = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         // v1.6.1: while editing a threaded story, the inline editor follows the caret into the
         // linked frame that contains it. Resolve the anchor before painting so only that frame's
         // rich text is suppressed in favour of the editor overlay.
@@ -2418,7 +2463,9 @@ impl OxidePublisherApp {
 
                     // v1.6: frames with inline runs, hyphenation or flow links use the shared
                     // rich/threaded engine; plain frames keep the legacy text_layout path below.
-                    let rich_layout = if crate::text_story::renders_with_rich_path(elem) {
+                    let rich_layout = if crate::text_story::renders_with_rich_path(elem)
+                        || crate::text_story::page_has_text_wrap_obstacles(&self.doc, elements_map)
+                    {
                         let measurer = EguiRichTextMeasurer {
                             ctx: ui.ctx(),
                             valid_font_families: &self.valid_font_families,
@@ -4435,6 +4482,8 @@ impl OxidePublisherApp {
                         hyphenate: false,
                         flow_prev: None,
                         flow_next: None,
+                        artistic: false,
+                        auto_size: crate::model::TextAutoSize::Fixed,
                     },
                     ToolKind::Table => ElementPayload::Table {
                         rows: 3,
@@ -4613,6 +4662,7 @@ impl OxidePublisherApp {
                     locked: false,
                     visible: true,
                     layer_id: self.doc.active_layer_id,
+                    text_wrap: Default::default(),
                     payload,
                 };
 
@@ -4658,6 +4708,7 @@ impl OxidePublisherApp {
             let mut hover_handle_cursor: Option<egui::CursorIcon> = None;
             let mut hover_text_interior = false;
             let mut hover_text_border_frame: Option<ElementId> = None;
+            let mut alt_cycle_hover: Option<ElementId> = None;
             if let Some(hover_pos) = response.hover_pos() {
                 let doc_pos = self.viewport.screen_to_doc(hover_pos);
                 // Handles/crop brackets of the selected editable element (crop mode uses the same points).
@@ -4671,12 +4722,18 @@ impl OxidePublisherApp {
                 let in_editor_rect = inline_editor_screen_rect
                     .map(|r| r.contains(hover_pos))
                     .unwrap_or(false);
+                if hover_mods.alt && !in_editor_rect {
+                    alt_cycle_hover = self
+                        .alt_cycle_target(doc_pos)
+                        .map(|(candidate, _, _)| candidate);
+                }
                 if hover_handle_cursor.is_none()
                     && !self.is_crop_mode
                     && !in_editor_rect
                     && !hover_mods.shift
                     && !hover_mods.ctrl
                     && !hover_mods.command
+                    && !hover_mods.alt
                 {
                     if let Some((id, interior)) = self.editable_text_frame_zone_at(doc_pos) {
                         if interior {
@@ -4742,6 +4799,18 @@ impl OxidePublisherApp {
                         .expand(1.0_f32);
                     ui.painter()
                         .rect_stroke(r, RADIUS_SM, egui::Stroke::new(1.2_f32, pal.accent));
+                }
+            }
+            // While Alt is held, outline the object an Alt+click would select next, so cycling
+            // through stacked objects is predictable before committing the click.
+            if let Some(id) = alt_cycle_hover {
+                if let Some(elem) = self.current_canvas_page().elements.get(&id) {
+                    let r = self
+                        .viewport
+                        .doc_rect_to_screen(elem.rotated_aabb())
+                        .expand(3.0_f32);
+                    ui.painter()
+                        .rect_stroke(r, RADIUS_SM, egui::Stroke::new(1.6_f32, pal.accent));
                 }
             }
 
@@ -4937,55 +5006,79 @@ impl OxidePublisherApp {
                                 .map(|elem| (id, elem.rect(), elem.rotation_deg))
                         });
                         if let Some((id, e_rect, e_rot)) = hit {
-                            if self.selected_id != Some(id) {
-                                if self.is_crop_mode {
-                                    self.exit_crop_mode();
-                                    self.notify("Crop applied");
-                                }
+                            // Alt+click is a select-behind/cycle gesture: don't start a drag or
+                            // change selection on press; the release click handler picks the next
+                            // overlapping candidate.
+                            if ui.input(|i| i.modifiers.alt) {
+                                self.clear_inline_editors();
                                 self.active_drag = None;
+                                self.active_crop_handle = None;
+                                self.crop_initial_full_rect = None;
+                                self.selected_user_guide = None;
+                                handled_press = true;
                             }
-                            self.clear_inline_editors();
-                            self.selected_user_guide = None;
-                            if !self.selected_ids.contains(&id) {
-                                self.select_single(Some(id));
-                            } else {
-                                self.selected_id = Some(id);
-                            }
-                            // Group drags move every editable group member together (locked/layer-locked/
-                            // hidden members are never added by the canvas).
-                            self.expand_selected_group_for_canvas();
-                            let multi_origins: Vec<(ElementId, f32, f32)> = {
-                                let page = if self.doc.editing_master_page {
-                                    &self.doc.master_page
+                            if !handled_press {
+                                if self.selected_id != Some(id) {
+                                    if self.is_crop_mode {
+                                        self.exit_crop_mode();
+                                        self.notify("Crop applied");
+                                    }
+                                    self.active_drag = None;
+                                }
+                                self.clear_inline_editors();
+                                self.selected_user_guide = None;
+                                let press_mods = ui.input(|i| i.modifiers);
+                                let deep_select_member = self.doc.element_groups.contains_key(&id)
+                                    && (press_mods.ctrl
+                                        || press_mods.command
+                                        || (self.studio_settings.auto_select_inside_groups
+                                            && !press_mods.shift));
+                                if !self.selected_ids.contains(&id) {
+                                    if deep_select_member {
+                                        self.select_leaf_single(Some(id));
+                                    } else {
+                                        self.select_single(Some(id));
+                                    }
                                 } else {
-                                    &self.doc.pages[self.doc.active_page_idx]
+                                    self.selected_id = Some(id);
+                                }
+                                // Group drags move every editable group member together (locked/
+                                // layer-locked/hidden members are never added by the canvas), even
+                                // when a member is leaf-selected for property editing.
+                                self.expand_selected_group_for_canvas();
+                                let multi_origins: Vec<(ElementId, f32, f32)> = {
+                                    let page = if self.doc.editing_master_page {
+                                        &self.doc.master_page
+                                    } else {
+                                        &self.doc.pages[self.doc.active_page_idx]
+                                    };
+                                    self.selected_ids
+                                        .iter()
+                                        .filter_map(|&mid| {
+                                            page.elements
+                                                .get(&mid)
+                                                .filter(|e| {
+                                                    e.visible
+                                                        && !e.locked
+                                                        && self.layer_visible_by_id(e.layer_id)
+                                                        && !self.layer_locked_by_id(e.layer_id)
+                                                })
+                                                .map(|e| (mid, e.x, e.y))
+                                        })
+                                        .collect()
                                 };
-                                self.selected_ids
-                                    .iter()
-                                    .filter_map(|&mid| {
-                                        page.elements
-                                            .get(&mid)
-                                            .filter(|e| {
-                                                e.visible
-                                                    && !e.locked
-                                                    && self.layer_visible_by_id(e.layer_id)
-                                                    && !self.layer_locked_by_id(e.layer_id)
-                                            })
-                                            .map(|e| (mid, e.x, e.y))
-                                    })
-                                    .collect()
-                            };
-                            self.snapshot_for_undo();
-                            self.active_drag = Some(ActiveDragState {
-                                initial_mouse_doc: mouse_doc,
-                                initial_elem_rect: e_rect,
-                                initial_rotation: e_rot,
-                                handle: None,
-                                multi_origins,
-                                multi_resize: Vec::new(),
-                                multi_resize_all_locked: false,
-                            });
-                            handled_press = true;
+                                self.snapshot_for_undo();
+                                self.active_drag = Some(ActiveDragState {
+                                    initial_mouse_doc: mouse_doc,
+                                    initial_elem_rect: e_rect,
+                                    initial_rotation: e_rot,
+                                    handle: None,
+                                    multi_origins,
+                                    multi_resize: Vec::new(),
+                                    multi_resize_all_locked: false,
+                                });
+                                handled_press = true;
+                            }
                         }
                     }
 
@@ -5173,10 +5266,18 @@ impl OxidePublisherApp {
                         // head (where the ordinary selection branch would keep the editor alive).
                         if !inside_active_editor
                             && self.editing_text_id.is_some()
-                            && (modifiers.shift || modifiers.ctrl || modifiers.command)
+                            && (modifiers.shift
+                                || modifiers.ctrl
+                                || modifiers.command
+                                || modifiers.alt)
                         {
                             self.clear_inline_editors();
                         }
+                        let alt_cycle_click = if modifiers.alt && !inside_active_editor {
+                            self.alt_cycle_target(doc_pos)
+                        } else {
+                            None
+                        };
                         // Text-frame border (inside band, or the just-outside band on empty canvas):
                         // a selection/move gesture, not text editing. It also ends inline editing
                         // first, even when the border belongs to the selected story head.
@@ -5200,6 +5301,7 @@ impl OxidePublisherApp {
                             && !modifiers.shift
                             && !modifiers.ctrl
                             && !modifiers.command
+                            && !modifiers.alt
                         {
                             match self.editable_text_frame_zone_at(doc_pos) {
                                 Some((frame_id, true)) => {
@@ -5229,6 +5331,7 @@ impl OxidePublisherApp {
                             && !modifiers.shift
                             && !modifiers.ctrl
                             && !modifiers.command
+                            && !modifiers.alt
                         {
                             self.single_click_text_edit_target(doc_pos, ui.ctx())
                         } else {
@@ -5236,6 +5339,18 @@ impl OxidePublisherApp {
                         };
                         if inside_active_editor {
                             // The inline TextEdit owns this click (caret, selection, word-select).
+                        } else if let Some((cycle_id, cycle_index, cycle_total)) = alt_cycle_click {
+                            self.select_overlap_candidate(cycle_id);
+                            let name = self
+                                .current_canvas_page()
+                                .elements
+                                .get(&cycle_id)
+                                .map(|e| e.name.clone())
+                                .unwrap_or_else(|| "Object".to_string());
+                            self.notify(format!(
+                                "Selected '{}'  ({}/{} overlapping · Alt+click cycles)",
+                                name, cycle_index, cycle_total
+                            ));
                         } else if let Some(frame_id) = border_frame {
                             self.selected_user_guide = None;
                             self.active_drag = None;
@@ -5302,7 +5417,19 @@ impl OxidePublisherApp {
                                         self.normalize_group_selection_after_toggle(hit_id);
                                     }
                                 } else {
-                                    self.select_single(Some(hit_id));
+                                    // Ctrl/Cmd+click always picks a member inside a group; a plain
+                                    // click does too when Auto-select inside groups is enabled.
+                                    let deep_select_member = self
+                                        .doc
+                                        .element_groups
+                                        .contains_key(&hit_id)
+                                        && (ui.input(|i| i.modifiers.ctrl || i.modifiers.command)
+                                            || self.studio_settings.auto_select_inside_groups);
+                                    if deep_select_member {
+                                        self.select_leaf_single(Some(hit_id));
+                                    } else {
+                                        self.select_single(Some(hit_id));
+                                    }
                                 }
                             } else if self.press_on_locked_selected(pos, doc_pos) {
                                 // Locked selected element: keep the selection. Dragging its (hidden) handle area
@@ -5503,15 +5630,17 @@ impl OxidePublisherApp {
                         }
                     } else if let Some(id) = self.selected_id.filter(|_| active_transform_drag) {
                         let cur_mouse = self.mouse_doc_pos;
-                        let page = if self.doc.editing_master_page {
-                            &mut self.doc.master_page
-                        } else {
-                            &mut self.doc.pages[self.doc.active_page_idx]
-                        };
                         // Snap targets use each object's visual (rotated) AABB and ignore objects on
-                        // hidden/locked layers.
+                        // hidden/locked layers. Build the axis-independent target bases before
+                        // borrowing the page mutably; grid candidates are appended once the
+                        // dragged edge positions are known inside the move arm.
                         let other_elem_rects: Vec<egui::Rect> =
-                            if drag.handle.is_none() && self.magnetic_snapping {
+                            if drag.handle.is_none() && self.studio_settings.magnetic_snapping {
+                                let page = if self.doc.editing_master_page {
+                                    &self.doc.master_page
+                                } else {
+                                    &self.doc.pages[self.doc.active_page_idx]
+                                };
                                 page.elements
                                     .iter()
                                     .filter(|(&oid, oe)| {
@@ -5531,6 +5660,34 @@ impl OxidePublisherApp {
                             } else {
                                 Vec::new()
                             };
+                        let snap_base_x =
+                            if drag.handle.is_none() && self.studio_settings.magnetic_snapping {
+                                collect_x_snap_targets(
+                                    &self.studio_settings,
+                                    &self.doc,
+                                    page_dim,
+                                    &other_elem_rects,
+                                )
+                            } else {
+                                Vec::new()
+                            };
+                        let snap_base_y =
+                            if drag.handle.is_none() && self.studio_settings.magnetic_snapping {
+                                collect_y_snap_targets(
+                                    &self.studio_settings,
+                                    &self.doc,
+                                    page_dim,
+                                    &other_elem_rects,
+                                )
+                            } else {
+                                Vec::new()
+                            };
+                        let snap_grid_unit = self.doc.unit_system;
+                        let page = if self.doc.editing_master_page {
+                            &mut self.doc.master_page
+                        } else {
+                            &mut self.doc.pages[self.doc.active_page_idx]
+                        };
                         if let Some(elem) = page.elements.get_mut(&id) {
                             match drag.handle {
                                 Some(ResizeHandle::RotateStalk) => {
@@ -5724,7 +5881,7 @@ impl OxidePublisherApp {
                                     let mut dx = cur_mouse.x - drag.initial_mouse_doc.x;
                                     let mut dy = cur_mouse.y - drag.initial_mouse_doc.y;
 
-                                    if self.magnetic_snapping {
+                                    if self.studio_settings.magnetic_snapping {
                                         let base_aabb = rotated_rect_aabb(
                                             drag.initial_elem_rect,
                                             drag.initial_rotation,
@@ -5733,57 +5890,21 @@ impl OxidePublisherApp {
                                         let cand_r = base_aabb.right() + dx;
                                         let cand_t = base_aabb.top() + dy;
                                         let cand_b = base_aabb.bottom() + dy;
-                                        let snap_thresh =
-                                            (8.5_f32 / self.viewport.zoom).clamp(4.0_f32, 16.0_f32);
+                                        let snap_thresh = snap_threshold_doc(
+                                            self.studio_settings.snap_threshold_px,
+                                            self.viewport.zoom,
+                                        );
 
-                                        // Comprehensive X targets: Page, Margins, Center, Guides, Grid, and Other Objects
-                                        let mut targets_x: Vec<f32> = vec![
-                                            0.0_f32,
-                                            self.doc.margins.inside_left,
-                                            page_dim.x * 0.5_f32,
-                                            (self.doc.margins.inside_left + page_dim.x
-                                                - self.doc.margins.outside_right)
-                                                * 0.5_f32,
-                                            page_dim.x - self.doc.margins.outside_right,
-                                            page_dim.x,
-                                        ];
-                                        if self.doc.guides.show_columns
-                                            && self.doc.guides.columns_count > 1
-                                        {
-                                            let cols = self.doc.guides.columns_count as f32;
-                                            let gutter = self.doc.guides.column_gutter_pt;
-                                            let usable_w = page_dim.x
-                                                - self.doc.margins.inside_left
-                                                - self.doc.margins.outside_right;
-                                            let col_w =
-                                                (usable_w - (gutter * (cols - 1.0_f32))) / cols;
-                                            for c in 0..self.doc.guides.columns_count {
-                                                let lx = self.doc.margins.inside_left
-                                                    + c as f32 * (col_w + gutter);
-                                                targets_x.push(lx);
-                                                targets_x.push(lx + col_w);
-                                                targets_x.push(lx + col_w * 0.5_f32);
-                                            }
-                                        }
-                                        for ug in &self.doc.user_guides {
-                                            if ug.orientation == GuideOrientation::Vertical {
-                                                targets_x.push(ug.position_pt);
-                                            }
-                                        }
-                                        if self.show_grid {
-                                            let step_pt = match self.doc.unit_system {
-                                                UnitSystem::Inches => 18.0_f32,
-                                                UnitSystem::Millimeters => 5.0_f32 * POINTS_PER_MM,
-                                                UnitSystem::Points => 18.0_f32,
-                                            };
-                                            targets_x.push((cand_l / step_pt).round() * step_pt);
-                                            targets_x.push((cand_r / step_pt).round() * step_pt);
-                                        }
-                                        for r in &other_elem_rects {
-                                            targets_x.push(r.min.x);
-                                            targets_x.push(r.center().x);
-                                            targets_x.push(r.max.x);
-                                        }
+                                        // Candidate targets are filtered by the Interaction & Snapping
+                                        // manager: page/margins/guides/grid/object edges/centres.
+                                        let mut targets_x = snap_base_x.clone();
+                                        push_grid_snap_targets(
+                                            &self.studio_settings,
+                                            snap_grid_unit,
+                                            cand_l,
+                                            cand_r,
+                                            &mut targets_x,
+                                        );
 
                                         if let Some((snapped_dx, tx)) = snap_axis_delta(
                                             base_aabb,
@@ -5796,56 +5917,14 @@ impl OxidePublisherApp {
                                             self.active_snap_lines_x.push(tx);
                                         }
 
-                                        // Comprehensive Y targets: Page, Margins, Middle, Row Guides, Guides, Grid, and Other Objects
-                                        let mut targets_y: Vec<f32> = vec![
-                                            0.0_f32,
-                                            self.doc.margins.top,
-                                            page_dim.y * 0.5_f32,
-                                            (self.doc.margins.top + page_dim.y
-                                                - self.doc.margins.bottom)
-                                                * 0.5_f32,
-                                            page_dim.y - self.doc.margins.bottom,
-                                            page_dim.y,
-                                        ];
-                                        if self.doc.guides.show_columns
-                                            && self.doc.guides.row_guides_count > 1
-                                        {
-                                            let rows = self.doc.guides.row_guides_count as f32;
-                                            let gutter = self.doc.guides.row_gutter_pt;
-                                            let usable_h = page_dim.y
-                                                - self.doc.margins.top
-                                                - self.doc.margins.bottom;
-                                            let row_h = ((usable_h - (gutter * (rows - 1.0_f32)))
-                                                / rows)
-                                                .max(10.0);
-                                            for r in 0..self.doc.guides.row_guides_count {
-                                                let ty = self.doc.margins.top
-                                                    + r as f32 * (row_h + gutter);
-                                                let by = ty + row_h;
-                                                targets_y.push(ty);
-                                                targets_y.push(by);
-                                                targets_y.push(ty + row_h * 0.5_f32);
-                                            }
-                                        }
-                                        for ug in &self.doc.user_guides {
-                                            if ug.orientation == GuideOrientation::Horizontal {
-                                                targets_y.push(ug.position_pt);
-                                            }
-                                        }
-                                        if self.show_grid {
-                                            let step_pt = match self.doc.unit_system {
-                                                UnitSystem::Inches => 18.0_f32,
-                                                UnitSystem::Millimeters => 5.0_f32 * POINTS_PER_MM,
-                                                UnitSystem::Points => 18.0_f32,
-                                            };
-                                            targets_y.push((cand_t / step_pt).round() * step_pt);
-                                            targets_y.push((cand_b / step_pt).round() * step_pt);
-                                        }
-                                        for r in &other_elem_rects {
-                                            targets_y.push(r.min.y);
-                                            targets_y.push(r.center().y);
-                                            targets_y.push(r.max.y);
-                                        }
+                                        let mut targets_y = snap_base_y.clone();
+                                        push_grid_snap_targets(
+                                            &self.studio_settings,
+                                            snap_grid_unit,
+                                            cand_t,
+                                            cand_b,
+                                            &mut targets_y,
+                                        );
 
                                         if let Some((snapped_dy, ty)) = snap_axis_delta(
                                             base_aabb,
@@ -6797,22 +6876,14 @@ impl OxidePublisherApp {
         if let Some(orient) = self.dragging_new_guide {
             match orient {
                 GuideOrientation::Horizontal => {
-                    let mut y = self.mouse_doc_pos.y;
-                    if self.magnetic_snapping {
-                        let snap_thresh = 8.0_f32 / self.viewport.zoom;
-                        for &ty in &[
-                            0.0_f32,
-                            self.doc.margins.top,
-                            page_dim.y * 0.5_f32,
-                            page_dim.y - self.doc.margins.bottom,
-                            page_dim.y,
-                        ] {
-                            if (y - ty).abs() < snap_thresh {
-                                y = ty;
-                                break;
-                            }
-                        }
-                    }
+                    let y = snap_guide_position(
+                        self.mouse_doc_pos.y,
+                        true,
+                        self.viewport.zoom,
+                        &self.studio_settings,
+                        &self.doc,
+                        page_dim,
+                    );
                     let s_y = self.viewport.doc_to_screen(egui::pos2(0.0_f32, y)).y;
                     painter.line_segment(
                         [
@@ -6823,22 +6894,14 @@ impl OxidePublisherApp {
                     );
                 }
                 GuideOrientation::Vertical => {
-                    let mut x = self.mouse_doc_pos.x;
-                    if self.magnetic_snapping {
-                        let snap_thresh = 8.0_f32 / self.viewport.zoom;
-                        for &tx in &[
-                            0.0_f32,
-                            self.doc.margins.inside_left,
-                            page_dim.x * 0.5_f32,
-                            page_dim.x - self.doc.margins.outside_right,
-                            page_dim.x,
-                        ] {
-                            if (x - tx).abs() < snap_thresh {
-                                x = tx;
-                                break;
-                            }
-                        }
-                    }
+                    let x = snap_guide_position(
+                        self.mouse_doc_pos.x,
+                        false,
+                        self.viewport.zoom,
+                        &self.studio_settings,
+                        &self.doc,
+                        page_dim,
+                    );
                     let s_x = self.viewport.doc_to_screen(egui::pos2(x, 0.0_f32)).x;
                     painter.line_segment(
                         [
@@ -6854,22 +6917,14 @@ impl OxidePublisherApp {
                 self.snapshot_for_undo();
                 match orient {
                     GuideOrientation::Horizontal => {
-                        let mut y = self.mouse_doc_pos.y;
-                        if self.magnetic_snapping {
-                            let snap_thresh = 8.0_f32 / self.viewport.zoom;
-                            for &ty in &[
-                                0.0_f32,
-                                self.doc.margins.top,
-                                page_dim.y * 0.5_f32,
-                                page_dim.y - self.doc.margins.bottom,
-                                page_dim.y,
-                            ] {
-                                if (y - ty).abs() < snap_thresh {
-                                    y = ty;
-                                    break;
-                                }
-                            }
-                        }
+                        let y = snap_guide_position(
+                            self.mouse_doc_pos.y,
+                            true,
+                            self.viewport.zoom,
+                            &self.studio_settings,
+                            &self.doc,
+                            page_dim,
+                        );
                         self.doc.user_guides.push(UserGuideLine {
                             orientation: GuideOrientation::Horizontal,
                             position_pt: y,
@@ -6880,22 +6935,14 @@ impl OxidePublisherApp {
                         ));
                     }
                     GuideOrientation::Vertical => {
-                        let mut x = self.mouse_doc_pos.x;
-                        if self.magnetic_snapping {
-                            let snap_thresh = 8.0_f32 / self.viewport.zoom;
-                            for &tx in &[
-                                0.0_f32,
-                                self.doc.margins.inside_left,
-                                page_dim.x * 0.5_f32,
-                                page_dim.x - self.doc.margins.outside_right,
-                                page_dim.x,
-                            ] {
-                                if (x - tx).abs() < snap_thresh {
-                                    x = tx;
-                                    break;
-                                }
-                            }
-                        }
+                        let x = snap_guide_position(
+                            self.mouse_doc_pos.x,
+                            false,
+                            self.viewport.zoom,
+                            &self.studio_settings,
+                            &self.doc,
+                            page_dim,
+                        );
                         self.doc.user_guides.push(UserGuideLine {
                             orientation: GuideOrientation::Vertical,
                             position_pt: x,
@@ -7305,6 +7352,74 @@ impl OxidePublisherApp {
     }
 
     /// Topmost editable element under a document point (reverse z-order, same order as painting).
+    /// Visible, editable objects under a document point in paint order (topmost first). With
+    /// Auto-select inside groups off, each group contributes only its topmost hit member so
+    /// Alt+click cycles groups/objects as units; with it on, every hit member is a candidate.
+    fn overlapping_selection_candidates(&self, doc_pos: egui::Pos2) -> Vec<ElementId> {
+        let page = self.current_canvas_page();
+        let auto = self.studio_settings.auto_select_inside_groups;
+        let mut seen_groups = std::collections::HashSet::new();
+        let mut candidates = Vec::new();
+        for (&id, elem) in page.elements.iter().rev() {
+            if !(self.elem_editable(elem) && self.elem_hit_by_doc_pt(elem, doc_pos)) {
+                continue;
+            }
+            if !auto {
+                if let Some(&gid) = self.doc.element_groups.get(&id) {
+                    if !seen_groups.insert(gid) {
+                        continue;
+                    }
+                }
+            }
+            candidates.push(id);
+        }
+        candidates
+    }
+
+    /// Identity used when matching the current selection against overlap candidates.
+    fn overlap_selection_key(&self, id: ElementId) -> (Option<u64>, ElementId) {
+        if self.studio_settings.auto_select_inside_groups {
+            (None, id)
+        } else {
+            (self.doc.element_groups.get(&id).copied(), id)
+        }
+    }
+
+    /// Next object under `doc_pos` for Alt+click cycling: `(target, 1-based position, total)`.
+    /// Starts at the topmost candidate when nothing matching is selected, otherwise moves to the
+    /// object beneath the current selection and wraps around.
+    fn alt_cycle_target(&self, doc_pos: egui::Pos2) -> Option<(ElementId, usize, usize)> {
+        let candidates = self.overlapping_selection_candidates(doc_pos);
+        if candidates.is_empty() {
+            return None;
+        }
+        let current_key = self.selected_id.map(|id| self.overlap_selection_key(id));
+        let current_index = current_key.and_then(|key| {
+            candidates
+                .iter()
+                .position(|&id| self.overlap_selection_key(id) == key)
+        });
+        let next = next_overlap_index(candidates.len(), current_index)?;
+        Some((candidates[next], next + 1, candidates.len()))
+    }
+
+    /// Select an Alt+click candidate, preserving whole groups unless Auto-select inside groups is
+    /// enabled (then a grouped member is selected leaf-only for property editing).
+    fn select_overlap_candidate(&mut self, id: ElementId) {
+        self.clear_inline_editors();
+        self.active_drag = None;
+        self.active_crop_handle = None;
+        self.crop_initial_full_rect = None;
+        self.selected_user_guide = None;
+        if self.studio_settings.auto_select_inside_groups
+            && self.doc.element_groups.contains_key(&id)
+        {
+            self.select_leaf_single(Some(id));
+        } else {
+            self.select_single(Some(id));
+        }
+    }
+
     fn editable_element_at(&self, doc_pos: egui::Pos2) -> Option<(ElementId, egui::Rect, f32)> {
         let page = if self.doc.editing_master_page {
             &self.doc.master_page
@@ -8267,6 +8382,195 @@ fn snap_axis_delta(
         }
     }
     None
+}
+
+/// Next overlap-cycling index: start at the topmost candidate when the current selection isn't in
+/// the stack, otherwise go one deeper and wrap.
+fn next_overlap_index(candidate_count: usize, current_index: Option<usize>) -> Option<usize> {
+    if candidate_count == 0 {
+        return None;
+    }
+    Some(match current_index {
+        Some(index) => (index + 1) % candidate_count,
+        None => 0,
+    })
+}
+
+/// Document-space snap threshold from the user's screen-pixel preference.
+fn snap_threshold_doc(threshold_px: f32, zoom: f32) -> f32 {
+    let px = if threshold_px.is_finite() {
+        threshold_px.clamp(2.0_f32, 24.0_f32)
+    } else {
+        8.5_f32
+    };
+    let zoom = if zoom.is_finite() && zoom > 0.01_f32 {
+        zoom
+    } else {
+        1.0_f32
+    };
+    (px / zoom).clamp(0.5_f32, 48.0_f32)
+}
+
+/// Alignment-grid step in points for the current unit system (matches the painted grid).
+fn alignment_grid_step_pt(unit: crate::units::UnitSystem) -> f32 {
+    match unit {
+        crate::units::UnitSystem::Inches => 18.0_f32,
+        crate::units::UnitSystem::Millimeters => 5.0_f32 * POINTS_PER_MM,
+        crate::units::UnitSystem::Points => 18.0_f32,
+    }
+}
+
+/// Append grid candidates for a dragged candidate coordinate. Grid snapping is independent of the
+/// painted grid's visibility; `snap_to_grid` is its own toggle.
+fn push_grid_snap_targets(
+    settings: &crate::theme::StudioSettings,
+    unit: crate::units::UnitSystem,
+    candidate_a: f32,
+    candidate_b: f32,
+    targets: &mut Vec<f32>,
+) {
+    if !settings.snap_to_grid {
+        return;
+    }
+    let step = alignment_grid_step_pt(unit);
+    if step > 0.01_f32 && step.is_finite() {
+        targets.push((candidate_a / step).round() * step);
+        targets.push((candidate_b / step).round() * step);
+    }
+}
+
+/// Build the X snap candidates for a move drag, honoring every per-candidate toggle in
+/// [`StudioSettings`]. Guides are only candidates while their guide layer is visible, so the app
+/// never snaps to invisible geometry; the alignment grid is a candidate independently of whether
+/// the grid is painted (`snap_to_grid` is its own toggle).
+fn collect_x_snap_targets(
+    settings: &crate::theme::StudioSettings,
+    doc: &crate::model::PublisherDocument,
+    page_dim: egui::Vec2,
+    other_rects: &[egui::Rect],
+) -> Vec<f32> {
+    let mut targets = Vec::new();
+    if settings.snap_to_page_edges {
+        targets.push(0.0_f32);
+        targets.push(page_dim.x);
+    }
+    if settings.snap_to_page_centers {
+        targets.push(page_dim.x * 0.5_f32);
+        targets.push((doc.margins.inside_left + page_dim.x - doc.margins.outside_right) * 0.5_f32);
+    }
+    if settings.snap_to_margins {
+        targets.push(doc.margins.inside_left);
+        targets.push(page_dim.x - doc.margins.outside_right);
+    }
+    if settings.snap_to_column_guides && doc.guides.show_columns && doc.guides.columns_count > 1 {
+        let cols = doc.guides.columns_count as f32;
+        let gutter = doc.guides.column_gutter_pt;
+        let usable_w = page_dim.x - doc.margins.inside_left - doc.margins.outside_right;
+        let col_w = (usable_w - (gutter * (cols - 1.0_f32))) / cols;
+        for c in 0..doc.guides.columns_count {
+            let lx = doc.margins.inside_left + c as f32 * (col_w + gutter);
+            targets.push(lx);
+            targets.push(lx + col_w);
+            targets.push(lx + col_w * 0.5_f32);
+        }
+    }
+    if settings.snap_to_guides && doc.guides.show_user_guides {
+        for ug in &doc.user_guides {
+            if ug.orientation == crate::model::GuideOrientation::Vertical {
+                targets.push(ug.position_pt);
+            }
+        }
+    }
+    for r in other_rects {
+        if settings.snap_to_object_edges {
+            targets.push(r.min.x);
+            targets.push(r.max.x);
+        }
+        if settings.snap_to_object_centers {
+            targets.push(r.center().x);
+        }
+    }
+    targets
+}
+
+/// Y counterpart of [`collect_x_snap_targets`].
+fn collect_y_snap_targets(
+    settings: &crate::theme::StudioSettings,
+    doc: &crate::model::PublisherDocument,
+    page_dim: egui::Vec2,
+    other_rects: &[egui::Rect],
+) -> Vec<f32> {
+    let mut targets = Vec::new();
+    if settings.snap_to_page_edges {
+        targets.push(0.0_f32);
+        targets.push(page_dim.y);
+    }
+    if settings.snap_to_page_centers {
+        targets.push(page_dim.y * 0.5_f32);
+        targets.push((doc.margins.top + page_dim.y - doc.margins.bottom) * 0.5_f32);
+    }
+    if settings.snap_to_margins {
+        targets.push(doc.margins.top);
+        targets.push(page_dim.y - doc.margins.bottom);
+    }
+    if settings.snap_to_column_guides && doc.guides.show_columns && doc.guides.row_guides_count > 1
+    {
+        let rows = doc.guides.row_guides_count as f32;
+        let gutter = doc.guides.row_gutter_pt;
+        let usable_h = page_dim.y - doc.margins.top - doc.margins.bottom;
+        let row_h = ((usable_h - (gutter * (rows - 1.0_f32))) / rows).max(10.0_f32);
+        for r in 0..doc.guides.row_guides_count {
+            let ty = doc.margins.top + r as f32 * (row_h + gutter);
+            let by = ty + row_h;
+            targets.push(ty);
+            targets.push(by);
+            targets.push(ty + row_h * 0.5_f32);
+        }
+    }
+    if settings.snap_to_guides && doc.guides.show_user_guides {
+        for ug in &doc.user_guides {
+            if ug.orientation == crate::model::GuideOrientation::Horizontal {
+                targets.push(ug.position_pt);
+            }
+        }
+    }
+    for r in other_rects {
+        if settings.snap_to_object_edges {
+            targets.push(r.min.y);
+            targets.push(r.max.y);
+        }
+        if settings.snap_to_object_centers {
+            targets.push(r.center().y);
+        }
+    }
+    targets
+}
+
+/// Snap a new or dragged ruler guide to the enabled page/margin/centre/guide/grid candidates.
+fn snap_guide_position(
+    position: f32,
+    horizontal: bool,
+    zoom: f32,
+    settings: &crate::theme::StudioSettings,
+    doc: &crate::model::PublisherDocument,
+    page_dim: egui::Vec2,
+) -> f32 {
+    if !settings.magnetic_snapping {
+        return position;
+    }
+    let mut targets = if horizontal {
+        collect_y_snap_targets(settings, doc, page_dim, &[])
+    } else {
+        collect_x_snap_targets(settings, doc, page_dim, &[])
+    };
+    push_grid_snap_targets(settings, doc.unit_system, position, position, &mut targets);
+    let threshold = snap_threshold_doc(settings.snap_threshold_px, zoom);
+    for target in targets {
+        if (position - target).abs() < threshold {
+            return target;
+        }
+    }
+    position
 }
 
 /// Shortest distance from a point to a line segment (used for generous hit testing of
@@ -10761,6 +11065,8 @@ mod tests {
             vertical_align: VerticalAlign::Top,
             auto_shrink: false,
             hyphenate: false,
+            no_wrap: false,
+            wrap_obstacles: Vec::new(),
         };
         assert_eq!(metrics.column_count, input.resolved_columns());
         assert_eq!(metrics.column_count, spec.resolved_columns());
@@ -10825,6 +11131,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "Plain styled words wrap nicely".to_string(),
                 style: TextStyle {
@@ -10845,6 +11152,8 @@ mod tests {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         };
         let elements: BTreeMap<ElementId, LayoutElement> = BTreeMap::from([(1, frame)]);
@@ -10933,6 +11242,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Table {
                 rows: 2,
                 cols: 2,
@@ -10995,6 +11305,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: String::new(),
                 style: TextStyle::default(),
@@ -11008,6 +11319,8 @@ mod tests {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         };
         assert!(table_cell_at_doc_pt(&text, egui::pos2(5.0, 5.0)).is_none());
@@ -11041,6 +11354,7 @@ mod tests {
             locked,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::Shape {
                 kind: ShapeKind::Rectangle { corner_radius: 0.0 },
                 fill: FillStyle::Solid([200, 200, 200, 255]),
@@ -11342,6 +11656,7 @@ mod tests {
             locked: false,
             visible: true,
             layer_id: 1,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: String::new(),
                 style: TextStyle::default(),
@@ -11355,6 +11670,8 @@ mod tests {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         };
         // Center maps to the frame-local center regardless of rotation.
@@ -11384,5 +11701,116 @@ mod tests {
         assert_eq!(raw_byte_to_char_index(text, 8), 4);
         assert_eq!(raw_byte_to_char_index(text, 999), 4);
         assert_eq!(raw_byte_to_char_index("", 10), 0);
+    }
+
+    #[test]
+    fn snap_candidate_toggles_filter_page_margin_object_and_guide_targets() {
+        let mut doc = crate::model::PublisherDocument::default();
+        let mut settings = crate::theme::StudioSettings::default();
+        let page = egui::vec2(1000.0_f32, 800.0_f32);
+        let other = egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(300.0, 400.0));
+
+        let all = collect_x_snap_targets(&settings, &doc, page, std::slice::from_ref(&other));
+        assert!(all.contains(&0.0) && all.contains(&1000.0));
+        assert!(all.contains(&500.0));
+        assert!(all.contains(&doc.margins.inside_left));
+        let margins_center = doc.margins.inside_left
+            + (1000.0_f32 - doc.margins.inside_left - doc.margins.outside_right) * 0.5;
+        assert!(all.contains(&margins_center));
+        assert!(all.contains(&100.0) && all.contains(&300.0) && all.contains(&200.0));
+
+        settings.snap_to_page_edges = false;
+        let no_page_edges =
+            collect_x_snap_targets(&settings, &doc, page, std::slice::from_ref(&other));
+        assert!(!no_page_edges.contains(&0.0) && !no_page_edges.contains(&1000.0));
+        settings.snap_to_page_centers = false;
+        let no_page_centers =
+            collect_x_snap_targets(&settings, &doc, page, std::slice::from_ref(&other));
+        assert!(!no_page_centers.contains(&500.0));
+        settings.snap_to_margins = false;
+        let no_margins =
+            collect_x_snap_targets(&settings, &doc, page, std::slice::from_ref(&other));
+        assert!(!no_margins.contains(&doc.margins.inside_left));
+        settings.snap_to_object_edges = false;
+        let no_object_edges =
+            collect_x_snap_targets(&settings, &doc, page, std::slice::from_ref(&other));
+        assert!(!no_object_edges.contains(&100.0) && !no_object_edges.contains(&300.0));
+        assert!(no_object_edges.contains(&200.0));
+        settings.snap_to_object_centers = false;
+        let no_objects =
+            collect_x_snap_targets(&settings, &doc, page, std::slice::from_ref(&other));
+        assert!(!no_objects.contains(&200.0));
+
+        // Ruler guides only snap while shown and enabled.
+        doc.guides.show_user_guides = true;
+        doc.user_guides.push(crate::model::UserGuideLine {
+            orientation: crate::model::GuideOrientation::Vertical,
+            position_pt: 123.0,
+        });
+        settings.snap_to_guides = true;
+        assert!(collect_x_snap_targets(&settings, &doc, page, &[]).contains(&123.0));
+        settings.snap_to_guides = false;
+        assert!(!collect_x_snap_targets(&settings, &doc, page, &[]).contains(&123.0));
+        settings.snap_to_guides = true;
+        doc.guides.show_user_guides = false;
+        assert!(!collect_x_snap_targets(&settings, &doc, page, &[]).contains(&123.0));
+
+        // Grid candidates are appended independently of the painted grid's visibility.
+        doc.unit_system = crate::units::UnitSystem::Points;
+        settings = crate::theme::StudioSettings::default();
+        settings.snap_to_grid = true;
+        let mut grid_targets = Vec::new();
+        push_grid_snap_targets(&settings, doc.unit_system, 10.0, 200.0, &mut grid_targets);
+        assert!(grid_targets.contains(&18.0) && grid_targets.contains(&198.0));
+    }
+
+    #[test]
+    fn snap_threshold_and_guide_snapping_honor_settings() {
+        assert_eq!(snap_threshold_doc(8.5, 1.0), 8.5);
+        assert_eq!(snap_threshold_doc(8.5, 2.0), 4.25);
+        assert_eq!(snap_threshold_doc(f32::NAN, 1.0), 8.5);
+        assert_eq!(snap_threshold_doc(1000.0, 1.0), 24.0);
+
+        let mut doc = crate::model::PublisherDocument::default();
+        let settings = crate::theme::StudioSettings::default();
+        let page = egui::vec2(1000.0_f32, 800.0_f32);
+        assert_eq!(
+            snap_guide_position(5.0, true, 1.0, &settings, &doc, page),
+            0.0
+        );
+        let mut disabled = settings.clone();
+        disabled.snap_to_page_edges = false;
+        disabled.snap_to_margins = false;
+        disabled.snap_to_page_centers = false;
+        disabled.snap_to_column_guides = false;
+        disabled.snap_to_guides = false;
+        disabled.snap_to_grid = false;
+        assert_eq!(
+            snap_guide_position(5.0, true, 1.0, &disabled, &doc, page),
+            5.0
+        );
+        disabled.magnetic_snapping = false;
+        assert_eq!(
+            snap_guide_position(5.0, true, 1.0, &disabled, &doc, page),
+            5.0
+        );
+        // A guide can still snap to the alignment grid when that candidate is the only one on.
+        doc.unit_system = crate::units::UnitSystem::Points;
+        let mut grid_only = disabled;
+        grid_only.magnetic_snapping = true;
+        grid_only.snap_to_grid = true;
+        assert_eq!(
+            snap_guide_position(19.0, true, 1.0, &grid_only, &doc, page),
+            18.0
+        );
+    }
+
+    #[test]
+    fn overlap_cycle_starts_at_topmost_and_wraps() {
+        assert_eq!(next_overlap_index(0, None), None);
+        assert_eq!(next_overlap_index(3, None), Some(0));
+        assert_eq!(next_overlap_index(3, Some(0)), Some(1));
+        assert_eq!(next_overlap_index(3, Some(2)), Some(0));
+        assert_eq!(next_overlap_index(1, Some(0)), Some(0));
     }
 }

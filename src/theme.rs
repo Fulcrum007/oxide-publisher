@@ -262,10 +262,44 @@ pub struct StudioSettings {
     pub recent_files: Vec<String>,
     #[serde(default)]
     pub dark_mode: bool,
+    /// Master switch for magnetic snapping. Per-candidate toggles below refine what it snaps to.
+    #[serde(default = "default_setting_true")]
+    pub magnetic_snapping: bool,
+    #[serde(default = "default_setting_true")]
+    pub snap_to_page_edges: bool,
+    #[serde(default = "default_setting_true")]
+    pub snap_to_page_centers: bool,
+    #[serde(default = "default_setting_true")]
+    pub snap_to_margins: bool,
+    #[serde(default = "default_setting_true")]
+    pub snap_to_column_guides: bool,
+    #[serde(default = "default_setting_true")]
+    pub snap_to_guides: bool,
+    #[serde(default)]
+    pub snap_to_grid: bool,
+    #[serde(default = "default_setting_true")]
+    pub snap_to_object_edges: bool,
+    #[serde(default = "default_setting_true")]
+    pub snap_to_object_centers: bool,
+    #[serde(default = "default_snap_threshold")]
+    pub snap_threshold_px: f32,
+    /// When enabled, a plain click on an object inside a group selects that member for property
+    /// editing; when disabled the group is selected (Ctrl+click always picks the member). Dragging
+    /// a member still moves the whole group so groups cannot be torn apart by accident.
+    #[serde(default)]
+    pub auto_select_inside_groups: bool,
 }
 
 fn default_ui_scale() -> f32 {
     1.0_f32
+}
+
+fn default_setting_true() -> bool {
+    true
+}
+
+fn default_snap_threshold() -> f32 {
+    8.5_f32
 }
 
 impl Default for StudioSettings {
@@ -274,6 +308,17 @@ impl Default for StudioSettings {
             ui_scale: 1.0_f32,
             recent_files: Vec::new(),
             dark_mode: false,
+            magnetic_snapping: true,
+            snap_to_page_edges: true,
+            snap_to_page_centers: true,
+            snap_to_margins: true,
+            snap_to_column_guides: true,
+            snap_to_guides: true,
+            snap_to_grid: false,
+            snap_to_object_edges: true,
+            snap_to_object_centers: true,
+            snap_threshold_px: 8.5_f32,
+            auto_select_inside_groups: false,
         }
     }
 }
@@ -320,6 +365,11 @@ impl StudioSettings {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         settings.ui_scale = sanitize_ui_scale(settings.ui_scale);
+        settings.snap_threshold_px = if settings.snap_threshold_px.is_finite() {
+            settings.snap_threshold_px.clamp(2.0_f32, 24.0_f32)
+        } else {
+            8.5_f32
+        };
         settings.recent_files.retain(|p| !p.trim().is_empty());
         settings.recent_files.truncate(10);
         settings
@@ -2021,6 +2071,7 @@ mod tests {
             ui_scale: 1.25,
             recent_files: vec!["C:\\docs\\saved.oxpub".to_string()],
             dark_mode: true,
+            ..StudioSettings::default()
         };
         saved.save();
         let settings_path = app_data_path(SETTINGS_FILE);

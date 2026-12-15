@@ -166,10 +166,15 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             hyphenate,
             flow_prev,
             flow_next,
+            artistic,
+            auto_size,
+            ..
         } => {
             1u8.hash(h);
             text.hash(h);
             paragraph_style_id.hash(h);
+            artistic.hash(h);
+            std::mem::discriminant(auto_size).hash(h);
             for run in runs {
                 run.start.hash(h);
                 run.end.hash(h);
@@ -1087,8 +1092,13 @@ pub struct OxidePublisherApp {
     pub(crate) active_deck: SidebarDeck,
     pub(crate) show_right_sidebar: bool,
     pub(crate) show_rulers: bool,
-    pub(crate) magnetic_snapping: bool,
     pub(crate) show_grid: bool,
+    /// Interaction & snapping preferences window.
+    pub(crate) show_snap_manager: bool,
+    /// Post-import report for the last Word DOCX import.
+    pub(crate) show_docx_import_report: bool,
+    pub(crate) docx_import_summary: String,
+    pub(crate) docx_import_warnings: Vec<String>,
     pub(crate) export_crop_marks: bool,
     pub(crate) status_notification: Option<(String, Instant)>,
     #[allow(dead_code)]
@@ -1386,8 +1396,11 @@ impl OxidePublisherApp {
             active_deck: SidebarDeck::Properties,
             show_right_sidebar: true,
             show_rulers: true,
-            magnetic_snapping: true,
             show_grid: false,
+            show_snap_manager: false,
+            show_docx_import_report: false,
+            docx_import_summary: String::new(),
+            docx_import_warnings: Vec::new(),
             export_crop_marks: true,
             status_notification: Some((
                 "Oxide Studio Publisher Professional ready".into(),
@@ -3473,6 +3486,7 @@ impl OxidePublisherApp {
                         locked: false,
                         visible: true,
                         layer_id: self.doc.active_layer_id,
+                        text_wrap: Default::default(),
                         payload: ElementPayload::Table {
                             rows: num_rows,
                             cols: max_cols,
@@ -3521,6 +3535,7 @@ impl OxidePublisherApp {
                     locked: false,
                     visible: true,
                     layer_id: self.doc.active_layer_id,
+                    text_wrap: Default::default(),
                     payload: ElementPayload::TextFrame {
                         text: raw,
                         style: TextStyle::default(),
@@ -3534,6 +3549,8 @@ impl OxidePublisherApp {
                         hyphenate: false,
                         flow_prev: None,
                         flow_next: None,
+                        artistic: false,
+                        auto_size: crate::model::TextAutoSize::Fixed,
                     },
                 };
                 let page = if self.doc.editing_master_page {
@@ -3782,6 +3799,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "{#page}".to_string(),
                 style: TextStyle {
@@ -3807,6 +3825,8 @@ impl OxidePublisherApp {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -3837,6 +3857,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: "{#serial}".to_string(),
                 style: TextStyle {
@@ -3857,6 +3878,8 @@ impl OxidePublisherApp {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -3867,6 +3890,70 @@ impl OxidePublisherApp {
         page.elements.insert(new_id, elem);
         self.select_single(Some(new_id));
         self.notify("Inserted Serial Number Decal ({#serial})");
+    }
+
+    /// Insert an artistic-text heading that grows/shrinks with its content (no wrapping), in the
+    /// same single-click editing flow as Heading/Body Text. Auto-size is applied by the canvas
+    /// pass on the next frame, so the frame settles to the text's natural size.
+    pub fn insert_artistic_text(&mut self) {
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+        let w = 240.0_f32;
+        let h = 44.0_f32;
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Artistic Text #{}", new_id),
+            x: (page_dim.x - w) * 0.5_f32,
+            y: page_dim.y * 0.25_f32,
+            width: w,
+            height: h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
+            payload: ElementPayload::TextFrame {
+                text: "Artistic Text".to_string(),
+                style: TextStyle {
+                    font_family: "Segoe UI".to_string(),
+                    font_size: 28.0_f32,
+                    bold: true,
+                    align: HorizontalAlign::Left,
+                    color: [20, 25, 35, 255],
+                    ..Default::default()
+                },
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [2.0_f32; 4],
+                vertical_align: VerticalAlign::Top,
+                is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+                artistic: true,
+                auto_size: crate::model::TextAutoSize::FitBoth,
+            },
+        };
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.active_tool = ToolKind::Pointer;
+        self.editing_text_id = Some(new_id);
+        self.just_started_text_edit = true;
+        self.text_edit_selection = None;
+        self.text_edit_frame_id = None;
+        self.text_edit_caret = None;
+        self.text_edit_preferred_frame = None;
+        self.text_edit_seed_fresh = true;
+        self.notify("Added Artistic Text — type to resize automatically (Esc to finish)");
     }
 
     pub fn insert_heading(&mut self) {
@@ -3887,6 +3974,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: String::new(),
                 style: TextStyle {
@@ -3907,6 +3995,8 @@ impl OxidePublisherApp {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -3945,6 +4035,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: String::new(),
                 style: TextStyle {
@@ -3965,6 +4056,8 @@ impl OxidePublisherApp {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -5262,6 +5355,46 @@ impl OxidePublisherApp {
         }
     }
 
+    /// Select exactly one element even when it belongs to a group, without expanding the group.
+    /// Used by the Affinity-style "select inside group" gestures (Ctrl+click, or a plain click
+    /// when Auto-select objects inside groups is enabled). Dragging the member still expands the
+    /// group in the canvas, so this changes what the Inspector edits, not group integrity.
+    pub fn select_leaf_single(&mut self, id: Option<ElementId>) {
+        let mut new_selected_id: Option<ElementId> = None;
+        let mut new_selected_ids: std::collections::BTreeSet<ElementId> =
+            std::collections::BTreeSet::new();
+        if let Some(eid) = id {
+            let page_has_eid = self
+                .current_page_map()
+                .map(|page| page.contains_key(&eid))
+                .unwrap_or(false);
+            if page_has_eid {
+                new_selected_id = Some(eid);
+                new_selected_ids.insert(eid);
+            }
+        }
+        self.selected_id = new_selected_id;
+        self.selected_ids = new_selected_ids;
+        if self
+            .table_cell_selection
+            .map(|s| Some(s.table_id) != self.selected_id)
+            .unwrap_or(false)
+        {
+            self.table_cell_selection = None;
+            self.table_selection_dragging = false;
+        }
+        if self
+            .text_edit_selection
+            .map(|s| Some(s.element_id) != self.selected_id)
+            .unwrap_or(false)
+            || (self.editing_text_id.is_some() && self.editing_text_id != self.selected_id)
+        {
+            self.text_edit_selection = None;
+            self.text_edit_frame_id = None;
+            self.text_edit_caret = None;
+        }
+    }
+
     pub fn toggle_select_multi(&mut self, eid: ElementId) {
         let selectable = self
             .current_page_map()
@@ -5730,6 +5863,73 @@ impl OxidePublisherApp {
     pub fn open_project(&mut self) {
         if let Some(path) = open_project_file_dialog() {
             self.open_project_from_path(&path);
+        }
+    }
+
+    /// Pick a Word document and import it into a new editable tab.
+    pub fn import_docx(&mut self) {
+        if let Some(path) = open_docx_file_dialog() {
+            self.import_docx_from_path(&path);
+        }
+    }
+
+    /// Import a `.docx` into a new tab as editable Publisher objects. The import starts dirty and
+    /// untitled (Current Project Path stays empty) so Save prompts for a new `.oxpub`; extracted
+    /// media lives in `<docx-stem>_docx_assets` beside the source document. If that folder cannot
+    /// be created the importer skips embedded images with a warning instead of failing the import.
+    pub fn import_docx_from_path(&mut self, path: &str) {
+        let source = std::path::Path::new(path);
+        let stem = source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Imported Word Document");
+        let base_name = format!("{}.oxpub", stem);
+        let assets_dir = source
+            .parent()
+            .map(|dir| dir.join(format!("{}_docx_assets", stem)));
+        let options = crate::docx_import::DocxImportOptions {
+            base_name: Some(base_name),
+            extract_assets_dir: assets_dir,
+            ..Default::default()
+        };
+        match crate::docx_import::import_docx(source, &options) {
+            Ok(mut result) => {
+                if let Err(err) = result.document.repair_loaded_document() {
+                    self.notify(format!("Word Import Repair Error: {}", err));
+                    return;
+                }
+                let pages = result.document.pages.len();
+                let warnings = result.warnings;
+                let title = result.document.title.clone();
+                let warning_count = warnings.len();
+                let summary = format!(
+                    "Imported '{}' as '{}' — {} page{} editable, {} image{} extracted, {} approximation/skip warning{}.",
+                    source
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("document.docx"),
+                    title,
+                    pages,
+                    if pages == 1 { "" } else { "s" },
+                    result.asset_paths.len(),
+                    if result.asset_paths.len() == 1 { "" } else { "s" },
+                    warning_count,
+                    if warning_count == 1 { "" } else { "s" }
+                );
+                self.docx_import_summary = summary.clone();
+                self.docx_import_warnings = warnings;
+                self.show_docx_import_report = warning_count > 0;
+                self.new_document_tab(result.document, summary.clone());
+                // Imported content is unsaved work: do not treat the import as a save baseline.
+                self.last_saved_state_json = String::new();
+                self.invalidate_dirty_cache();
+                self.notify(summary);
+            }
+            Err(err) => {
+                self.notify(format!("Word Import Failed: {}", err));
+            }
         }
     }
 
@@ -7541,6 +7741,7 @@ impl OxidePublisherApp {
                                         locked: true,
                                         visible: true,
                                         layer_id: 1,
+                                        text_wrap: Default::default(),
                                         payload: ElementPayload::Shape {
                                             kind: ShapeKind::Line,
                                             fill: FillStyle::None,
@@ -7857,6 +8058,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::PictureFrame {
                 asset_name: fname.clone(),
                 image_path: Some(path.to_string()),
@@ -7936,6 +8138,8 @@ impl OxidePublisherApp {
                 .to_ascii_lowercase();
             if ext == "oxpub" {
                 self.open_project_from_path(&p.to_string_lossy());
+            } else if ext == "docx" {
+                self.import_docx_from_path(&p.to_string_lossy());
             } else if Self::is_supported_image_path(&p) {
                 image_paths.push(p);
             }
@@ -8075,6 +8279,7 @@ impl OxidePublisherApp {
                 locked: false,
                 visible: true,
                 layer_id: self.doc.active_layer_id,
+                text_wrap: Default::default(),
                 payload: ElementPayload::PictureFrame {
                     asset_name: fname.clone(),
                     image_path: Some(path_str),
@@ -8167,6 +8372,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::PictureFrame {
                 asset_name: fname.clone(),
                 image_path: Some(path),
@@ -8272,6 +8478,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::Shape {
                 kind: ShapeKind::Rectangle {
                     corner_radius: 2.0_f32,
@@ -8306,6 +8513,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::PictureFrame {
                 asset_name: fname.clone(),
                 image_path: Some(path),
@@ -8341,6 +8549,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: caption_default,
                 style: TextStyle {
@@ -8361,6 +8570,8 @@ impl OxidePublisherApp {
                 hyphenate: false,
                 flow_prev: None,
                 flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
             },
         };
 
@@ -9283,6 +9494,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::Table {
                 rows,
                 cols,
@@ -9332,6 +9544,7 @@ impl OxidePublisherApp {
             locked: false,
             visible: true,
             layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
             payload: ElementPayload::Shape {
                 kind,
                 fill: if kind.is_thin_line() {

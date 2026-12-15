@@ -36,6 +36,7 @@ fn text_elem(
         locked: false,
         visible: true,
         layer_id: 1,
+        text_wrap: Default::default(),
         payload: ElementPayload::TextFrame {
             text: text.to_string(),
             style,
@@ -49,6 +50,8 @@ fn text_elem(
             hyphenate: false,
             flow_prev: None,
             flow_next: None,
+            artistic: false,
+            auto_size: crate::model::TextAutoSize::Fixed,
         },
     }
 }
@@ -76,6 +79,7 @@ fn rect_elem(
         locked: false,
         visible: true,
         layer_id: 1,
+        text_wrap: Default::default(),
         payload: ElementPayload::Shape {
             kind: ShapeKind::Rectangle { corner_radius: 0.0 },
             fill,
@@ -261,6 +265,7 @@ pub fn sample_print_test_document() -> PublisherDocument {
         locked: false,
         visible: true,
         layer_id: 1,
+        text_wrap: Default::default(),
         payload: ElementPayload::Table {
             rows,
             cols,
