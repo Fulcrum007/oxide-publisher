@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.13.0
+# Oxide Studio Publisher Pro 1.14.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -27,7 +27,11 @@ DrawingML `descr`/`title` alt-text import, and a non-blocking "Image Missing Alt
 advisory. PDF tagging remains future work. Version 1.13 adds **row-level table pagination**:
 split Word tables automatically at import (leading `tblHeader` rows repeated on continuations)
 and a native Table inspector command to split a selected table across pages with an explicit
-header-row count. Existing table JSON is unchanged. Version 1.5 "Productivity"
+header-row count. Existing table JSON is unchanged. Version 1.14 adds the **Style Manager**
+(rename/edit/duplicate/delete/apply paragraph styles with one undo and refreshed linked frames)
+and **rich-run previews in the inline text editor** (bold/italic/color/size/decoration per
+character run while editing). Based-on/next-style inheritance and full WYSIWYG wrap fidelity
+remain future work. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -83,6 +87,13 @@ and the HIG/Fluent rationale.
     on that frame's boundary; once typing moves the caret, normal next-frame following resumes.
     Clicking elsewhere in the story that is already being edited (lower empty area, another
     column, another linked frame) repositions the existing caret without restarting the edit.
+  - **Rich-run preview while editing**: the inline editor builds its overlay/measure layout from the
+    same resolved base + inline character runs as the committed text, so bold/italic/underline/
+    strike, font family/size and color show per run while typing. The text string and byte/char
+    indices are untouched; runs are rendered only when their sections contiguously tile the raw
+    story, otherwise the editor safely falls back to the base style. Paragraph wrap/hyphenation,
+    wrap-obstacle/column layout and first-line indent remain legacy while editing (reported
+    residual); token expansion never applies raw run offsets to expanded preview text.
   - **Undo stays clean while browsing text**: clicking text only captures a pending undo base;
     it is pushed on the first real mutation (typing or placeholder clearing), so clicking through
     unedited frames does not fill the undo history. Creating a text frame pushes one snapshot for
@@ -183,6 +194,14 @@ and the HIG/Fluent rationale.
   Accent, Strong Accent), capture a selection's formatting as a new character style, and
   apply/clear inline style runs to selected text. Character runs follow typing, replacements and
   pasted content, stay aligned to UTF-8 character boundaries, and travel in `.oxpub`/templates.
+  **Style Manager** (Paragraph Styles → Manage Styles…, also View → Style Manager…): lists paragraph
+  styles with frame/page/master usage counts; select one to stage a new name and typography
+  (font, size, color, bold/italic/underline/strike, line height, auto-shrink, alignment, outline
+  and shadow except shadow blur), then Rename / Apply Changes update the definition and every
+  linked frame in one undo step. Duplicate, Apply to Selection, Update from Selection and Delete
+  reuse the existing link/unlink behavior. Name collisions, empty names, the 128-style cap and
+  no-op edits are rejected without a snapshot. Based-on/next-style inheritance, character-style
+  editing, paragraph spacing/keep/tabs and table/object styles are not implemented yet.
 - **Hyphenation**: optional English hyphenation per story (embedded en-US Knuth–Liang patterns,
   offline). Soft hyphens in text are always honoured. Canvas, preflight and both export paths use
   the same rich/threaded layout engine.
@@ -255,7 +274,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 492 unit tests at the time of writing
+cargo test                              # 508 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -376,6 +395,9 @@ configured. Without a certificate the artifacts are unsigned.
     remains usable for Inspector Apply/Capture after the inline editor closes; changing another
     selection or the text clears/invalidates it. There is no character-style editor for existing
     styles beyond capture/delete, and runs are repaired (clipped/last-wins) rather than rejected.
+    Paragraph styles can now be renamed/edited/duplicated via the Style Manager, but there is no
+    based-on/next-style inheritance; shadow blur is preserved rather than editable; paragraph
+    spacing/keep/tabs, character-style editing and table/object styles remain future work.
   - **Threaded frames** link only within one page (or the master page) and follow selection order
     top-to-bottom then left-to-right; the story lives on the head frame. A continuation frame must
     have empty text/runs. Unlink breaks links; **deleting the head frame discards the story text**
@@ -385,14 +407,17 @@ configured. Without a certificate the artifacts are unsigned.
     that holds it and anchors the editor there; at end-of-story the editor follows the last frame
     that contains text, so typing crosses into the next frame as soon as the prior one is full.
     Stories containing `{#token}` placeholders stay anchored in the head frame because rich-layout
-    offsets are into expanded text. Editor text is plain (runs/hyphenation are not previewed in
-    the overlay), so when rich layout breaks lines differently (runs, hyphenation, or frames with
-    different widths) the overlay can briefly show the boundary line twice while editing; the
-    committed layout is exact.
+    offsets are into expanded text. The editor now previews character-run styling (font/size/color/
+    weight/italic/underline/strike) but still uses egui's plain wrapping with a single line height:
+    hyphenation, wrap obstacles, columns and first-line/hanging indents are not previewed, so when
+    the committed rich layout breaks differently the overlay can briefly show the boundary line
+    twice while editing; the committed layout is exact. Run styling falls back to the base style
+    for the one layout pass in which the string mutates and for token-expanded text; auto-fit
+    editor geometry still derives from the base-only preview.
   - **Direct text editing** is a click-to-edit gesture: the caret offset is mapped from the
-    committed rich layout, but the inline editor wraps with plain egui text. On styled or
-    unequal-width stories the caret may therefore sit near—not pixel-identically on—the clicked
-    glyph while editing; the committed layout is exact. Rotated text frames open an upright edit
+    committed rich layout, but the inline editor still wraps with egui text and fixed line height.
+    Character runs are previewed, yet on styled or unequal-width stories the caret may sit near—not
+    pixel-identically on—the clicked glyph while editing; the committed layout is exact. Rotated text frames open an upright edit
     card; multi-column frames still use a single-column editor overlay (a click in column 2 can
     seed a caret that is clipped in the overlay); a click in the empty/rotated continuation of a
     thread falls back to the last frame with lines or the story head. Grouped frames select the
@@ -449,9 +474,10 @@ configured. Without a certificate the artifacts are unsigned.
       back to the fitted size on the next idle frame—switch it to Fixed to resize freely. Fit frame
       height wraps at the current width; Fit frame to text (W & H) measures natural unwrapped
       lines and can become very wide (multi-column FitBoth multiplies the natural width by the
-      column count). The inline editor overlay and the dimmed master-page underlay still use the
-      plain layout path, so no-wrap/rich breaks may differ there while editing or peeking at
-      master items; committed page layout and export use the rich path. Extreme text beyond the
+      column count). The inline editor overlay now previews character runs but still uses the
+      legacy egui wrap/line-height path, and the dimmed master-page underlay still uses the plain
+      layout path, so no-wrap/rich wraps may differ there while editing or peeking at master items;
+      committed page layout and export use the rich path. Extreme text beyond the
       model's 100,000 pt dimension cap or the engine's 20,000-line cap can still overflow/truncate.
     - **Overlap cycling / group members**: Alt+click cycles visible editable objects (groups count
       as one unit unless Auto-select inside groups is on) and clears a prior text edit; Alt+click
@@ -473,8 +499,9 @@ configured. Without a certificate the artifacts are unsigned.
       available intervals eligible per line and alignment (or Largest Gap) picks one, rather than
       filling two independent text columns around the object in the same line. A story never wraps
       around itself or its own frames; obstacles are collected on the same page/master and require
-      a visible layer. The inline editor overlay does not preview wrapping, and tables do not wrap
-      text. PDF export, preflight and canvas share the wrapped layout.
+      a visible layer. The inline editor overlay previews character runs but not wrap obstacles,
+      columns or hyphenation, and table cell text wraps with per-backend text estimates. PDF export,
+      preflight and canvas share the wrapped layout.
     - **v1.10 Word-compatibility additions**:
       - **First-line / hanging indent** is signed on each TextFrame and applied to the first wrapped
         line of every explicit paragraph. Positive values reduce the first line's interval; hanging
@@ -566,15 +593,31 @@ configured. Without a certificate the artifacts are unsigned.
       can shift on native fragments because renderers stripe by local row parity; DOCX imports have
       no table fills. Table text wrap metrics still differ between canvas/raster/vector PDF, and
       rows still do not auto-grow after content edits (Auto-fit Rows remains a manual command).
-  - **Still external/backlog after v1.13:** style inheritance/next-style/edit-style UI, table/cell
-    styles, automatic native table pagination/reflow and persisted header metadata, multi-section
-    page setups and first/even/odd headers, fields/TOC/cross-references/footnotes, comments/track
-    changes, resize-handle snapping, advanced formatting/regex Find & Replace, paste options,
-    tagged/accessible PDF and document reading-order checks, PDF/IDML/RTF import,
-    CMYK/ICC/PDF-X/embedded fonts, named/persisted version history, command palette/custom
-    shortcuts, batch background
-    removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
-    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
+  - **v1.14 style-manager and editor-preview limits**:
+    - **Style Manager** edits named paragraph style definitions only: no based-on/next-style
+      inheritance, no character-style manager, no table/object styles, and no paragraph spacing/
+      keep/tabs. Name/definition edits are staged and applied with one undo; shadow blur is
+      preserved rather than editable; deletion is immediate (undoable) with no confirmation dialog.
+      Usage counts include linked frames on pages/master; the manager does not rewrite frames that
+      were detached or carry direct overrides. Changing a style uses the existing resolved
+      `TextStyle`; all other style fields and runs are preserved.
+    - **Inline editor run preview** covers character-level family/size/color/bold/italic/underline/
+      strike only. The editor still uses egui wrapping with a fixed line height: hyphenation, wrap
+      obstacles, columns, no-wrap/artistic and first-line/hanging indents are not previewed; token
+      stories keep raw anchors and never map runs onto expanded text. On the mutation layout pass
+      and while sections don't tile the string, styling falls back to the base style. Auto-fit
+      geometry still comes from the base-only preview, so fitted sizes can differ slightly from
+      committed layout; editor shadow/outline measure galleys omit synthetic italic/underline/
+      strike (visible overlay renders them per run). No custom editor/cursor rewrite was attempted.
+  - **Still external/backlog after v1.14:** style inheritance/next-style, character-style editing,
+    paragraph controls (spacing/keep/tabs), table/cell/object styles, automatic native table
+    pagination/reflow and persisted header metadata, multi-section page setups and first/even/odd
+    headers, fields/TOC/cross-references/footnotes, comments/track changes, resize-handle snapping,
+    advanced formatting/regex Find & Replace, paste options, tagged/accessible PDF and document
+    reading-order checks, PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted
+    version history, command palette/custom shortcuts, batch background removal/batch relink,
+    per-row merge image tokens, multi-selection rotation, alt-drag duplicate/step-and-repeat, and
+    editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

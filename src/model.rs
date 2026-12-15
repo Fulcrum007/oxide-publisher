@@ -459,6 +459,90 @@ impl Default for DocumentTextStyle {
     }
 }
 
+/// Why a paragraph-style manager operation was refused.
+///
+/// The Style Manager reports these messages verbatim in its status line; the document is left
+/// unchanged (and no undo snapshot is needed) whenever one of them is returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextStyleManagerError {
+    /// The style ID does not name a stored paragraph style.
+    NotFound,
+    /// A rename candidate was blank after trimming.
+    EmptyName,
+    /// Another paragraph style already uses the normalized name.
+    NameTaken,
+    /// The document already holds [`MAX_TEXT_STYLES`] paragraph styles.
+    StyleLimitReached,
+    /// No positive style ID below `u64::MAX` is available.
+    IdSpaceExhausted,
+    /// No primary text frame is selected (Style Manager "Update from Selection").
+    NoSelection,
+}
+
+impl TextStyleManagerError {
+    /// Short user-facing explanation (shown by the Style Manager status line).
+    pub fn message(self) -> String {
+        match self {
+            Self::NotFound => "Paragraph style not found.".to_string(),
+            Self::EmptyName => "Enter a paragraph style name.".to_string(),
+            Self::NameTaken => "A paragraph style with that name already exists.".to_string(),
+            Self::StyleLimitReached => {
+                format!(
+                    "Paragraph style limit reached ({} styles).",
+                    MAX_TEXT_STYLES
+                )
+            }
+            Self::IdSpaceExhausted => "No free paragraph style ID is available.".to_string(),
+            Self::NoSelection => {
+                "Select a text frame before updating a paragraph style from the selection."
+                    .to_string()
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for TextStyleManagerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+/// Where a named paragraph style is currently linked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextStyleUsage {
+    /// Linked text frames on normal pages.
+    pub page_frames: usize,
+    /// Linked text frames on the master page.
+    pub master_frames: usize,
+    /// Number of distinct normal pages with at least one linked frame.
+    pub pages: usize,
+}
+
+impl TextStyleUsage {
+    /// Total linked text frames (normal pages + master page).
+    pub fn frames(&self) -> usize {
+        self.page_frames + self.master_frames
+    }
+}
+
+/// Outcome of pushing a paragraph style definition to its linked frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextStyleDefinitionUpdate {
+    /// Linked frames refreshed with the new base `TextStyle`.
+    pub linked_frames: usize,
+    /// Linked frames whose stored base `TextStyle` actually changed.
+    pub frames_changed: usize,
+    /// True when the stored style definition itself changed.
+    pub definition_changed: bool,
+}
+
+impl TextStyleDefinitionUpdate {
+    /// True when neither the style definition nor any linked frame changed.
+    pub fn is_noop(&self) -> bool {
+        !self.definition_changed && self.frames_changed == 0
+    }
+}
+
 /// Partial character formatting overrides applied on top of a text frame's base [`TextStyle`].
 ///
 /// Every field is optional: `None` inherits the base value, `Some` overrides it (see
@@ -2762,6 +2846,232 @@ impl PublisherDocument {
             style: clean_style,
         });
         id
+    }
+
+    /// Return `base` if no other style uses it, otherwise the first free `"base (n)"` variant.
+    ///
+    /// Names are never longer than [`MAX_TEXT_STYLE_NAME_CHARS`]; the numeric suffix is kept when
+    /// the stem has to be shortened. `exclude_id` lets a rename ignore the style being renamed.
+    fn unique_text_style_name(&self, base: &str, exclude_id: Option<u64>) -> String {
+        let taken = |name: &str| {
+            self.text_styles
+                .iter()
+                .any(|style| Some(style.id) != exclude_id && style.name == name)
+        };
+        if !base.is_empty() && !taken(base) {
+            return base.to_string();
+        }
+        let stem = if base.is_empty() { "Text Style" } else { base };
+        let mut suffix_no = 2u64;
+        loop {
+            let suffix = format!(" ({})", suffix_no);
+            let keep = MAX_TEXT_STYLE_NAME_CHARS.saturating_sub(suffix.chars().count());
+            let mut candidate: String = stem.chars().take(keep).collect();
+            let trimmed_len = candidate.trim_end().len();
+            candidate.truncate(trimmed_len);
+            candidate.push_str(&suffix);
+            if !taken(&candidate) {
+                return candidate;
+            }
+            suffix_no = suffix_no.saturating_add(1);
+        }
+    }
+
+    /// Rename the named paragraph style `id` without changing its ID, definition or frame links.
+    ///
+    /// The name follows the same rules as [`Self::upsert_text_style`]: surrounding whitespace is
+    /// trimmed and names are capped at [`MAX_TEXT_STYLE_NAME_CHARS`]. Unlike upsert, a blank name
+    /// is rejected ([`TextStyleManagerError::EmptyName`]) and a name already used by another
+    /// style is rejected ([`TextStyleManagerError::NameTaken`]) instead of updating/creating a
+    /// style. Renaming to the same normalized name is allowed and changes nothing.
+    pub fn rename_text_style(
+        &mut self,
+        id: u64,
+        raw_name: &str,
+    ) -> Result<String, TextStyleManagerError> {
+        let Some(position) = self.text_styles.iter().position(|style| style.id == id) else {
+            return Err(TextStyleManagerError::NotFound);
+        };
+        let name = normalize_text_style_name(raw_name);
+        if name.is_empty() {
+            return Err(TextStyleManagerError::EmptyName);
+        }
+        if self
+            .text_styles
+            .iter()
+            .any(|style| style.id != id && style.name == name)
+        {
+            return Err(TextStyleManagerError::NameTaken);
+        }
+        self.text_styles[position].name = name.clone();
+        Ok(name)
+    }
+
+    /// Replace the definition of the paragraph style `id` with a sanitized copy of `style` and
+    /// push it to every text frame currently linked to that style.
+    ///
+    /// Only the frame's base `TextStyle` is replaced (via [`apply_text_style_to_element`]); its
+    /// text, geometry, columns, padding, inline character runs and paragraph-style link are kept.
+    /// Returns the number of linked frames refreshed and whether the definition/frames actually
+    /// changed (see [`TextStyleDefinitionUpdate::is_noop`]); a missing ID returns
+    /// [`TextStyleManagerError::NotFound`] and changes nothing.
+    pub fn update_text_style_definition(
+        &mut self,
+        id: u64,
+        style: &TextStyle,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let Some(position) = self.text_styles.iter().position(|item| item.id == id) else {
+            return Err(TextStyleManagerError::NotFound);
+        };
+        let mut clean_style = style.clone();
+        clamp_text_style(&mut clean_style);
+        let definition_changed = self.text_styles[position].style != clean_style;
+        self.text_styles[position].style = clean_style.clone();
+
+        let mut report = TextStyleDefinitionUpdate {
+            linked_frames: 0,
+            frames_changed: 0,
+            definition_changed,
+        };
+        for page in self
+            .pages
+            .iter_mut()
+            .chain(std::iter::once(&mut self.master_page))
+        {
+            for elem in page.elements.values_mut() {
+                let before_style = match &elem.payload {
+                    ElementPayload::TextFrame {
+                        paragraph_style_id: Some(linked_id),
+                        style,
+                        ..
+                    } if *linked_id == id => Some(style.clone()),
+                    _ => None,
+                };
+                let Some(before_style) = before_style else {
+                    continue;
+                };
+                if apply_text_style_to_element(elem, &clean_style) {
+                    report.linked_frames += 1;
+                    if before_style != clean_style {
+                        report.frames_changed += 1;
+                    }
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    /// Duplicate the paragraph style `id` under a unique `"Copy of ..."` name with a new ID.
+    ///
+    /// Existing frame links are not changed and the duplicate starts with no linked frames. The
+    /// 128-style cap and the reserved top ID are respected; failures leave the document unchanged.
+    pub fn duplicate_text_style(&mut self, id: u64) -> Result<u64, TextStyleManagerError> {
+        let Some(source) = self.text_style_by_id(id) else {
+            return Err(TextStyleManagerError::NotFound);
+        };
+        let source_name = source.name.clone();
+        let mut style = source.style.clone();
+        if self.text_styles.len() >= MAX_TEXT_STYLES {
+            return Err(TextStyleManagerError::StyleLimitReached);
+        }
+        let max_id = self
+            .text_styles
+            .iter()
+            .map(|item| item.id)
+            .max()
+            .unwrap_or(0);
+        let new_id = max_id
+            .checked_add(1)
+            .filter(|candidate| *candidate < u64::MAX)
+            .ok_or(TextStyleManagerError::IdSpaceExhausted)?;
+        clamp_text_style(&mut style);
+        let base = normalize_text_style_name(&format!("Copy of {}", source_name));
+        let new_name = self.unique_text_style_name(&base, None);
+        self.text_styles.push(DocumentTextStyle {
+            id: new_id,
+            name: new_name,
+            style,
+        });
+        Ok(new_id)
+    }
+
+    /// Report where the paragraph style `id` is linked: frames on normal pages, frames on the
+    /// master page, and the number of distinct normal pages carrying at least one linked frame.
+    pub fn text_style_usage(&self, id: u64) -> TextStyleUsage {
+        let mut usage = TextStyleUsage::default();
+        for page in &self.pages {
+            let mut page_linked = false;
+            for elem in page.elements.values() {
+                if matches!(
+                    &elem.payload,
+                    ElementPayload::TextFrame {
+                        paragraph_style_id: Some(linked_id),
+                        ..
+                    } if *linked_id == id
+                ) {
+                    usage.page_frames += 1;
+                    page_linked = true;
+                }
+            }
+            if page_linked {
+                usage.pages += 1;
+            }
+        }
+        for elem in self.master_page.elements.values() {
+            if matches!(
+                &elem.payload,
+                ElementPayload::TextFrame {
+                    paragraph_style_id: Some(linked_id),
+                    ..
+                } if *linked_id == id
+            ) {
+                usage.master_frames += 1;
+            }
+        }
+        usage
+    }
+
+    /// Usage for every named paragraph style in one pass over the document (same counts as
+    /// [`Self::text_style_usage`]). The Style Manager uses this to fill its list without scanning
+    /// every page once per style.
+    pub fn text_style_usages(&self) -> BTreeMap<u64, TextStyleUsage> {
+        let mut usages: BTreeMap<u64, TextStyleUsage> = self
+            .text_styles
+            .iter()
+            .map(|style| (style.id, TextStyleUsage::default()))
+            .collect();
+        for page in &self.pages {
+            let mut linked_on_page: BTreeSet<u64> = BTreeSet::new();
+            for elem in page.elements.values() {
+                if let ElementPayload::TextFrame {
+                    paragraph_style_id: Some(id),
+                    ..
+                } = &elem.payload
+                {
+                    if let Some(usage) = usages.get_mut(id) {
+                        usage.page_frames += 1;
+                        linked_on_page.insert(*id);
+                    }
+                }
+            }
+            for id in &linked_on_page {
+                if let Some(usage) = usages.get_mut(id) {
+                    usage.pages += 1;
+                }
+            }
+        }
+        for elem in self.master_page.elements.values() {
+            if let ElementPayload::TextFrame {
+                paragraph_style_id: Some(id),
+                ..
+            } = &elem.payload
+            {
+                if let Some(usage) = usages.get_mut(id) {
+                    usage.master_frames += 1;
+                }
+            }
+        }
+        usages
     }
 
     /// Delete the named paragraph/text style with `id`. Returns `true` when a style was removed.
@@ -10548,6 +10858,463 @@ mod tests {
         assert!(err.contains("Text style"), "unexpected error: {err}");
         doc.text_styles[0].id = u64::MAX - 1;
         assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_manager_rename_enforces_uniqueness_and_limits() {
+        let mut doc = blank_doc();
+        let body = TextStyle::default();
+        let body_id = doc.upsert_text_style("Body", &body);
+        let heading_id = doc.upsert_text_style("Heading", &heading_style());
+        assert_eq!((body_id, heading_id), (1, 2));
+        // A frame linked to the style must stay linked after a rename.
+        let mut linked = text_element(10, "Linked text", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut linked.payload
+        {
+            *paragraph_style_id = Some(body_id);
+        }
+        doc.pages[0].elements.insert(10, linked);
+
+        // Rename by id: trim, keep id/definition/count, and do not create a second style.
+        assert_eq!(
+            doc.rename_text_style(body_id, "  Display  "),
+            Ok("Display".to_string())
+        );
+        assert_eq!(doc.text_styles.len(), 2);
+        assert_eq!(doc.text_style_by_id(body_id).unwrap().name, "Display");
+        assert_eq!(doc.text_style_by_id(body_id).unwrap().style, body);
+        assert_eq!(doc.text_style_by_id(heading_id).unwrap().name, "Heading");
+        assert_eq!(doc.text_style_usage(body_id).frames(), 1);
+        let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &doc.pages[0].elements[&10].payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(*paragraph_style_id, Some(body_id));
+
+        // Same-name rename is allowed and changes nothing.
+        assert_eq!(
+            doc.rename_text_style(body_id, "Display"),
+            Ok("Display".to_string())
+        );
+        // A name used by another style is refused after trimming.
+        assert_eq!(
+            doc.rename_text_style(body_id, "  Heading  "),
+            Err(TextStyleManagerError::NameTaken)
+        );
+        assert_eq!(doc.text_style_by_id(body_id).unwrap().name, "Display");
+        assert_eq!(doc.text_style_by_id(heading_id).unwrap().name, "Heading");
+        assert_eq!(doc.text_styles.len(), 2);
+        // Blank names are refused (no automatic "Text Style N" fallback for a rename).
+        assert_eq!(
+            doc.rename_text_style(body_id, "   "),
+            Err(TextStyleManagerError::EmptyName)
+        );
+        // Unknown ids are refused.
+        assert_eq!(
+            doc.rename_text_style(999, "X"),
+            Err(TextStyleManagerError::NotFound)
+        );
+
+        // Names are capped at the existing maximum.
+        let long = "H".repeat(MAX_TEXT_STYLE_NAME_CHARS + 25);
+        let applied = doc.rename_text_style(body_id, &long).unwrap();
+        assert_eq!(applied.chars().count(), MAX_TEXT_STYLE_NAME_CHARS);
+        assert_eq!(
+            doc.text_style_by_id(body_id).unwrap().name.chars().count(),
+            MAX_TEXT_STYLE_NAME_CHARS
+        );
+        // A different long name that truncates/normalizes to the same string collides.
+        let colliding = format!("{}different", "H".repeat(MAX_TEXT_STYLE_NAME_CHARS));
+        assert_eq!(
+            doc.rename_text_style(heading_id, &colliding),
+            Err(TextStyleManagerError::NameTaken)
+        );
+        assert_eq!(doc.text_styles.len(), 2);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_manager_definition_update_propagates_and_preserves() {
+        let mut doc = blank_doc();
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        let id = doc.upsert_text_style("Body", &TextStyle::default());
+        assert_eq!(id, 1);
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: 5,
+            name: "Strong".to_string(),
+            overrides: CharacterStyleOverrides {
+                bold: Some(true),
+                ..Default::default()
+            },
+        });
+
+        let runs = vec![TextStyleRun {
+            start: 0,
+            end: 4,
+            style_id: 5,
+        }];
+        let mut page_frame = text_element(10, "Hello world", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id,
+            runs: target_runs,
+            columns,
+            first_line_indent_pt,
+            hyphenate,
+            ..
+        } = &mut page_frame.payload
+        {
+            *paragraph_style_id = Some(id);
+            *target_runs = runs.clone();
+            *columns = 2;
+            *first_line_indent_pt = 12.5;
+            *hyphenate = true;
+        }
+        doc.pages[0].elements.insert(10, page_frame);
+
+        let mut page2_frame = text_element(11, "Second page", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut page2_frame.payload
+        {
+            *paragraph_style_id = Some(id);
+        }
+        doc.pages[1].elements.insert(11, page2_frame);
+
+        let mut master_frame = text_element(12, "Master footer", 200.0, 40.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut master_frame.payload
+        {
+            *paragraph_style_id = Some(id);
+        }
+        doc.master_page.elements.insert(12, master_frame);
+
+        // An unlinked frame with direct formatting must not be touched.
+        let mut unlinked = text_element(13, "Unlinked", 200.0, 80.0);
+        if let ElementPayload::TextFrame { style, .. } = &mut unlinked.payload {
+            style.font_family = "Courier New".to_string();
+            style.bold = true;
+        }
+        doc.pages[0].elements.insert(13, unlinked);
+        let unlinked_before = serde_json::to_value(&doc.pages[0].elements[&13].payload).unwrap();
+
+        let new_style = heading_style();
+        let report = doc.update_text_style_definition(id, &new_style).unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(report.linked_frames, 3);
+        assert_eq!(report.frames_changed, 3);
+        assert!(!report.is_noop());
+        assert_eq!(doc.text_style_by_id(id).unwrap().style, new_style);
+
+        // Linked frames get the new base TextStyle; link, text, runs and frame-only fields stay.
+        let ElementPayload::TextFrame {
+            text,
+            style,
+            paragraph_style_id,
+            runs: after_runs,
+            columns,
+            first_line_indent_pt,
+            hyphenate,
+            ..
+        } = &doc.pages[0].elements[&10].payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(text, "Hello world");
+        assert_eq!(style, &new_style);
+        assert_eq!(*paragraph_style_id, Some(id));
+        assert_eq!(after_runs, &runs);
+        assert_eq!(*columns, 2);
+        assert_eq!(*first_line_indent_pt, 12.5);
+        assert!(*hyphenate);
+        for elem in [&doc.pages[1].elements[&11], &doc.master_page.elements[&12]] {
+            let ElementPayload::TextFrame {
+                style,
+                paragraph_style_id,
+                ..
+            } = &elem.payload
+            else {
+                panic!("expected TextFrame");
+            };
+            assert_eq!(style, &new_style);
+            assert_eq!(*paragraph_style_id, Some(id));
+        }
+        assert_eq!(
+            serde_json::to_value(&doc.pages[0].elements[&13].payload).unwrap(),
+            unlinked_before
+        );
+
+        // Applying the same definition again reports a no-op (linked frames still count).
+        let report_again = doc.update_text_style_definition(id, &new_style).unwrap();
+        assert!(!report_again.definition_changed);
+        assert_eq!(report_again.linked_frames, 3);
+        assert_eq!(report_again.frames_changed, 0);
+        assert!(report_again.is_noop());
+
+        // Missing ids are refused without changing the document.
+        let baseline = doc.content_json(&PrintSetupSettings::default());
+        assert_eq!(
+            doc.update_text_style_definition(999, &new_style),
+            Err(TextStyleManagerError::NotFound)
+        );
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+
+        // Dirty values are sanitized in the definition and in every linked frame copy.
+        let dirty = TextStyle {
+            font_family: "   ".to_string(),
+            font_size: f32::NAN,
+            ..new_style.clone()
+        };
+        let report = doc.update_text_style_definition(id, &dirty).unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(report.frames_changed, 3);
+        let stored = &doc.text_style_by_id(id).unwrap().style;
+        assert_eq!(stored.font_family, "Segoe UI");
+        assert_eq!(stored.font_size, MIN_FONT_SIZE_PT);
+        assert_eq!(stored.line_height_factor, new_style.line_height_factor);
+        let ElementPayload::TextFrame { style, .. } = &doc.pages[0].elements[&10].payload else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(style.font_family, "Segoe UI");
+        assert_eq!(style.font_size, MIN_FONT_SIZE_PT);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_manager_duplicate_names_cap_and_links() {
+        let mut doc = blank_doc();
+        let body = TextStyle::default();
+        let id = doc.upsert_text_style("Body", &body);
+        let mut frame = text_element(1, "Linked", 200.0, 80.0);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut frame.payload
+        {
+            *paragraph_style_id = Some(id);
+        }
+        doc.pages[0].elements.insert(1, frame);
+        let usage_before = doc.text_style_usage(id);
+        assert_eq!(usage_before.frames(), 1);
+
+        let copy_id = doc.duplicate_text_style(id).unwrap();
+        assert_eq!(copy_id, 2);
+        assert_eq!(doc.text_style_by_id(copy_id).unwrap().name, "Copy of Body");
+        assert_eq!(doc.text_style_by_id(copy_id).unwrap().style, body);
+        assert_eq!(doc.text_styles.len(), 2);
+        // The duplicate starts unlinked; the original keeps its link.
+        assert_eq!(doc.text_style_usage(copy_id).frames(), 0);
+        assert_eq!(doc.text_style_usage(id), usage_before);
+        let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &doc.pages[0].elements[&1].payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(*paragraph_style_id, Some(id));
+
+        // Repeated copies get unique " (n)" suffixes.
+        let copy2 = doc.duplicate_text_style(id).unwrap();
+        assert_eq!(
+            doc.text_style_by_id(copy2).unwrap().name,
+            "Copy of Body (2)"
+        );
+        let copy3 = doc.duplicate_text_style(id).unwrap();
+        assert_eq!(
+            doc.text_style_by_id(copy3).unwrap().name,
+            "Copy of Body (3)"
+        );
+        assert_eq!(
+            doc.duplicate_text_style(999),
+            Err(TextStyleManagerError::NotFound)
+        );
+
+        // Long source names stay within the cap and still produce distinct duplicates.
+        let long_name = "L".repeat(MAX_TEXT_STYLE_NAME_CHARS);
+        let long_id = doc.upsert_text_style(&long_name, &body);
+        let long_copy = doc.duplicate_text_style(long_id).unwrap();
+        let long_copy_name = doc.text_style_by_id(long_copy).unwrap().name.clone();
+        assert!(long_copy_name.chars().count() <= MAX_TEXT_STYLE_NAME_CHARS);
+        assert!(long_copy_name.starts_with("Copy of "));
+        let long_copy2 = doc.duplicate_text_style(long_id).unwrap();
+        assert_ne!(
+            doc.text_style_by_id(long_copy).unwrap().name,
+            doc.text_style_by_id(long_copy2).unwrap().name
+        );
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+
+        // 128-style cap: duplication is refused and the list is unchanged.
+        let mut full = blank_doc();
+        for index in 0..MAX_TEXT_STYLES {
+            assert!(full.upsert_text_style(&format!("Style {index}"), &body) > 0);
+        }
+        let names_before: Vec<String> = full
+            .text_styles
+            .iter()
+            .map(|style| style.name.clone())
+            .collect();
+        let ids_before: Vec<u64> = full.text_styles.iter().map(|style| style.id).collect();
+        assert_eq!(
+            full.duplicate_text_style(1),
+            Err(TextStyleManagerError::StyleLimitReached)
+        );
+        assert_eq!(full.text_styles.len(), MAX_TEXT_STYLES);
+        assert_eq!(
+            full.text_styles
+                .iter()
+                .map(|style| style.name.clone())
+                .collect::<Vec<_>>(),
+            names_before
+        );
+        assert_eq!(
+            full.text_styles
+                .iter()
+                .map(|style| style.id)
+                .collect::<Vec<_>>(),
+            ids_before
+        );
+
+        // Exhausted id space: the reserved top id is never allocated.
+        let mut exhausted = blank_doc();
+        exhausted.text_styles.push(DocumentTextStyle {
+            id: u64::MAX - 1,
+            name: "Last".to_string(),
+            style: body,
+        });
+        assert_eq!(
+            exhausted.duplicate_text_style(u64::MAX - 1),
+            Err(TextStyleManagerError::IdSpaceExhausted)
+        );
+        assert_eq!(exhausted.text_styles.len(), 1);
+    }
+
+    #[test]
+    fn text_style_manager_usage_counts_pages_master_and_delete() {
+        let mut doc = blank_doc();
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        let id = doc.upsert_text_style("Body", &heading_style());
+
+        let mut add_frame = |page_idx: Option<usize>, elem_id: u64, link: Option<u64>| {
+            let mut elem = text_element(elem_id, "Text", 200.0, 80.0);
+            if let ElementPayload::TextFrame {
+                paragraph_style_id,
+                style,
+                ..
+            } = &mut elem.payload
+            {
+                *paragraph_style_id = link;
+                style.bold = link.is_some();
+            }
+            match page_idx {
+                Some(idx) => {
+                    doc.pages[idx].elements.insert(elem_id, elem);
+                }
+                None => {
+                    doc.master_page.elements.insert(elem_id, elem);
+                }
+            }
+        };
+        add_frame(Some(0), 1, Some(id));
+        add_frame(Some(0), 2, Some(id));
+        add_frame(Some(0), 3, None);
+        add_frame(Some(1), 4, Some(id));
+        add_frame(None, 5, Some(id));
+        add_frame(None, 6, None);
+
+        let usage = doc.text_style_usage(id);
+        assert_eq!(usage.page_frames, 3);
+        assert_eq!(usage.master_frames, 1);
+        assert_eq!(usage.pages, 2);
+        assert_eq!(usage.frames(), 4);
+        assert_eq!(
+            doc.text_style_usage(999),
+            TextStyleUsage::default(),
+            "unknown ids report no usage"
+        );
+        // The one-pass variant agrees with the per-style query and only lists stored styles.
+        let usages = doc.text_style_usages();
+        assert_eq!(usages.get(&id).copied(), Some(usage));
+        assert_eq!(usages.len(), 1);
+
+        // Delete removes the style, unlinks only its frames, and keeps their explicit look.
+        assert!(doc.delete_text_style(id));
+        assert!(!doc.delete_text_style(id));
+        assert!(doc.text_style_by_id(id).is_none());
+        assert_eq!(doc.text_style_usage(id), TextStyleUsage::default());
+        assert!(doc.text_style_usages().is_empty());
+        for elem in [
+            &doc.pages[0].elements[&1],
+            &doc.pages[0].elements[&2],
+            &doc.pages[1].elements[&4],
+            &doc.master_page.elements[&5],
+        ] {
+            let ElementPayload::TextFrame {
+                paragraph_style_id,
+                style,
+                text,
+                ..
+            } = &elem.payload
+            else {
+                panic!("expected TextFrame");
+            };
+            assert_eq!(*paragraph_style_id, None);
+            assert!(style.bold);
+            assert_eq!(text, "Text");
+        }
+        // Frames that were never linked keep their look too.
+        let ElementPayload::TextFrame {
+            paragraph_style_id,
+            style,
+            ..
+        } = &doc.pages[0].elements[&3].payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(*paragraph_style_id, None);
+        assert!(!style.bold);
+    }
+
+    #[test]
+    fn text_style_manager_failures_leave_document_unchanged() {
+        let mut doc = blank_doc();
+        let id = doc.upsert_text_style("Body", &TextStyle::default());
+        let _ = doc.upsert_text_style("Heading", &heading_style());
+        let baseline = doc.content_json(&PrintSetupSettings::default());
+        assert_eq!(
+            doc.rename_text_style(id, "Heading"),
+            Err(TextStyleManagerError::NameTaken)
+        );
+        assert_eq!(
+            doc.rename_text_style(id, "   "),
+            Err(TextStyleManagerError::EmptyName)
+        );
+        assert_eq!(
+            doc.rename_text_style(999, "X"),
+            Err(TextStyleManagerError::NotFound)
+        );
+        assert_eq!(
+            doc.duplicate_text_style(999),
+            Err(TextStyleManagerError::NotFound)
+        );
+        assert_eq!(
+            doc.update_text_style_definition(999, &heading_style()),
+            Err(TextStyleManagerError::NotFound)
+        );
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+
+        // Same-name rename and an identical definition update are no-ops.
+        assert_eq!(doc.rename_text_style(id, "Body"), Ok("Body".to_string()));
+        let report = doc
+            .update_text_style_definition(id, &TextStyle::default())
+            .unwrap();
+        assert!(report.is_noop());
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
     }
 
     // ------------------------------------------------------------------

@@ -3810,6 +3810,10 @@ impl OxidePublisherApp {
                             runs.clear();
                             text_edit_mutated_this_frame = true;
                         }
+                        // Snapshot the raw head text before TextEdit mutates it so inline character
+                        // runs can be shifted/clipped to follow the edit (model diff helper), and so
+                        // the layouter can tell when its string no longer matches the run offsets.
+                        let old_text = text.clone();
 
                         let font_family = resolve_safe_font_family(
                             &self.valid_font_families,
@@ -3876,21 +3880,54 @@ impl OxidePublisherApp {
                             });
                         // Compute vertical offset and text height inside frame so inline editing respects v-align immediately
                         let edit_line_h = Some(editor_line_height_pt * zoom);
-                        let mut measure_job = egui::text::LayoutJob::default();
-                        measure_job.wrap.max_width = col_w;
-                        measure_job.wrap.break_anywhere = false;
-                        measure_job.halign = halign;
-                        measure_job.justify = style.align == HorizontalAlign::Justified;
-                        measure_job.append(
-                            text,
-                            0.0,
-                            egui::TextFormat {
-                                font_id: font_id.clone(),
-                                color: egui::Color32::PLACEHOLDER,
-                                line_height: edit_line_h,
-                                ..Default::default()
-                            },
+                        let is_justified = style.align == HorizontalAlign::Justified;
+                        // Character-run styling context for the editor overlay. Runs are UTF-8 byte
+                        // offsets into `text` (the raw string the TextEdit edits), so each resolved
+                        // section can be styled without changing the string, its line breaks or the
+                        // galley's byte/char indices: egui's cursor and selection mapping stays valid.
+                        let editor_base_style = crate::model::resolve_character_style(
+                            &style,
+                            &crate::model::CharacterStyleOverrides::default(),
                         );
+                        let editor_runs = runs.clone();
+                        let editor_character_styles = if editor_runs.is_empty() {
+                            Vec::new()
+                        } else {
+                            self.doc.character_styles.clone()
+                        };
+                        let editor_font_families = if editor_runs.is_empty() {
+                            std::collections::HashSet::new()
+                        } else {
+                            self.valid_font_families.clone()
+                        };
+                        let editor_context = InlineEditorStyleContext {
+                            base_style: editor_base_style.clone(),
+                            base_font_id: font_id.clone(),
+                            base_color: tc,
+                            runs: editor_runs,
+                            character_styles: editor_character_styles,
+                            valid_font_families: editor_font_families,
+                            font_scale: inline_editor_font_scale(fitted_size, &editor_base_style),
+                            zoom,
+                            line_height_px: edit_line_h,
+                        };
+                        // Measure job: same run sections as the visible overlay, so vertical placement
+                        // and the live shadow/outline underneath see the styled runs; its colour is a
+                        // placeholder that the shadow/outline TextShapes recolour.
+                        let measure_job = build_inline_editor_job(&InlineEditorJobSpec {
+                            context: &editor_context,
+                            text,
+                            wrap_max_width: col_w,
+                            halign,
+                            justify: is_justified,
+                            color_override: Some(egui::Color32::PLACEHOLDER),
+                            decorations: false,
+                            use_run_style: inline_editor_use_run_styling(
+                                text,
+                                &old_text,
+                                &editor_context.runs,
+                            ),
+                        });
                         let measure_galley = ui.painter().layout_job(measure_job);
                         let measure_size = measure_galley.size();
                         let text_h = measure_size.y;
@@ -3949,37 +3986,29 @@ impl OxidePublisherApp {
                             r_screen.intersect(canvas_rect)
                         };
 
-                        let is_underline = style.underline;
-                        let is_italic = style.italic;
-                        let is_justified = style.align == HorizontalAlign::Justified;
-                        let text_color = tc;
-                        let f_id = font_id.clone();
-
-                        let is_strikethrough = style.strikethrough;
+                        // `old_text` is the raw string the runs index. The layouter falls back to
+                        // base-only styling if egui hands it a different string (see
+                        // `inline_editor_use_run_styling`).
+                        let old_text_snapshot: &str = old_text.as_str();
                         let mut layouter = move |ui: &egui::Ui, string: &str, _wrap_width: f32| {
-                            let mut job = egui::text::LayoutJob::default();
-                            job.wrap.max_width = target_wrap_w;
-                            job.wrap.break_anywhere = false;
-                            job.halign = egui::Align::LEFT;
-                            job.justify = is_justified;
-                            let format = egui::TextFormat {
-                                font_id: f_id.clone(),
-                                color: text_color,
-                                italics: is_italic,
-                                underline: if is_underline {
-                                    egui::Stroke::new(1.2_f32 * zoom, text_color)
-                                } else {
-                                    egui::Stroke::NONE
-                                },
-                                strikethrough: if is_strikethrough {
-                                    egui::Stroke::new(1.2_f32 * zoom, text_color)
-                                } else {
-                                    egui::Stroke::NONE
-                                },
-                                line_height: edit_line_h,
-                                ..Default::default()
-                            };
-                            job.append(string, 0.0, format);
+                            let job = build_inline_editor_job(&InlineEditorJobSpec {
+                                context: &editor_context,
+                                text: string,
+                                wrap_max_width: target_wrap_w,
+                                halign: egui::Align::LEFT,
+                                justify: is_justified,
+                                color_override: None,
+                                decorations: true,
+                                // TextEdit re-lays out after mutating its string while the runs
+                                // still describe the pre-edit text. Until the end-of-frame run
+                                // adjustment catches up, use the base style rather than placing
+                                // run offsets on an edited string they no longer match.
+                                use_run_style: inline_editor_use_run_styling(
+                                    string,
+                                    old_text_snapshot,
+                                    &editor_context.runs,
+                                ),
+                            });
                             ui.fonts(|f| f.layout_job(job))
                         };
 
@@ -4071,9 +4100,6 @@ impl OxidePublisherApp {
                         let mut child_ui =
                             ui.child_ui(edit_rect, egui::Layout::top_down(egui::Align::LEFT));
                         child_ui.set_clip_rect(edit_clip);
-                        // Snapshot the raw head text before TextEdit mutates it so inline character
-                        // runs can be shifted/clipped to follow the edit (model diff helper).
-                        let old_text = text.clone();
                         if should_focus {
                             // Start the TextEdit cursor at the click-mapped raw offset (or the end
                             // for F2 / insert actions that did not supply one). Raw byte offsets are
@@ -9867,6 +9893,199 @@ fn paint_rich_text_lines(
     }
 }
 
+/// Character-run styling inputs shared by the inline editor overlay's measure job and its visible
+/// `TextEdit` job. Runs are UTF-8 byte offsets into the raw story text (the string the `TextEdit`
+/// edits), so the overlay can style each resolved section without changing the string or its line
+/// breaks; egui's caret/selection indices therefore stay aligned with the raw text.
+struct InlineEditorStyleContext {
+    /// Sanitized base style the runs resolve against.
+    base_style: TextStyle,
+    /// Base font already scaled by auto-fit and zoom, so run-free text keeps the exact metrics of
+    /// the shared canvas layout.
+    base_font_id: egui::FontId,
+    /// Base text colour of the editor overlay (element opacity is applied when painting shadows/
+    /// outlines, not here).
+    base_color: egui::Color32,
+    /// Inline runs indexed into the raw story text.
+    runs: Vec<TextStyleRun>,
+    /// Document character styles the runs resolve against.
+    character_styles: Vec<DocumentCharacterStyle>,
+    /// Registered font families used to resolve a run's bold/italic family variant.
+    valid_font_families: std::collections::HashSet<String>,
+    /// Auto-fit scale relative to the base style (fitted size / base size), applied to run sizes so
+    /// the editor keeps the committed size ratios.
+    font_scale: f32,
+    /// Canvas zoom (screen px per document pt).
+    zoom: f32,
+    /// Fixed line height (screen px) shared by every section so differing run sizes never make the
+    /// editor's rows uneven. `None` keeps egui's font metrics (tests / callers without a fixed
+    /// height).
+    line_height_px: Option<f32>,
+}
+
+/// Per-job layout settings. The measure job and the visible `TextEdit` job share one
+/// [`InlineEditorStyleContext`] but differ in wrap width, alignment, colour override and
+/// decorations.
+struct InlineEditorJobSpec<'a> {
+    context: &'a InlineEditorStyleContext,
+    text: &'a str,
+    wrap_max_width: f32,
+    halign: egui::Align,
+    justify: bool,
+    /// Replaces every section's colour. The measure job uses `Color32::PLACEHOLDER` so the live
+    /// shadow/outline `TextShape`s can recolour it; the visible job keeps the resolved run colours.
+    color_override: Option<egui::Color32>,
+    /// Emit decorative styling: underline/strikethrough strokes and egui's synthetic italic slant.
+    /// The measure galley only feeds the shadow/outline pass, so it leaves these off, matching the
+    /// pre-run editor (bold/italic still select the corresponding font family there).
+    decorations: bool,
+    /// True only when `text` is the raw story string the runs index; false falls back to base-only
+    /// styling for the whole string.
+    use_run_style: bool,
+}
+
+/// Decide whether the inline editor may apply run styling to `layout_text`.
+///
+/// Runs are byte offsets into the raw story text. The editor's `TextEdit` shows that raw string
+/// (tokens unexpanded), so the two line up and runs are used. A token-expanded preview string, or a
+/// string that no longer matches the pre-edit snapshot the runs were captured against (egui
+/// re-lays out after mutating the text within the same frame), has different offsets; mapping runs
+/// onto it would put styles on the wrong characters, so those cases fall back to base-only styling
+/// for that layout and the adjusted runs are picked up on the next frame.
+fn inline_editor_use_run_styling(
+    layout_text: &str,
+    run_indexed_text: &str,
+    runs: &[TextStyleRun],
+) -> bool {
+    !runs.is_empty() && layout_text == run_indexed_text
+}
+
+/// Auto-fit scale (fitted / base font size) applied to run sizes in the editor overlay. Degenerate
+/// sizes fall back to `1.0` so a bad style can never scale text to zero/NaN.
+fn inline_editor_font_scale(fitted_size: f32, base_style: &TextStyle) -> f32 {
+    let base_size = base_style.font_size;
+    if fitted_size.is_finite()
+        && fitted_size > 0.0_f32
+        && base_size.is_finite()
+        && base_size > 0.0_f32
+    {
+        let scale = fitted_size / base_size;
+        if scale.is_finite() && scale > 0.0_f32 {
+            scale
+        } else {
+            1.0_f32
+        }
+    } else {
+        1.0_f32
+    }
+}
+
+/// Build one egui `TextFormat` for a section resolved by [`build_inline_editor_job`].
+fn inline_editor_text_format(
+    style: &TextStyle,
+    is_base: bool,
+    spec: &InlineEditorJobSpec<'_>,
+) -> egui::TextFormat {
+    let context = spec.context;
+    let color = spec.color_override.unwrap_or_else(|| {
+        if is_base {
+            context.base_color
+        } else {
+            egui::Color32::from_rgba_unmultiplied(
+                style.color[0],
+                style.color[1],
+                style.color[2],
+                style.color[3],
+            )
+        }
+    });
+    let font_id = if is_base {
+        // Keep the exact base font (family encoding bold/italic, fitted size, zoom) so text with
+        // no runs renders byte-identically to the pre-run editor.
+        context.base_font_id.clone()
+    } else {
+        let family = resolve_safe_font_family(
+            &context.valid_font_families,
+            &style.font_family,
+            style.bold,
+            style.italic,
+        );
+        let mut size_px = style.font_size * context.font_scale * context.zoom;
+        if !size_px.is_finite() || size_px <= 0.0_f32 {
+            size_px = context.base_font_id.size.max(0.5_f32);
+        }
+        egui::FontId::new(size_px.max(0.5_f32), family)
+    };
+    let decoration = |on: bool| -> egui::Stroke {
+        if spec.decorations && on {
+            egui::Stroke::new(1.2_f32 * context.zoom, color)
+        } else {
+            egui::Stroke::NONE
+        }
+    };
+    egui::TextFormat {
+        font_id,
+        color,
+        italics: spec.decorations && style.italic,
+        underline: decoration(style.underline),
+        strikethrough: decoration(style.strikethrough),
+        line_height: context.line_height_px,
+        ..Default::default()
+    }
+}
+
+/// Build a `LayoutJob` for the inline editor overlay from the resolved character-run sections.
+///
+/// Sections only split the job's string; the text itself (and therefore every newline, token and
+/// byte/char offset) is untouched, so egui's caret and selection mapping still matches the edited
+/// string. Offsets come from [`crate::model::resolve_text_runs`], which resolves the base style plus
+/// character-style overrides per range and defensively clips runs to the text length, snaps them to
+/// UTF-8 boundaries, resolves overlaps last-wins, drops unknown style ids and merges touching
+/// same-style runs. If the resolved sections do not tile `text`, or `use_run_style` is false (token
+/// preview / stale runs), the whole string uses the base style. An empty string still gets one
+/// (empty) base section so a fixed line height keeps the caret row visible.
+fn build_inline_editor_job(spec: &InlineEditorJobSpec<'_>) -> egui::text::LayoutJob {
+    let context = spec.context;
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = spec.wrap_max_width;
+    job.wrap.break_anywhere = false;
+    job.halign = spec.halign;
+    job.justify = spec.justify;
+
+    let mut sections: Vec<(usize, usize, TextStyle)> =
+        if spec.use_run_style && !context.runs.is_empty() {
+            crate::model::resolve_text_runs(
+                spec.text,
+                &context.base_style,
+                &context.runs,
+                &context.character_styles,
+            )
+        } else {
+            Vec::new()
+        };
+    let tiles_text = !sections.is_empty()
+        && sections.first().is_some_and(|(start, _, _)| *start == 0)
+        && sections
+            .last()
+            .is_some_and(|(_, end, _)| *end == spec.text.len())
+        && sections.windows(2).all(|pair| pair[0].1 == pair[1].0)
+        && sections
+            .iter()
+            .all(|(start, end, _)| start < end && spec.text.get(*start..*end).is_some());
+    if !tiles_text {
+        sections = vec![(0, spec.text.len(), context.base_style.clone())];
+    }
+    for (start, end, style) in sections {
+        let Some(section_text) = spec.text.get(start..end) else {
+            continue;
+        };
+        let is_base = style == context.base_style;
+        let format = inline_editor_text_format(&style, is_base, spec);
+        job.append(section_text, 0.0_f32, format);
+    }
+    job
+}
+
 /// Map a character-index selection (egui cursor indices, in either order and possibly out of
 /// range) to sorted UTF-8 byte offsets on `text`. Indices past the end clamp to `text.len()`.
 fn char_range_to_byte_range(text: &str, start_char: usize, end_char: usize) -> (usize, usize) {
@@ -11992,5 +12211,568 @@ mod tests {
         assert_eq!(next_overlap_index(3, Some(0)), Some(1));
         assert_eq!(next_overlap_index(3, Some(2)), Some(0));
         assert_eq!(next_overlap_index(1, Some(0)), Some(0));
+    }
+
+    /// Editor styling context for tests: base font size in px = base size, zoom 1, auto-fit scale 1
+    /// and a fixed 20px editor row height.
+    fn inline_editor_test_context(
+        base: TextStyle,
+        runs: Vec<TextStyleRun>,
+        character_styles: Vec<DocumentCharacterStyle>,
+        families: &[&str],
+    ) -> InlineEditorStyleContext {
+        let valid_font_families: std::collections::HashSet<String> = families
+            .iter()
+            .map(|family| (*family).to_string())
+            .collect();
+        let base_style = crate::model::resolve_character_style(
+            &base,
+            &crate::model::CharacterStyleOverrides::default(),
+        );
+        let base_font_id = egui::FontId::new(
+            base.font_size,
+            resolve_safe_font_family(
+                &valid_font_families,
+                &base_style.font_family,
+                base_style.bold,
+                base_style.italic,
+            ),
+        );
+        let base_color = egui::Color32::from_rgba_unmultiplied(
+            base.color[0],
+            base.color[1],
+            base.color[2],
+            base.color[3],
+        );
+        InlineEditorStyleContext {
+            base_style,
+            base_font_id,
+            base_color,
+            runs,
+            character_styles,
+            valid_font_families,
+            font_scale: 1.0,
+            zoom: 1.0,
+            line_height_px: Some(20.0),
+        }
+    }
+
+    fn inline_editor_test_job<'a>(
+        context: &'a InlineEditorStyleContext,
+        text: &'a str,
+        use_run_style: bool,
+    ) -> egui::text::LayoutJob {
+        build_inline_editor_job(&InlineEditorJobSpec {
+            context,
+            text,
+            wrap_max_width: 120.0,
+            halign: egui::Align::LEFT,
+            justify: false,
+            color_override: None,
+            decorations: true,
+            use_run_style,
+        })
+    }
+
+    fn editor_character_style(
+        id: u64,
+        overrides: CharacterStyleOverrides,
+    ) -> DocumentCharacterStyle {
+        DocumentCharacterStyle {
+            id,
+            name: format!("Style {id}"),
+            overrides,
+        }
+    }
+
+    fn job_sections(job: &egui::text::LayoutJob) -> Vec<(usize, usize, egui::TextFormat)> {
+        job.sections
+            .iter()
+            .map(|section| {
+                (
+                    section.byte_range.start,
+                    section.byte_range.end,
+                    section.format.clone(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn inline_editor_job_without_runs_is_a_single_base_section() {
+        let base = TextStyle {
+            font_family: "Segoe UI".to_string(),
+            font_size: 14.0,
+            color: [30, 35, 45, 255],
+            bold: true,
+            italic: true,
+            underline: true,
+            strikethrough: true,
+            ..TextStyle::default()
+        };
+        let context = inline_editor_test_context(base, Vec::new(), Vec::new(), &["Segoe UI"]);
+        let text = "Plain text with no runs";
+        let job = inline_editor_test_job(&context, text, true);
+        assert_eq!(job.text, text);
+        assert_eq!(job.wrap.max_width, 120.0);
+        let sections = job_sections(&job);
+        assert_eq!(sections.len(), 1);
+        assert_eq!((sections[0].0, sections[0].1), (0, text.len()));
+        let format = &sections[0].2;
+        assert_eq!(format.font_id, context.base_font_id);
+        assert_eq!(format.color, context.base_color);
+        assert!(format.italics);
+        assert_eq!(
+            format.underline,
+            egui::Stroke::new(1.2_f32, context.base_color)
+        );
+        assert_eq!(
+            format.strikethrough,
+            egui::Stroke::new(1.2_f32, context.base_color)
+        );
+        assert_eq!(format.line_height, Some(20.0));
+    }
+
+    #[test]
+    fn inline_editor_job_maps_run_font_color_and_decorations() {
+        let base = TextStyle {
+            font_family: "Segoe UI".to_string(),
+            font_size: 14.0,
+            color: [30, 35, 45, 255],
+            ..TextStyle::default()
+        };
+        let styles = vec![editor_character_style(
+            7,
+            CharacterStyleOverrides {
+                font_family: Some("Georgia".to_string()),
+                font_size: Some(20.0),
+                color: Some([200, 40, 40, 255]),
+                bold: Some(true),
+                italic: Some(true),
+                underline: Some(true),
+                strikethrough: Some(true),
+            },
+        )];
+        let text = "bold run then plain";
+        let runs = vec![TextStyleRun {
+            start: 0,
+            end: 8,
+            style_id: 7,
+        }];
+        let mut context = inline_editor_test_context(
+            base,
+            runs,
+            styles,
+            &["Georgia-BoldItalic", "Segoe UI", "Segoe UI-BoldItalic"],
+        );
+        // Simulate auto-fit shrinking the base 14pt to 7pt and a 2x zoom: the 20pt run becomes
+        // 20 * 0.5 * 2 = 20px and the fitted base font stays 14px.
+        context.font_scale = 0.5;
+        context.zoom = 2.0;
+        context.base_font_id = egui::FontId::new(14.0, context.base_font_id.family.clone());
+        context.line_height_px = Some(24.0);
+        let job = inline_editor_test_job(&context, text, true);
+        assert_eq!(job.text, text);
+        let sections = job_sections(&job);
+        assert_eq!(sections.len(), 2);
+        assert_eq!((sections[0].0, sections[0].1), (0, 8));
+        assert_eq!((sections[1].0, sections[1].1), (8, text.len()));
+        let run = &sections[0].2;
+        assert_eq!(
+            run.font_id.family,
+            egui::FontFamily::Name("Georgia-BoldItalic".into())
+        );
+        assert_eq!(run.font_id.size, 20.0);
+        assert_eq!(
+            run.color,
+            egui::Color32::from_rgba_unmultiplied(200, 40, 40, 255)
+        );
+        assert!(run.italics);
+        assert_eq!(run.underline, egui::Stroke::new(2.4_f32, run.color));
+        assert_eq!(run.strikethrough, egui::Stroke::new(2.4_f32, run.color));
+        assert_eq!(run.line_height, Some(24.0));
+        // The base section keeps the precomputed fitted font and base colour; its fixed line height
+        // matches the run's so mixed sizes cannot make the editor's rows uneven.
+        let base_format = &sections[1].2;
+        assert_eq!(base_format.font_id, context.base_font_id);
+        assert_eq!(base_format.color, context.base_color);
+        assert_eq!(base_format.line_height, Some(24.0));
+        assert_eq!(base_format.underline, egui::Stroke::NONE);
+    }
+
+    #[test]
+    fn inline_editor_measure_job_sees_run_metrics_but_not_decorations() {
+        let base = TextStyle {
+            font_family: "Segoe UI".to_string(),
+            font_size: 14.0,
+            italic: true,
+            underline: true,
+            strikethrough: true,
+            ..TextStyle::default()
+        };
+        let styles = vec![editor_character_style(
+            1,
+            CharacterStyleOverrides {
+                font_size: Some(24.0),
+                bold: Some(true),
+                italic: Some(true),
+                underline: Some(true),
+                strikethrough: Some(true),
+                ..CharacterStyleOverrides::default()
+            },
+        )];
+        let context = inline_editor_test_context(
+            base,
+            vec![TextStyleRun {
+                start: 0,
+                end: 7,
+                style_id: 1,
+            }],
+            styles,
+            &["Segoe UI", "Segoe UI-Bold", "Segoe UI-BoldItalic"],
+        );
+        let job = build_inline_editor_job(&InlineEditorJobSpec {
+            context: &context,
+            text: "measure me",
+            wrap_max_width: 80.0,
+            halign: egui::Align::LEFT,
+            justify: false,
+            color_override: Some(egui::Color32::PLACEHOLDER),
+            decorations: false,
+            use_run_style: true,
+        });
+        let sections = job_sections(&job);
+        assert_eq!(sections.len(), 2);
+        // The measure job keeps the run's font family/size so wrapping and vertical placement see
+        // the styled runs, but its placeholder colour suppresses decorations (the shadow/outline
+        // TextShapes recolour it).
+        assert_eq!(sections[0].2.font_id.size, 24.0);
+        assert_eq!(
+            sections[0].2.font_id.family,
+            egui::FontFamily::Name("Segoe UI-BoldItalic".into())
+        );
+        assert_eq!(sections[0].2.color, egui::Color32::PLACEHOLDER);
+        assert!(!sections[0].2.italics);
+        assert_eq!(sections[0].2.underline, egui::Stroke::NONE);
+        assert_eq!(sections[0].2.strikethrough, egui::Stroke::NONE);
+        // The base section keeps the precomputed base font and also omits synthetic italic slant.
+        assert_eq!(sections[1].2.font_id, context.base_font_id);
+        assert!(!sections[1].2.italics);
+    }
+
+    #[test]
+    fn inline_editor_job_booleans_follow_run_overrides_over_base_decorations() {
+        let base = TextStyle {
+            font_size: 12.0,
+            underline: true,
+            strikethrough: true,
+            ..TextStyle::default()
+        };
+        let styles = vec![editor_character_style(
+            1,
+            CharacterStyleOverrides {
+                bold: Some(false),
+                italic: Some(false),
+                underline: Some(false),
+                strikethrough: Some(false),
+                ..CharacterStyleOverrides::default()
+            },
+        )];
+        let context = inline_editor_test_context(
+            base,
+            vec![TextStyleRun {
+                start: 0,
+                end: 3,
+                style_id: 1,
+            }],
+            styles,
+            &[],
+        );
+        let job = inline_editor_test_job(&context, "abcdef", true);
+        let sections = job_sections(&job);
+        assert_eq!(sections.len(), 2);
+        assert_eq!((sections[0].0, sections[0].1), (0, 3));
+        assert_eq!((sections[1].0, sections[1].1), (3, 6));
+        // Run overrides turn off the base decorations.
+        assert_eq!(sections[0].2.underline, egui::Stroke::NONE);
+        assert_eq!(sections[0].2.strikethrough, egui::Stroke::NONE);
+        // The uncovered base section keeps them.
+        assert_ne!(sections[1].2.underline, egui::Stroke::NONE);
+        assert_ne!(sections[1].2.strikethrough, egui::Stroke::NONE);
+    }
+
+    #[test]
+    fn inline_editor_job_handles_adjacent_and_overlapping_runs() {
+        let base = TextStyle {
+            font_size: 12.0,
+            ..TextStyle::default()
+        };
+        let styles = vec![
+            editor_character_style(
+                1,
+                CharacterStyleOverrides {
+                    color: Some([255, 0, 0, 255]),
+                    ..CharacterStyleOverrides::default()
+                },
+            ),
+            editor_character_style(
+                2,
+                CharacterStyleOverrides {
+                    color: Some([0, 0, 255, 255]),
+                    ..CharacterStyleOverrides::default()
+                },
+            ),
+        ];
+        let text = "abcdef";
+        // Adjacent runs with different styles stay separate sections; the text is untouched.
+        let adjacent = vec![
+            TextStyleRun {
+                start: 0,
+                end: 2,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 2,
+                end: 4,
+                style_id: 2,
+            },
+        ];
+        let context = inline_editor_test_context(base.clone(), adjacent, styles.clone(), &[]);
+        let job = inline_editor_test_job(&context, text, true);
+        let sections = job_sections(&job);
+        assert_eq!(job.text, text);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|(start, end, _)| (*start, *end))
+                .collect::<Vec<_>>(),
+            vec![(0, 2), (2, 4), (4, 6)]
+        );
+        assert_eq!(
+            sections[1].2.color,
+            egui::Color32::from_rgba_unmultiplied(0, 0, 255, 255)
+        );
+        assert_eq!(sections[2].2.font_id, context.base_font_id);
+        // Touching runs with the same style id merge into one section.
+        let merged = vec![
+            TextStyleRun {
+                start: 0,
+                end: 2,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 2,
+                end: 4,
+                style_id: 1,
+            },
+        ];
+        let context = inline_editor_test_context(base.clone(), merged, styles.clone(), &[]);
+        let job = inline_editor_test_job(&context, text, true);
+        assert_eq!(
+            job_sections(&job)
+                .iter()
+                .map(|(start, end, _)| (*start, *end))
+                .collect::<Vec<_>>(),
+            vec![(0, 4), (4, 6)]
+        );
+        // Overlapping runs resolve last-wins: id 2 overwrites 2..6, leaving 0..2 to id 1.
+        let overlapping = vec![
+            TextStyleRun {
+                start: 0,
+                end: 4,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 2,
+                end: 6,
+                style_id: 2,
+            },
+        ];
+        let context = inline_editor_test_context(base, overlapping, styles, &[]);
+        let job = inline_editor_test_job(&context, text, true);
+        let sections = job_sections(&job);
+        assert_eq!(job.text, text);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|(start, end, _)| (*start, *end))
+                .collect::<Vec<_>>(),
+            vec![(0, 2), (2, 6)]
+        );
+        assert_eq!(
+            sections[0].2.color,
+            egui::Color32::from_rgba_unmultiplied(255, 0, 0, 255)
+        );
+        assert_eq!(
+            sections[1].2.color,
+            egui::Color32::from_rgba_unmultiplied(0, 0, 255, 255)
+        );
+        // Sections tile the raw string, so egui's byte/char indices are unchanged.
+        assert!(sections.windows(2).all(|pair| pair[0].1 == pair[1].0));
+    }
+
+    #[test]
+    fn inline_editor_job_clips_out_of_range_and_non_boundary_run_offsets() {
+        let base = TextStyle {
+            font_size: 12.0,
+            ..TextStyle::default()
+        };
+        let styles = vec![
+            editor_character_style(
+                1,
+                CharacterStyleOverrides {
+                    color: Some([255, 0, 0, 255]),
+                    ..CharacterStyleOverrides::default()
+                },
+            ),
+            editor_character_style(
+                2,
+                CharacterStyleOverrides {
+                    color: Some([0, 0, 255, 255]),
+                    ..CharacterStyleOverrides::default()
+                },
+            ),
+        ];
+        // "aé😀z": a=0..1, é=1..3, 😀=3..7, z=7..8.
+        let text = "aé😀z";
+        let runs = vec![
+            // Start inside "é" (byte 2) snaps back to 1; end past the text clips to 8.
+            TextStyleRun {
+                start: 2,
+                end: 99,
+                style_id: 2,
+            },
+            // Entirely out of range: dropped.
+            TextStyleRun {
+                start: 50,
+                end: 60,
+                style_id: 1,
+            },
+            // Reversed (empty after snapping) run: ignored by the model resolver.
+            TextStyleRun {
+                start: 7,
+                end: 3,
+                style_id: 1,
+            },
+        ];
+        let context = inline_editor_test_context(base.clone(), runs, styles.clone(), &[]);
+        let job = inline_editor_test_job(&context, text, true);
+        assert_eq!(job.text, text);
+        let sections = job_sections(&job);
+        assert_eq!(sections.len(), 2);
+        assert_eq!((sections[0].0, sections[0].1), (0, 1));
+        assert_eq!((sections[1].0, sections[1].1), (1, text.len()));
+        assert!(sections
+            .iter()
+            .all(|(start, end, _)| text.is_char_boundary(*start) && text.is_char_boundary(*end)));
+        assert_eq!(
+            sections[1].2.color,
+            egui::Color32::from_rgba_unmultiplied(0, 0, 255, 255)
+        );
+        // A run entirely inside the emoji's bytes collapses to an empty range instead of splitting
+        // the character: the job falls back to one base section over the untouched string.
+        let inside_emoji = vec![TextStyleRun {
+            start: 4,
+            end: 6,
+            style_id: 1,
+        }];
+        let context = inline_editor_test_context(base.clone(), inside_emoji, styles, &[]);
+        let job = inline_editor_test_job(&context, text, true);
+        assert_eq!(job.text, text);
+        let sections = job_sections(&job);
+        assert!(sections
+            .iter()
+            .all(|(start, end, _)| text.is_char_boundary(*start) && text.is_char_boundary(*end)));
+        assert_eq!(sections.first().map(|(start, _, _)| *start), Some(0));
+        assert_eq!(sections.last().map(|(_, end, _)| *end), Some(text.len()));
+        // Empty text still gets an empty base section so the fixed line height keeps the caret row.
+        let context = inline_editor_test_context(base, Vec::new(), Vec::new(), &[]);
+        let job = inline_editor_test_job(&context, "", false);
+        let sections = job_sections(&job);
+        assert_eq!(sections.len(), 1);
+        assert_eq!((sections[0].0, sections[0].1), (0, 0));
+        assert_eq!(sections[0].2.line_height, Some(20.0));
+        // Even with a (now out-of-range) run and run styling enabled, empty text keeps one empty
+        // base section rather than producing a zero-section job with no caret row height.
+        let styles = vec![editor_character_style(
+            3,
+            CharacterStyleOverrides {
+                color: Some([1, 2, 3, 255]),
+                ..CharacterStyleOverrides::default()
+            },
+        )];
+        let context = inline_editor_test_context(
+            TextStyle::default(),
+            vec![TextStyleRun {
+                start: 0,
+                end: 4,
+                style_id: 3,
+            }],
+            styles,
+            &[],
+        );
+        let job = inline_editor_test_job(&context, "", true);
+        let sections = job_sections(&job);
+        assert_eq!(sections.len(), 1);
+        assert_eq!((sections[0].0, sections[0].1), (0, 0));
+        assert_eq!(sections[0].2.font_id, context.base_font_id);
+    }
+
+    #[test]
+    fn inline_editor_token_preview_and_stale_strings_fall_back_to_base_style() {
+        let runs = vec![TextStyleRun {
+            start: 0,
+            end: 1,
+            style_id: 1,
+        }];
+        // The editor lays out the raw story string the runs index.
+        assert!(inline_editor_use_run_styling("Hello", "Hello", &runs));
+        // A token-expanded preview has different offsets (and often length): never map runs onto it.
+        assert!(!inline_editor_use_run_styling("Page 3", "{#page}", &runs));
+        // A string that no longer matches the pre-edit snapshot (egui re-lays out after mutating
+        // the TextEdit's string) also falls back instead of shifting styles.
+        assert!(!inline_editor_use_run_styling("Hello!", "Hello", &runs));
+        // No runs: nothing to apply.
+        assert!(!inline_editor_use_run_styling("Hello", "Hello", &[]));
+
+        let base = TextStyle {
+            font_size: 12.0,
+            color: [1, 2, 3, 255],
+            ..TextStyle::default()
+        };
+        let styles = vec![editor_character_style(
+            1,
+            CharacterStyleOverrides {
+                color: Some([200, 0, 0, 255]),
+                ..CharacterStyleOverrides::default()
+            },
+        )];
+        let context = inline_editor_test_context(base, runs, styles, &[]);
+        // With use_run_style false the run is ignored and the job is one base section.
+        let job = inline_editor_test_job(&context, "Hello", false);
+        let sections = job_sections(&job);
+        assert_eq!(job.text, "Hello");
+        assert_eq!(sections.len(), 1);
+        assert_eq!((sections[0].0, sections[0].1), (0, 5));
+        assert_eq!(sections[0].2.color, context.base_color);
+        assert_eq!(sections[0].2.font_id, context.base_font_id);
+    }
+
+    #[test]
+    fn inline_editor_font_scale_tracks_auto_shrink_and_guards_degenerate_sizes() {
+        let base = TextStyle {
+            font_size: 14.0,
+            ..TextStyle::default()
+        };
+        assert_eq!(inline_editor_font_scale(14.0, &base), 1.0);
+        assert_eq!(inline_editor_font_scale(7.0, &base), 0.5);
+        assert_eq!(inline_editor_font_scale(f32::NAN, &base), 1.0);
+        assert_eq!(inline_editor_font_scale(0.0, &base), 1.0);
+        assert_eq!(inline_editor_font_scale(f32::INFINITY, &base), 1.0);
+        let zero = TextStyle {
+            font_size: 0.0,
+            ..TextStyle::default()
+        };
+        assert_eq!(inline_editor_font_scale(12.0, &zero), 1.0);
     }
 }

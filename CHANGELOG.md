@@ -1,5 +1,66 @@
 # Changelog
 
+## [1.14.0] — Paragraph Style Manager & rich-run inline editor previews (2026-12-16)
+
+Third phase of the in-process gap work. No new DLLs/dependencies/support files, no `.oxpub` format
+changes. This phase is deliberately partial: inheritance/next-style and full WYSIWYG layout are
+still open.
+
+### Paragraph Style Manager
+- New non-modal **Style Manager** accessible from **Paragraph Styles → Manage Styles…** and
+  **View → Style Manager…**; lists named paragraph styles with linked frame/page/master usage.
+- Select a style to stage a new name and definition, then **Rename** / **Apply Changes**. Staged
+  edits do not touch the document until a button is clicked; each mutation uses one undo snapshot
+  and refreshes every linked frame. Name collisions, empty names, 128-style cap and no-op operations
+  are rejected without a snapshot or document change.
+- Editor covers font family (installed list/search), size, color, bold, italic, underline,
+  strikethrough, line height, auto-shrink, alignment, outline width/color and shadow enable/offset/
+  color; only `shadow.blur` remains preserved-not-editable. Text runs, frame geometry, columns,
+  padding, hyphenation, first-line indent and links are preserved when the definition is pushed.
+- **Duplicate** creates a uniquely named copy/new id without relinking; **Apply to Selection** and
+  **Delete** reuse existing style/link behavior; optional **Update from Selection** captures the
+  primary frame's typography into the selected style. Usage counts are shown for pages/master.
+- Window layout bug found in live smoke-testing was fixed before release: the style list ScrollArea
+  previously expanded to full width and pushed the editor off-screen; the list and editor columns
+  are now explicitly width-constrained.
+
+### Rich-run inline editor preview
+- While inline-editing a TextFrame, both the visible TextEdit and the vertical measure job now build
+  their LayoutJobs from resolved base + inline character runs, using the same character-style
+  resolution as committed rich text. Family/size/color/bold/italic/underline/strikethrough are
+  previewed per run with a consistent fixed line height; text content and byte/char offsets are
+  unchanged.
+- Runs are applied only when their sections contiguously tile the exact string being laid out;
+  otherwise the editor falls back to a single base-style section. Stale-run offsets during the
+  mutation pass and token-expanded preview strings safely use base styling. Run offsets are clipped
+  to UTF-8 boundaries, overlapping runs resolve last-wins, and missing/empty text remains safe.
+- No committed canvas/PDF painting, table-cell editors or full layout behavior changed.
+
+### Tests and verification
+- **508 tests passed, 0 failed** (+16): 8 Style Manager/model/app/UI tests and 8 editor layout-job/
+  section tests. fmt and clippy clean.
+- Live GUI: imported a DOCX with a Heading 1 and bold/italic/red/size-18 runs; entered inline
+  editing and verified the overlay showed the bold, italic, red 18 pt and normal runs. Opened
+  View → Style Manager, selected `heading 1`, changed font size to 18 pt and clicked Apply Changes:
+  status "Updated paragraph style "heading 1" and refreshed 1 linked frame(s)" and the linked frame
+  updated. Paragraph Styles → Manage Styles button and View menu entry both open the window.
+- Installer smoke: silent install → `oxide-diag 1.14.0` → silent uninstall.
+
+### Known residuals
+- **No based-on/next-style inheritance**; no character-style manager, table/object styles or
+  paragraph controls (spacing before/after, tabs, keep-with-next, widow/orphan, paragraph-level
+  indent rules). Style Manager edits a full `TextStyle` snapshot; management is paragraph-only.
+- The inline editor remains egui's TextEdit: character runs preview, but hyphenation, wrap
+  obstacles, columns, artistic/no-wrap geometry and first-line/hanging indent do not. Token
+  stories show raw text and never remap run ranges onto expanded previews. Styling falls back to
+  base for the mutation pass; auto-fit overlay geometry still derives from the base-only preview.
+- Delete is immediate (undoable) without confirmation; window text notes this phase excludes
+  inheritance/next-style and paragraph controls.
+- Remaining gap phases: dynamic table row auto-growth and automatic native reflow/persisted
+  headers; cross-page text flow/sections/spreads; tagged PDF; full WYSIWYG; named/persisted history;
+  CMYK/ICC/PDF-X/embedded fonts; comments; advanced find/paste; other deferred items listed in
+  README.
+
 ## [1.13.0] — Row-level table pagination & header repetition (2026-12-16)
 
 Second phase of the in-process gap work; no DLLs/dependencies/support files, no Table JSON shape

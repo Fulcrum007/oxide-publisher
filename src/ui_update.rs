@@ -15,6 +15,39 @@ const PAGE_RENAME_FOCUS_TEMP_ID: &str = "oxide_page_rename_focus_flag";
 const EDIT_KEY_PAGE_NUMBERING: u64 = u64::MAX - 1;
 const EDIT_KEY_ABOUT_AUTHOR: u64 = u64::MAX - 2;
 
+/// One-shot action buttons in the non-modal Style Manager window (applied after the window
+/// closes its egui borrow so document mutations use the normal undo path).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StyleManagerAction {
+    Rename,
+    ApplyChanges,
+    Duplicate,
+    Delete,
+    ApplyToSelection,
+    UpdateFromSelection,
+}
+
+/// Compact style usage text for the Style Manager list: total linked frames and where they live
+/// (distinct normal pages / master page).
+fn style_usage_label(usage: TextStyleUsage) -> String {
+    if usage.frames() == 0 {
+        return "unused".to_string();
+    }
+    let total = usage.frames();
+    let mut label = format!("{} frame{}", total, if total == 1 { "" } else { "s" });
+    if usage.pages > 0 {
+        label.push_str(&format!(
+            " · {} page{}",
+            usage.pages,
+            if usage.pages == 1 { "" } else { "s" }
+        ));
+    }
+    if usage.master_frames > 0 {
+        label.push_str(&format!(" · {} master", usage.master_frames));
+    }
+    label
+}
+
 /// Shorten a label for the wrapping context toolbar while preserving its full text in a
 /// hover tooltip. Handles multi-byte characters safely.
 fn truncate_for_toolbar(text: &str, max_chars: usize) -> String {
@@ -884,6 +917,81 @@ impl OxidePublisherApp {
     }
 }
 
+impl OxidePublisherApp {
+    /// Execute one Style Manager button action after the window closure released its borrow.
+    /// Document mutations go through the normal app methods (one undo snapshot, dirty/preflight
+    /// invalidation, status notification).
+    fn run_style_manager_action(&mut self, action: StyleManagerAction) {
+        let Some(style_id) = self.style_manager_selected_id else {
+            return;
+        };
+        match action {
+            StyleManagerAction::Rename => {
+                let name = self.style_manager_name_buffer.clone();
+                if let Ok(applied) = self.rename_text_style(style_id, &name) {
+                    self.style_manager_name_buffer = applied.clone();
+                    self.style_manager_base_name = applied;
+                }
+            }
+            StyleManagerAction::ApplyChanges => {
+                let edited = self.style_manager_style.clone();
+                if self.update_text_style_definition(style_id, &edited).is_ok() {
+                    self.style_manager_load_editor();
+                }
+            }
+            StyleManagerAction::Duplicate => {
+                if let Ok(new_id) = self.duplicate_text_style(style_id) {
+                    self.style_manager_selected_id = Some(new_id);
+                    self.style_manager_load_editor();
+                }
+            }
+            StyleManagerAction::Delete => {
+                let name = self
+                    .doc
+                    .text_style_by_id(style_id)
+                    .map(|style| style.name.clone());
+                if self.delete_text_style(style_id) {
+                    self.style_manager_selected_id =
+                        self.doc.text_styles.first().map(|style| style.id);
+                    self.style_manager_load_editor();
+                    self.style_manager_status = format!(
+                        "Deleted paragraph style \"{}\". Linked frames keep their current look.",
+                        name.unwrap_or_default()
+                    );
+                } else {
+                    self.style_manager_status = TextStyleManagerError::NotFound.message();
+                }
+            }
+            StyleManagerAction::ApplyToSelection => {
+                let Some(name) = self
+                    .doc
+                    .text_style_by_id(style_id)
+                    .map(|style| style.name.clone())
+                else {
+                    self.style_manager_status = TextStyleManagerError::NotFound.message();
+                    return;
+                };
+                let count = self.apply_text_style_to_selection(style_id);
+                if count == 0 {
+                    self.style_manager_status =
+                        "No text frame was linked. Select one or more text frames first."
+                            .to_string();
+                } else {
+                    self.style_manager_status = format!(
+                        "Applied paragraph style \"{}\" to {} frame(s).",
+                        name, count
+                    );
+                }
+            }
+            StyleManagerAction::UpdateFromSelection => {
+                if self.update_text_style_from_selection(style_id).is_ok() {
+                    self.style_manager_load_editor();
+                }
+            }
+        }
+    }
+}
+
 // 7. APPLICATION UI UPDATE LOOP & DUAL-TIER WORKSPACE
 // ============================================================================
 
@@ -1012,6 +1120,14 @@ impl eframe::App for OxidePublisherApp {
             && !ctx.memory(|m| m.any_popup_open())
         {
             self.show_history_window = false;
+        } else if self.show_style_manager
+            && !modal_open
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && !ctx.memory(|m| m.any_popup_open())
+        {
+            // Non-modal tool window: Esc closes only the Style Manager and never gates other
+            // dialogs or global shortcuts.
+            self.show_style_manager = false;
         }
 
         // 2c. On any modal transition release background keyboard focus and close leftover
@@ -2041,6 +2157,16 @@ impl eframe::App for OxidePublisherApp {
                         .clicked()
                     {
                         self.show_history_window = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::SWATCHES, "Style Manager...", None)
+                        .on_hover_text(
+                            "Rename, edit, duplicate, delete and apply named paragraph styles",
+                        )
+                        .clicked()
+                    {
+                        self.show_style_manager = true;
+                        self.style_manager_status.clear();
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::IMAGE_FILE, "Assets & Fonts...", None)
@@ -3238,6 +3364,7 @@ impl eframe::App for OxidePublisherApp {
         let mut sb_apply_text_style: Option<u64> = None;
         let mut sb_delete_text_style: Option<u64> = None;
         let mut sb_save_text_style = false;
+        let mut sb_manage_styles = false;
         let mut sb_detach_paragraph_style = false;
         let mut sb_save_character_style = false;
         let mut sb_add_starter_character_styles = false;
@@ -4032,6 +4159,12 @@ impl eframe::App for OxidePublisherApp {
                                                                 sb_save_text_style = true;
                                                             }
                                                         });
+                                                        if ui_kit::secondary_button(ui, &pal, Some(icons::SWATCHES), "Manage Styles...")
+                                                            .on_hover_text("Open the Style Manager to rename, edit, duplicate, delete or apply paragraph styles")
+                                                            .clicked()
+                                                        {
+                                                            sb_manage_styles = true;
+                                                        }
                                                         ui.label(ui_kit::text_muted(
                                                             &pal,
                                                             "Applying links selected frames; re-saving updates linked frames. Continuation frames follow the head frame.",
@@ -5457,6 +5590,10 @@ impl eframe::App for OxidePublisherApp {
         }
         if sb_save_text_style {
             let _ = self.save_selected_as_text_style();
+        }
+        if sb_manage_styles {
+            self.show_style_manager = true;
+            self.style_manager_status.clear();
         }
         if sb_detach_paragraph_style {
             let _ = self.detach_selected_paragraph_style();
@@ -8269,6 +8406,503 @@ impl eframe::App for OxidePublisherApp {
         }
 
         // ====================================================================
+        // STYLE MANAGER (NON-MODAL PARAGRAPH STYLE EDITOR)
+        // ====================================================================
+        if self.show_style_manager {
+            self.style_manager_sync_editor();
+            let mut open = true;
+            let mut select_style: Option<u64> = None;
+            let mut action: Option<StyleManagerAction> = None;
+            let selected_id = self.style_manager_selected_id;
+            let style_usages = self.doc.text_style_usages();
+            let mut style_rows: Vec<(u64, String, TextStyleUsage)> =
+                Vec::with_capacity(self.doc.text_styles.len());
+            for style in &self.doc.text_styles {
+                let usage = style_usages.get(&style.id).copied().unwrap_or_default();
+                style_rows.push((style.id, style.name.clone(), usage));
+            }
+            let font_families = self.system_font_list.clone();
+            egui::Window::new(format!("{}  Style Manager", icons::SWATCHES))
+                .id(egui::Id::new("Oxide Style Manager"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(700.0_f32)
+                .default_height(560.0_f32)
+                .show(ctx, |ui| {
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "Named paragraph styles. Edits are staged in this window and applied only when you click Rename or Apply Changes; the definition and every linked frame update in one undo step. Based-on/next-style, character styles and paragraph spacing controls are not part of this phase.",
+                    ));
+                    ui.separator();
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(230.0_f32);
+                            ui.label(egui::RichText::new("Paragraph styles").strong());
+                            ui.add_space(SPACE_1);
+                            egui::ScrollArea::vertical()
+                                .id_source("style_manager_list_scroll")
+                                .auto_shrink([false, false])
+                                .max_width(230.0_f32)
+                                .max_height(430.0_f32)
+                                .show(ui, |ui| {
+                                    if style_rows.is_empty() {
+                                        ui.label(ui_kit::text_muted(
+                                            &pal,
+                                            "No paragraph styles yet. Format a text frame in the Paragraph Styles inspector and choose Save Current to create one.",
+                                        ));
+                                    } else {
+                                        for (id, name, usage) in &style_rows {
+                                            let selected = selected_id == Some(*id);
+                                            let usage_text = style_usage_label(*usage);
+                                            let label = format!(
+                                                "{}  ·  {}",
+                                                truncate_for_toolbar(name, 22),
+                                                usage_text
+                                            );
+                                            if ui
+                                                .selectable_label(selected, label)
+                                                .on_hover_text(format!(
+                                                    "{}\n{}",
+                                                    name, usage_text
+                                                ))
+                                                .clicked()
+                                            {
+                                                select_style = Some(*id);
+                                            }
+                                        }
+                                    }
+                                });
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            ui.set_width(420.0_f32);
+                            if let Some(id) = selected_id {
+                                let staged_dirty = self.style_manager_name_buffer
+                                    != self.style_manager_base_name
+                                    || self.style_manager_style
+                                        != self.style_manager_base_style;
+                                ui.horizontal(|ui| {
+                                    ui.label(ui_kit::text_label("Name:"));
+                                    let name_response = ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.style_manager_name_buffer,
+                                        )
+                                        .hint_text("Paragraph style name")
+                                        .desired_width(210.0_f32),
+                                    );
+                                    let enter_rename = name_response.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    if enter_rename {
+                                        action = Some(StyleManagerAction::Rename);
+                                    }
+                                    if ui_kit::secondary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::SAVE),
+                                        "Rename",
+                                    )
+                                    .on_hover_text(format!(
+                                        "Rename style {id}; it keeps its id and all linked frames"
+                                    ))
+                                    .clicked()
+                                    {
+                                        action = Some(StyleManagerAction::Rename);
+                                    }
+                                });
+                                if staged_dirty {
+                                    ui.label(ui_kit::text_accent(
+                                        &pal,
+                                        "Staged changes — click Rename for the name and Apply Changes for the style.",
+                                    ));
+                                } else {
+                                    ui.label(ui_kit::text_muted(&pal, "No staged changes."));
+                                }
+                                ui.add_space(SPACE_1);
+                                let style = &mut self.style_manager_style;
+                                egui::ScrollArea::vertical()
+                                    .id_source("style_manager_editor_scroll")
+                                    .auto_shrink([false, false])
+                                    .max_height(360.0_f32)
+                                    .show(ui, |ui| {
+                                        egui::ComboBox::from_id_source("style_manager_font_cb")
+                                            .selected_text(&style.font_family)
+                                            .width(200.0_f32)
+                                            .show_ui(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(icons::SEARCH)
+                                                            .color(pal.text_muted),
+                                                    );
+                                                    ui.text_edit_singleline(
+                                                        &mut self.font_search_query,
+                                                    );
+                                                });
+                                                ui.separator();
+                                                let q = self.font_search_query.to_lowercase();
+                                                egui::ScrollArea::vertical()
+                                                    .max_height(200.0_f32)
+                                                    .show(ui, |ui| {
+                                                        for family in &font_families {
+                                                            if q.is_empty()
+                                                                || family
+                                                                    .to_lowercase()
+                                                                    .contains(&q)
+                                                            {
+                                                                ui.selectable_value(
+                                                                    &mut style.font_family,
+                                                                    family.clone(),
+                                                                    family,
+                                                                );
+                                                            }
+                                                        }
+                                                    });
+                                            });
+                                        ui.horizontal(|ui| {
+                                            ui.label(ui_kit::text_label("Font size:"));
+                                            ui.add(
+                                                egui::DragValue::new(&mut style.font_size)
+                                                    .speed(0.5_f32)
+                                                    // Match the document's TextStyle bounds so simply
+                                                    // viewing/keeping a valid size never clamps it.
+                                                    .clamp_range(1.0_f32..=2000.0_f32)
+                                                    .suffix(" pt"),
+                                            );
+                                            let mut color =
+                                                egui::Color32::from_rgba_premultiplied(
+                                                    style.color[0],
+                                                    style.color[1],
+                                                    style.color[2],
+                                                    style.color[3],
+                                                );
+                                            if egui::color_picker::color_edit_button_srgba(
+                                                ui,
+                                                &mut color,
+                                                egui::color_picker::Alpha::Opaque,
+                                            )
+                                            .on_hover_text("Text color")
+                                            .changed()
+                                            {
+                                                style.color = [
+                                                    color.r(),
+                                                    color.g(),
+                                                    color.b(),
+                                                    color.a(),
+                                                ];
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            let bold = style.bold;
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TEXT_BOLD,
+                                                "Bold",
+                                                bold,
+                                            ) {
+                                                style.bold = !bold;
+                                            }
+                                            let italic = style.italic;
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TEXT_ITALIC,
+                                                "Italic",
+                                                italic,
+                                            ) {
+                                                style.italic = !italic;
+                                            }
+                                            let underline = style.underline;
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TEXT_UNDERLINE,
+                                                "Underline",
+                                                underline,
+                                            ) {
+                                                style.underline = !underline;
+                                            }
+                                            let strikethrough = style.strikethrough;
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TEXT_STRIKETHROUGH,
+                                                "Strikethrough",
+                                                strikethrough,
+                                            ) {
+                                                style.strikethrough = !strikethrough;
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label(ui_kit::text_label("Line height:"));
+                                            ui.add(
+                                                egui::DragValue::new(
+                                                    &mut style.line_height_factor,
+                                                )
+                                                .speed(0.05_f32)
+                                                .clamp_range(0.5_f32..=5.0_f32),
+                                            );
+                                            ui.label(ui_kit::text_muted(
+                                                &pal,
+                                                "Multiple of font size",
+                                            ));
+                                        });
+                                        ui.checkbox(
+                                            &mut style.auto_shrink_to_fit,
+                                            "Fit text to frame (shrink font)",
+                                        )
+                                        .on_hover_text(
+                                            "Automatically reduce the font size when the text overflows the frame",
+                                        );
+                                        ui.separator();
+                                        ui.horizontal(|ui| {
+                                            ui.label(ui_kit::text_label("H-Align:"));
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TEXT_LEFT,
+                                                "Left",
+                                                style.align == HorizontalAlign::Left,
+                                            ) {
+                                                style.align = HorizontalAlign::Left;
+                                            }
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TEXT_CENTER,
+                                                "Center",
+                                                style.align == HorizontalAlign::Center,
+                                            ) {
+                                                style.align = HorizontalAlign::Center;
+                                            }
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TEXT_RIGHT,
+                                                "Right",
+                                                style.align == HorizontalAlign::Right,
+                                            ) {
+                                                style.align = HorizontalAlign::Right;
+                                            }
+                                            if ui_kit::icon_button(
+                                                ui,
+                                                &pal,
+                                                icons::TEXT_JUSTIFY,
+                                                "Justified",
+                                                style.align == HorizontalAlign::Justified,
+                                            ) {
+                                                style.align = HorizontalAlign::Justified;
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label(ui_kit::text_label("Outline:"));
+                                            ui.add(
+                                                egui::DragValue::new(
+                                                    &mut style.outline_width,
+                                                )
+                                                .speed(0.25_f32)
+                                                .clamp_range(0.0_f32..=100.0_f32)
+                                                .suffix(" pt"),
+                                            );
+                                            let mut outline =
+                                                egui::Color32::from_rgba_premultiplied(
+                                                    style.outline_color[0],
+                                                    style.outline_color[1],
+                                                    style.outline_color[2],
+                                                    style.outline_color[3],
+                                                );
+                                            if egui::color_picker::color_edit_button_srgba(
+                                                ui,
+                                                &mut outline,
+                                                egui::color_picker::Alpha::Opaque,
+                                            )
+                                            .on_hover_text("Text outline color")
+                                            .changed()
+                                            {
+                                                style.outline_color = [
+                                                    outline.r(),
+                                                    outline.g(),
+                                                    outline.b(),
+                                                    outline.a(),
+                                                ];
+                                                if style.outline_width == 0.0_f32 {
+                                                    style.outline_width = 1.5_f32;
+                                                }
+                                            }
+                                        });
+                                        let _ = ui_kit::section(
+                                            ui,
+                                            &pal,
+                                            icons::LAYERS,
+                                            "Text Drop Shadow",
+                                            false,
+                                            |ui| {
+                                                ui.checkbox(
+                                                    &mut style.shadow.enabled,
+                                                    "Enable shadow",
+                                                );
+                                                if style.shadow.enabled {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label("Offset:");
+                                                        ui.add(
+                                                            egui::DragValue::new(
+                                                                &mut style.shadow.offset_x,
+                                                            )
+                                                            .speed(0.5_f32)
+                                                            .clamp_range(
+                                                                -500.0_f32..=500.0_f32,
+                                                            )
+                                                            .prefix("X: "),
+                                                        );
+                                                        ui.add(
+                                                            egui::DragValue::new(
+                                                                &mut style.shadow.offset_y,
+                                                            )
+                                                            .speed(0.5_f32)
+                                                            .clamp_range(
+                                                                -500.0_f32..=500.0_f32,
+                                                            )
+                                                            .prefix("Y: "),
+                                                        );
+                                                    });
+                                                    ui.horizontal(|ui| {
+                                                        ui.label("Shadow color:");
+                                                        let mut shadow_color =
+                                                            egui::Color32::from_rgba_unmultiplied(
+                                                                style.shadow.color[0],
+                                                                style.shadow.color[1],
+                                                                style.shadow.color[2],
+                                                                style.shadow.color[3],
+                                                            );
+                                                        if egui::color_picker::color_edit_button_srgba(
+                                                            ui,
+                                                            &mut shadow_color,
+                                                            egui::color_picker::Alpha::BlendOrAdditive,
+                                                        )
+                                                        .changed()
+                                                        {
+                                                            style.shadow.color = [
+                                                                shadow_color.r(),
+                                                                shadow_color.g(),
+                                                                shadow_color.b(),
+                                                                shadow_color.a(),
+                                                            ];
+                                                        }
+                                                    });
+                                                    ui.label(ui_kit::text_muted(
+                                                        &pal,
+                                                        "Shadow blur is not edited here; the stored blur value is preserved.",
+                                                    ));
+                                                }
+                                            },
+                                        );
+                                    });
+                                ui.add_space(SPACE_1);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui_kit::primary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::CHECK),
+                                        "Apply Changes",
+                                    )
+                                    .on_hover_text(
+                                        "Update this style definition and refresh every linked frame (one undo step)",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(StyleManagerAction::ApplyChanges);
+                                    }
+                                    if ui_kit::secondary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::COPY),
+                                        "Duplicate",
+                                    )
+                                    .on_hover_text(
+                                        "Create a copy under a unique \"Copy of ...\" name; existing frame links stay put",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(StyleManagerAction::Duplicate);
+                                    }
+                                    if ui_kit::secondary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::CHECK),
+                                        "Apply to Selection",
+                                    )
+                                    .on_hover_text(
+                                        "Apply this paragraph style to the selected text frame(s) and link them",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(StyleManagerAction::ApplyToSelection);
+                                    }
+                                    if ui_kit::secondary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::SWATCHES),
+                                        "Update from Selection",
+                                    )
+                                    .on_hover_text(
+                                        "Capture the primary selected text frame's typography into this style and refresh its linked frames (links unchanged)",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(StyleManagerAction::UpdateFromSelection);
+                                    }
+                                    if ui_kit::danger_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::TRASH),
+                                        "Delete",
+                                    )
+                                    .on_hover_text(
+                                        "Delete this paragraph style; linked frames keep their current look. Undo restores the style.",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(StyleManagerAction::Delete);
+                                    }
+                                });
+                                if !self.style_manager_status.is_empty() {
+                                    ui.add_space(SPACE_1);
+                                    ui.label(ui_kit::text_accent(
+                                        &pal,
+                                        self.style_manager_status.clone(),
+                                    ));
+                                }
+                            } else {
+                                ui.label(ui_kit::text_muted(
+                                    &pal,
+                                    "Select a paragraph style to edit it, or create one with Save Current in the Paragraph Styles inspector.",
+                                ));
+                                if !self.style_manager_status.is_empty() {
+                                    ui.label(ui_kit::text_muted(
+                                        &pal,
+                                        self.style_manager_status.clone(),
+                                    ));
+                                }
+                            }
+                        });
+                    });
+                });
+            if let Some(id) = select_style {
+                if self.style_manager_selected_id != Some(id) {
+                    self.style_manager_selected_id = Some(id);
+                    self.style_manager_load_editor();
+                    self.style_manager_status.clear();
+                }
+            }
+            if !open {
+                self.show_style_manager = false;
+            }
+            if let Some(action) = action {
+                self.run_style_manager_action(action);
+            }
+        }
+
+        // ====================================================================
         // ASSETS & FONTS (NON-MODAL DIAGNOSTICS + REPAIR)
         // ====================================================================
         if self.show_assets_fonts_window {
@@ -8539,7 +9173,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.13.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.14.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -8696,7 +9330,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.13.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.14.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -8785,6 +9419,8 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• Text type: Frame text wraps to the frame; Artistic text never wraps and grows/shrinks with its content. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H). These apply to standalone frames; Insert -> Artistic Text creates one immediately.");
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
+                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography, duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Based-on/next-style inheritance, character-style editing and paragraph spacing/keep/tabs are not implemented yet.");
+                                        ui.label("• While inline editing a text frame, inline character runs preview their family/size/color/bold/italic/underline/strike styling. The editor still uses egui wrapping and a fixed line height, so hyphenation, wrap obstacles, columns and first-line/hanging indent are not previewed until editing ends.");
                                         ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; the inline editor overlay does not preview the wrap (the committed page and exports show it).");
                                         ui.label("• Two-Tone Typography: Add a Text Outline (rendered cleanly behind glyph fills with rounded joints) and Text Drop Shadow.");
@@ -9358,6 +9994,35 @@ mod ui_helper_tests {
         assert_eq!(
             character_style_summary(&overrides),
             "Bold · Italic · Underline · Strike · 14.5 pt · Color · Font"
+        );
+    }
+
+    #[test]
+    fn style_manager_usage_label_reports_frames_pages_and_master() {
+        assert_eq!(style_usage_label(TextStyleUsage::default()), "unused");
+        assert_eq!(
+            style_usage_label(TextStyleUsage {
+                page_frames: 1,
+                master_frames: 0,
+                pages: 1,
+            }),
+            "1 frame · 1 page"
+        );
+        assert_eq!(
+            style_usage_label(TextStyleUsage {
+                page_frames: 3,
+                master_frames: 1,
+                pages: 2,
+            }),
+            "4 frames · 2 pages · 1 master"
+        );
+        assert_eq!(
+            style_usage_label(TextStyleUsage {
+                page_frames: 0,
+                master_frames: 2,
+                pages: 0,
+            }),
+            "2 frames · 2 master"
         );
     }
 

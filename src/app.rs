@@ -1110,6 +1110,22 @@ pub struct OxidePublisherApp {
     pub(crate) show_document_stats: bool,
     /// User-visible Undo/Redo history window (session-level snapshots).
     pub(crate) show_history_window: bool,
+    /// Non-modal Style Manager window (named paragraph style editor).
+    pub(crate) show_style_manager: bool,
+    /// Style id selected in the Style Manager list.
+    pub(crate) style_manager_selected_id: Option<u64>,
+    /// Staged style name edited in the Style Manager (renamed on button click).
+    pub(crate) style_manager_name_buffer: String,
+    /// Staged style definition edited in the Style Manager (applied on button click).
+    pub(crate) style_manager_style: TextStyle,
+    /// Style id whose stored definition was loaded into the staged buffers.
+    pub(crate) style_manager_loaded_id: Option<u64>,
+    /// Stored name/definition the staged buffers were loaded from, used to detect both unsaved
+    /// staged edits and changes made to the style elsewhere while the window is open.
+    pub(crate) style_manager_base_name: String,
+    pub(crate) style_manager_base_style: TextStyle,
+    /// Last result/error message shown inside the Style Manager window.
+    pub(crate) style_manager_status: String,
     /// Assets & Fonts window: missing image links and font availability diagnostics.
     pub(crate) show_assets_fonts_window: bool,
     pub(crate) assets_fonts_image_status: String,
@@ -1625,6 +1641,14 @@ impl OxidePublisherApp {
             show_navigation_window: false,
             show_document_stats: false,
             show_history_window: false,
+            show_style_manager: false,
+            style_manager_selected_id: None,
+            style_manager_name_buffer: String::new(),
+            style_manager_style: TextStyle::default(),
+            style_manager_loaded_id: None,
+            style_manager_base_name: String::new(),
+            style_manager_base_style: TextStyle::default(),
+            style_manager_status: String::new(),
             show_assets_fonts_window: false,
             assets_fonts_image_status: String::new(),
             assets_fonts_font_status: String::new(),
@@ -10553,27 +10577,32 @@ impl OxidePublisherApp {
         heads.into_iter().collect()
     }
 
+    /// `TextStyle` of the primary selected text frame (the focused/primary selection first, then
+    /// any other selected text frame). Used by Save Current and the Style Manager's Update from
+    /// Selection so both capture the same frame's typography.
+    fn primary_selected_text_style(&self) -> Option<TextStyle> {
+        let page = self.current_page_map();
+        let primary_style = self
+            .selected_id
+            .and_then(|id| page.and_then(|p| p.get(&id)))
+            .and_then(|e| match &e.payload {
+                ElementPayload::TextFrame { style, .. } => Some(style.clone()),
+                _ => None,
+            });
+        primary_style.or_else(|| {
+            self.selected_ids.iter().find_map(|id| {
+                page.and_then(|p| p.get(id)).and_then(|e| match &e.payload {
+                    ElementPayload::TextFrame { style, .. } => Some(style.clone()),
+                    _ => None,
+                })
+            })
+        })
+    }
+
     /// Save the primary selected text frame's style as a linked paragraph style. Saving under an
     /// existing name updates that style in place and re-applies it to every linked frame.
     pub fn save_selected_as_text_style(&mut self) -> Option<u64> {
-        let style = {
-            let page = self.current_page_map();
-            let primary_style = self
-                .selected_id
-                .and_then(|id| page.and_then(|p| p.get(&id)))
-                .and_then(|e| match &e.payload {
-                    ElementPayload::TextFrame { style, .. } => Some(style.clone()),
-                    _ => None,
-                });
-            primary_style.or_else(|| {
-                self.selected_ids.iter().find_map(|id| {
-                    page.and_then(|p| p.get(id)).and_then(|e| match &e.payload {
-                        ElementPayload::TextFrame { style, .. } => Some(style.clone()),
-                        _ => None,
-                    })
-                })
-            })
-        };
+        let style = self.primary_selected_text_style();
         let Some(style) = style else {
             self.notify("Select a text frame to save its style");
             return None;
@@ -10628,6 +10657,311 @@ impl OxidePublisherApp {
             saved_name, linked
         ));
         Some(id)
+    }
+
+    /// Merge Style Manager edits onto the current stored definition: start from `current` and
+    /// copy only the fields the manager exposes. The manager exposes every `TextStyle` field
+    /// except `shadow.blur`, which is always preserved from the stored definition.
+    fn merge_style_manager_text_style(current: &TextStyle, edited: &TextStyle) -> TextStyle {
+        let mut merged = current.clone();
+        merged.font_family = edited.font_family.clone();
+        merged.font_size = edited.font_size;
+        merged.line_height_factor = edited.line_height_factor;
+        merged.color = edited.color;
+        merged.align = edited.align;
+        merged.bold = edited.bold;
+        merged.italic = edited.italic;
+        merged.underline = edited.underline;
+        merged.strikethrough = edited.strikethrough;
+        merged.outline_width = edited.outline_width;
+        merged.outline_color = edited.outline_color;
+        merged.auto_shrink_to_fit = edited.auto_shrink_to_fit;
+        merged.shadow.enabled = edited.shadow.enabled;
+        merged.shadow.offset_x = edited.shadow.offset_x;
+        merged.shadow.offset_y = edited.shadow.offset_y;
+        merged.shadow.color = edited.shadow.color;
+        // `merged.shadow.blur` intentionally stays `current.shadow.blur`: the Style Manager does
+        // not expose blur, so an old/staged value must not overwrite a definition edited
+        // elsewhere.
+        merged
+    }
+
+    /// Run a Style Manager document operation against a clone of `doc`. On success returns the
+    /// updated clone and the operation result; on failure the original document is untouched and
+    /// no undo snapshot is needed. Callers decide whether a success is a real change (for
+    /// example via [`TextStyleDefinitionUpdate::is_noop`]).
+    fn try_style_manager_document<T>(
+        doc: &PublisherDocument,
+        op: impl FnOnce(&mut PublisherDocument) -> Result<T, TextStyleManagerError>,
+    ) -> Result<(PublisherDocument, T), TextStyleManagerError> {
+        let mut updated = doc.clone();
+        let result = op(&mut updated)?;
+        Ok((updated, result))
+    }
+
+    /// Record a failed Style Manager operation in the window status and the global status bar.
+    fn style_manager_error(&mut self, err: TextStyleManagerError) {
+        let message = err.message();
+        self.style_manager_status = message.clone();
+        self.notify(message);
+    }
+
+    /// Commit a document produced by a Style Manager operation that actually changed it: push
+    /// exactly one undo snapshot and use the same dirty/preflight invalidation as other style
+    /// actions. Called only after the operation succeeded on a clone.
+    fn commit_style_manager_change(&mut self, updated: PublisherDocument) {
+        self.text_edit_undo_pending = None;
+        let snapshot = std::mem::replace(&mut self.doc, updated);
+        self.push_undo_snapshot(snapshot);
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+    }
+
+    /// Load the selected paragraph style's stored name and definition into the Style Manager's
+    /// staged editor buffers. A missing selection clears the editor.
+    pub(crate) fn style_manager_load_editor(&mut self) {
+        let stored = self.style_manager_selected_id.and_then(|id| {
+            self.doc
+                .text_style_by_id(id)
+                .map(|style| (style.id, style.name.clone(), style.style.clone()))
+        });
+        match stored {
+            Some((id, name, style)) => {
+                self.style_manager_name_buffer = name.clone();
+                self.style_manager_style = style.clone();
+                self.style_manager_base_name = name;
+                self.style_manager_base_style = style;
+                self.style_manager_loaded_id = Some(id);
+            }
+            None => {
+                self.style_manager_selected_id = None;
+                self.style_manager_name_buffer.clear();
+                self.style_manager_style = TextStyle::default();
+                self.style_manager_base_name.clear();
+                self.style_manager_base_style = TextStyle::default();
+                self.style_manager_loaded_id = None;
+            }
+        }
+    }
+
+    /// Synchronize the Style Manager editor with the document before drawing the window.
+    ///
+    /// The selected id falls back to the first style when it vanishes (Delete/Undo). The editor
+    /// is reloaded when the selection changes, and unmodified staged values are reloaded when the
+    /// stored style changed elsewhere (Undo, inspector Apply, Save Current). Unsaved staged edits
+    /// are kept, with the baseline moved to the newly stored state.
+    pub(crate) fn style_manager_sync_editor(&mut self) {
+        let selection_exists = self
+            .style_manager_selected_id
+            .map(|id| self.doc.text_style_by_id(id).is_some())
+            .unwrap_or(false);
+        if !selection_exists {
+            self.style_manager_selected_id = self.doc.text_styles.first().map(|style| style.id);
+        }
+        let Some(id) = self.style_manager_selected_id else {
+            self.style_manager_load_editor();
+            return;
+        };
+        if self.style_manager_loaded_id != Some(id) {
+            self.style_manager_load_editor();
+            return;
+        }
+        let Some(stored) = self.doc.text_style_by_id(id) else {
+            self.style_manager_load_editor();
+            return;
+        };
+        let stored_name = stored.name.clone();
+        let stored_style = stored.style.clone();
+        let stored_changed = stored_name != self.style_manager_base_name
+            || stored_style != self.style_manager_base_style;
+        if !stored_changed {
+            return;
+        }
+        let staged_dirty = self.style_manager_name_buffer != self.style_manager_base_name
+            || self.style_manager_style != self.style_manager_base_style;
+        if staged_dirty {
+            self.style_manager_base_name = stored_name;
+            self.style_manager_base_style = stored_style;
+        } else {
+            self.style_manager_load_editor();
+        }
+    }
+
+    /// Rename a named paragraph style from the Style Manager. The style keeps its id, definition
+    /// and all frame links; trimmed/capped names must be non-empty and unique. Returns the stored
+    /// name, or the refusal reason. Renaming to the same normalized name is a no-op (no snapshot).
+    pub fn rename_text_style(
+        &mut self,
+        style_id: u64,
+        new_name: &str,
+    ) -> Result<String, TextStyleManagerError> {
+        let Some(old_name) = self
+            .doc
+            .text_style_by_id(style_id)
+            .map(|style| style.name.clone())
+        else {
+            self.style_manager_error(TextStyleManagerError::NotFound);
+            return Err(TextStyleManagerError::NotFound);
+        };
+        // Work on a clone so a refused rename cannot leave a partial change or a stray undo step.
+        match Self::try_style_manager_document(&self.doc, |doc| {
+            doc.rename_text_style(style_id, new_name)
+        }) {
+            Ok((_updated, applied_name)) if applied_name == old_name => {
+                self.style_manager_status = format!("Style name is already \"{}\".", applied_name);
+                Ok(applied_name)
+            }
+            Ok((updated, applied_name)) => {
+                self.commit_style_manager_change(updated);
+                let message = format!(
+                    "Renamed paragraph style \"{}\" to \"{}\" (id and linked frames unchanged).",
+                    old_name, applied_name
+                );
+                self.style_manager_status = message.clone();
+                self.notify(message);
+                Ok(applied_name)
+            }
+            Err(err) => {
+                self.style_manager_error(err);
+                Err(err)
+            }
+        }
+    }
+
+    /// Apply the Style Manager's edited properties to a named paragraph style and push the new
+    /// definition to every frame currently linked to it (one undo snapshot). Fields the manager
+    /// does not expose (`shadow.blur`) are preserved from the stored definition. Returns the
+    /// update report; a no-op does not create an undo snapshot.
+    pub fn update_text_style_definition(
+        &mut self,
+        style_id: u64,
+        edited: &TextStyle,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let Some((name, current)) = self
+            .doc
+            .text_style_by_id(style_id)
+            .map(|style| (style.name.clone(), style.style.clone()))
+        else {
+            self.style_manager_error(TextStyleManagerError::NotFound);
+            return Err(TextStyleManagerError::NotFound);
+        };
+        let merged = Self::merge_style_manager_text_style(&current, edited);
+        let (updated, report) = match Self::try_style_manager_document(&self.doc, |doc| {
+            doc.update_text_style_definition(style_id, &merged)
+        }) {
+            Ok(result) => result,
+            Err(err) => {
+                self.style_manager_error(err);
+                return Err(err);
+            }
+        };
+        if report.is_noop() {
+            self.style_manager_status = format!(
+                "No changes: \"{}\" and its linked frames already match.",
+                name
+            );
+            return Ok(report);
+        }
+        self.commit_style_manager_change(updated);
+        let message = if report.linked_frames == 0 {
+            format!("Updated paragraph style \"{}\" (no linked frames).", name)
+        } else {
+            format!(
+                "Updated paragraph style \"{}\" and refreshed {} linked frame(s).",
+                name, report.linked_frames
+            )
+        };
+        self.style_manager_status = message.clone();
+        self.notify(message);
+        Ok(report)
+    }
+
+    /// Duplicate a named paragraph style from the Style Manager under a unique `"Copy of ..."`
+    /// name with a new id. Existing frame links are not changed. Returns the new id or the refusal
+    /// reason (missing source, 128-style cap, exhausted id space).
+    pub fn duplicate_text_style(&mut self, style_id: u64) -> Result<u64, TextStyleManagerError> {
+        let Some(source_name) = self
+            .doc
+            .text_style_by_id(style_id)
+            .map(|style| style.name.clone())
+        else {
+            self.style_manager_error(TextStyleManagerError::NotFound);
+            return Err(TextStyleManagerError::NotFound);
+        };
+        match Self::try_style_manager_document(&self.doc, |doc| doc.duplicate_text_style(style_id))
+        {
+            Ok((updated, new_id)) => {
+                let new_name = updated
+                    .text_style_by_id(new_id)
+                    .map(|style| style.name.clone())
+                    .unwrap_or_default();
+                self.commit_style_manager_change(updated);
+                let message = format!(
+                    "Duplicated paragraph style \"{}\" as \"{}\" (existing frames keep their original style).",
+                    source_name, new_name
+                );
+                self.style_manager_status = message.clone();
+                self.notify(message);
+                Ok(new_id)
+            }
+            Err(err) => {
+                self.style_manager_error(err);
+                Err(err)
+            }
+        }
+    }
+
+    /// Capture the primary selected text frame's `TextStyle` into the chosen paragraph style and
+    /// refresh every frame currently linked to that style (one undo snapshot). Unlike Save
+    /// Current, no frame's link is changed; use "Apply to Selection" to link frames. A no-op does
+    /// not create an undo snapshot.
+    pub fn update_text_style_from_selection(
+        &mut self,
+        style_id: u64,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let Some(name) = self
+            .doc
+            .text_style_by_id(style_id)
+            .map(|style| style.name.clone())
+        else {
+            self.style_manager_error(TextStyleManagerError::NotFound);
+            return Err(TextStyleManagerError::NotFound);
+        };
+        let Some(captured) = self.primary_selected_text_style() else {
+            self.style_manager_error(TextStyleManagerError::NoSelection);
+            return Err(TextStyleManagerError::NoSelection);
+        };
+        let (updated, report) = match Self::try_style_manager_document(&self.doc, |doc| {
+            doc.update_text_style_definition(style_id, &captured)
+        }) {
+            Ok(result) => result,
+            Err(err) => {
+                self.style_manager_error(err);
+                return Err(err);
+            }
+        };
+        if report.is_noop() {
+            self.style_manager_status = format!(
+                "Paragraph style \"{}\" already matches the selected frame.",
+                name
+            );
+            return Ok(report);
+        }
+        self.commit_style_manager_change(updated);
+        let message = if report.linked_frames == 0 {
+            format!(
+                "Updated paragraph style \"{}\" from the selected frame (no linked frames; frame links unchanged).",
+                name
+            )
+        } else {
+            format!(
+                "Updated paragraph style \"{}\" from the selected frame and refreshed {} linked frame(s); frame links unchanged.",
+                name, report.linked_frames
+            )
+        };
+        self.style_manager_status = message.clone();
+        self.notify(message);
+        Ok(report)
     }
 
     /// Apply a linked paragraph style to every selected text frame's story (one undo step).
@@ -13456,6 +13790,82 @@ mod app_tests {
         assert_eq!(doc.pages[0].elements.len(), 1);
         assert!((doc.pages[0].elements[&table_id].height - 40.0).abs() < 0.01);
         assert_eq!(doc.next_element_id, 2);
+    }
+
+    // ---- Style Manager app helpers -----------------------------------------
+
+    #[test]
+    fn style_manager_merge_preserves_unedited_shadow_blur_and_copies_exposed_fields() {
+        let current = TextStyle {
+            shadow: ShadowEffect {
+                enabled: true,
+                offset_x: 1.0,
+                offset_y: 2.0,
+                blur: 7.5,
+                color: [1, 2, 3, 40],
+            },
+            ..Default::default()
+        };
+        let edited = TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 30.0,
+            line_height_factor: 1.4,
+            color: [9, 8, 7, 255],
+            align: HorizontalAlign::Center,
+            bold: true,
+            italic: true,
+            underline: true,
+            strikethrough: true,
+            outline_width: 3.0,
+            outline_color: [4, 5, 6, 255],
+            shadow: ShadowEffect {
+                enabled: false,
+                offset_x: 8.0,
+                offset_y: 9.0,
+                blur: 99.0,
+                color: [10, 20, 30, 50],
+            },
+            auto_shrink_to_fit: true,
+        };
+        let merged = OxidePublisherApp::merge_style_manager_text_style(&current, &edited);
+        assert_eq!(merged.font_family, "Georgia");
+        assert_eq!(merged.font_size, 30.0);
+        assert_eq!(merged.line_height_factor, 1.4);
+        assert_eq!(merged.color, [9, 8, 7, 255]);
+        assert_eq!(merged.align, HorizontalAlign::Center);
+        assert!(merged.bold && merged.italic && merged.underline && merged.strikethrough);
+        assert_eq!(merged.outline_width, 3.0);
+        assert_eq!(merged.outline_color, [4, 5, 6, 255]);
+        assert!(!merged.shadow.enabled);
+        assert_eq!(merged.shadow.offset_x, 8.0);
+        assert_eq!(merged.shadow.offset_y, 9.0);
+        assert_eq!(merged.shadow.color, [10, 20, 30, 50]);
+        assert!(merged.auto_shrink_to_fit);
+        // The manager does not expose shadow blur, so the stored value wins over a stale buffer.
+        assert_eq!(merged.shadow.blur, 7.5);
+    }
+
+    #[test]
+    fn style_manager_document_transaction_keeps_original_on_failure() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let _ = doc.upsert_text_style("Body", &TextStyle::default());
+        let baseline = doc.content_json(&PrintSetupSettings::default());
+
+        let failed = OxidePublisherApp::try_style_manager_document(&doc, |draft| {
+            draft.rename_text_style(1, "   ")
+        });
+        assert_eq!(failed.unwrap_err(), TextStyleManagerError::EmptyName);
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+
+        let (updated, applied) = OxidePublisherApp::try_style_manager_document(&doc, |draft| {
+            draft.rename_text_style(1, "  Display  ")
+        })
+        .expect("rename on a draft succeeds");
+        assert_eq!(applied, "Display");
+        // The draft changed, the original document was not touched.
+        assert_eq!(updated.text_style_by_id(1).unwrap().name, "Display");
+        assert_eq!(doc.text_style_by_id(1).unwrap().name, "Body");
+        assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
     }
 }
 
