@@ -1051,6 +1051,20 @@ pub struct OxidePublisherApp {
     /// containing the caret) and the last known raw caret byte offset in the story head.
     pub text_edit_frame_id: Option<ElementId>,
     pub text_edit_caret: Option<usize>,
+    /// Pre-edit document captured when a click starts inline editing. It is pushed to the undo
+    /// stack only on the first real mutation (typing placeholder clear), so browsing text frames
+    /// with single clicks neither fills the undo history with no-op snapshots nor loses the undo
+    /// point for the edit. Discarded on edit finish/cancel or when another action snapshots.
+    pub text_edit_undo_pending: Option<PublisherDocument>,
+    /// Frame the user clicked to start editing. Used only while the caret is not yet moved (or
+    /// while it sits exactly on a frame boundary) so the editor appears in the clicked frame even
+    /// when the boundary offset would normally resolve to the next linked frame. Cleared on the
+    /// first text mutation/cursor movement.
+    pub text_edit_preferred_frame: Option<ElementId>,
+    /// True on the first editor frame of a genuinely new edit: seed a fresh TextEditState (empty
+    /// internal undoer). False for same-story reposition/re-focus, which keeps the existing
+    /// TextEdit undo history and only moves the cursor.
+    pub text_edit_seed_fresh: bool,
     // v1.6 spellcheck dialog/state.
     pub show_spellcheck_dialog: bool,
     pub spell_issues: Vec<spellcheck::SpellIssue>,
@@ -1352,6 +1366,9 @@ impl OxidePublisherApp {
             text_edit_selection: None,
             text_edit_frame_id: None,
             text_edit_caret: None,
+            text_edit_undo_pending: None,
+            text_edit_preferred_frame: None,
+            text_edit_seed_fresh: false,
             show_spellcheck_dialog: false,
             spell_issues: Vec::new(),
             spell_index: 0,
@@ -1687,7 +1704,7 @@ impl OxidePublisherApp {
             .unwrap_or(true)
     }
 
-    fn element_is_locked_for_edit(&self, elem: &LayoutElement) -> bool {
+    pub(crate) fn element_is_locked_for_edit(&self, elem: &LayoutElement) -> bool {
         elem.locked || !self.layer_allows_edit(elem.layer_id)
     }
 
@@ -2656,8 +2673,19 @@ impl OxidePublisherApp {
     }
 
     pub fn snapshot_for_undo(&mut self) {
+        // Any explicit action snapshot supersedes a pending click-into-edit undo base.
+        self.text_edit_undo_pending = None;
         let snapshot = self.doc.clone();
         self.push_undo_snapshot(snapshot);
+    }
+
+    /// Called by the inline editor on the first real text mutation: commit the pre-edit base
+    /// captured when the click opened the editor. If no base is pending (F2/insert actions that
+    /// snapshotted eagerly, or an external action that superseded it), this is a no-op.
+    pub(crate) fn commit_text_edit_undo_pending(&mut self) {
+        if let Some(base) = self.text_edit_undo_pending.take() {
+            self.push_undo_snapshot(base);
+        }
     }
 
     /// v1.3 multi-selection inspector: propagate the editable changes made to
@@ -2779,6 +2807,9 @@ impl OxidePublisherApp {
             self.scroll_to_page_idx = None;
             self.editing_text_id = None;
             self.editing_table_cell = None;
+            self.text_edit_undo_pending = None;
+            self.text_edit_preferred_frame = None;
+            self.text_edit_seed_fresh = false;
             self.clear_transient_modes();
             // Ensure selected_id exists in restored document
             if let Some(id) = self.selected_id {
@@ -2822,6 +2853,9 @@ impl OxidePublisherApp {
             self.scroll_to_page_idx = None;
             self.editing_text_id = None;
             self.editing_table_cell = None;
+            self.text_edit_undo_pending = None;
+            self.text_edit_preferred_frame = None;
+            self.text_edit_seed_fresh = false;
             self.clear_transient_modes();
             if let Some(id) = self.selected_id {
                 let elements = if self.doc.editing_master_page {
@@ -3882,8 +3916,14 @@ impl OxidePublisherApp {
         };
         page.elements.insert(new_id, elem);
         self.select_single(Some(new_id));
+        self.active_tool = ToolKind::Pointer;
         self.editing_text_id = Some(new_id);
         self.just_started_text_edit = true;
+        self.text_edit_selection = None;
+        self.text_edit_frame_id = None;
+        self.text_edit_caret = None;
+        self.text_edit_preferred_frame = None;
+        self.text_edit_seed_fresh = true;
         self.notify("Added Heading");
     }
 
@@ -3934,8 +3974,14 @@ impl OxidePublisherApp {
         };
         page.elements.insert(new_id, elem);
         self.select_single(Some(new_id));
+        self.active_tool = ToolKind::Pointer;
         self.editing_text_id = Some(new_id);
         self.just_started_text_edit = true;
+        self.text_edit_selection = None;
+        self.text_edit_frame_id = None;
+        self.text_edit_caret = None;
+        self.text_edit_preferred_frame = None;
+        self.text_edit_seed_fresh = true;
         self.notify("Added Body Text");
     }
 
@@ -10039,7 +10085,7 @@ impl OxidePublisherApp {
 
     fn apply_character_style_to_active_selection(&mut self, style_id: u64) -> bool {
         let Some((elem_id, start, end)) = self.active_text_edit_selection() else {
-            self.notify("Select text inside a frame (double-click, then drag) first");
+            self.notify("Click a text frame and drag to select text first");
             return false;
         };
         if style_id != 0 && self.doc.character_style_by_id(style_id).is_none() {
@@ -10091,7 +10137,7 @@ impl OxidePublisherApp {
     /// applying the style elsewhere preserves the other frame's typography.
     pub fn save_selection_as_character_style(&mut self) -> Option<u64> {
         let Some((elem_id, start, _end)) = self.active_text_edit_selection() else {
-            self.notify("Select text inside a frame (double-click, then drag) first");
+            self.notify("Click a text frame and drag to select text first");
             return None;
         };
         let page = self.current_page_map()?;

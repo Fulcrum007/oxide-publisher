@@ -41,12 +41,21 @@ pub struct StoryFrameLayout {
 pub fn renders_with_rich_path(elem: &LayoutElement) -> bool {
     match &elem.payload {
         ElementPayload::TextFrame {
+            text,
             runs,
             hyphenate,
             flow_prev,
             flow_next,
             ..
-        } => !runs.is_empty() || *hyphenate || flow_prev.is_some() || flow_next.is_some(),
+        } => {
+            // Soft hyphens need the rich engine even in an otherwise plain frame, so painting,
+            // PDF export, preflight and click mapping all agree on the same line breaks.
+            !runs.is_empty()
+                || *hyphenate
+                || flow_prev.is_some()
+                || flow_next.is_some()
+                || text.contains('\u{00AD}')
+        }
         _ => false,
     }
 }
@@ -159,16 +168,26 @@ struct ExpSegment {
     is_token: bool,
 }
 
-/// Expand page/CSV tokens and map inline runs through the expansion (preserving styling on token
-/// output when a run touched that token). Returns the expanded text and full-style ranges resolved
-/// from the document's character styles.
-fn expand_story_with_runs(
+/// Expansion of a story head: expanded text, mapped character-style ranges and the
+/// original→expanded segment map used to map expanded offsets (clicks/carets) back to raw head
+/// byte offsets. [`expand_story_with_runs`] keeps the historical `(text, styled)` return shape.
+struct ExpandedStory {
+    text: String,
+    styled: Vec<StyledRange>,
+    segments: Vec<ExpSegment>,
+}
+
+/// Expand page/CSV tokens, map inline runs through the expansion (preserving styling on token
+/// output when a run touched that token) and keep the segment map for expanded→raw mapping.
+/// Returns the expanded text, the full-style ranges resolved from the document's character styles
+/// and the token/literal segment map.
+fn expand_story(
     doc: &PublisherDocument,
     page_index: usize,
     text: &str,
     runs: &[TextStyleRun],
     base_style: &TextStyle,
-) -> (String, Vec<StyledRange>) {
+) -> ExpandedStory {
     let mut expanded = String::with_capacity(text.len());
     let mut segments: Vec<ExpSegment> = Vec::with_capacity(text.len());
     let mut i = 0usize;
@@ -254,7 +273,27 @@ fn expand_story_with_runs(
         .into_iter()
         .map(|(start, end, style)| StyledRange { start, end, style })
         .collect();
-    (expanded, styled)
+    ExpandedStory {
+        text: expanded,
+        styled,
+        segments,
+    }
+}
+
+/// Expand page/CSV tokens and map inline runs through the expansion (preserving styling on token
+/// output when a run touched that token). Returns the expanded text and full-style ranges resolved
+/// from the document's character styles. Production layout uses [`expand_story`] so the segment
+/// map is retained; tests keep this historical `(text, styled)` shape.
+#[cfg(test)]
+fn expand_story_with_runs(
+    doc: &PublisherDocument,
+    page_index: usize,
+    text: &str,
+    runs: &[TextStyleRun],
+    base_style: &TextStyle,
+) -> (String, Vec<StyledRange>) {
+    let expanded = expand_story(doc, page_index, text, runs, base_style);
+    (expanded.text, expanded.styled)
 }
 
 /// Layout a single frame, resolving its story chain. Returns `None` when the frame is missing or
@@ -269,8 +308,9 @@ pub fn layout_story_for_frame(
     let (head_id, chain) = story_chain(elements, frame_id);
     let frame_index = chain.iter().position(|id| *id == frame_id)?;
     let head = head_text(elements, head_id)?;
-    let (expanded, styled_runs) =
-        expand_story_with_runs(doc, page_index, head.text, head.runs, head.style);
+    let expanded_story = expand_story(doc, page_index, head.text, head.runs, head.style);
+    let expanded = &expanded_story.text;
+    let styled_runs = &expanded_story.styled;
     let empty_story = expanded.trim().is_empty();
 
     let mut specs: Vec<FlowFrameSpec> = Vec::with_capacity(chain.len());
@@ -305,7 +345,7 @@ pub fn layout_story_for_frame(
     }
     let frame_index = frame_index.min(specs.len() - 1);
     let layouts =
-        rich_text::layout_rich_frames(&expanded, head.style, &styled_runs, &specs, measurer);
+        rich_text::layout_rich_frames(expanded, head.style, styled_runs, &specs, measurer);
     let layout = layouts.get(frame_index)?;
     Some(StoryFrameLayout {
         head_id,
@@ -427,6 +467,114 @@ pub fn frame_at_story_offset(
     // Fallback for a caret exactly at the last frame's resume or any gap: use the last frame.
     let (fid, lines) = frames.last().expect("frames is non-empty");
     Some((*fid, first_start(lines)))
+}
+
+/// Largest character boundary at or before `index`, clamped to `text.len()`.
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut idx = index.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// Map a byte offset in expanded story text back to a raw story-head byte offset.
+///
+/// Literal segments are copied 1:1, so offsets at literal characters map directly. Token
+/// replacement segments may change length: an offset inside a replacement snaps to the nearer
+/// expanded edge (`exp_start`/`exp_end`) and returns the matching raw boundary
+/// (`orig_start`/`orig_end`); offsets exactly on a segment boundary map consistently because
+/// adjacent segments share the raw boundary. Offsets outside every segment clamp to the raw end.
+fn expanded_to_raw_offset(
+    segments: &[ExpSegment],
+    expanded_offset: usize,
+    raw_len: usize,
+) -> usize {
+    for segment in segments {
+        if expanded_offset < segment.exp_start {
+            // Gaps only exist for malformed maps; use this segment's raw start.
+            return segment.orig_start.min(raw_len);
+        }
+        if expanded_offset <= segment.exp_end {
+            if segment.is_token {
+                let before = expanded_offset - segment.exp_start;
+                let after = segment.exp_end - expanded_offset;
+                let raw = if before <= after {
+                    segment.orig_start
+                } else {
+                    segment.orig_end
+                };
+                return raw.min(raw_len);
+            }
+            let delta = expanded_offset - segment.exp_start;
+            let raw = segment.orig_start.saturating_add(delta);
+            return raw.min(segment.orig_end).min(raw_len);
+        }
+    }
+    raw_len
+}
+
+/// Map a click inside a text frame to a raw byte offset in the story head's text.
+///
+/// `local_x`/`local_y` are frame-local document points (frame top-left = `(0, 0)`). The frame is
+/// laid out with [`layout_story_for_frame`] (the rich/flow path used for rendering, including
+/// plain frames) and the point is mapped with
+/// [`rich_text::source_offset_at_point_with_source`] over the expanded story; expanded offsets
+/// are then mapped back to raw head text through the token expansion segments: literal
+/// characters map 1:1 and an offset inside a `{#token}` replacement snaps to the nearer raw token
+/// boundary (`orig_start`/`orig_end`). For non-token stories the mapping is 1:1.
+///
+/// # Edge choices
+///
+/// * Empty head text returns `Some(0)`.
+/// * A frame with no laid-out lines while the head has text (e.g. an empty continuation whose
+///   story was fully consumed by earlier frames, or a frame too short to fit any line) returns
+///   `Some(head.text.len())`, the raw story end, as a safe fallback.
+/// * A click at the exact end of a **non-last linked frame** (e.g. a character break or
+///   dictionary-hyphen break) returns that exact boundary offset, which is also the next frame's
+///   first offset. The caller keeps the editor in the clicked frame via its preferred-anchor hint
+///   while the caret remains on the boundary; once typing moves the caret, normal caret-frame
+///   following takes over. The returned offset is not pulled back onto the previous character.
+/// * The returned offset is always on a raw character boundary; a click below all text resolves
+///   to the end of the last line's source range (`source_end`/`source_resume` at story end).
+/// * Returns `None` only when the frame is missing/not a text frame or layout fails.
+#[allow(clippy::too_many_arguments)]
+pub fn story_offset_at_point(
+    doc: &PublisherDocument,
+    elements: &BTreeMap<ElementId, LayoutElement>,
+    page_index: usize,
+    frame_id: ElementId,
+    local_x: f32,
+    local_y: f32,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<usize> {
+    let layout = layout_story_for_frame(doc, elements, page_index, frame_id, measurer)?;
+    let head = head_text(elements, layout.head_id)?;
+    if head.text.is_empty() {
+        return Some(0);
+    }
+    if layout.lines.is_empty() {
+        return Some(head.text.len());
+    }
+    let expansion = expand_story(doc, page_index, head.text, head.runs, head.style);
+    let mapped = rich_text::source_offset_at_point_with_source(
+        &expansion.text,
+        &layout.lines,
+        local_x,
+        local_y,
+        measurer,
+    )
+    .unwrap_or_else(|| {
+        layout
+            .lines
+            .first()
+            .map(|line| line.source_start)
+            .unwrap_or(0)
+    });
+    // Keep the exact mapped offset (including a frame-boundary offset, which the UI's
+    // preferred-anchor hint handles without pulling the caret back onto the previous character).
+    let raw = expanded_to_raw_offset(&expansion.segments, mapped, head.text.len());
+    Some(floor_char_boundary(head.text, raw))
 }
 
 /// Resolve a character style's overrides against a base style (delegates to model; exposed here so
@@ -614,5 +762,355 @@ mod tests {
             frame_at_story_offset(&doc, &map, 0, 1, 6, &measurer).is_none(),
             "expanded-text offsets cannot be mapped back to raw token text"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Click → raw story offset mapping (`story_offset_at_point`)
+    // -----------------------------------------------------------------------
+
+    /// Deterministic click-mapping measurer: 0.5 em per character. With the default 14pt style
+    /// that is 7pt per character and a 17.5pt line box, so click coordinates are easy to reason
+    /// about.
+    fn click_measurer() -> ApproxRichMeasurer {
+        ApproxRichMeasurer {
+            avg_char_width_em: 0.5,
+        }
+    }
+
+    /// Link `prev` -> `next` as a threaded story.
+    fn link_frames(prev: &mut LayoutElement, next: &mut LayoutElement) {
+        let (prev_id, next_id) = (prev.id, next.id);
+        if let ElementPayload::TextFrame { flow_next, .. } = &mut prev.payload {
+            *flow_next = Some(next_id);
+        }
+        if let ElementPayload::TextFrame { flow_prev, .. } = &mut next.payload {
+            *flow_prev = Some(prev_id);
+        }
+    }
+
+    fn set_hyphenate(elem: &mut LayoutElement, on: bool) {
+        if let ElementPayload::TextFrame { hyphenate, .. } = &mut elem.payload {
+            *hyphenate = on;
+        }
+    }
+
+    /// Like [`doc_with_elems`], but with a CSV row so `{#Name}` expands to `Alice`.
+    fn doc_with_tokens(
+        elems: Vec<LayoutElement>,
+    ) -> (PublisherDocument, BTreeMap<ElementId, LayoutElement>) {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages = vec![DocumentPage::new(1, "Page 1".to_string())];
+        doc.csv_headers = vec!["Name".to_string()];
+        doc.csv_rows = vec![vec!["Alice".to_string()]];
+        let mut map = BTreeMap::new();
+        for e in elems {
+            map.insert(e.id, e);
+        }
+        doc.pages[0].elements = map.clone();
+        (doc, map)
+    }
+
+    #[test]
+    fn story_offset_at_point_maps_plain_clicks() {
+        let a = text_frame(1, "hello world", 0.0, 0.0, 200.0, 60.0);
+        let (doc, map) = doc_with_elems(vec![a]);
+        let m = click_measurer();
+        // 14pt @ 0.5em = 7pt/char: boundaries at 0,7,...,77; line box 0..17.5.
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 0.0, 5.0, &m),
+            Some(0)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 17.0, 5.0, &m),
+            Some(2)
+        ); // nearest 14
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 18.0, 5.0, &m),
+            Some(3)
+        ); // nearest 21
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 100.0, 5.0, &m),
+            Some(11)
+        );
+        // Below all text: end of the last line, independent of x.
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 0.0, 50.0, &m),
+            Some(11)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 10.0, 50.0, &m),
+            Some(11)
+        );
+        // Missing frame -> None.
+        assert!(story_offset_at_point(&doc, &map, 0, 99, 0.0, 0.0, &m).is_none());
+    }
+
+    #[test]
+    fn story_offset_at_point_maps_expanded_token_offsets_to_raw_text() {
+        let m = click_measurer();
+
+        // Raw "Hi {#Name}!" (11 bytes) expands to "Hi Alice!" (9 chars, 7pt each).
+        // Raw: H0 i1 sp2 {3 #4 N5 a6 m7 e8 }9 !10. Expanded: H0 i1 sp2 A3..e7 !8.
+        let a = text_frame(1, "Hi {#Name}!", 0.0, 0.0, 200.0, 60.0);
+        let (doc, map) = doc_with_tokens(vec![a]);
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 0.0, 5.0, &m),
+            Some(0)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 7.0, 5.0, &m),
+            Some(1)
+        ); // "H"
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 14.0, 5.0, &m),
+            Some(2)
+        ); // "Hi "
+           // Expanded offset 4 (after 'A') is in the first half of "Alice" -> token start (raw 3).
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 28.0, 5.0, &m),
+            Some(3)
+        );
+        // Expanded offset 7 (after "Alic") snaps to the token end (raw 10).
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 49.0, 5.0, &m),
+            Some(10)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 56.0, 5.0, &m),
+            Some(10)
+        ); // before "!"
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 63.0, 5.0, &m),
+            Some(11)
+        ); // story end
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 100.0, 5.0, &m),
+            Some(11)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 0.0, 50.0, &m),
+            Some(11)
+        );
+
+        // Token at the start: "{#Name} says hi" (15 raw bytes) -> "Alice says hi" (13 chars).
+        // Token raw 0..7 = expanded 0..5; the space is raw 7..8 = expanded 5..6.
+        let b = text_frame(2, "{#Name} says hi", 0.0, 0.0, 300.0, 60.0);
+        let (doc, map) = doc_with_tokens(vec![b]);
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 0.0, 5.0, &m),
+            Some(0)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 7.0, 5.0, &m),
+            Some(0)
+        ); // inside token, start half
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 14.0, 5.0, &m),
+            Some(0)
+        ); // midpoint -> start
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 21.0, 5.0, &m),
+            Some(7)
+        ); // inside token, end half
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 35.0, 5.0, &m),
+            Some(7)
+        ); // token end
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 42.0, 5.0, &m),
+            Some(8)
+        ); // after the space
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 100.0, 5.0, &m),
+            Some(15)
+        );
+        // Every mapped offset stays on a raw character boundary.
+        let raw = "{#Name} says hi";
+        for x in [0.0, 7.0, 14.0, 21.0, 35.0, 42.0, 100.0] {
+            let offset = story_offset_at_point(&doc, &map, 0, 2, x, 5.0, &m).expect("mapped");
+            assert!(raw.is_char_boundary(offset), "x={x} -> {offset}");
+        }
+    }
+
+    #[test]
+    fn story_offset_at_point_handles_empty_story_and_empty_continuation() {
+        let m = click_measurer();
+
+        // Empty head text -> Some(0).
+        let a = text_frame(1, "", 0.0, 0.0, 100.0, 40.0);
+        let (doc, map) = doc_with_elems(vec![a]);
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 10.0, 10.0, &m),
+            Some(0)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 0.0, 0.0, &m),
+            Some(0)
+        );
+        // Missing and non-text frames -> None.
+        assert!(story_offset_at_point(&doc, &map, 0, 99, 0.0, 0.0, &m).is_none());
+        let mut shape = text_frame(2, "", 0.0, 0.0, 40.0, 40.0);
+        shape.payload = ElementPayload::Shape {
+            kind: crate::model::ShapeKind::Ellipse,
+            fill: Default::default(),
+            stroke: Default::default(),
+            shadow: Default::default(),
+        };
+        let (shape_doc, shape_map) = doc_with_elems(vec![shape]);
+        assert!(story_offset_at_point(&shape_doc, &shape_map, 0, 2, 5.0, 5.0, &m).is_none());
+
+        // Empty continuation: frame 1 consumes the whole story, so frame 2 lays out no lines.
+        // Clicking it returns the raw head length as a safe fallback.
+        let mut a = text_frame(1, "short", 0.0, 0.0, 200.0, 60.0);
+        let mut b = text_frame(2, "", 210.0, 0.0, 200.0, 60.0);
+        link_frames(&mut a, &mut b);
+        let (doc, map) = doc_with_elems(vec![a, b]);
+        let second = layout_story_for_frame(&doc, &map, 0, 2, &m).expect("frame 2 layout");
+        assert!(second.lines.is_empty(), "empty continuation has no lines");
+        assert!(second.is_continuation);
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 10.0, 10.0, &m),
+            Some(5)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 0.0, 5.0, &m),
+            Some(0)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 100.0, 5.0, &m),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn story_offset_at_point_keeps_exact_non_last_frame_boundary() {
+        let m = click_measurer();
+
+        // Character break at the frame end: "abcdefghijklmno" (15 chars) in a 70pt frame fits 10
+        // chars per line; frame 2 takes the rest.
+        let mut a = text_frame(1, "abcdefghijklmno", 0.0, 0.0, 70.0, 20.0);
+        let mut b = text_frame(2, "", 80.0, 0.0, 200.0, 40.0);
+        link_frames(&mut a, &mut b);
+        let (doc, map) = doc_with_elems(vec![a, b]);
+        let first = layout_story_for_frame(&doc, &map, 0, 1, &m).expect("frame 1");
+        assert!(first.has_more, "story continues in frame 2");
+        assert_eq!(first.lines.len(), 1);
+        let line = &first.lines[0];
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 10, 10)
+        );
+        // A click at the end of frame 1's line returns the exact boundary offset (also frame 2's
+        // first offset); the UI's preferred-anchor hint keeps the editor in the clicked frame
+        // while the caret stays there rather than backing the caret up onto character 9.
+        let end_click = story_offset_at_point(&doc, &map, 0, 1, 200.0, 5.0, &m);
+        assert_eq!(end_click, Some(10));
+        // `frame_at_story_offset` itself remains boundary-exclusive (raw 10 -> frame 2); the
+        // editor anchor hint is what resolves the boundary in favour of the clicked frame.
+        let (anchor, _) =
+            frame_at_story_offset(&doc, &map, 0, 1, end_click.unwrap(), &m).expect("anchor");
+        assert_eq!(anchor, 2);
+        // Clicking below frame 1's text keeps the same exact boundary offset.
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 0.0, 19.0, &m),
+            Some(10)
+        );
+        // The rest of frame 1 still maps normally.
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 0.0, 5.0, &m),
+            Some(0)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 35.0, 5.0, &m),
+            Some(5)
+        );
+        // Frame 2 is the last frame, so it may resolve to the story end.
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 0.0, 5.0, &m),
+            Some(10)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 1000.0, 5.0, &m),
+            Some(15)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 0.0, 39.0, &m),
+            Some(15)
+        );
+
+        // Dictionary-hyphen break at the frame end: "hyphenation" at 50pt hyphenates to
+        // "hyphen-" (source 0..6, resume 6) with "ation" in frame 2. The exact boundary 6 is
+        // returned; the UI's preferred-anchor hint keeps the editor in the clicked frame 3.
+        let mut c = text_frame(3, "hyphenation", 0.0, 0.0, 50.0, 20.0);
+        let mut d = text_frame(4, "", 60.0, 0.0, 200.0, 40.0);
+        set_hyphenate(&mut c, true);
+        link_frames(&mut c, &mut d);
+        let (hyphen_doc, hyphen_map) = doc_with_elems(vec![c, d]);
+        let first = layout_story_for_frame(&hyphen_doc, &hyphen_map, 0, 3, &m).expect("frame 3");
+        assert!(first.has_more, "story continues in frame 4");
+        let line = &first.lines[0];
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 6, 6)
+        );
+        let end_click = story_offset_at_point(&hyphen_doc, &hyphen_map, 0, 3, 200.0, 5.0, &m);
+        assert_eq!(end_click, Some(6));
+        let (anchor, _) =
+            frame_at_story_offset(&hyphen_doc, &hyphen_map, 0, 3, 6, &m).expect("hyphen anchor");
+        assert_eq!(anchor, 4);
+        assert_eq!(
+            story_offset_at_point(&hyphen_doc, &hyphen_map, 0, 4, 0.0, 5.0, &m),
+            Some(6)
+        );
+        assert_eq!(
+            story_offset_at_point(&hyphen_doc, &hyphen_map, 0, 4, 1000.0, 5.0, &m),
+            Some(11)
+        );
+    }
+
+    #[test]
+    fn story_offset_at_point_maps_tokens_across_linked_frames_on_char_boundaries() {
+        let m = click_measurer();
+        // Raw: "abcdefghijklmno {#Name}" (15 chars + space + 7-byte token = 23 bytes).
+        // Expanded: "abcdefghijklmno Alice" (21 chars); frame 1 (70pt) character-breaks at 10.
+        let mut a = text_frame(1, "abcdefghijklmno {#Name}", 0.0, 0.0, 70.0, 20.0);
+        let mut b = text_frame(2, "", 80.0, 0.0, 200.0, 60.0);
+        link_frames(&mut a, &mut b);
+        let (doc, map) = doc_with_tokens(vec![a, b]);
+        let raw = "abcdefghijklmno {#Name}";
+        let first = layout_story_for_frame(&doc, &map, 0, 1, &m).expect("frame 1");
+        assert!(first.has_more);
+        assert_eq!(first.lines.len(), 1);
+        assert_eq!(first.lines[0].source_resume, 10);
+        // Frame 1 boundary returns the exact boundary data (expanded 10 -> literal raw 10).
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 1, 200.0, 5.0, &m),
+            Some(10)
+        );
+
+        // Frame 2 holds expanded "klmno Alice" from offset 10: literal raw 10..16, token raw
+        // 16..23 = expanded 16..21.
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 0.0, 5.0, &m),
+            Some(10)
+        );
+        // x=42 is expanded offset 16 (start of the token replacement) -> raw token start 16.
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 42.0, 5.0, &m),
+            Some(16)
+        );
+        // x=80 is past the middle of "Alice" -> token end (raw 23).
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 80.0, 5.0, &m),
+            Some(23)
+        );
+        assert_eq!(
+            story_offset_at_point(&doc, &map, 0, 2, 1000.0, 5.0, &m),
+            Some(23)
+        );
+        for x in [0.0, 42.0, 80.0, 1000.0] {
+            let offset = story_offset_at_point(&doc, &map, 0, 2, x, 5.0, &m).expect("mapped");
+            assert!(raw.is_char_boundary(offset), "x={x} -> {offset}");
+        }
     }
 }

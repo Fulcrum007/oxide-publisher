@@ -384,6 +384,508 @@ pub fn layout_rich_frames(
 }
 
 // ===========================================================================
+// Click → source offset mapping
+// ===========================================================================
+
+/// Longest span whose interior caret boundaries are measured one prefix at a time. Longer spans
+/// (pathological unbroken text in an extremely wide column) are apportioned linearly so a click
+/// stays O(1) instead of measuring thousands of prefixes.
+const MAX_MEASURED_SPAN_CHARS: usize = 1024;
+
+/// Source byte offset of the caret closest to a frame-local point in a laid-out story.
+///
+/// `x`/`y` are frame-local document points (frame top-left = `(0, 0)`). `RichLine`/`RichSpan`
+/// geometry already includes padding, column offsets, alignment, justification and vertical
+/// alignment, so callers pass the click position relative to the frame origin unchanged.
+///
+/// # Line selection
+///
+/// The line whose band (`line.y..=line.y + line.height`) is vertically nearest to `y` wins; lines
+/// at the same vertical distance (e.g. the same row of different columns) are ordered by
+/// horizontal distance from `x` to the line's span extents (`line.x` for an empty line). A click
+/// below every line resolves to the **end of the last line** (the end of the frame's laid-out
+/// text) regardless of `x`, so clicking the empty lower area of a frame places the caret at the
+/// end of its text. A click above all lines resolves to the nearest (topmost) line. Ties prefer
+/// the later line in reading order, so a click exactly on the boundary between two wrapped lines
+/// selects the line that starts there. A click on the bottom edge of the last line still belongs
+/// to that line (only a strictly lower `y` counts as "below all text").
+///
+/// # Caret mapping
+///
+/// Within the chosen line, `x` is mapped to the nearest caret boundary using `span.x` /
+/// `span.width` and the measurer: prefix widths are measured in each span's final style and
+/// rescaled to `span.width`, which keeps boundaries exact on justified/stretched whitespace
+/// spans (zero measured width falls back to linear apportion). Caret boundaries are then mapped
+/// to the layout's **source** byte offsets using `source_start`/`source_end`:
+///
+/// * literal characters (including spaces) consume their own UTF-8 length;
+/// * an inserted dictionary/soft-hyphen `-` has no source character and consumes no bytes, so
+///   both sides of it map to the raw break position;
+/// * soft hyphens (`U+00AD`) inside the line are skipped.
+///
+/// [`source_offset_at_point_with_source`] aligns against the actual source text and can also
+/// locate unused internal soft hyphens. This function has no source text, so it is exact whenever
+/// the source range's byte length is accounted for by the visible characters plus an optional
+/// inserted trailing hyphen (literal text, spaces, newlines, dictionary hyphens and used
+/// soft-hyphen breaks). When the source range contains hidden bytes (unused internal soft
+/// hyphens), interior caret positions cannot be located from the line alone; the click resolves
+/// deterministically to `source_start` or `source_end` (never a non-character boundary), choosing
+/// the nearer end in visible-text distance.
+///
+/// Returns `None` only when `lines` is empty. Non-finite coordinates are deterministic: `NaN` is
+/// treated as `0`, `+∞`/`-∞` resolve to the far end/start of the text, and `+∞ y` counts as below
+/// all text. Empty lines/spans map to their `source_start`; zero-width spans still resolve to a
+/// caret boundary; an odd measurer (zero/NaN/negative/non-additive) degrades to linear apportion
+/// or the span endpoints.
+pub fn source_offset_at_point(
+    lines: &[RichLine],
+    x: f32,
+    y: f32,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<usize> {
+    source_offset_at_point_impl(None, lines, x, y, measurer)
+}
+
+/// Source-aware variant of [`source_offset_at_point`]: `source` is the story text the lines were
+/// laid out from (the expanded text for token stories). It behaves identically, except that
+/// walking the source range lets it locate internal `U+00AD` soft hyphens exactly, so every caret
+/// maps to the precise source byte offset on a character boundary. `source_start`/`source_end`
+/// are expected to be byte ranges into `source`; an invalid or non-character-boundary range falls
+/// back to the source-less behaviour.
+pub fn source_offset_at_point_with_source(
+    source: &str,
+    lines: &[RichLine],
+    x: f32,
+    y: f32,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<usize> {
+    source_offset_at_point_impl(Some(source), lines, x, y, measurer)
+}
+
+fn source_offset_at_point_impl(
+    source: Option<&str>,
+    lines: &[RichLine],
+    x: f32,
+    y: f32,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<usize> {
+    if lines.is_empty() {
+        return None;
+    }
+    let x = if x.is_nan() { 0.0_f32 } else { x };
+    let y = if y.is_nan() { 0.0_f32 } else { y };
+    let mut max_bottom = f32::NEG_INFINITY;
+    for line in lines {
+        let bottom = line_top(line) + line_height(line);
+        if bottom > max_bottom {
+            max_bottom = bottom;
+        }
+    }
+    let global_below_all = y == f32::INFINITY || (max_bottom.is_finite() && y > max_bottom);
+    // Multi-column frames: assign the click to a column by horizontal proximity first. A click
+    // below the last line of *that* column resolves to the end of the column's text, even when an
+    // earlier column still has lines at the same height (so clicking the empty lower area of the
+    // final column does not jump into mid-story text in column 0).
+    let column_extents = line_column_extents(lines);
+    let chosen_column = (column_extents.len() > 1)
+        .then(|| nearest_column_for_x(&column_extents, x))
+        .flatten();
+    if !global_below_all {
+        if let Some(col) = chosen_column {
+            let mut col_bottom = f32::NEG_INFINITY;
+            for line in lines.iter().filter(|line| line.column == col) {
+                col_bottom = col_bottom.max(line_top(line) + line_height(line));
+            }
+            if col_bottom.is_finite() && y > col_bottom {
+                if let Some(last) = lines.iter().rev().find(|line| line.column == col) {
+                    return line_caret_source_offsets(source, last).last().copied();
+                }
+            }
+        }
+    }
+    let below_all = global_below_all;
+    let chosen = if below_all {
+        lines.len() - 1
+    } else {
+        // Compare (vertical distance, horizontal distance); ties prefer the later line so a click
+        // exactly on a wrap boundary selects the line that starts there. `NEG_INFINITY y` ranks
+        // lines by band top (above all text); `±INFINITY x` ranks by the far edge. In a
+        // multi-column frame, compare only lines in the column chosen by x.
+        let mut best: Option<(f32, f32, usize)> = None;
+        for (index, line) in lines.iter().enumerate() {
+            if let Some(col) = chosen_column {
+                if line.column != col {
+                    continue;
+                }
+            }
+            let dy = line_vertical_distance(line, y);
+            let dx = line_horizontal_distance(line, x);
+            let better = match best {
+                None => true,
+                Some((best_dy, best_dx, _)) => dy < best_dy || (dy == best_dy && dx <= best_dx),
+            };
+            if better {
+                best = Some((dy, dx, index));
+            }
+        }
+        best.map(|(_, _, index)| index).unwrap_or(0)
+    };
+    let line = &lines[chosen];
+    let carets = line_caret_source_offsets(source, line);
+    if below_all {
+        return carets.last().copied();
+    }
+    let caret = nearest_caret_index(line, x, measurer);
+    carets
+        .get(caret)
+        .copied()
+        .or_else(|| carets.last().copied())
+}
+
+/// Band top of a line, sanitized to a finite value.
+fn line_top(line: &RichLine) -> f32 {
+    if line.y.is_finite() {
+        line.y
+    } else {
+        0.0
+    }
+}
+
+/// Band height of a line, sanitized to a finite non-negative value.
+fn line_height(line: &RichLine) -> f32 {
+    if line.height.is_finite() && line.height > 0.0 {
+        line.height
+    } else {
+        0.0
+    }
+}
+
+/// Horizontal extents of a line's visible content: the union of its span boxes, or `line.x` for
+/// an empty line.
+fn line_extent(line: &RichLine) -> (f32, f32) {
+    let line_x = if line.x.is_finite() { line.x } else { 0.0 };
+    if line.spans.is_empty() {
+        return (line_x, line_x);
+    }
+    let mut left = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    for span in &line.spans {
+        let sx = if span.x.is_finite() { span.x } else { 0.0 };
+        let sw = if span.width.is_finite() && span.width > 0.0 {
+            span.width
+        } else {
+            0.0
+        };
+        left = left.min(sx);
+        right = right.max(sx + sw);
+    }
+    if left.is_finite() && right.is_finite() && left <= right {
+        (left, right)
+    } else {
+        (line_x, line_x)
+    }
+}
+
+/// Per-column horizontal extents of visible line content `(column, left, right)`, in column
+/// order. Empty lines contribute their alignment anchor.
+fn line_column_extents(lines: &[RichLine]) -> Vec<(usize, f32, f32)> {
+    let mut extents: Vec<(usize, f32, f32)> = Vec::new();
+    for line in lines {
+        let (left, right) = line_extent(line);
+        if let Some(entry) = extents.iter_mut().find(|entry| entry.0 == line.column) {
+            entry.1 = entry.1.min(left);
+            entry.2 = entry.2.max(right);
+        } else {
+            extents.push((line.column, left, right));
+        }
+    }
+    extents.sort_by_key(|entry| entry.0);
+    extents
+}
+
+/// Choose the column whose visible horizontal extent is nearest to `x` (ties prefer the earlier
+/// column). Used only for multi-column frames.
+fn nearest_column_for_x(cols: &[(usize, f32, f32)], x: f32) -> Option<usize> {
+    let mut best: Option<(f32, usize)> = None;
+    for &(column, left, right) in cols {
+        let dx = if x < left {
+            left - x
+        } else if x > right {
+            x - right
+        } else {
+            0.0
+        };
+        let better = match best {
+            None => true,
+            Some((best_dx, _)) => dx < best_dx,
+        };
+        if better {
+            best = Some((dx, column));
+        }
+    }
+    best.map(|(_, column)| column)
+}
+
+/// Vertical distance from `y` to the line's band. `-∞` ranks by band top (above all text); `+∞`
+/// is handled by the caller as "below all text".
+fn line_vertical_distance(line: &RichLine, y: f32) -> f32 {
+    let top = line_top(line);
+    let bottom = top + line_height(line);
+    if y == f32::NEG_INFINITY {
+        top
+    } else if y == f32::INFINITY {
+        0.0
+    } else if y < top {
+        top - y
+    } else if y > bottom {
+        y - bottom
+    } else {
+        0.0
+    }
+}
+
+/// Horizontal distance from `x` to the line's visible extents. `-∞`/`+∞` rank the leftmost/rightmost
+/// extent first so the choice stays deterministic.
+fn line_horizontal_distance(line: &RichLine, x: f32) -> f32 {
+    let (left, right) = line_extent(line);
+    if x == f32::NEG_INFINITY {
+        left
+    } else if x == f32::INFINITY {
+        -right
+    } else if x < left {
+        left - x
+    } else if x > right {
+        x - right
+    } else {
+        0.0
+    }
+}
+
+/// Nearest caret boundary in the line's visible text to `x`, as a visible character index.
+fn nearest_caret_index(line: &RichLine, x: f32, measurer: &dyn RichTextMeasurer) -> usize {
+    if line.spans.is_empty() {
+        return 0;
+    }
+    if x == f32::NEG_INFINITY {
+        return 0;
+    }
+    let total_chars: usize = line
+        .spans
+        .iter()
+        .map(|span| span.text.chars().count())
+        .sum();
+    if x == f32::INFINITY {
+        return total_chars;
+    }
+    // (distance from x, caret index); a strict improvement keeps the earlier caret on ties.
+    let mut best: Option<(f32, usize)> = None;
+    let consider = |position: f32, caret: usize, best: &mut Option<(f32, usize)>| {
+        let distance = if position.is_finite() {
+            (position - x).abs()
+        } else {
+            f32::INFINITY
+        };
+        let replace = match *best {
+            None => true,
+            Some((best_distance, _)) => distance < best_distance,
+        };
+        if replace {
+            *best = Some((distance, caret));
+        }
+    };
+    let mut base = 0usize;
+    for span in &line.spans {
+        let sx = if span.x.is_finite() { span.x } else { 0.0 };
+        let sw = if span.width.is_finite() && span.width > 0.0 {
+            span.width
+        } else {
+            0.0
+        };
+        let chars: Vec<char> = span.text.chars().collect();
+        let count = chars.len();
+        consider(sx, base, &mut best);
+        if count > 1 && (sx..=sx + sw).contains(&x) {
+            // Only a span that contains x can contribute a nearer interior boundary; any other
+            // span is covered by its endpoints (which are always considered).
+            let positions = span_prefix_positions(span, &chars, sx, sw, measurer);
+            for (index, position) in positions.into_iter().enumerate() {
+                consider(position, base + index, &mut best);
+            }
+        }
+        consider(sx + sw, base + count, &mut best);
+        base += count;
+    }
+    best.map(|(_, caret)| caret).unwrap_or(0)
+}
+
+/// X positions of every caret boundary inside one span: `positions[i]` is the left edge of
+/// character `i`, and `positions[len]` is the span's right edge. Prefix widths are measured in the
+/// span's final style and rescaled to `span.width`, which is exact for justified/stretched
+/// whitespace; zero measured width or an over-long span falls back to linear apportion.
+fn span_prefix_positions(
+    span: &RichSpan,
+    chars: &[char],
+    sx: f32,
+    sw: f32,
+    measurer: &dyn RichTextMeasurer,
+) -> Vec<f32> {
+    let count = chars.len();
+    let mut positions = Vec::with_capacity(count + 1);
+    if count == 0 {
+        positions.push(sx);
+        return positions;
+    }
+    let total = sanitized_measure(measurer, &span.text, &span.style);
+    let use_measured = total > 0.0 && count <= MAX_MEASURED_SPAN_CHARS;
+    let mut byte = 0usize;
+    for index in 0..=count {
+        let position = if index == 0 {
+            sx
+        } else {
+            byte += chars[index - 1].len_utf8();
+            if index == count {
+                sx + sw
+            } else if use_measured {
+                let prefix = sanitized_measure(measurer, &span.text[..byte], &span.style);
+                sx + (prefix / total) * sw
+            } else {
+                sx + sw * (index as f32) / (count as f32)
+            }
+        };
+        positions.push(position);
+    }
+    positions
+}
+
+/// Source byte offset for every caret boundary (`0..=visible_char_count`) of one line.
+fn line_caret_source_offsets(source: Option<&str>, line: &RichLine) -> Vec<usize> {
+    let visible: Vec<char> = line
+        .spans
+        .iter()
+        .flat_map(|span| span.text.chars())
+        .collect();
+    if let Some(text) = source {
+        if let Some(offsets) = source_aligned_carets(text, line, &visible) {
+            return offsets;
+        }
+    }
+    sourceless_carets(line, &visible)
+}
+
+/// Align visible characters with the actual source text: exact for hidden soft hyphens and an
+/// inserted trailing hyphen. Returns `None` when the line's source range is not a valid character
+/// range of `source` (the caller then falls back to the source-less mapping).
+fn source_aligned_carets(source: &str, line: &RichLine, visible: &[char]) -> Option<Vec<usize>> {
+    let len = source.len();
+    let start = line.source_start.min(len);
+    let end = line.source_end.min(len);
+    if start > end || !source.is_char_boundary(start) || !source.is_char_boundary(end) {
+        return None;
+    }
+    // Visible source characters, as absolute (start, end) byte ranges. Soft hyphens are skipped.
+    let mut source_chars: Vec<(usize, usize)> = Vec::new();
+    for (offset, ch) in source[start..end].char_indices() {
+        if ch == SOFT_HYPHEN {
+            continue;
+        }
+        let absolute = start + offset;
+        source_chars.push((absolute, absolute + ch.len_utf8()));
+    }
+    let visible_count = visible.len();
+    let source_count = source_chars.len();
+    let trailing_dash = visible_count > 0 && visible[visible_count - 1] == '-';
+    let inserted = trailing_dash && visible_count == source_count + 1;
+    let mut offsets = vec![start; visible_count + 1];
+    if visible_count == source_count || inserted {
+        // Caret k (after k-1 visible source chars) sits just after the source character at k-1,
+        // i.e. before any soft hyphens that follow it; the next caret lands after the next source
+        // character, so internal soft hyphens are skipped.
+        for (index, &(_, char_end)) in source_chars.iter().take(visible_count).enumerate() {
+            offsets[index + 1] = char_end;
+        }
+        if inserted {
+            // Both sides of the inserted hyphen map to the current source position: the end of
+            // the last source character (or the range start when there is none).
+            let last = offsets[source_count];
+            offsets[source_count + 1] = last;
+        }
+        return Some(offsets);
+    }
+    // Character counts disagree (hand-built or malformed line): map by index and clamp extras to
+    // the last source character end. Every returned offset is still a source character boundary.
+    let last_end = source_chars.last().map(|&(_, end)| end).unwrap_or(start);
+    for (index, &(_, char_end)) in source_chars.iter().take(visible_count).enumerate() {
+        offsets[index + 1] = char_end;
+    }
+    for offset in offsets
+        .iter_mut()
+        .take(visible_count + 1)
+        .skip(source_count + 1)
+    {
+        *offset = last_end;
+    }
+    Some(offsets)
+}
+
+/// Source-less caret mapping from the line's `source_start`/`source_end` byte counts.
+///
+/// Exact when the source range length equals the visible byte length (literal text, spaces,
+/// newlines, used soft-hyphen breaks, character breaks) or is one byte shorter with a trailing
+/// `-` (inserted dictionary/soft-hyphen hyphen). When the range contains hidden bytes (unused
+/// internal soft hyphens) only `source_start` and `source_end` are guaranteed source character
+/// boundaries, so interior carets resolve to the nearer end in visible-text distance.
+fn sourceless_carets(line: &RichLine, visible: &[char]) -> Vec<usize> {
+    let count = visible.len();
+    let visible_bytes: usize = visible.iter().map(|ch| ch.len_utf8()).sum();
+    let start = line.source_start;
+    let end = line.source_end.max(start);
+    let source_len = end.saturating_sub(start);
+    let last_is_dash = count > 0 && visible[count - 1] == '-';
+    let inserted = last_is_dash && source_len + 1 == visible_bytes;
+    let plain = source_len == visible_bytes;
+    if plain || inserted {
+        let source_chars = if inserted { count - 1 } else { count };
+        let mut offsets = Vec::with_capacity(count + 1);
+        offsets.push(start);
+        let mut cursor = start;
+        for (index, ch) in visible.iter().enumerate() {
+            if index < source_chars {
+                cursor = cursor.saturating_add(ch.len_utf8());
+            }
+            offsets.push(cursor.min(end));
+        }
+        return offsets;
+    }
+    // Hidden bytes (or an inconsistent range): only the range's ends are guaranteed boundaries.
+    // A trailing inserted hyphen is detectable from the byte-count parity (source_len =
+    // visible_bytes - 1 + 2 * hidden_soft_hyphens); excluding it keeps the midpoint comparison in
+    // source-visible bytes.
+    let delta = source_len as isize - visible_bytes as isize;
+    let source_visible_bytes = if last_is_dash && delta > 0 && delta % 2 == 1 {
+        visible_bytes.saturating_sub(1)
+    } else {
+        visible_bytes
+    };
+    let mut offsets = Vec::with_capacity(count + 1);
+    offsets.push(start);
+    let mut prefix = 0usize;
+    for k in 1..=count {
+        let offset = if k == count {
+            end
+        } else {
+            prefix += visible[k - 1].len_utf8();
+            if source_visible_bytes > 0 && prefix * 2 <= source_visible_bytes {
+                start
+            } else {
+                end
+            }
+        };
+        offsets.push(offset);
+    }
+    offsets
+}
+
+// ===========================================================================
 // Sanitization helpers (parallel to text_layout)
 // ===========================================================================
 
@@ -3879,5 +4381,387 @@ mod tests {
         assert!(layout.has_more);
         assert!(layout.lines.last().unwrap().source_resume < text.len());
         assert_finite_layout(layout);
+    }
+
+    #[test]
+    fn source_offset_at_point_maps_single_line_start_mid_end() {
+        let m = measurer();
+        let layout = layout_one("hello world", &[], &frame(100.0, 50.0));
+        let lines = &layout.lines;
+        // 10pt @ 0.5em: boundaries at 0,5,10,...,55; spans "hello" 0..25, " " 25..30, "world" 30..55.
+        assert_eq!(source_offset_at_point(lines, 0.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, -20.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 12.0, 5.0, &m), Some(2)); // nearest boundary 10
+        assert_eq!(source_offset_at_point(lines, 13.0, 5.0, &m), Some(3)); // nearest boundary 15
+        assert_eq!(source_offset_at_point(lines, 26.0, 5.0, &m), Some(5)); // after "hello"
+        assert_eq!(source_offset_at_point(lines, 52.0, 5.0, &m), Some(10)); // nearest boundary 50
+        assert_eq!(source_offset_at_point(lines, 500.0, 5.0, &m), Some(11));
+        // The bottom edge of the line box still belongs to the line.
+        assert_eq!(source_offset_at_point(lines, 500.0, 10.0, &m), Some(11));
+        // Far above the only line maps to the nearest boundary on it.
+        assert_eq!(source_offset_at_point(lines, 0.0, -30.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 500.0, -30.0, &m), Some(11));
+        // No laid-out lines -> no mapping.
+        assert_eq!(source_offset_at_point(&[], 0.0, 0.0, &m), None);
+    }
+
+    #[test]
+    fn source_offset_at_point_maps_wrapped_lines_and_below_text() {
+        let m = measurer();
+        let layout = layout_one("one two three", &[], &frame(60.0, 100.0));
+        assert_eq!(texts(&layout), vec!["one two", "three"]);
+        let lines = &layout.lines;
+        // Line 2 top-left; a click exactly on the shared wrap boundary selects the line that
+        // starts there (later line on a tie).
+        assert_eq!(source_offset_at_point(lines, 0.0, 10.0, &m), Some(8));
+        assert_eq!(source_offset_at_point(lines, 0.0, 5.0, &m), Some(0));
+        // End of line 1 (source_end 7) rather than the dropped space / next line (source_resume 8).
+        assert_eq!(source_offset_at_point(lines, 36.0, 2.0, &m), Some(7));
+        assert_eq!(source_offset_at_point(lines, 5.0, 15.0, &m), Some(9));
+        assert_eq!(source_offset_at_point(lines, 100.0, 15.0, &m), Some(13));
+        // Below every line -> end of the last line, independent of x.
+        for x in [0.0, 30.0, 100.0, 500.0] {
+            assert_eq!(source_offset_at_point(lines, x, 90.0, &m), Some(13));
+        }
+    }
+
+    #[test]
+    fn source_offset_at_point_maps_empty_paragraph_lines() {
+        let m = measurer();
+        let layout = layout_one("alpha\n\nbeta", &[], &frame(200.0, 100.0));
+        assert_eq!(texts(&layout), vec!["alpha", "", "beta"]);
+        let lines = &layout.lines;
+        // Empty paragraph: source range 6..6; any x on the line maps to its newline position.
+        assert_eq!(source_offset_at_point(lines, 0.0, 15.0, &m), Some(6));
+        assert_eq!(source_offset_at_point(lines, 150.0, 15.0, &m), Some(6));
+        // Neighbouring lines remain reachable.
+        assert_eq!(source_offset_at_point(lines, 0.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 150.0, 5.0, &m), Some(5));
+        assert_eq!(source_offset_at_point(lines, 0.0, 25.0, &m), Some(7));
+        assert_eq!(source_offset_at_point(lines, 150.0, 25.0, &m), Some(11));
+
+        // A trailing newline produces a final empty paragraph that maps to the end of the story.
+        let layout = layout_one("abc\n", &[], &frame(200.0, 100.0));
+        assert_eq!(texts(&layout), vec!["abc", ""]);
+        let lines = &layout.lines;
+        assert_eq!(source_offset_at_point(lines, 100.0, 15.0, &m), Some(4));
+        assert_eq!(source_offset_at_point(lines, 0.0, 15.0, &m), Some(4));
+        assert_eq!(source_offset_at_point(lines, 100.0, 50.0, &m), Some(4));
+
+        // Whitespace-only story: one empty line at the end of the source.
+        let layout = layout_one("   ", &[], &frame(200.0, 100.0));
+        assert_eq!(texts(&layout), vec![""]);
+        assert_eq!(
+            source_offset_at_point(&layout.lines, 10.0, 5.0, &m),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn source_offset_at_point_handles_inserted_and_soft_hyphens() {
+        let m = measurer();
+
+        // Dictionary hyphenation: "hyphen-" then "ation". The inserted '-' has no source byte, so
+        // both sides of it map to the raw break position 6.
+        let layouts = layout_with_base(
+            "hyphenation",
+            &base_style(),
+            &[],
+            &[hyphen_frame(36.0, 100.0)],
+        );
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["hyphen-", "ation"]);
+        let lines = &layout.lines;
+        assert_eq!(source_offset_at_point(lines, 0.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 28.0, 5.0, &m), Some(6)); // after 'n'
+        assert_eq!(source_offset_at_point(lines, 32.0, 5.0, &m), Some(6)); // on the inserted '-'
+        assert_eq!(source_offset_at_point(lines, 35.0, 5.0, &m), Some(6)); // past the inserted '-'
+        assert_eq!(source_offset_at_point(lines, 0.0, 15.0, &m), Some(6)); // line 2 start
+        assert_eq!(source_offset_at_point(lines, 5.0, 15.0, &m), Some(7));
+        assert_eq!(source_offset_at_point(lines, 100.0, 15.0, &m), Some(11));
+
+        // Explicit soft hyphen: "hy-" + "phenation"; the used soft hyphen is skipped (line 1's
+        // source range ends before it, line 2 starts after it).
+        let layout = layout_one("hy\u{ad}phenation", &[], &frame(50.0, 100.0));
+        assert_eq!(texts(&layout), vec!["hy-", "phenation"]);
+        let lines = &layout.lines;
+        assert_eq!(source_offset_at_point(lines, 0.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 5.0, 5.0, &m), Some(1));
+        assert_eq!(source_offset_at_point(lines, 12.0, 5.0, &m), Some(2)); // before/after "hy-"
+        assert_eq!(source_offset_at_point(lines, 15.0, 5.0, &m), Some(2));
+        assert_eq!(source_offset_at_point(lines, 0.0, 15.0, &m), Some(4)); // after the soft hyphen
+        assert_eq!(source_offset_at_point(lines, 5.0, 15.0, &m), Some(5));
+        assert_eq!(source_offset_at_point(lines, 0.0, 90.0, &m), Some(13));
+        // The source-aware variant agrees on the used break too.
+        assert_eq!(
+            source_offset_at_point_with_source("hy\u{ad}phenation", lines, 0.0, 15.0, &m),
+            Some(4)
+        );
+
+        // Unused soft hyphen inside a line: without source text the public mapper can only trust
+        // the line's source boundaries (never the middle of the hidden 2-byte soft hyphen).
+        let layout = layout_one("hy\u{ad}phen", &[], &frame(100.0, 50.0));
+        assert_eq!(texts(&layout), vec!["hyphen"]);
+        let lines = &layout.lines;
+        for x in [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 99.0] {
+            let offset = source_offset_at_point(lines, x, 5.0, &m).expect("mapped");
+            assert!(offset == 0 || offset == 8, "x={x} mapped to {offset}");
+        }
+        assert_eq!(source_offset_at_point(lines, 0.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 99.0, 5.0, &m), Some(8));
+        // With the source text, "hy\u{ad}phen" maps carets to 0,1,2 (before the soft hyphen),
+        // 5,6,7,8: the soft hyphen itself is skipped without consuming a visible character.
+        let source = "hy\u{ad}phen";
+        for (x, expected) in [
+            (0.0, 0),
+            (5.0, 1),
+            (10.0, 2),
+            (15.0, 5),
+            (20.0, 6),
+            (25.0, 7),
+            (30.0, 8),
+            (99.0, 8),
+        ] {
+            assert_eq!(
+                source_offset_at_point_with_source(source, lines, x, 5.0, &m),
+                Some(expected),
+                "x={x}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_offset_at_point_honours_alignment_and_justification() {
+        let m = measurer();
+
+        // Center: spans at 12.5..37.5; the blank left margin maps to the first character.
+        let mut base = base_style();
+        base.align = HorizontalAlign::Center;
+        let layouts = layout_with_base("ab cd", &base, &[], &[frame(50.0, 50.0)]);
+        let lines = &layouts[0].lines;
+        assert_eq!(source_offset_at_point(lines, 0.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 12.5, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 16.0, 5.0, &m), Some(1)); // nearest 17.5
+        assert_eq!(source_offset_at_point(lines, 50.0, 5.0, &m), Some(5));
+
+        // Right: spans at 25..50; the blank left margin maps to the start, the right edge to the end.
+        base.align = HorizontalAlign::Right;
+        let layouts = layout_with_base("ab cd", &base, &[], &[frame(50.0, 50.0)]);
+        let lines = &layouts[0].lines;
+        assert_eq!(source_offset_at_point(lines, 0.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 24.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 47.0, 5.0, &m), Some(4));
+        assert_eq!(source_offset_at_point(lines, 48.0, 5.0, &m), Some(5));
+
+        // Justified: whitespace spans are stretched (10 instead of 5), so click positions inside
+        // them must be scaled to the span's final width, not its natural measured width.
+        base.align = HorizontalAlign::Justified;
+        let layouts = layout_with_base("aa bb cc dd", &base, &[], &[frame(50.0, 100.0)]);
+        assert_eq!(texts(&layouts[0]), vec!["aa bb cc", "dd"]);
+        let lines = &layouts[0].lines;
+        assert_eq!(source_offset_at_point(lines, 14.0, 5.0, &m), Some(2)); // stretched gap start
+        assert_eq!(source_offset_at_point(lines, 16.0, 5.0, &m), Some(3)); // stretched gap end (20)
+        assert_eq!(source_offset_at_point(lines, 49.0, 5.0, &m), Some(8)); // source_end of line 1
+        assert_eq!(source_offset_at_point(lines, 5.0, 15.0, &m), Some(10)); // line 2 "dd" mid
+
+        // Vertical centering shifts the line box; clicks above the text resolve to the nearest
+        // (first) line and clicks below all text resolve to the end of the last line.
+        let mut spec = frame(100.0, 60.0);
+        spec.vertical_align = VerticalAlign::Center;
+        let layout = layout_one("hi", &[], &spec);
+        let lines = &layout.lines;
+        close(lines[0].y, 25.0); // (60 - 10) / 2
+        assert_eq!(source_offset_at_point(lines, 0.0, 30.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(lines, 5.0, 27.0, &m), Some(1)); // after 'h'
+        assert_eq!(source_offset_at_point(lines, 0.0, 5.0, &m), Some(0)); // empty top area
+        assert_eq!(source_offset_at_point(lines, 12.0, 5.0, &m), Some(2)); // x beyond "hi" (10pt)
+        assert_eq!(source_offset_at_point(lines, 0.0, 50.0, &m), Some(2)); // empty bottom area
+    }
+
+    #[test]
+    fn source_offset_at_point_maps_multi_column_lines() {
+        let m = measurer();
+        let mut spec = frame(100.0, 40.0);
+        spec.padding_pt = [2.0, 3.0, 4.0, 5.0];
+        spec.columns = 2;
+        spec.column_gutter_pt = 10.0;
+        // Content 92x34; column width 41; 10pt lines -> 3 per column. Column 0 x=5, column 1
+        // x=56; lines y=2,12,22 (column 0) and 2,12,22,32 (column 1, last line overflows).
+        let layout = layout_one("l1\nl2\nl3\nl4\nl5\nl6\nl7", &[], &spec);
+        assert_eq!(
+            texts(&layout),
+            vec!["l1", "l2", "l3", "l4", "l5", "l6", "l7"]
+        );
+        let lines = &layout.lines;
+        // Column 0, second line: x=10 is the boundary after 'l' -> source 4.
+        assert_eq!(source_offset_at_point(lines, 10.0, 17.0, &m), Some(4));
+        // Column 1, second line: x=61 is the boundary after 'l' -> source 13.
+        assert_eq!(source_offset_at_point(lines, 61.0, 17.0, &m), Some(13));
+        // Same y in both columns: horizontal distance picks the nearer column.
+        assert_eq!(source_offset_at_point(lines, 20.0, 7.0, &m), Some(2)); // right of "l1" (ends 15)
+        assert_eq!(source_offset_at_point(lines, 40.0, 7.0, &m), Some(9)); // left of "l4" (starts 56)
+                                                                           // Exact boundary at y=12, x=56: both the line above and the line starting there tie on
+                                                                           // distance; the later line (l5, source 12) wins.
+        assert_eq!(source_offset_at_point(lines, 56.0, 12.0, &m), Some(12));
+        // Below all lines -> end of the last line ("l7", source 20), independent of x.
+        assert_eq!(source_offset_at_point(lines, 0.0, 100.0, &m), Some(20));
+        assert_eq!(source_offset_at_point(lines, 56.0, 100.0, &m), Some(20));
+        assert_eq!(source_offset_at_point(lines, 70.0, 37.0, &m), Some(20)); // overflow line
+    }
+
+    #[test]
+    fn source_offset_at_point_maps_below_a_partially_filled_last_column_to_its_end() {
+        let m = measurer();
+        let mut spec = frame(100.0, 40.0);
+        spec.padding_pt = [2.0, 3.0, 4.0, 5.0];
+        spec.columns = 2;
+        spec.column_gutter_pt = 10.0;
+        // Column 0 is full with l1-l3 (y=2,12,22); column 1 holds only l4/l5 (y=2,12).
+        // Clicking below column 1's text at y=30 is still inside column 0's last line band
+        // (22..32) and not below all lines, so the old nearest-line rule jumped into l3.
+        let layout = layout_one("l1\nl2\nl3\nl4\nl5", &[], &spec);
+        assert_eq!(texts(&layout), vec!["l1", "l2", "l3", "l4", "l5"]);
+        let lines = &layout.lines;
+        assert_eq!(source_offset_at_point(lines, 60.0, 30.0, &m), Some(14));
+        assert_eq!(source_offset_at_point(lines, 56.0, 30.0, &m), Some(14));
+        // A click within column 1's text still maps inside l4/l5.
+        assert_eq!(source_offset_at_point(lines, 60.0, 7.0, &m), Some(10));
+        // Below every line (including column 0) still resolves to the story end.
+        assert_eq!(source_offset_at_point(lines, 60.0, 40.0, &m), Some(14));
+    }
+
+    #[test]
+    fn source_offset_at_point_is_robust_to_odd_geometry_and_measurers() {
+        let m = measurer();
+
+        // A measurer returning NaN makes every prefix measure 0 while span widths stay as laid
+        // out: the mapper falls back to linear apportion instead of panicking or collapsing.
+        struct ZeroMeasurer;
+        impl RichTextMeasurer for ZeroMeasurer {
+            fn measure(&self, _text: &str, _style: &TextStyle) -> f32 {
+                f32::NAN
+            }
+        }
+        let layout = layout_one("abcd", &[], &frame(100.0, 50.0));
+        let lines = &layout.lines;
+        assert_eq!(
+            source_offset_at_point(lines, 0.0, 5.0, &ZeroMeasurer),
+            Some(0)
+        );
+        assert_eq!(
+            source_offset_at_point(lines, 2.0, 5.0, &ZeroMeasurer),
+            Some(0)
+        );
+        assert_eq!(
+            source_offset_at_point(lines, 3.0, 5.0, &ZeroMeasurer),
+            Some(1)
+        );
+        assert_eq!(
+            source_offset_at_point(lines, 25.0, 5.0, &ZeroMeasurer),
+            Some(4)
+        );
+
+        // Non-finite coordinates: NaN behaves like 0; +/-infinity resolves to the far start/end.
+        assert_eq!(
+            source_offset_at_point(lines, f32::NAN, f32::NAN, &m),
+            Some(0)
+        );
+        assert_eq!(
+            source_offset_at_point(lines, f32::INFINITY, 5.0, &m),
+            Some(4)
+        );
+        assert_eq!(
+            source_offset_at_point(lines, f32::NEG_INFINITY, 5.0, &m),
+            Some(0)
+        );
+        assert_eq!(
+            source_offset_at_point(lines, 10.0, f32::INFINITY, &m),
+            Some(4)
+        );
+        assert_eq!(
+            source_offset_at_point(lines, 10.0, f32::NEG_INFINITY, &m),
+            Some(2)
+        );
+
+        // Hand-built lines with empty spans and zero-width spans: endpoints still map, ties keep
+        // the earliest caret, and an empty paragraph line maps to its source position.
+        let style = base_style();
+        let line = RichLine {
+            spans: vec![
+                RichSpan {
+                    text: String::new(),
+                    style: style.clone(),
+                    x: 0.0,
+                    width: 0.0,
+                },
+                RichSpan {
+                    text: "ab".to_string(),
+                    style: style.clone(),
+                    x: 10.0,
+                    width: 0.0,
+                },
+                RichSpan {
+                    text: "cd".to_string(),
+                    style: style.clone(),
+                    x: 10.0,
+                    width: 10.0,
+                },
+            ],
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            column: 0,
+            is_last_in_paragraph: true,
+            source_start: 0,
+            source_end: 4,
+            source_resume: 4,
+        };
+        let line_slice = std::slice::from_ref(&line);
+        assert_eq!(source_offset_at_point(line_slice, -10.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(line_slice, 10.0, 5.0, &m), Some(0));
+        assert_eq!(source_offset_at_point(line_slice, 15.0, 5.0, &m), Some(3));
+        assert_eq!(source_offset_at_point(line_slice, 20.0, 5.0, &m), Some(4));
+        assert_eq!(source_offset_at_point(line_slice, 100.0, 5.0, &m), Some(4));
+        let empty = RichLine {
+            spans: Vec::new(),
+            x: 30.0,
+            y: 20.0,
+            width: 0.0,
+            height: 10.0,
+            column: 0,
+            is_last_in_paragraph: true,
+            source_start: 5,
+            source_end: 5,
+            source_resume: 6,
+        };
+        assert_eq!(source_offset_at_point(&[empty], 0.0, 25.0, &m), Some(5));
+
+        // Multi-byte characters: every mapped offset is a source character boundary, and a soft
+        // hyphen skipped by the source-aware mapper is not consumed.
+        let layout = layout_one("é\u{ad}éé", &[], &frame(100.0, 50.0));
+        assert_eq!(texts(&layout), vec!["ééé"]);
+        let source = "é\u{ad}éé";
+        let lines = &layout.lines;
+        assert_eq!(
+            source_offset_at_point_with_source(source, lines, 5.0, 5.0, &m),
+            Some(2)
+        );
+        assert_eq!(
+            source_offset_at_point_with_source(source, lines, 10.0, 5.0, &m),
+            Some(6)
+        );
+        assert_eq!(
+            source_offset_at_point_with_source(source, lines, 15.0, 5.0, &m),
+            Some(8)
+        );
+        // Without source text the hidden soft hyphen forces the boundary-safe fallback.
+        for x in [0.0, 5.0, 10.0, 15.0, 99.0] {
+            let offset = source_offset_at_point(lines, x, 5.0, &m).expect("mapped");
+            assert!(
+                offset == 0 || offset == 8,
+                "x={x} mapped to {offset} (not a source boundary)"
+            );
+        }
     }
 }

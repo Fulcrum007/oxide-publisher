@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.6.1
+# Oxide Studio Publisher Pro 1.8.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -9,7 +9,10 @@ hyphenation, and offline **Windows spellcheck** (the built-in Windows Spell Chec
 bundled dictionary). It also upgrades tables with **clipboard TSV/CSV paste**, **multi-cell
 formatting**, **merge/split cells**, and **auto-fit rows/columns**. Version 1.6.1 makes threaded
 editing follow the caret: typing at the end of one linked frame continues in the next linked
-frame, and the fit/overset check always uses the whole frame chain. Version 1.5 "Productivity"
+frame, and the fit/overset check always uses the whole frame chain. Version 1.8.0 adds
+**Publisher-style direct text editing**: click inside a text frame to place the caret at that
+character, click its border (or Ctrl+click) to select the frame, double-click to select a word,
+and drawing a text frame enters editing immediately. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -40,6 +43,36 @@ and the HIG/Fluent rationale.
   choose Text Flow → Thread Selected Frames. Text flows automatically from the head frame through
   each continuation frame; only the final frame can report overset. Unlink breaks the chain and
   keeps the story text in the head frame. Flow links are repaired/validated on load and save.
+- **Direct text editing (Publisher-style)**:
+  - **Single click inside the text area** of an ungrouped, editable text frame enters inline
+    editing with the caret at the clicked character (mapped through the committed rich layout,
+    including threaded stories and tokens). Editing an empty frame starts at offset 0; clicking
+    the lower empty area of a frame places the caret at the end of that frame's text. Typing with
+    the Text tool click/drag creates a frame and immediately enters editing at its start.
+  - **The frame border is the object handle.** A 5-pixel band just inside each edge (capped at 30%
+    of tiny frames) plus a 4-pixel band just outside the frame on empty canvas selects/moves the
+    frame instead of editing; handles resize/rotate as before. Hovering the text area shows an
+    I-beam, hovering either border band shows a move cursor and a subtle accent outline.
+    **Ctrl+click** inside the text also selects the frame without editing; **Shift+click** keeps
+    its existing multi-select behavior; dragging inside a frame while it is not being edited still
+    moves it; dragging the border moves it; dragging inside the active editor selects text.
+  - **Double-click inside text selects a word** (the first click opens the editor at that
+    character, the second click word-selects); it no longer resets the caret to the story end.
+    **F2** edits the selected text frame at the story end, and Insert Heading/Body Text still
+    start at the end. **Grouped text frames keep the old behavior** (single click selects the
+    group; double-click edits at the clicked position); **tables still use double-click** for
+    cell editing; pictures and shapes are unchanged.
+  - Editing still follows the caret across linked frames, so typing at the end of a frame
+    continues in the next/overflowing frame; fit/overset remains chain-wide. A click on a frame's
+    last character/below its text keeps the editor in the **clicked** frame while the caret sits
+    on that frame's boundary; once typing moves the caret, normal next-frame following resumes.
+    Clicking elsewhere in the story that is already being edited (lower empty area, another
+    column, another linked frame) repositions the existing caret without restarting the edit.
+  - **Undo stays clean while browsing text**: clicking text only captures a pending undo base;
+    it is pushed on the first real mutation (typing or placeholder clearing), so clicking through
+    unedited frames does not fill the undo history. Creating a text frame pushes one snapshot for
+    the frame and defers a second (empty-frame) base, so Undo first removes typed text and a second
+    Undo removes the frame.
 - **Frame-following story editing**: while editing a threaded story, the inline editor follows the
   caret into whichever linked frame holds it. Typing that fills the current frame continues in
   the next linked frame automatically (caret and editor jump forward with the text); editing
@@ -248,8 +281,27 @@ configured. Without a certificate the artifacts are unsigned.
     offsets are into expanded text. Editor text is plain (runs/hyphenation are not previewed in
     the overlay), so when rich layout breaks lines differently (runs, hyphenation, or frames with
     different widths) the overlay can briefly show the boundary line twice while editing; the
-    committed layout is exact. Double-click opens the editor at the story end; click inside the
-    editor to move to another position.
+    committed layout is exact.
+  - **Direct text editing** is a click-to-edit gesture: the caret offset is mapped from the
+    committed rich layout, but the inline editor wraps with plain egui text. On styled or
+    unequal-width stories the caret may therefore sit near—not pixel-identically on—the clicked
+    glyph while editing; the committed layout is exact. Rotated text frames open an upright edit
+    card; multi-column frames still use a single-column editor overlay (a click in column 2 can
+    seed a caret that is clipped in the overlay); a click in the empty/rotated continuation of a
+    thread falls back to the last frame with lines or the story head. Grouped frames select the
+    group on single click and need a double-click to edit; the grouped double-click enters at the
+    clicked offset but does not preselect the clicked word (the normal ungrouped double-click
+    selects the word). The frame-select border is a 5 px inside band plus a 4 px outside band on
+    empty canvas; while editing, the TextEdit covers the frame's inside band, so use the outside
+    band, click elsewhere, or press Esc to leave editing, and exit editing before dragging handles
+    that lie underneath the editor. Ctrl+click selects only when the click is not already owned by
+    the active editor. Very small selected frames can be mostly covered by their 14 px handles;
+    double-click still opens the editor. Caret seeding uses "prefer next row" for non-end offsets,
+    so a click just right of a wrapped row can show the caret at the start of the next row. A
+    click-through with no typing pushes no undo snapshot; the pending base is pushed on the first
+    text mutation or placeholder clear. Creating a text frame pushes one creation snapshot and
+    defers the empty-frame base, so Undo first reverts typed text and a second Undo removes the
+    frame; Escape without typing leaves a single Undo that removes the frame.
   - **Hyphenation** is English (en-US embedded patterns) only; dictionary breaks apply to
     all-alphabetic words of at least 5 characters with at least 2 characters on each side, and
     soft hyphens (U+00AD) are always honoured. It is a paragraph/story switch, not per-word

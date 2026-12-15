@@ -26,16 +26,15 @@ impl OxidePublisherApp {
                 return None;
             };
             let raw_len = text.len();
-            let mut caret = if self.just_started_text_edit {
-                raw_len
-            } else {
-                self.text_edit_caret.unwrap_or(raw_len).min(raw_len)
-            };
+            // The caret offset is set by the click that opened the editor (or defaults to the
+            // story end for F2 / insert actions); start-editing frames use it too so a click at a
+            // character anchors the editor in that character's frame.
+            let mut caret = self.text_edit_caret.unwrap_or(raw_len).min(raw_len);
             while caret > 0 && !text.is_char_boundary(caret) {
                 caret -= 1;
             }
             let (head, chain) = crate::text_story::story_chain(elements, edit_id);
-            if head != edit_id || chain.len() <= 1 {
+            let mut resolved = if head != edit_id || chain.len() <= 1 {
                 (edit_id, 0usize)
             } else {
                 let measurer = EguiRichTextMeasurer {
@@ -60,7 +59,44 @@ impl OxidePublisherApp {
                     }
                     None => (edit_id, 0),
                 }
+            };
+            // Keep the editor in the frame the user clicked while the caret still sits on that
+            // frame's boundary (or was set there by a click below its text): the boundary byte is
+            // also the next frame's start, but the clicked frame is the natural host. Ignore the
+            // hint for frames with no laid-out lines (empty continuations) and rotated frames,
+            // which fall back to the story head as before.
+            let story_has_tokens = elements
+                .get(&head)
+                .map(|elem| match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => text.contains("{#"),
+                    _ => false,
+                })
+                .unwrap_or(false);
+            if let Some(pref) = self.text_edit_preferred_frame {
+                // Token stories stay head-anchored: rich line source offsets are into expanded
+                // text, so the editor's raw-text scroll cannot use a continuation's anchor.
+                if !story_has_tokens && pref != resolved.0 && chain.contains(&pref) {
+                    let rotated = elements
+                        .get(&pref)
+                        .map(|e| e.rotation_deg.abs() > 0.001_f32)
+                        .unwrap_or(true);
+                    if !rotated {
+                        let measurer = EguiRichTextMeasurer {
+                            ctx,
+                            valid_font_families: &self.valid_font_families,
+                            zoom: self.viewport.zoom,
+                        };
+                        if let Some(first_start) = crate::text_story::layout_story_for_frame(
+                            &self.doc, elements, page_index, pref, &measurer,
+                        )
+                        .and_then(|layout| layout.lines.first().map(|line| line.source_start))
+                        {
+                            resolved = (pref, first_start);
+                        }
+                    }
+                }
             }
+            resolved
         };
         self.text_edit_frame_id = Some(resolved.0);
         Some(resolved)
@@ -78,6 +114,9 @@ impl OxidePublisherApp {
         if edit_anchor.is_none() {
             self.text_edit_frame_id = None;
         }
+        // Screen rect of the active inline editor overlay (set while it renders). Canvas clicks
+        // inside it belong to the TextEdit, not to element selection.
+        let mut inline_editor_screen_rect: Option<egui::Rect> = None;
 
         let ruler_thickness = 20.0_f32;
         // Use the press origin while a button is held so a drag that started in a ruler keeps
@@ -3541,10 +3580,45 @@ impl OxidePublisherApp {
             let mut finish_editing = false;
             let mut did_focus = false;
             let should_focus = self.just_started_text_edit;
+            // Stable widget id so we can seed the TextEdit cursor at the clicked character before
+            // its first frame (the default would jump to the end of the story).
+            let editor_id = ui.make_persistent_id(("oxide_inline_text_editor", edit_id));
+            // A press inside the active editor, or inside the text area of another frame in the
+            // same story, is a same-story reposition/re-focus gesture. egui's TextEdit surrenders
+            // focus on any pointer press outside its widget, so don't treat that lost focus as
+            // "finish editing": the release click will move the caret (preserving TextEdit undo
+            // history) instead of tearing the editor down and starting a new one.
+            let keep_editing_on_pointer = {
+                let press = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or_else(|| ui.input(|i| i.pointer.interact_pos()));
+                press
+                    .map(|p| {
+                        if inline_editor_screen_rect
+                            .map(|r| r.contains(p))
+                            .unwrap_or(false)
+                        {
+                            return true;
+                        }
+                        let doc_pos = self.viewport.screen_to_doc(p);
+                        match self.editable_text_frame_zone_at(doc_pos) {
+                            Some((frame_id, true)) => {
+                                let page = self.current_canvas_page();
+                                Some(crate::text_story::story_chain(&page.elements, frame_id).0)
+                                    == self.editing_text_id
+                            }
+                            _ => false,
+                        }
+                    })
+                    .unwrap_or(false)
+            };
             // Updated from the TextEdit cursor each frame; applied after the page borrow ends so a
             // stale selection never outlives its editor or ranges past the edited text.
             let mut pending_text_selection: Option<Option<TextEditSelection>> = None;
             let mut pending_text_caret: Option<usize> = None;
+            // Set when the editor clears placeholder text or the TextEdit mutates the story this
+            // frame; the pending click-into-edit undo base is pushed after the page borrow ends.
+            let mut text_edit_mutated_this_frame = false;
             // Preview of what the committed frame will display (tokens expanded, placeholder = empty)
             // so the editor's auto-fit size and column geometry match the canvas rendering.
             let edit_preview_text = {
@@ -3651,6 +3725,7 @@ impl OxidePublisherApp {
                         {
                             text.clear();
                             runs.clear();
+                            text_edit_mutated_this_frame = true;
                         }
 
                         let font_family = resolve_safe_font_family(
@@ -3916,7 +3991,40 @@ impl OxidePublisherApp {
                         // Snapshot the raw head text before TextEdit mutates it so inline character
                         // runs can be shifted/clipped to follow the edit (model diff helper).
                         let old_text = text.clone();
+                        if should_focus {
+                            // Start the TextEdit cursor at the click-mapped raw offset (or the end
+                            // for F2 / insert actions that did not supply one). Raw byte offsets are
+                            // converted to char indices and clamped to a UTF-8 boundary.
+                            let raw = self.text_edit_caret.unwrap_or(text.len()).min(text.len());
+                            let char_idx = raw_byte_to_char_index(text.as_str(), raw);
+                            // New edits start with a clean TextEdit undo history; re-seeding after
+                            // a same-story reposition/re-focus keeps the existing history and only
+                            // moves the cursor.
+                            let mut state = if self.text_edit_seed_fresh {
+                                self.text_edit_seed_fresh = false;
+                                egui::widgets::text_edit::TextEditState::default()
+                            } else {
+                                egui::widgets::text_edit::TextEditState::load(ui.ctx(), editor_id)
+                                    .unwrap_or_default()
+                            };
+                            // A click that lands on the first character of a wrapped row must show
+                            // the caret at the start of that row, not at the end of the previous row.
+                            // Story-end / F2 / insert placements keep the default (end) row preference.
+                            state
+                                .cursor
+                                .set_char_range(Some(egui::text::CCursorRange::one(
+                                    egui::text::CCursor {
+                                        index: char_idx,
+                                        prefer_next_row: raw < text.len(),
+                                    },
+                                )));
+                            state.store(ui.ctx(), editor_id);
+                            // Focus before showing so the first frame can accept typing (and draw the
+                            // caret) instead of waiting for the post-show request_focus.
+                            ui.memory_mut(|mem| mem.request_focus(editor_id));
+                        }
                         let edit_output = egui::TextEdit::multiline(text)
+                            .id(editor_id)
                             .layouter(&mut layouter)
                             .horizontal_align(halign)
                             .margin(egui::Vec2::ZERO)
@@ -3925,6 +4033,15 @@ impl OxidePublisherApp {
                             .show(&mut child_ui);
                         let cursor_range = edit_output.cursor_range;
                         let resp = edit_output.response;
+                        // Clicks on the actual TextEdit widget belong to the editor. For upright
+                        // frames the surrounding frame interior is guarded separately so border-band
+                        // clicks can still select the frame; rotated frames edit in an upright card
+                        // outside their own geometry, so guard that whole card.
+                        inline_editor_screen_rect = Some(if is_rotated_edit {
+                            edit_rect.expand(4.0_f32)
+                        } else {
+                            resp.rect
+                        });
                         if resp.changed() {
                             // Keep inline runs attached to the same characters while typing; only
                             // the story head carries runs, and runs are always byte offsets into the
@@ -3932,6 +4049,7 @@ impl OxidePublisherApp {
                             if !runs.is_empty() {
                                 crate::model::adjust_text_runs_for_edit(runs, &old_text, text);
                             }
+                            text_edit_mutated_this_frame = true;
                             ui.ctx().request_repaint();
                         }
                         // Expose the selected character range to the sidebar/character-style actions
@@ -3979,7 +4097,7 @@ impl OxidePublisherApp {
                         // Losing focus (clicking the Inspector, a panel, the ruler, etc.) must end inline
                         // editing; otherwise a stale editing_text_id silently disables global shortcuts
                         // (Ctrl+Z, Delete, Ctrl+C/V, ...) until the user clicks the canvas again.
-                        if resp.lost_focus() && !should_focus {
+                        if resp.lost_focus() && !should_focus && !keep_editing_on_pointer {
                             finish_editing = true;
                         }
                     } else {
@@ -3988,6 +4106,10 @@ impl OxidePublisherApp {
                 } else {
                     finish_editing = true;
                 }
+            }
+            if text_edit_mutated_this_frame {
+                self.text_edit_preferred_frame = None;
+                self.commit_text_edit_undo_pending();
             }
             if did_focus {
                 self.just_started_text_edit = false;
@@ -3999,10 +4121,18 @@ impl OxidePublisherApp {
                 // this frame can still use it; selection changes/new edits clear it.
                 self.text_edit_frame_id = None;
                 self.text_edit_caret = None;
+                self.text_edit_undo_pending = None;
+                self.text_edit_preferred_frame = None;
+                self.text_edit_seed_fresh = false;
                 self.eyedropper_page_buffer = None;
                 self.preflight_dirty = true;
             } else {
                 if let Some(caret) = pending_text_caret {
+                    // Once the caret leaves the click-seeded position (typing, arrows, a click in
+                    // the editor), normal caret-frame following takes over.
+                    if Some(caret) != self.text_edit_caret {
+                        self.text_edit_preferred_frame = None;
+                    }
                     self.text_edit_caret = Some(caret);
                 }
                 if let Some(selection) = pending_text_selection {
@@ -4470,6 +4600,7 @@ impl OxidePublisherApp {
                     },
                 };
 
+                let is_text_frame = matches!(payload, ElementPayload::TextFrame { .. });
                 let elem = LayoutElement {
                     id: new_id,
                     name: format!("{:?} #{}", self.active_tool, new_id),
@@ -4495,7 +4626,27 @@ impl OxidePublisherApp {
                 self.active_tool = ToolKind::Pointer;
                 created_element_this_frame = true;
                 self.preflight_issues = PreflightEngine::audit(&self.doc);
-                self.notify("Created Element on Canvas");
+                if is_text_frame {
+                    // Publisher-style: a freshly drawn text frame is immediately editable, so
+                    // typing after the create click lands in the new frame without a second click.
+                    // The creation snapshot above undoes the whole frame; the pending base taken
+                    // here is pushed on the first typed character so Undo first reverts the text
+                    // to the empty frame and a second Undo removes the frame.
+                    self.clear_inline_editors();
+                    self.select_single(Some(new_id));
+                    self.text_edit_undo_pending = Some(self.doc.clone());
+                    self.text_edit_preferred_frame = Some(new_id);
+                    self.text_edit_seed_fresh = true;
+                    self.editing_text_id = Some(new_id);
+                    self.just_started_text_edit = true;
+                    self.text_edit_selection = None;
+                    self.text_edit_frame_id = None;
+                    self.text_edit_caret = Some(0);
+                    self.notify("Created Text Frame — type to edit (Esc to finish)");
+                    ui.ctx().request_repaint();
+                } else {
+                    self.notify("Created Element on Canvas");
+                }
             }
         }
 
@@ -4505,11 +4656,37 @@ impl OxidePublisherApp {
             // Hover cursor icon logic: handles/stalk first, then guides only over empty canvas.
             let mut hovered_guide_idx = None;
             let mut hover_handle_cursor: Option<egui::CursorIcon> = None;
+            let mut hover_text_interior = false;
+            let mut hover_text_border_frame: Option<ElementId> = None;
             if let Some(hover_pos) = response.hover_pos() {
                 let doc_pos = self.viewport.screen_to_doc(hover_pos);
                 // Handles/crop brackets of the selected editable element (crop mode uses the same points).
                 if let Some(h) = self.selected_handle_at(hover_pos, !self.is_crop_mode) {
                     hover_handle_cursor = Some(handle_cursor_icon(h));
+                }
+                // Text-frame hover feedback: I-beam over the text area (single click edits there),
+                // move cursor over the border band (single click/drag selects, moves or resizes).
+                // Shift/Ctrl-click keeps its selection meaning, so don't promise text editing then.
+                let hover_mods = ui.input(|i| i.modifiers);
+                let in_editor_rect = inline_editor_screen_rect
+                    .map(|r| r.contains(hover_pos))
+                    .unwrap_or(false);
+                if hover_handle_cursor.is_none()
+                    && !self.is_crop_mode
+                    && !in_editor_rect
+                    && !hover_mods.shift
+                    && !hover_mods.ctrl
+                    && !hover_mods.command
+                {
+                    if let Some((id, interior)) = self.editable_text_frame_zone_at(doc_pos) {
+                        if interior {
+                            hover_text_interior = true;
+                        } else {
+                            hover_text_border_frame = Some(id);
+                        }
+                    } else if let Some(id) = self.text_frame_border_at(doc_pos) {
+                        hover_text_border_frame = Some(id);
+                    }
                 }
                 // Guides only get hover feedback when no element is under the cursor at all (and no
                 // handle is being hovered), so guides never preempt objects/handles/crop brackets.
@@ -4550,6 +4727,22 @@ impl OxidePublisherApp {
                     GuideOrientation::Horizontal => egui::CursorIcon::ResizeRow,
                     GuideOrientation::Vertical => egui::CursorIcon::ResizeColumn,
                 });
+            } else if hover_text_interior {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            } else if hover_text_border_frame.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+            }
+            // Make the border selection band visible while the pointer is on it, so it is clear
+            // that a click here will select the frame rather than place the text caret.
+            if let Some(frame_id) = hover_text_border_frame {
+                if let Some(elem) = self.current_canvas_page().elements.get(&frame_id) {
+                    let r = self
+                        .viewport
+                        .doc_rect_to_screen(elem.rotated_aabb())
+                        .expand(1.0_f32);
+                    ui.painter()
+                        .rect_stroke(r, RADIUS_SM, egui::Stroke::new(1.2_f32, pal.accent));
+                }
             }
 
             // Drag started: crop brackets, transform handles and elements take priority over guides;
@@ -4728,9 +4921,22 @@ impl OxidePublisherApp {
                         }
                     }
 
-                    // 3. Element hit test (objects win over guides).
+                    // 3. Element hit test (objects win over guides). The 4 px outside text-frame
+                    // border band is also a move target, matching its hover cursor/outline; without
+                    // this a press just outside a frame would clear the selection and start a marquee.
                     if !handled_press {
-                        if let Some((id, e_rect, e_rot)) = self.editable_element_at(mouse_doc) {
+                        let hit = self.editable_element_at(mouse_doc).or_else(|| {
+                            let id = self.text_frame_border_at(mouse_doc)?;
+                            let page = if self.doc.editing_master_page {
+                                &self.doc.master_page
+                            } else {
+                                &self.doc.pages[self.doc.active_page_idx]
+                            };
+                            page.elements
+                                .get(&id)
+                                .map(|elem| (id, elem.rect(), elem.rotation_deg))
+                        });
+                        if let Some((id, e_rect, e_rot)) = hit {
                             if self.selected_id != Some(id) {
                                 if self.is_crop_mode {
                                     self.exit_crop_mode();
@@ -4886,10 +5092,12 @@ impl OxidePublisherApp {
                         self.active_crop_handle = None;
                         match target {
                             DoubleClickTarget::Text => {
-                                // v1.6: resolve the story head so double-clicking a continuation
-                                // frame edits the story's text/runs at its first frame. The clicked
-                                // frame is still selected normally by single-click; only editing
-                                // redirects to the head.
+                                // Resolve the story head so double-clicking a continuation frame
+                                // edits the story's text/runs at its first frame. If this story is
+                                // already being edited (the first click of a normal double-click
+                                // inside its text area starts the editor), leave the second click to
+                                // the inline TextEdit so it selects the clicked word instead of
+                                // re-seeding the cursor.
                                 let edit_id = {
                                     let page = if self.doc.editing_master_page {
                                         &self.doc.master_page
@@ -4898,19 +5106,12 @@ impl OxidePublisherApp {
                                     };
                                     crate::text_story::story_chain(&page.elements, id).0
                                 };
-                                self.snapshot_for_undo();
-                                self.select_single(Some(edit_id));
-                                self.editing_table_cell = None;
-                                self.just_started_table_edit = false;
-                                self.editing_text_id = Some(edit_id);
-                                self.just_started_text_edit = true;
-                                self.text_edit_selection = None;
-                                self.text_edit_frame_id = None;
-                                self.text_edit_caret = None;
-                                if edit_id != id {
-                                    self.notify("Editing Threaded Story (Esc to finish)");
-                                } else {
-                                    self.notify("Editing Text (Esc to finish)");
+                                if self.editing_text_id != Some(edit_id) {
+                                    let raw_offset = self
+                                        .text_frame_click_offset(id, doc_pos, ui.ctx())
+                                        .unwrap_or_else(|| self.fallback_text_edit_offset(id));
+                                    self.begin_text_edit_at_frame_offset(id, raw_offset, true);
+                                    ui.ctx().request_repaint();
                                 }
                             }
                             DoubleClickTarget::Picture => {
@@ -4958,10 +5159,203 @@ impl OxidePublisherApp {
                     let clicked_handle = self.selected_handle_at(pos, !self.is_crop_mode).is_some();
 
                     if !clicked_handle {
-                        // 2. Objects win over guides: clicking any editable element selects/toggles it.
-                        if let Some((hit_id, _rect, _rot)) = self.editable_element_at(doc_pos) {
+                        // 1b. Publisher-style direct text editing: an unmodified click inside an
+                        // editable, ungrouped text frame's text area opens the inline editor at the
+                        // clicked character. Border-band clicks, Shift (multi-select), Ctrl/Cmd
+                        // (select frame without editing), grouped frames and crop mode fall through
+                        // to the existing selection logic below.
+                        let modifiers = ui.input(|i| i.modifiers);
+                        let inside_active_editor = inline_editor_screen_rect
+                            .map(|r| r.contains(pos))
+                            .unwrap_or(false);
+                        // Shift/Ctrl/Cmd-click outside the TextEdit is a selection gesture: leave
+                        // inline editing first, even when the click lands on the selected story
+                        // head (where the ordinary selection branch would keep the editor alive).
+                        if !inside_active_editor
+                            && self.editing_text_id.is_some()
+                            && (modifiers.shift || modifiers.ctrl || modifiers.command)
+                        {
+                            self.clear_inline_editors();
+                        }
+                        // Text-frame border (inside band, or the just-outside band on empty canvas):
+                        // a selection/move gesture, not text editing. It also ends inline editing
+                        // first, even when the border belongs to the selected story head.
+                        let border_frame = if inside_active_editor {
+                            None
+                        } else {
+                            self.text_frame_border_at(doc_pos)
+                        };
+                        if border_frame.is_some()
+                            && (self.editing_text_id.is_some() || self.editing_table_cell.is_some())
+                        {
+                            self.clear_inline_editors();
+                        }
+                        // Clicking elsewhere in the story that is already being edited (outside the
+                        // TextEdit widget, e.g. a lower empty area, another column, or another
+                        // linked frame) repositions the existing editor's caret without restarting
+                        // the edit or adding an undo snapshot.
+                        let same_story_click = if !inside_active_editor
+                            && border_frame.is_none()
+                            && self.editing_text_id.is_some()
+                            && !modifiers.shift
+                            && !modifiers.ctrl
+                            && !modifiers.command
+                        {
+                            match self.editable_text_frame_zone_at(doc_pos) {
+                                Some((frame_id, true)) => {
+                                    let head = {
+                                        let page = self.current_canvas_page();
+                                        crate::text_story::story_chain(&page.elements, frame_id).0
+                                    };
+                                    if Some(head) == self.editing_text_id {
+                                        let raw = self
+                                            .text_frame_click_offset(frame_id, doc_pos, ui.ctx())
+                                            .unwrap_or_else(|| {
+                                                self.fallback_text_edit_offset(frame_id)
+                                            });
+                                        Some((frame_id, raw))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        let edit_target = if !inside_active_editor
+                            && border_frame.is_none()
+                            && same_story_click.is_none()
+                            && !modifiers.shift
+                            && !modifiers.ctrl
+                            && !modifiers.command
+                        {
+                            self.single_click_text_edit_target(doc_pos, ui.ctx())
+                        } else {
+                            None
+                        };
+                        if inside_active_editor {
+                            // The inline TextEdit owns this click (caret, selection, word-select).
+                        } else if let Some(frame_id) = border_frame {
                             self.selected_user_guide = None;
-                            if Some(hit_id) != self.selected_id {
+                            self.active_drag = None;
+                            self.active_crop_handle = None;
+                            self.crop_initial_full_rect = None;
+                            if ui.input(|i| i.modifiers.shift) {
+                                self.toggle_select_multi(frame_id);
+                                self.normalize_group_selection_after_toggle(frame_id);
+                            } else {
+                                self.select_single(Some(frame_id));
+                            }
+                        } else if let Some((frame_id, raw_offset)) = same_story_click {
+                            self.text_edit_caret = Some(raw_offset);
+                            self.just_started_text_edit = true;
+                            self.text_edit_selection = None;
+                            self.text_edit_frame_id = None;
+                            self.text_edit_preferred_frame = Some(frame_id);
+                            ui.ctx().request_repaint();
+                        } else if let Some((frame_id, raw_offset)) = edit_target {
+                            self.begin_text_edit_at_frame_offset(frame_id, raw_offset, true);
+                            ui.ctx().request_repaint();
+                        } else {
+                            // 2. Objects win over guides: clicking any editable element selects/toggles it.
+                            if let Some((hit_id, _rect, _rot)) = self.editable_element_at(doc_pos) {
+                                self.selected_user_guide = None;
+                                if Some(hit_id) != self.selected_id {
+                                    self.clear_inline_editors();
+                                    self.active_drag = None;
+                                    self.active_crop_handle = None;
+                                    self.crop_initial_full_rect = None;
+                                    if self.is_crop_mode {
+                                        self.exit_crop_mode();
+                                        self.notify("Crop Applied");
+                                    }
+                                }
+                                if ui.input(|i| i.modifiers.shift) {
+                                    // Shift-click inside the selected table picks one cell instead of
+                                    // toggling the table's membership in a multi-selection.
+                                    let cell_hit = if self.selected_id == Some(hit_id) {
+                                        let page = if self.doc.editing_master_page {
+                                            &self.doc.master_page
+                                        } else {
+                                            &self.doc.pages[self.doc.active_page_idx]
+                                        };
+                                        page.elements
+                                            .get(&hit_id)
+                                            .and_then(|elem| table_cell_hit_merged(elem, doc_pos))
+                                    } else {
+                                        None
+                                    };
+                                    if let Some((r, c)) = cell_hit {
+                                        self.table_cell_selection = Some(TableCellSelection {
+                                            table_id: hit_id,
+                                            anchor_row: r,
+                                            anchor_col: c,
+                                            focus_row: r,
+                                            focus_col: c,
+                                        });
+                                        self.table_selection_dragging = false;
+                                        self.selected_user_guide = None;
+                                    } else {
+                                        self.toggle_select_multi(hit_id);
+                                        // Keep groups whole: adding adds all editable members, removing removes the group.
+                                        self.normalize_group_selection_after_toggle(hit_id);
+                                    }
+                                } else {
+                                    self.select_single(Some(hit_id));
+                                }
+                            } else if self.press_on_locked_selected(pos, doc_pos) {
+                                // Locked selected element: keep the selection. Dragging its (hidden) handle area
+                                // must not fall through to marquee/selection clearing either.
+                                self.selected_user_guide = None;
+                            } else {
+                                // 3. Empty canvas: guides can only be picked here (never over objects/handles).
+                                let mut clicked_guide = false;
+                                if self.doc.guides.show_user_guides
+                                    && !self.any_visible_element_at(doc_pos)
+                                {
+                                    for (g_idx, ug) in self.doc.user_guides.iter().enumerate() {
+                                        let guide_pos_pt = ug.position_pt;
+                                        let is_hit = match ug.orientation {
+                                            GuideOrientation::Horizontal => {
+                                                let s_y = self
+                                                    .viewport
+                                                    .doc_to_screen(egui::pos2(0.0, guide_pos_pt))
+                                                    .y;
+                                                (pos.y - s_y).abs() < 8.0_f32
+                                            }
+                                            GuideOrientation::Vertical => {
+                                                let s_x = self
+                                                    .viewport
+                                                    .doc_to_screen(egui::pos2(guide_pos_pt, 0.0))
+                                                    .x;
+                                                (pos.x - s_x).abs() < 8.0_f32
+                                            }
+                                        };
+                                        if is_hit {
+                                            self.selected_user_guide = Some(g_idx);
+                                            self.selected_id = None;
+                                            self.selected_ids.clear();
+                                            self.clear_inline_editors();
+                                            self.active_drag = None;
+                                            self.active_crop_handle = None;
+                                            self.crop_initial_full_rect = None;
+                                            if self.is_crop_mode {
+                                                self.exit_crop_mode();
+                                            }
+                                            self.notify(format!(
+                                                "Selected Guideline at {:.2} in",
+                                                guide_pos_pt / POINTS_PER_INCH
+                                            ));
+                                            clicked_guide = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if !clicked_guide {
+                                    self.selected_user_guide = None;
+                                }
+                                // Clicking empty canvas ends editing/crop; shift-click keeps element selection.
                                 self.clear_inline_editors();
                                 self.active_drag = None;
                                 self.active_crop_handle = None;
@@ -4970,102 +5364,9 @@ impl OxidePublisherApp {
                                     self.exit_crop_mode();
                                     self.notify("Crop Applied");
                                 }
-                            }
-                            if ui.input(|i| i.modifiers.shift) {
-                                // Shift-click inside the selected table picks one cell instead of
-                                // toggling the table's membership in a multi-selection.
-                                let cell_hit = if self.selected_id == Some(hit_id) {
-                                    let page = if self.doc.editing_master_page {
-                                        &self.doc.master_page
-                                    } else {
-                                        &self.doc.pages[self.doc.active_page_idx]
-                                    };
-                                    page.elements
-                                        .get(&hit_id)
-                                        .and_then(|elem| table_cell_hit_merged(elem, doc_pos))
-                                } else {
-                                    None
-                                };
-                                if let Some((r, c)) = cell_hit {
-                                    self.table_cell_selection = Some(TableCellSelection {
-                                        table_id: hit_id,
-                                        anchor_row: r,
-                                        anchor_col: c,
-                                        focus_row: r,
-                                        focus_col: c,
-                                    });
-                                    self.table_selection_dragging = false;
-                                    self.selected_user_guide = None;
-                                } else {
-                                    self.toggle_select_multi(hit_id);
-                                    // Keep groups whole: adding adds all editable members, removing removes the group.
-                                    self.normalize_group_selection_after_toggle(hit_id);
+                                if !ui.input(|i| i.modifiers.shift) && !clicked_guide {
+                                    self.select_single(None);
                                 }
-                            } else {
-                                self.select_single(Some(hit_id));
-                            }
-                        } else if self.press_on_locked_selected(pos, doc_pos) {
-                            // Locked selected element: keep the selection. Dragging its (hidden) handle area
-                            // must not fall through to marquee/selection clearing either.
-                            self.selected_user_guide = None;
-                        } else {
-                            // 3. Empty canvas: guides can only be picked here (never over objects/handles).
-                            let mut clicked_guide = false;
-                            if self.doc.guides.show_user_guides
-                                && !self.any_visible_element_at(doc_pos)
-                            {
-                                for (g_idx, ug) in self.doc.user_guides.iter().enumerate() {
-                                    let guide_pos_pt = ug.position_pt;
-                                    let is_hit = match ug.orientation {
-                                        GuideOrientation::Horizontal => {
-                                            let s_y = self
-                                                .viewport
-                                                .doc_to_screen(egui::pos2(0.0, guide_pos_pt))
-                                                .y;
-                                            (pos.y - s_y).abs() < 8.0_f32
-                                        }
-                                        GuideOrientation::Vertical => {
-                                            let s_x = self
-                                                .viewport
-                                                .doc_to_screen(egui::pos2(guide_pos_pt, 0.0))
-                                                .x;
-                                            (pos.x - s_x).abs() < 8.0_f32
-                                        }
-                                    };
-                                    if is_hit {
-                                        self.selected_user_guide = Some(g_idx);
-                                        self.selected_id = None;
-                                        self.selected_ids.clear();
-                                        self.clear_inline_editors();
-                                        self.active_drag = None;
-                                        self.active_crop_handle = None;
-                                        self.crop_initial_full_rect = None;
-                                        if self.is_crop_mode {
-                                            self.exit_crop_mode();
-                                        }
-                                        self.notify(format!(
-                                            "Selected Guideline at {:.2} in",
-                                            guide_pos_pt / POINTS_PER_INCH
-                                        ));
-                                        clicked_guide = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if !clicked_guide {
-                                self.selected_user_guide = None;
-                            }
-                            // Clicking empty canvas ends editing/crop; shift-click keeps element selection.
-                            self.clear_inline_editors();
-                            self.active_drag = None;
-                            self.active_crop_handle = None;
-                            self.crop_initial_full_rect = None;
-                            if self.is_crop_mode {
-                                self.exit_crop_mode();
-                                self.notify("Crop Applied");
-                            }
-                            if !ui.input(|i| i.modifiers.shift) && !clicked_guide {
-                                self.select_single(None);
                             }
                         }
                     }
@@ -6805,6 +7106,9 @@ impl OxidePublisherApp {
         self.text_edit_selection = None;
         self.text_edit_frame_id = None;
         self.text_edit_caret = None;
+        self.text_edit_undo_pending = None;
+        self.text_edit_preferred_frame = None;
+        self.text_edit_seed_fresh = false;
     }
 
     /// Keep modal canvas state coherent before painting/interacting:
@@ -6865,6 +7169,9 @@ impl OxidePublisherApp {
             if !text_ok {
                 self.editing_text_id = None;
                 self.just_started_text_edit = false;
+                self.text_edit_undo_pending = None;
+                self.text_edit_preferred_frame = None;
+                self.text_edit_seed_fresh = false;
             }
             if !table_ok {
                 self.editing_table_cell = None;
@@ -6882,6 +7189,9 @@ impl OxidePublisherApp {
                 if table_matches_selection && !text_matches_selection {
                     self.editing_text_id = None;
                     self.just_started_text_edit = false;
+                    self.text_edit_undo_pending = None;
+                    self.text_edit_preferred_frame = None;
+                    self.text_edit_seed_fresh = false;
                 } else {
                     self.editing_table_cell = None;
                     self.just_started_table_edit = false;
@@ -7012,16 +7322,207 @@ impl OxidePublisherApp {
     /// Any visible element under a document point (editable or locked). Objects/handles take
     /// priority over user guidelines; guides are only hovered/clicked/dragged over empty canvas.
     fn any_visible_element_at(&self, doc_pos: egui::Pos2) -> bool {
+        self.top_visible_element_at(doc_pos).is_some()
+    }
+
+    /// Topmost visible element under a document point (reverse paint order), editable or locked.
+    fn top_visible_element_at(&self, doc_pos: egui::Pos2) -> Option<ElementId> {
         let page = if self.doc.editing_master_page {
             &self.doc.master_page
         } else {
             &self.doc.pages[self.doc.active_page_idx]
         };
-        page.elements.values().rev().any(|elem| {
-            elem.visible
+        page.elements.iter().rev().find_map(|(&id, elem)| {
+            (elem.visible
                 && self.layer_visible_by_id(elem.layer_id)
-                && self.elem_hit_by_doc_pt(elem, doc_pos)
+                && self.elem_hit_by_doc_pt(elem, doc_pos))
+            .then_some(id)
         })
+    }
+
+    /// The current canvas page (normal page or master page), for read-only lookup.
+    fn current_canvas_page(&self) -> &crate::model::DocumentPage {
+        if self.doc.editing_master_page {
+            &self.doc.master_page
+        } else {
+            &self.doc.pages[self.doc.active_page_idx]
+        }
+    }
+
+    /// Text-frame click zone under a document point:
+    /// `Some((frame, true))` = editable, ungrouped text frame's text area;
+    /// `Some((frame, false))` = its border band (select/move zone);
+    /// `None` = not an editable text frame (or part of a group, which keeps group behavior).
+    fn editable_text_frame_zone_at(&self, doc_pos: egui::Pos2) -> Option<(ElementId, bool)> {
+        let id = self.top_visible_element_at(doc_pos)?;
+        let elem = self.current_canvas_page().elements.get(&id)?;
+        if !matches!(elem.payload, ElementPayload::TextFrame { .. }) || !self.elem_editable(elem) {
+            return None;
+        }
+        if self.doc.element_groups.contains_key(&id) {
+            return None;
+        }
+        let local = element_local_point(elem, doc_pos);
+        let interior =
+            point_in_text_frame_interior(local, elem.width, elem.height, self.viewport.zoom);
+        Some((id, interior))
+    }
+
+    /// Map a click inside a text frame to a raw byte offset in the story head's text.
+    fn text_frame_click_offset(
+        &self,
+        frame_id: ElementId,
+        doc_pos: egui::Pos2,
+        ctx: &egui::Context,
+    ) -> Option<usize> {
+        let page = self.current_canvas_page();
+        let elem = page.elements.get(&frame_id)?;
+        if !matches!(elem.payload, ElementPayload::TextFrame { .. }) {
+            return None;
+        }
+        let local = element_local_point(elem, doc_pos);
+        let measurer = EguiRichTextMeasurer {
+            ctx,
+            valid_font_families: &self.valid_font_families,
+            zoom: self.viewport.zoom,
+        };
+        crate::text_story::story_offset_at_point(
+            &self.doc,
+            &page.elements,
+            self.doc.active_page_idx,
+            frame_id,
+            local.x,
+            local.y,
+            &measurer,
+        )
+    }
+
+    /// Safe fallback when exact click mapping is unavailable: story end for non-empty stories,
+    /// start for empty stories (matches the old double-click behavior without crashing).
+    fn fallback_text_edit_offset(&self, frame_id: ElementId) -> usize {
+        let page = self.current_canvas_page();
+        let (head, _chain) = crate::text_story::story_chain(&page.elements, frame_id);
+        page.elements
+            .get(&head)
+            .and_then(|elem| match &elem.payload {
+                ElementPayload::TextFrame { text, .. } => Some(text.len()),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
+    /// Text-frame select/move border under a document point: either the border band inside an
+    /// ungrouped editable text frame (border is inside, text area is interior), or—when no visible
+    /// element is under the point—the band just outside such a frame's edge. Returns `None` for
+    /// interior text-area hits, grouped/locked/hidden frames, crop mode, and non-text elements.
+    fn text_frame_border_at(&self, doc_pos: egui::Pos2) -> Option<ElementId> {
+        if self.is_crop_mode {
+            return None;
+        }
+        if let Some((id, interior)) = self.editable_text_frame_zone_at(doc_pos) {
+            return (!interior).then_some(id);
+        }
+        // A visible non-text element (or a locked/grouped text frame) under the point keeps its
+        // normal selection/context behavior; only truly empty canvas can match the outside band.
+        if self.top_visible_element_at(doc_pos).is_some() {
+            return None;
+        }
+        let page = self.current_canvas_page();
+        let zoom = if self.viewport.zoom.is_finite() && self.viewport.zoom > 0.01_f32 {
+            self.viewport.zoom
+        } else {
+            1.0_f32
+        };
+        let band = (TEXT_FRAME_OUTSIDE_BAND_PX / zoom).max(0.0_f32);
+        for (&id, elem) in page.elements.iter().rev() {
+            if !matches!(elem.payload, ElementPayload::TextFrame { .. })
+                || !elem.visible
+                || !self.elem_editable(elem)
+                || self.doc.element_groups.contains_key(&id)
+            {
+                continue;
+            }
+            let local = element_local_point(elem, doc_pos);
+            if local.x >= -band
+                && local.x <= elem.width + band
+                && local.y >= -band
+                && local.y <= elem.height + band
+            {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Unmodified single click inside an editable, ungrouped text frame's text area: returns the
+    /// frame and caret offset to start editing. Clicks on the border band, with Shift/Ctrl, in crop
+    /// mode, or inside the currently edited anchor frame (handled by the inline TextEdit) do not
+    /// start an edit here.
+    fn single_click_text_edit_target(
+        &self,
+        doc_pos: egui::Pos2,
+        ctx: &egui::Context,
+    ) -> Option<(ElementId, usize)> {
+        if self.is_crop_mode {
+            return None;
+        }
+        let (frame_id, interior) = self.editable_text_frame_zone_at(doc_pos)?;
+        if !interior {
+            return None;
+        }
+        // A click inside the frame currently hosting the editor belongs to that TextEdit widget
+        // (caret placement, drag-selection, double-click word selection).
+        if self.editing_text_id.is_some() && self.text_edit_frame_id == Some(frame_id) {
+            return None;
+        }
+        let raw_offset = self
+            .text_frame_click_offset(frame_id, doc_pos, ctx)
+            .unwrap_or_else(|| self.fallback_text_edit_offset(frame_id));
+        Some((frame_id, raw_offset))
+    }
+
+    /// Start inline editing the story containing `clicked_frame` with the caret at `raw_offset`.
+    /// Optionally takes the pre-edit undo snapshot. Ends any other inline editor/table edit and
+    /// selects the story head (the element that owns the text/runs).
+    fn begin_text_edit_at_frame_offset(
+        &mut self,
+        clicked_frame: ElementId,
+        raw_offset: usize,
+        take_snapshot: bool,
+    ) {
+        let head = {
+            let page = self.current_canvas_page();
+            crate::text_story::story_chain(&page.elements, clicked_frame).0
+        };
+        self.clear_inline_editors();
+        // Defer the undo snapshot until the first real mutation so browsing frames with single
+        // clicks does not fill the undo history with identical snapshots.
+        self.text_edit_undo_pending = if take_snapshot {
+            Some(self.doc.clone())
+        } else {
+            None
+        };
+        self.text_edit_preferred_frame = Some(clicked_frame);
+        self.text_edit_seed_fresh = true;
+        self.selected_user_guide = None;
+        self.active_drag = None;
+        self.active_crop_handle = None;
+        self.crop_initial_full_rect = None;
+        self.table_cell_selection = None;
+        self.table_selection_dragging = false;
+        self.select_single(Some(head));
+        self.editing_table_cell = None;
+        self.just_started_table_edit = false;
+        self.editing_text_id = Some(head);
+        self.just_started_text_edit = true;
+        self.text_edit_selection = None;
+        self.text_edit_frame_id = None;
+        self.text_edit_caret = Some(raw_offset);
+        if head != clicked_frame {
+            self.notify("Editing Threaded Story (Esc to finish)");
+        } else {
+            self.notify("Editing Text (Esc to finish)");
+        }
     }
 
     /// Combined document-space bounding box of the current selection. With `editable_only` the
@@ -7651,6 +8152,57 @@ fn rotate_point_about(center: egui::Pos2, p: egui::Pos2, rotation_deg: f32) -> e
         center.x + dx * cos - dy * sin,
         center.y + dx * sin + dy * cos,
     )
+}
+
+/// Screen-space band just inside a text frame's edge that behaves as its border for selection
+/// rather than as text for caret placement. Capped to 30% of the frame's smaller dimension so tiny
+/// frames keep a clickable text area.
+const TEXT_FRAME_BORDER_BAND_PX: f32 = 5.0_f32;
+
+/// Screen-space band just outside a text frame's edge that also selects/moves it. This gives a
+/// border target even while the inline TextEdit covers the frame's padding, and makes the frame
+/// outline easy to grab.
+const TEXT_FRAME_OUTSIDE_BAND_PX: f32 = 4.0_f32;
+
+/// Document point -> element-local point (origin at the frame's top-left, rotation undone).
+fn element_local_point(elem: &LayoutElement, doc_pos: egui::Pos2) -> egui::Pos2 {
+    let rect = elem.rect();
+    let p = if elem.rotation_deg.abs() > 0.001_f32 {
+        rotate_point_about(rect.center(), doc_pos, -elem.rotation_deg)
+    } else {
+        doc_pos
+    };
+    egui::pos2(p.x - rect.left(), p.y - rect.top())
+}
+
+/// True when a frame-local point lies in the text area (inside the border selection band). The
+/// band is measured in screen pixels and converted through the current zoom.
+fn point_in_text_frame_interior(local: egui::Pos2, width: f32, height: f32, zoom: f32) -> bool {
+    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+        return false;
+    }
+    if !(local.x.is_finite() && local.y.is_finite()) {
+        return false;
+    }
+    let zoom = if zoom.is_finite() && zoom > 0.01_f32 {
+        zoom
+    } else {
+        1.0_f32
+    };
+    let band = (TEXT_FRAME_BORDER_BAND_PX / zoom)
+        .min(width * 0.3_f32)
+        .min(height * 0.3_f32)
+        .max(0.0_f32);
+    local.x > band && local.x < width - band && local.y > band && local.y < height - band
+}
+
+/// Byte offset -> char index for an egui TextEdit cursor, clamping to UTF-8 boundaries.
+fn raw_byte_to_char_index(text: &str, byte: usize) -> usize {
+    let mut byte = byte.min(text.len());
+    while byte > 0 && !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    text[..byte].chars().count()
 }
 
 /// Axis-aligned bounding box of a rotated rectangle (mirrors
@@ -10706,5 +11258,131 @@ mod tests {
         } else {
             panic!("expected table payload");
         }
+    }
+
+    #[test]
+    fn text_frame_interior_band_tracks_zoom_and_small_frames() {
+        // At 1x a 5 px band is reserved on each side of a 200x100 frame.
+        assert!(!point_in_text_frame_interior(
+            egui::pos2(4.0, 50.0),
+            200.0,
+            100.0,
+            1.0
+        ));
+        assert!(!point_in_text_frame_interior(
+            egui::pos2(50.0, 4.0),
+            200.0,
+            100.0,
+            1.0
+        ));
+        assert!(!point_in_text_frame_interior(
+            egui::pos2(196.0, 50.0),
+            200.0,
+            100.0,
+            1.0
+        ));
+        assert!(point_in_text_frame_interior(
+            egui::pos2(6.0, 6.0),
+            200.0,
+            100.0,
+            1.0
+        ));
+        assert!(point_in_text_frame_interior(
+            egui::pos2(100.0, 50.0),
+            200.0,
+            100.0,
+            1.0
+        ));
+        // At 2x zoom the band is 2.5 document points, so (3, 50) is text area.
+        assert!(point_in_text_frame_interior(
+            egui::pos2(3.0, 50.0),
+            200.0,
+            100.0,
+            2.0
+        ));
+        // The band is capped at 30% of a tiny frame's dimension: 10x10 -> band 3.
+        assert!(!point_in_text_frame_interior(
+            egui::pos2(2.0, 5.0),
+            10.0,
+            10.0,
+            1.0
+        ));
+        assert!(point_in_text_frame_interior(
+            egui::pos2(5.0, 5.0),
+            10.0,
+            10.0,
+            1.0
+        ));
+        // Degenerate or non-finite data is never an interior hit.
+        assert!(!point_in_text_frame_interior(
+            egui::pos2(5.0, 5.0),
+            0.0,
+            10.0,
+            1.0
+        ));
+        assert!(!point_in_text_frame_interior(
+            egui::pos2(f32::NAN, 5.0),
+            100.0,
+            100.0,
+            1.0
+        ));
+    }
+
+    #[test]
+    fn element_local_point_undoes_rotation_about_center() {
+        let elem = LayoutElement {
+            id: 1,
+            name: "Rotated".to_string(),
+            x: 100.0,
+            y: 100.0,
+            width: 100.0,
+            height: 50.0,
+            rotation_deg: 90.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            payload: ElementPayload::TextFrame {
+                text: String::new(),
+                style: TextStyle::default(),
+                columns: 1,
+                column_gutter_pt: 12.0,
+                padding_pt: [2.0; 4],
+                vertical_align: VerticalAlign::Top,
+                is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+            },
+        };
+        // Center maps to the frame-local center regardless of rotation.
+        let center = element_local_point(&elem, elem.rect().center());
+        assert!(approx(center.x, 50.0, 1e-3) && approx(center.y, 25.0, 1e-3));
+        // The rotated top-left corner (175, 75) maps back to local (0, 0).
+        let corner = element_local_point(&elem, egui::pos2(175.0, 75.0));
+        assert!(approx(corner.x, 0.0, 1e-3) && approx(corner.y, 0.0, 1e-3));
+        // Unrotated point subtraction.
+        let mut plain = elem.clone();
+        plain.rotation_deg = 0.0;
+        let local = element_local_point(&plain, egui::pos2(130.0, 140.0));
+        assert!(approx(local.x, 30.0, 1e-3) && approx(local.y, 40.0, 1e-3));
+    }
+
+    #[test]
+    fn raw_byte_to_char_index_clamps_utf8_boundaries() {
+        let text = "aé😀z";
+        assert_eq!(raw_byte_to_char_index(text, 0), 0);
+        assert_eq!(raw_byte_to_char_index(text, 1), 1);
+        // Byte 2 is inside 'é' (bytes 1..3): clamp back to byte 1.
+        assert_eq!(raw_byte_to_char_index(text, 2), 1);
+        assert_eq!(raw_byte_to_char_index(text, 3), 2);
+        // Byte 5 is inside the emoji (bytes 3..7): clamp back to byte 3.
+        assert_eq!(raw_byte_to_char_index(text, 5), 2);
+        assert_eq!(raw_byte_to_char_index(text, 7), 3);
+        assert_eq!(raw_byte_to_char_index(text, 8), 4);
+        assert_eq!(raw_byte_to_char_index(text, 999), 4);
+        assert_eq!(raw_byte_to_char_index("", 10), 0);
     }
 }

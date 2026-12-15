@@ -1294,17 +1294,51 @@ impl eframe::App for OxidePublisherApp {
                         page.elements
                             .get(&id)
                             .map(|e| match e.payload {
-                                ElementPayload::TextFrame { .. } => 1u8,
+                                ElementPayload::TextFrame { .. } => {
+                                    if e.visible && !self.element_is_locked_for_edit(e) {
+                                        1u8
+                                    } else {
+                                        0u8
+                                    }
+                                }
                                 ElementPayload::Table { .. } => 2u8,
                                 _ => 0u8,
                             })
                             .unwrap_or(0u8)
                     };
                     if kind == 1 {
+                        // Edit the story head even when a continuation frame was selected, so F2
+                        // never opens an empty editor on a linked continuation frame.
+                        let (edit_id, threaded) = {
+                            let page = if self.doc.editing_master_page {
+                                &self.doc.master_page
+                            } else {
+                                &self.doc.pages[self.doc.active_page_idx]
+                            };
+                            let (head, _chain) = crate::text_story::story_chain(&page.elements, id);
+                            (head, head != id)
+                        };
                         self.snapshot_for_undo();
-                        self.editing_text_id = Some(id);
+                        // Editing text requires the Pointer interaction mode; otherwise a later
+                        // border click would draw another element instead of selecting the frame.
+                        self.active_tool = ToolKind::Pointer;
+                        self.select_single(Some(edit_id));
+                        self.editing_table_cell = None;
+                        self.just_started_table_edit = false;
+                        self.editing_text_id = Some(edit_id);
                         self.just_started_text_edit = true;
-                        self.notify("Editing Text (Esc to finish)");
+                        self.text_edit_selection = None;
+                        self.text_edit_frame_id = None;
+                        self.text_edit_caret = None;
+                        // F2 edits at the story end, so let the caret-frame resolver pick the
+                        // last frame with lines (no clicked-frame preference).
+                        self.text_edit_preferred_frame = None;
+                        self.text_edit_seed_fresh = true;
+                        if threaded {
+                            self.notify("Editing Threaded Story (Esc to finish)");
+                        } else {
+                            self.notify("Editing Text (Esc to finish)");
+                        }
                     } else if kind == 2 {
                         self.snapshot_for_undo();
                         self.editing_table_cell = Some((id, 0, 0));
@@ -3716,7 +3750,7 @@ impl eframe::App for OxidePublisherApp {
                                                         .on_hover_text(&flow.head_name);
                                                         ui.label(ui_kit::text_muted(
                                                             &pal,
-                                                            "Selected frames thread top-to-bottom, then left-to-right; continuation frames use the head frame's text & style.",
+                                                            "Selected frames thread top-to-bottom, then left-to-right; continuation frames use the head frame's text & style. Click a frame border, Ctrl+click, or Shift+click to select frames without editing.",
                                                         ));
                                                         ui.add_space(SPACE_1);
                                                         ui.add_enabled_ui(flow.selected_editable_text_count >= 2, |ui| {
@@ -3831,7 +3865,7 @@ impl eframe::App for OxidePublisherApp {
                                                         } else {
                                                             ui.label(ui_kit::text_muted(
                                                                 &pal,
-                                                                "Double-click text, select some, then apply a style.",
+                                                                "Click text to edit, drag to select some, then apply a style.",
                                                             ));
                                                         }
                                                         ui.add_space(SPACE_1);
@@ -7852,7 +7886,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Text Frames & Typography").font(semibold_font(12.5_f32)));
-                                        ui.label("• Double-click a Text Frame (or press F2) to edit inline; press Esc to finish.");
+                                        ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. Double-click selects a word; Esc finishes editing.");
                                         ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Auto-shrink to fit frame'.");
                                         ui.label("• Two-Tone Typography: Add a Text Outline (rendered cleanly behind glyph fills with rounded joints) and Text Drop Shadow.");
                                         ui.label("• System fonts are indexed in oxide_font_cache.json and lazy-loaded on demand. Use File -> Rebuild Font Cache after installing new Windows fonts.");

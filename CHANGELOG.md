@@ -1,5 +1,93 @@
 # Changelog
 
+## [1.8.0] — Publisher-style single-click text editing (2026-12-15)
+
+Makes text frames directly editable the way Publisher is: a single click inside the text places
+the caret at that character, while the frame border selects the object. (The earlier v1.7.0
+overflow-link experiment was reverted and is not part of this release; this version proceeds from
+the v1.6.1 tree.)
+
+### Click-to-edit and selection model
+- **Single click inside an ungrouped editable text frame's text area** opens the inline editor
+  with the caret at the clicked character. The offset is mapped through the committed rich layout
+  (rich/threaded path for all frames; the plain-frame rich/legacy parity is tested), then through
+  the token expansion map back to raw head text, always on a UTF-8 boundary. Clicks below all text
+  go to the end of the last visible line; clicks in empty frames start at offset 0.
+- **Border/handles select instead of editing**: a 5 px screen-space band just inside each edge
+  (capped at 30% of tiny frames) plus a 4 px outside band on empty canvas. Hovering the text area
+  shows an I-beam; hovering a border band shows a move cursor and an accent outline.
+  **Ctrl+click** inside text selects the frame without editing; **Shift+click** keeps multi-select;
+  dragging inside an unedited frame still moves it; dragging inside the active editor selects
+  text; handles resize/rotate as before. Group selection, tables (double-click cell editing),
+  pictures, shapes and locked/hidden frames keep their existing behavior.
+- **Double-click inside text selects a word** (first click opens the editor at the character,
+  second click word-selects; the double-click branch no longer re-seeds the caret). Grouped text
+  frames still enter editing on double-click at the clicked offset. **F2** now resolves the story
+  head (never opens an empty editor on a continuation) and refuses locked/hidden text frames;
+  Insert Heading/Body and F2 reset the active tool to Pointer. Text tool click/drag creates a
+  frame and immediately enters editing at the start; immediate first keystrokes are kept (focus is
+  requested before the first editor paint and the edit entry requests a repaint).
+- **Threaded stories**: the editor opens in the frame containing the clicked caret offset. A
+  click on a frame's boundary or below its text keeps the editor in the **clicked** frame while the
+  caret stays on the boundary (preferred-frame hint), then normal next-frame following resumes
+  once typing/caret movement moves it; the mapping returns exact boundary offsets rather than
+  backing the caret up a character. Clicking elsewhere in the same story while editing (lower
+  empty area, another column, another linked frame) repositions the existing caret without
+  restarting the edit or adding undo history: the editor does not treat egui's focus surrender on
+  a press outside the TextEdit as "finish" when that press is inside the active story's text, and
+  re-seeding preserves the existing TextEdit state/undoer instead of resetting it. Multi-column
+  mapping treats a click below a partially filled last column as the end of that column's text
+  rather than an earlier column's line; the 4 px outside border band is also a press-drag move
+  target matching its hover cursor. Plain frames containing soft hyphens now render through the
+  rich path so canvas/export/preflight/mapping agree on line breaks.
+- **Cursor seeding and focus**: the TextEdit now has a stable id and its cursor state is seeded
+  from the click-mapped raw offset (converted to a char index; `prefer_next_row` for non-end
+  offsets) before the first paint. Editor clicks/selections are protected from the canvas
+  selection path only inside the actual TextEdit rect; clicks in the rest of the frame/other
+  objects are no longer dead zones.
+- **Undo**: clicking into text captures a pending pre-edit document; it is pushed only on the first
+  real mutation (typing or placeholder clear), so click-through browsing does not fill the undo
+  history. Creation pushes its existing snapshot and defers the empty-frame base, so Undo first
+  reverts typed text to the empty frame and a second Undo removes the frame. External actions,
+  finish/cancel, reconcile, undo/redo and selection clearing discard the pending base. F2/Insert
+  keep their eager snapshots.
+- New mapping APIs: `rich_text::source_offset_at_point` (source-less, tested) and
+  `source_offset_at_point_with_source` (used by the app; exact for internal soft hyphens),
+  plus `text_story::story_offset_at_point` (tokens, empty frames, exact boundary offsets).
+  Mapping covers line/wrap/column selection, alignment/justification, hyphenation, token
+  snapping, multi-column layout and non-finite inputs, with 12 new tests.
+- Help panel, character-style hint, threading hint and status messages updated for the new
+  click model; character-style "select text" messages now say "Click a text frame and drag…".
+
+### Verification
+- **373 tests passed, 0 failed**; fmt and clippy clean.
+- Live GUI evidence (`target/release/ui-verification-v180/`): plain frame single click at a character
+  + immediate first keystroke landed at the click (`character.xThen`); empty frame click + typing;
+  Text tool creation + immediate typing; double-click selected the word under the pointer; border
+  click ended editing and kept the frame selected; Shift+click multi-selected an empty frame;
+  Ctrl+click selected the text frame without editing; group single-click selected the group;
+  table single-click selected the table (no editor); second linked frame click placed the caret in
+  that frame (`...clic|king...`) and typing inserted there (`clicQking`); head→second-frame switch
+  while editing worked; token story click opened raw-token editing; rotated frame click opened the
+  upright editing card with the caret near the clicked character. Clicking the lower empty area of
+  an edited frame moved the caret to the story end while editing stayed active, and Ctrl+Z while
+  still editing removed the earlier typed `x` — confirming the TextEdit undo history survived the
+  reposition.
+- Installer smoke: silent install → `oxide-diag 1.8.0` → uninstall.
+
+### Known residuals (also in README)
+- Inline editor is still plain egui text; styled/unequal-width frames can show a different wrap or
+  boundary line while editing (the plain-frame fixture's 3-line editor vs 2-line rich frame at a
+  boundary is a visible example); the committed layout is exact. Multi-column frames edit in a
+  single-column overlay. Empty/rotated continuations fall back to the last frame with lines or the
+  story head.
+- Grouped double-click enters editing at the clicked offset but does not preselect the clicked
+  word. Inside-border clicks and handles under the editor are owned by the TextEdit while editing;
+  use the outside band/Esc or leave editing before dragging them. Tiny selected frames can be
+  covered by their handles (double-click still edits). `prefer_next_row` is heuristic because the
+  mapping returns only an offset.
+- v1.7.0's overflow-link/bucket workflow remains withdrawn and is not included.
+
 ## [1.6.1] — Threaded typing follows the linked frame (2026-12-15)
 
 A focused follow-up to 1.6.0's threaded text. Fit/overset was already chain-wide; this release
