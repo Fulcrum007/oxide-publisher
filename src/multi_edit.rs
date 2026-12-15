@@ -34,9 +34,21 @@ fn allowed_top_level() -> &'static [&'static str] {
 
 fn allowed_payload_fields(variant: &str) -> &'static [&'static str] {
     match variant {
-        "TextFrame" => &["style", "columns", "column_gutter_pt", "padding_pt", "vertical_align"],
+        "TextFrame" => &[
+            "style",
+            "columns",
+            "column_gutter_pt",
+            "padding_pt",
+            "vertical_align",
+        ],
         "Shape" => &["fill", "stroke", "shadow"],
-        "Table" => &["cell_padding_pt", "border_color", "border_width", "header_fill", "alt_row_fill"],
+        "Table" => &[
+            "cell_padding_pt",
+            "border_color",
+            "border_width",
+            "header_fill",
+            "alt_row_fill",
+        ],
         "PictureFrame" => &[
             "fill",
             "stroke",
@@ -85,7 +97,8 @@ fn replace_at(root: &mut Value, path: &[&str], value: Value) -> bool {
 /// Computes the list of editable properties that differ between two versions
 /// of the primary element.
 pub fn editable_changes(before: &LayoutElement, after: &LayoutElement) -> Vec<EditableChange> {
-    let (Ok(before_v), Ok(after_v)) = (serde_json::to_value(before), serde_json::to_value(after)) else {
+    let (Ok(before_v), Ok(after_v)) = (serde_json::to_value(before), serde_json::to_value(after))
+    else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -95,7 +108,10 @@ pub fn editable_changes(before: &LayoutElement, after: &LayoutElement) -> Vec<Ed
             continue;
         };
         if b != a {
-            out.push(EditableChange { path, value: a.clone() });
+            out.push(EditableChange {
+                path,
+                value: a.clone(),
+            });
         }
     }
     if let Some(variant) = payload_variant(after) {
@@ -107,7 +123,10 @@ pub fn editable_changes(before: &LayoutElement, after: &LayoutElement) -> Vec<Ed
                 continue;
             };
             if b != a {
-                out.push(EditableChange { path, value: a.clone() });
+                out.push(EditableChange {
+                    path,
+                    value: a.clone(),
+                });
             }
         }
     }
@@ -239,7 +258,9 @@ mod tests {
         // Text content must never be in the diff.
         assert!(changes.iter().all(|c| !c.path.contains(&"text")));
         assert!(changes.iter().any(|c| c.path == vec!["x"]));
-        assert!(changes.iter().any(|c| c.path == vec!["payload", "TextFrame", "style"]));
+        assert!(changes
+            .iter()
+            .any(|c| c.path == vec!["payload", "TextFrame", "style"]));
 
         let updated = propagate_primary_edit(&mut page, &selected, 1, &before, &after);
         assert_eq!(updated, 1, "only the unlocked non-primary target changes");
@@ -296,7 +317,9 @@ mod tests {
         // Geometry shared, text style ignored for the shape.
         assert_eq!(page.elements[&2].x, 42.0);
         match &page.elements[&2].payload {
-            ElementPayload::Shape { fill, .. } => assert_eq!(*fill, FillStyle::Solid([255, 0, 0, 255])),
+            ElementPayload::Shape { fill, .. } => {
+                assert_eq!(*fill, FillStyle::Solid([255, 0, 0, 255]))
+            }
             _ => panic!("shape payload changed kind"),
         }
     }

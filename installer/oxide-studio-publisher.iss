@@ -22,7 +22,9 @@ OutputBaseFilename=oxide-studio-publisher-{#MyAppVersion}-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-PrivilegesRequired=admin
+; Per-user install: no UAC prompt, and the optional Start-menu diagnostics shortcut can write
+; its report to the user's Documents folder without admin/elevation warnings.
+PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#MyAppExeName}

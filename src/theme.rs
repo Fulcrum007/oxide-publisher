@@ -34,57 +34,57 @@ pub struct StudioPalette {
 }
 
 pub const PALETTE_LIGHT: StudioPalette = StudioPalette {
-    panel_bg: egui::Color32::from_rgb(248, 250, 252),        // Modern clean slate-50
-    deck_bg: egui::Color32::from_rgb(255, 255, 255),         // Pure white cards & panes
-    ribbon_bg: egui::Color32::from_rgb(255, 255, 255),       // Clean control surfaces
-    ribbon_border: egui::Color32::from_rgb(226, 232, 240),   // Refined slate-200 border
-    canvas_bg: egui::Color32::from_rgb(226, 232, 240),       // Slate-200 pasteboard (high contrast against white page)
-    paper_fill: egui::Color32::WHITE,                        // Pure white paper
-    paper_border: egui::Color32::from_rgb(203, 213, 225),    // Crisp slate-300 outline
-    margin_guide: egui::Color32::from_rgb(8, 145, 178),      // Process Cyan
-    column_guide: egui::Color32::from_rgb(2, 132, 199),      // Soft Blue
-    center_guide: egui::Color32::from_rgb(219, 39, 119),     // Precision Pink
-    baseline_guide: egui::Color32::from_rgb(194, 214, 242),  // Light blue baseline
-    bleed_guide: egui::Color32::from_rgb(220, 38, 38),       // Red Bleed
-    user_guide: egui::Color32::from_rgb(37, 99, 235),        // Royal Blue User Guide
-    ruler_bg: egui::Color32::from_rgb(241, 245, 249),        // Slate-100 ruler
-    ruler_tick: egui::Color32::from_rgb(148, 163, 184),      // Slate-400 tick marks
-    snap_line: egui::Color32::from_rgb(225, 29, 72),         // Rose snap line
-    selection_box: egui::Color32::from_rgb(37, 99, 235),     // Blue
+    panel_bg: egui::Color32::from_rgb(248, 250, 252), // Modern clean slate-50
+    deck_bg: egui::Color32::from_rgb(255, 255, 255),  // Pure white cards & panes
+    ribbon_bg: egui::Color32::from_rgb(255, 255, 255), // Clean control surfaces
+    ribbon_border: egui::Color32::from_rgb(226, 232, 240), // Refined slate-200 border
+    canvas_bg: egui::Color32::from_rgb(226, 232, 240), // Slate-200 pasteboard (high contrast against white page)
+    paper_fill: egui::Color32::WHITE,                  // Pure white paper
+    paper_border: egui::Color32::from_rgb(203, 213, 225), // Crisp slate-300 outline
+    margin_guide: egui::Color32::from_rgb(8, 145, 178), // Process Cyan
+    column_guide: egui::Color32::from_rgb(2, 132, 199), // Soft Blue
+    center_guide: egui::Color32::from_rgb(219, 39, 119), // Precision Pink
+    baseline_guide: egui::Color32::from_rgb(194, 214, 242), // Light blue baseline
+    bleed_guide: egui::Color32::from_rgb(220, 38, 38), // Red Bleed
+    user_guide: egui::Color32::from_rgb(37, 99, 235),  // Royal Blue User Guide
+    ruler_bg: egui::Color32::from_rgb(241, 245, 249),  // Slate-100 ruler
+    ruler_tick: egui::Color32::from_rgb(148, 163, 184), // Slate-400 tick marks
+    snap_line: egui::Color32::from_rgb(225, 29, 72),   // Rose snap line
+    selection_box: egui::Color32::from_rgb(37, 99, 235), // Blue
     handle_border: egui::Color32::from_rgb(29, 78, 216),
-    accent: egui::Color32::from_rgb(37, 99, 235),            // Electric Blue
+    accent: egui::Color32::from_rgb(37, 99, 235), // Electric Blue
     accent_hover: egui::Color32::from_rgb(29, 78, 216),
-    text_main: egui::Color32::from_rgb(15, 23, 42),          // Slate-900 (ultra-crisp legibility)
-    text_muted: egui::Color32::from_rgb(100, 116, 139),      // Slate-500
+    text_main: egui::Color32::from_rgb(15, 23, 42), // Slate-900 (ultra-crisp legibility)
+    text_muted: egui::Color32::from_rgb(100, 116, 139), // Slate-500
     badge_bg: egui::Color32::from_rgb(241, 245, 249),
-    border: egui::Color32::from_rgb(226, 232, 240),          // Slate-200 hairline
+    border: egui::Color32::from_rgb(226, 232, 240), // Slate-200 hairline
 };
 
 pub const PALETTE_DARK: StudioPalette = StudioPalette {
-    panel_bg: egui::Color32::from_rgb(24, 26, 31),           // Sleek charcoal slate (Linear aesthetic)
-    deck_bg: egui::Color32::from_rgb(18, 20, 24),            // Deep contrasted backdrop
-    ribbon_bg: egui::Color32::from_rgb(30, 33, 40),          // Elevated control surfaces
-    ribbon_border: egui::Color32::from_rgb(46, 51, 62),      // Refined hairline border
-    canvas_bg: egui::Color32::from_rgb(14, 15, 18),          // Immersive dark pasteboard
-    paper_fill: egui::Color32::WHITE,                        // Pure white paper
-    paper_border: egui::Color32::from_rgb(70, 77, 92),       // Subtle shadow outline
-    margin_guide: egui::Color32::from_rgb(6, 182, 212),      // Clean Cyan
-    column_guide: egui::Color32::from_rgb(14, 165, 233),     // Soft Sky Blue
-    center_guide: egui::Color32::from_rgb(236, 72, 153),     // Precision Pink
-    baseline_guide: egui::Color32::from_rgb(51, 65, 85),     // Deep Slate
-    bleed_guide: egui::Color32::from_rgb(239, 68, 68),       // Red Bleed
-    user_guide: egui::Color32::from_rgb(59, 130, 246),       // Precision Royal Blue
-    ruler_bg: egui::Color32::from_rgb(20, 22, 27),           // Dark ruler
-    ruler_tick: egui::Color32::from_rgb(100, 116, 139),      // Slate-400 ticks
-    snap_line: egui::Color32::from_rgb(244, 63, 94),         // Vivid Rose snap line
-    selection_box: egui::Color32::from_rgb(59, 130, 246),    // Electric Blue
+    panel_bg: egui::Color32::from_rgb(24, 26, 31), // Sleek charcoal slate (Linear aesthetic)
+    deck_bg: egui::Color32::from_rgb(18, 20, 24),  // Deep contrasted backdrop
+    ribbon_bg: egui::Color32::from_rgb(30, 33, 40), // Elevated control surfaces
+    ribbon_border: egui::Color32::from_rgb(46, 51, 62), // Refined hairline border
+    canvas_bg: egui::Color32::from_rgb(14, 15, 18), // Immersive dark pasteboard
+    paper_fill: egui::Color32::WHITE,              // Pure white paper
+    paper_border: egui::Color32::from_rgb(70, 77, 92), // Subtle shadow outline
+    margin_guide: egui::Color32::from_rgb(6, 182, 212), // Clean Cyan
+    column_guide: egui::Color32::from_rgb(14, 165, 233), // Soft Sky Blue
+    center_guide: egui::Color32::from_rgb(236, 72, 153), // Precision Pink
+    baseline_guide: egui::Color32::from_rgb(51, 65, 85), // Deep Slate
+    bleed_guide: egui::Color32::from_rgb(239, 68, 68), // Red Bleed
+    user_guide: egui::Color32::from_rgb(59, 130, 246), // Precision Royal Blue
+    ruler_bg: egui::Color32::from_rgb(20, 22, 27), // Dark ruler
+    ruler_tick: egui::Color32::from_rgb(100, 116, 139), // Slate-400 ticks
+    snap_line: egui::Color32::from_rgb(244, 63, 94), // Vivid Rose snap line
+    selection_box: egui::Color32::from_rgb(59, 130, 246), // Electric Blue
     handle_border: egui::Color32::from_rgb(29, 78, 216),
-    accent: egui::Color32::from_rgb(59, 130, 246),           // Electric Blue accent
+    accent: egui::Color32::from_rgb(59, 130, 246), // Electric Blue accent
     accent_hover: egui::Color32::from_rgb(96, 165, 250),
-    text_main: egui::Color32::from_rgb(248, 250, 252),       // Crisp anti-aliased legibility
-    text_muted: egui::Color32::from_rgb(148, 163, 184),      // Slate-400
+    text_main: egui::Color32::from_rgb(248, 250, 252), // Crisp anti-aliased legibility
+    text_muted: egui::Color32::from_rgb(148, 163, 184), // Slate-400
     badge_bg: egui::Color32::from_rgb(36, 40, 50),
-    border: egui::Color32::from_rgb(42, 47, 58),             // Hairline border
+    border: egui::Color32::from_rgb(42, 47, 58), // Hairline border
 };
 
 #[inline]
@@ -97,11 +97,9 @@ pub(crate) fn semibold_font(size: f32) -> egui::FontId {
     egui::FontId::new(size, semibold_family())
 }
 
-
 // ============================================================================
 // GIMP / SCRIBUS-STYLE PERSISTENT FONT CACHE ARCHITECTURE
 // ============================================================================
-
 
 pub const SETTINGS_FILE: &str = "oxide_settings.json";
 pub const AUTOSAVE_FILE: &str = "oxide_autosave.oxpub";
@@ -138,7 +136,7 @@ pub fn app_data_path(filename: &str) -> std::path::PathBuf {
 
 /// Writes a file atomically (temp file in the same directory, fsync, rename over destination).
 /// Falls back to a direct write only when the target is not a normal file path.
-pub(crate) fn atomic_write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+fn atomic_write_settings_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     if let Some(dir) = parent {
@@ -184,20 +182,59 @@ pub struct StudioSettings {
     pub dark_mode: bool,
 }
 
-fn default_ui_scale() -> f32 { 1.0_f32 }
+fn default_ui_scale() -> f32 {
+    1.0_f32
+}
 
 impl Default for StudioSettings {
     fn default() -> Self {
-        Self { ui_scale: 1.0_f32, recent_files: Vec::new(), dark_mode: false }
+        Self {
+            ui_scale: 1.0_f32,
+            recent_files: Vec::new(),
+            dark_mode: false,
+        }
     }
 }
 
+/// Decodes settings file bytes, tolerating the BOMs commonly produced by Windows PowerShell
+/// (`Set-Content -Encoding UTF8` writes a UTF-8 BOM; `Out-File` writes UTF-16 LE). Without BOM
+/// stripping, serde_json fails and the app silently falls back to defaults (including ui_scale=1).
+fn decode_settings_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8(rest.to_vec()).ok();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes(*c))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
 impl StudioSettings {
-    /// Loads settings from the per-user app-data directory only (never from the CWD).
-    /// Invalid or out-of-range values are corrected instead of failing the whole load.
-    pub fn load() -> Self {
-        let mut settings: StudioSettings = std::fs::read_to_string(app_data_path(SETTINGS_FILE))
+    /// Loads settings from an explicit path, stripping UTF-8/UTF-16 BOMs. Corrupt or missing
+    /// files fall back to defaults; out-of-range values are corrected.
+    pub fn load_from_path(path: &std::path::Path) -> Self {
+        let mut settings: StudioSettings = std::fs::read(path)
             .ok()
+            .as_deref()
+            .and_then(decode_settings_bytes)
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         settings.ui_scale = sanitize_ui_scale(settings.ui_scale);
@@ -206,12 +243,18 @@ impl StudioSettings {
         settings
     }
 
+    /// Loads settings from the per-user app-data directory only (never from the CWD).
+    /// Invalid or out-of-range values are corrected instead of failing the whole load.
+    pub fn load() -> Self {
+        Self::load_from_path(&app_data_path(SETTINGS_FILE))
+    }
+
     pub fn save(&self) {
         let mut clean = self.clone();
         clean.ui_scale = sanitize_ui_scale(clean.ui_scale);
         clean.recent_files.truncate(10);
         if let Ok(json) = serde_json::to_string_pretty(&clean) {
-            let _ = atomic_write_file(&app_data_path(SETTINGS_FILE), json.as_bytes());
+            let _ = atomic_write_settings_file(&app_data_path(SETTINGS_FILE), json.as_bytes());
         }
     }
 
@@ -541,7 +584,9 @@ fn decode_name_value(platform_id: u16, raw: &[u8]) -> Option<String> {
                 return None;
             }
             let u16s: Vec<u16> = raw
-                .as_chunks::<2>().0.iter()
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect();
             String::from_utf16(&u16s).ok()
@@ -618,7 +663,9 @@ fn parse_name_table(nt: &[u8]) -> Option<(String, String)> {
     }
 
     let family = family?.1;
-    let sub = style.map(|(_, s)| s).unwrap_or_else(|| "Regular".to_string());
+    let sub = style
+        .map(|(_, s)| s)
+        .unwrap_or_else(|| "Regular".to_string());
     if family == "Arial" && sub.to_lowercase().contains("black") {
         Some(("Arial Black".to_string(), "Regular".to_string()))
     } else {
@@ -778,7 +825,8 @@ fn scan_dir_for_fonts(
 /// "Italic"/"Oblique" count as italic. "Arial Black" is handled specially in the name parser.
 fn classify_style(style: &str) -> (bool, bool) {
     let s = style.to_ascii_lowercase();
-    let bold = s.contains("bold") || s.contains("demi") || s.contains("black") || s.contains("heavy");
+    let bold =
+        s.contains("bold") || s.contains("demi") || s.contains("black") || s.contains("heavy");
     let italic = s.contains("italic") || s.contains("oblique");
     (bold, italic)
 }
@@ -787,7 +835,12 @@ fn classify_style(style: &str) -> (bool, bool) {
 /// then other neutral styles, then lighter/condensed variants.
 fn regular_style_rank(style: &str) -> u8 {
     let s = style.trim().to_ascii_lowercase();
-    if s.is_empty() || matches!(s.as_str(), "regular" | "normal" | "book" | "roman" | "plain") {
+    if s.is_empty()
+        || matches!(
+            s.as_str(),
+            "regular" | "normal" | "book" | "roman" | "plain"
+        )
+    {
         0
     } else if s.contains("medium")
         || s.contains("light")
@@ -808,7 +861,11 @@ fn process_font_file_candidate(
     map: &mut std::collections::HashMap<String, FontCacheEntry>,
     regular_rank: &mut std::collections::HashMap<String, u8>,
 ) {
-    let ext = match path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()) {
+    let ext = match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+    {
         Some(e) => e,
         None => return,
     };
@@ -882,47 +939,181 @@ fn process_font_file_candidate(
 
 impl FontCache {
     pub fn build_catalog() -> Vec<FontCacheEntry> {
-        let mut map: std::collections::HashMap<String, FontCacheEntry> = std::collections::HashMap::new();
-        let mut regular_rank: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+        let mut map: std::collections::HashMap<String, FontCacheEntry> =
+            std::collections::HashMap::new();
+        let mut regular_rank: std::collections::HashMap<String, u8> =
+            std::collections::HashMap::new();
 
         // 1. Seed with known core Windows fonts. Cambria's regular face lives in cambria.ttc
         //    (face 0); its bold/italic faces are standalone TTFs.
         for &(fam, files) in &[
-            ("Segoe UI", ("segoeui.ttf", Some("segoeuib.ttf"), Some("segoeuii.ttf"), Some("segoeuiz.ttf"))),
-            ("Arial", ("arial.ttf", Some("arialbd.ttf"), Some("ariali.ttf"), Some("arialbi.ttf"))),
+            (
+                "Segoe UI",
+                (
+                    "segoeui.ttf",
+                    Some("segoeuib.ttf"),
+                    Some("segoeuii.ttf"),
+                    Some("segoeuiz.ttf"),
+                ),
+            ),
+            (
+                "Arial",
+                (
+                    "arial.ttf",
+                    Some("arialbd.ttf"),
+                    Some("ariali.ttf"),
+                    Some("arialbi.ttf"),
+                ),
+            ),
             ("Arial Black", ("ariblk.ttf", None, None, None)),
-            ("Calibri", ("calibri.ttf", Some("calibrib.ttf"), Some("calibrii.ttf"), Some("calibriz.ttf"))),
-            ("Cambria", ("cambria.ttc", Some("cambriab.ttf"), Some("cambriai.ttf"), Some("cambriaz.ttf"))),
-            ("Century Gothic", ("gothic.ttf", Some("gothicb.ttf"), Some("gothici.ttf"), Some("gothicbi.ttf"))),
-            ("Comic Sans MS", ("comic.ttf", Some("comicbd.ttf"), Some("comici.ttf"), Some("comicz.ttf"))),
-            ("Consolas", ("consola.ttf", Some("consolab.ttf"), Some("consolai.ttf"), Some("consolaz.ttf"))),
-            ("Constantia", ("constan.ttf", Some("constanb.ttf"), Some("constani.ttf"), Some("constanz.ttf"))),
-            ("Corbel", ("corbel.ttf", Some("corbelb.ttf"), Some("corbeli.ttf"), Some("corbelz.ttf"))),
-            ("Courier New", ("cour.ttf", Some("courbd.ttf"), Some("couri.ttf"), Some("courbi.ttf"))),
-            ("Franklin Gothic Medium", ("framd.ttf", None, Some("framdit.ttf"), None)),
+            (
+                "Calibri",
+                (
+                    "calibri.ttf",
+                    Some("calibrib.ttf"),
+                    Some("calibrii.ttf"),
+                    Some("calibriz.ttf"),
+                ),
+            ),
+            (
+                "Cambria",
+                (
+                    "cambria.ttc",
+                    Some("cambriab.ttf"),
+                    Some("cambriai.ttf"),
+                    Some("cambriaz.ttf"),
+                ),
+            ),
+            (
+                "Century Gothic",
+                (
+                    "gothic.ttf",
+                    Some("gothicb.ttf"),
+                    Some("gothici.ttf"),
+                    Some("gothicbi.ttf"),
+                ),
+            ),
+            (
+                "Comic Sans MS",
+                (
+                    "comic.ttf",
+                    Some("comicbd.ttf"),
+                    Some("comici.ttf"),
+                    Some("comicz.ttf"),
+                ),
+            ),
+            (
+                "Consolas",
+                (
+                    "consola.ttf",
+                    Some("consolab.ttf"),
+                    Some("consolai.ttf"),
+                    Some("consolaz.ttf"),
+                ),
+            ),
+            (
+                "Constantia",
+                (
+                    "constan.ttf",
+                    Some("constanb.ttf"),
+                    Some("constani.ttf"),
+                    Some("constanz.ttf"),
+                ),
+            ),
+            (
+                "Corbel",
+                (
+                    "corbel.ttf",
+                    Some("corbelb.ttf"),
+                    Some("corbeli.ttf"),
+                    Some("corbelz.ttf"),
+                ),
+            ),
+            (
+                "Courier New",
+                (
+                    "cour.ttf",
+                    Some("courbd.ttf"),
+                    Some("couri.ttf"),
+                    Some("courbi.ttf"),
+                ),
+            ),
+            (
+                "Franklin Gothic Medium",
+                ("framd.ttf", None, Some("framdit.ttf"), None),
+            ),
             ("Gabriola", ("gabriola.ttf", None, None, None)),
-            ("Georgia", ("georgia.ttf", Some("georgiab.ttf"), Some("georgiai.ttf"), Some("georgiaz.ttf"))),
+            (
+                "Georgia",
+                (
+                    "georgia.ttf",
+                    Some("georgiab.ttf"),
+                    Some("georgiai.ttf"),
+                    Some("georgiaz.ttf"),
+                ),
+            ),
             ("Impact", ("impact.ttf", None, None, None)),
             ("Lucida Console", ("lucon.ttf", None, None, None)),
-            ("Palatino Linotype", ("pala.ttf", Some("palab.ttf"), Some("palai.ttf"), Some("palabi.ttf"))),
-            ("Segoe Print", ("segoepr.ttf", Some("segoeprb.ttf"), None, None)),
-            ("Segoe Script", ("segoesc.ttf", Some("segoescb.ttf"), None, None)),
+            (
+                "Palatino Linotype",
+                (
+                    "pala.ttf",
+                    Some("palab.ttf"),
+                    Some("palai.ttf"),
+                    Some("palabi.ttf"),
+                ),
+            ),
+            (
+                "Segoe Print",
+                ("segoepr.ttf", Some("segoeprb.ttf"), None, None),
+            ),
+            (
+                "Segoe Script",
+                ("segoesc.ttf", Some("segoescb.ttf"), None, None),
+            ),
             ("Tahoma", ("tahoma.ttf", Some("tahomabd.ttf"), None, None)),
-            ("Times New Roman", ("times.ttf", Some("timesbd.ttf"), Some("timesi.ttf"), Some("timesbi.ttf"))),
-            ("Trebuchet MS", ("trebuc.ttf", Some("trebucbd.ttf"), Some("trebucit.ttf"), Some("trebucbi.ttf"))),
-            ("Verdana", ("verdana.ttf", Some("verdanab.ttf"), Some("verdanai.ttf"), Some("verdanaz.ttf"))),
+            (
+                "Times New Roman",
+                (
+                    "times.ttf",
+                    Some("timesbd.ttf"),
+                    Some("timesi.ttf"),
+                    Some("timesbi.ttf"),
+                ),
+            ),
+            (
+                "Trebuchet MS",
+                (
+                    "trebuc.ttf",
+                    Some("trebucbd.ttf"),
+                    Some("trebucit.ttf"),
+                    Some("trebucbi.ttf"),
+                ),
+            ),
+            (
+                "Verdana",
+                (
+                    "verdana.ttf",
+                    Some("verdanab.ttf"),
+                    Some("verdanai.ttf"),
+                    Some("verdanaz.ttf"),
+                ),
+            ),
         ] {
-            map.insert(fam.to_string(), FontCacheEntry {
-                family: fam.to_string(),
-                regular_file: files.0.to_string(),
-                regular_index: 0,
-                bold_file: files.1.map(|s| s.to_string()),
-                bold_index: 0,
-                italic_file: files.2.map(|s| s.to_string()),
-                italic_index: 0,
-                bold_italic_file: files.3.map(|s| s.to_string()),
-                bold_italic_index: 0,
-            });
+            map.insert(
+                fam.to_string(),
+                FontCacheEntry {
+                    family: fam.to_string(),
+                    regular_file: files.0.to_string(),
+                    regular_index: 0,
+                    bold_file: files.1.map(|s| s.to_string()),
+                    bold_index: 0,
+                    italic_file: files.2.map(|s| s.to_string()),
+                    italic_index: 0,
+                    bold_italic_file: files.3.map(|s| s.to_string()),
+                    bold_italic_index: 0,
+                },
+            );
         }
 
         // 2. Scan system directories
@@ -935,18 +1126,28 @@ impl FontCache {
                     .join("Microsoft")
                     .join("Windows")
                     .join("Fonts");
-                if user_fonts.exists() { dirs.push(user_fonts); }
+                if user_fonts.exists() {
+                    dirs.push(user_fonts);
+                }
             }
         }
         #[cfg(not(target_os = "windows"))]
         {
-            for d in &["/usr/share/fonts/truetype", "/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts", "/Library/Fonts"] {
+            for d in &[
+                "/usr/share/fonts/truetype",
+                "/usr/share/fonts",
+                "/usr/local/share/fonts",
+                "/System/Library/Fonts",
+                "/Library/Fonts",
+            ] {
                 dirs.push(std::path::PathBuf::from(d));
             }
         }
 
         for d in dirs {
-            if !d.exists() { continue; }
+            if !d.exists() {
+                continue;
+            }
             scan_dir_for_fonts(&d, &mut map, &mut regular_rank);
         }
 
@@ -998,7 +1199,8 @@ impl FontCache {
             fonts,
         };
         if let Ok(json_str) = serde_json::to_string_pretty(&cache) {
-            let _ = atomic_write_file(&app_data_path(FONT_CACHE_FILE), json_str.as_bytes());
+            let _ =
+                atomic_write_settings_file(&app_data_path(FONT_CACHE_FILE), json_str.as_bytes());
         }
         cache
     }
@@ -1063,11 +1265,20 @@ fn insert_cached_font(
     if !is_valid_font(&bytes, index) {
         return None;
     }
-    fonts.font_data.insert(key.to_string(), make_font_data(bytes, index));
+    fonts
+        .font_data
+        .insert(key.to_string(), make_font_data(bytes, index));
     Some(key.to_string())
 }
 
-pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (egui::FontDefinitions, std::collections::HashSet<String>, Vec<String>) {
+pub fn setup_cleartype_fonts(
+    ctx: &egui::Context,
+    font_cache: &FontCache,
+) -> (
+    egui::FontDefinitions,
+    std::collections::HashSet<String>,
+    Vec<String>,
+) {
     let mut fonts = egui::FontDefinitions::default();
     let mut valid_families = std::collections::HashSet::new();
     let mut system_font_list = Vec::new();
@@ -1076,7 +1287,9 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
 
     // Symbol fallback (validated like every other font).
     let has_symbol = if let Some(sym) = read_valid_font_file("seguisym.ttf", 0) {
-        fonts.font_data.insert("segoe_sym".into(), make_font_data(sym, 0));
+        fonts
+            .font_data
+            .insert("segoe_sym".into(), make_font_data(sym, 0));
         true
     } else {
         false
@@ -1085,7 +1298,9 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
     // Primary UI font. If Segoe UI is missing/corrupt we leave the egui default proportional chain
     // intact and alias one of its fonts as `segoe_ui` below so hard-coded fallback chains still resolve.
     if let Some(segoe) = read_valid_font_file("segoeui.ttf", 0) {
-        fonts.font_data.insert("segoe_ui".into(), make_font_data(segoe, 0));
+        fonts
+            .font_data
+            .insert("segoe_ui".into(), make_font_data(segoe, 0));
         if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
             prop.insert(0, "segoe_ui".into());
             if has_symbol {
@@ -1111,7 +1326,9 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
         .iter()
         .find_map(|name| read_valid_font_file(name, 0));
     if let Some(sb) = semibold_bytes {
-        fonts.font_data.insert("segoe_ui_sb".into(), make_font_data(sb, 0));
+        fonts
+            .font_data
+            .insert("segoe_ui_sb".into(), make_font_data(sb, 0));
         let fallbacks = available_fallback_chain(&fonts);
         let sb_chain = chain_with_fallbacks(&["segoe_ui_sb".to_string()], &fallbacks);
         fonts.families.insert(semibold_family(), sb_chain);
@@ -1122,7 +1339,9 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
     }
 
     if let Some(consola) = read_valid_font_file("consola.ttf", 0) {
-        fonts.font_data.insert("consola".into(), make_font_data(consola, 0));
+        fonts
+            .font_data
+            .insert("consola".into(), make_font_data(consola, 0));
         if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
             mono.insert(0, "consola".into());
         }
@@ -1133,7 +1352,10 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
         if !system_font_list.contains(&item.family) {
             system_font_list.push(item.family.clone());
         }
-        if !CORE_PRELOAD.iter().any(|&c| c.eq_ignore_ascii_case(&item.family)) {
+        if !CORE_PRELOAD
+            .iter()
+            .any(|&c| c.eq_ignore_ascii_case(&item.family))
+        {
             continue;
         }
 
@@ -1145,19 +1367,37 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
             &format!("cache_{}_reg", base_key),
         );
         let bold_key = item.bold_file.as_deref().and_then(|f| {
-            insert_cached_font(&mut fonts, f, item.bold_index, &format!("cache_{}_bold", base_key))
+            insert_cached_font(
+                &mut fonts,
+                f,
+                item.bold_index,
+                &format!("cache_{}_bold", base_key),
+            )
         });
         let italic_key = item.italic_file.as_deref().and_then(|f| {
-            insert_cached_font(&mut fonts, f, item.italic_index, &format!("cache_{}_italic", base_key))
+            insert_cached_font(
+                &mut fonts,
+                f,
+                item.italic_index,
+                &format!("cache_{}_italic", base_key),
+            )
         });
         let bi_key = item.bold_italic_file.as_deref().and_then(|f| {
-            insert_cached_font(&mut fonts, f, item.bold_italic_index, &format!("cache_{}_bi", base_key))
+            insert_cached_font(
+                &mut fonts,
+                f,
+                item.bold_italic_index,
+                &format!("cache_{}_bi", base_key),
+            )
         });
 
         let fallbacks = available_fallback_chain(&fonts);
         if let Some(rk) = reg_key {
             let family_chain = chain_with_fallbacks(std::slice::from_ref(&rk), &fallbacks);
-            fonts.families.insert(egui::FontFamily::Name(item.family.clone().into()), family_chain);
+            fonts.families.insert(
+                egui::FontFamily::Name(item.family.clone().into()),
+                family_chain,
+            );
             valid_families.insert(item.family.clone());
 
             let mut bold_primary = vec![bold_key.clone().unwrap_or_else(|| rk.clone())];
@@ -1200,7 +1440,10 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
         } else if !fallbacks.is_empty() {
             // Fallback chain only; registered so the family name remains usable in documents while
             // the canvas renders with the system fallback.
-            fonts.families.insert(egui::FontFamily::Name(item.family.clone().into()), fallbacks);
+            fonts.families.insert(
+                egui::FontFamily::Name(item.family.clone().into()),
+                fallbacks,
+            );
             valid_families.insert(item.family.clone());
         }
     }
@@ -1210,15 +1453,27 @@ pub fn setup_cleartype_fonts(ctx: &egui::Context, font_cache: &FontCache) -> (eg
     (fonts, valid_families, system_font_list)
 }
 pub fn apply_studio_theme(ctx: &egui::Context, dark_mode: bool) {
-    let pal = if dark_mode { PALETTE_DARK } else { PALETTE_LIGHT };
-    let mut visuals = if dark_mode { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let pal = if dark_mode {
+        PALETTE_DARK
+    } else {
+        PALETTE_LIGHT
+    };
+    let mut visuals = if dark_mode {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     visuals.panel_fill = pal.panel_bg;
     visuals.window_fill = pal.deck_bg;
     visuals.window_rounding = egui::Rounding::same(8.0_f32);
     visuals.window_shadow.spread = if dark_mode { 8.0_f32 } else { 4.0_f32 };
     visuals.window_shadow.blur = if dark_mode { 16.0_f32 } else { 12.0_f32 };
     visuals.window_shadow.color = egui::Color32::from_black_alpha(if dark_mode { 110 } else { 35 });
-    visuals.extreme_bg_color = if dark_mode { egui::Color32::from_rgb(15, 17, 21) } else { egui::Color32::WHITE };
+    visuals.extreme_bg_color = if dark_mode {
+        egui::Color32::from_rgb(15, 17, 21)
+    } else {
+        egui::Color32::WHITE
+    };
 
     // Inactive widgets (buttons, dropdowns, inputs). Button backgrounds are drawn with
     // `weak_bg_fill` in egui, so set both fills to keep buttons/inputs consistent.
@@ -1229,21 +1484,40 @@ pub fn apply_studio_theme(ctx: &egui::Context, dark_mode: bool) {
     visuals.widgets.inactive.rounding = egui::Rounding::same(5.0_f32);
 
     // Hovered widgets
-    visuals.widgets.hovered.bg_fill = if dark_mode { egui::Color32::from_rgb(40, 44, 54) } else { egui::Color32::from_rgb(241, 245, 249) };
+    visuals.widgets.hovered.bg_fill = if dark_mode {
+        egui::Color32::from_rgb(40, 44, 54)
+    } else {
+        egui::Color32::from_rgb(241, 245, 249)
+    };
     visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
     visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, pal.accent_hover);
     visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_main);
     visuals.widgets.hovered.rounding = egui::Rounding::same(5.0_f32);
 
     // Active widgets
-    visuals.widgets.active.bg_fill = if dark_mode { egui::Color32::from_rgb(30, 58, 98) } else { egui::Color32::from_rgb(224, 238, 255) };
+    visuals.widgets.active.bg_fill = if dark_mode {
+        egui::Color32::from_rgb(30, 58, 98)
+    } else {
+        egui::Color32::from_rgb(224, 238, 255)
+    };
     visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
     visuals.widgets.active.bg_stroke = egui::Stroke::new(1.2_f32, pal.accent);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, if dark_mode { egui::Color32::WHITE } else { pal.accent });
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(
+        1.0_f32,
+        if dark_mode {
+            egui::Color32::WHITE
+        } else {
+            pal.accent
+        },
+    );
     visuals.widgets.active.rounding = egui::Rounding::same(5.0_f32);
 
     // Open menus & combo-boxes
-    visuals.widgets.open.bg_fill = if dark_mode { egui::Color32::from_rgb(32, 35, 43) } else { egui::Color32::from_rgb(248, 250, 252) };
+    visuals.widgets.open.bg_fill = if dark_mode {
+        egui::Color32::from_rgb(32, 35, 43)
+    } else {
+        egui::Color32::from_rgb(248, 250, 252)
+    };
     visuals.widgets.open.weak_bg_fill = visuals.widgets.open.bg_fill;
     visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, pal.accent);
     visuals.widgets.open.rounding = egui::Rounding::same(5.0_f32);
@@ -1255,7 +1529,9 @@ pub fn apply_studio_theme(ctx: &egui::Context, dark_mode: bool) {
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_muted);
     visuals.widgets.noninteractive.rounding = egui::Rounding::same(5.0_f32);
 
-    visuals.selection.bg_fill = pal.accent.gamma_multiply(if dark_mode { 0.35 } else { 0.25 });
+    visuals.selection.bg_fill = pal
+        .accent
+        .gamma_multiply(if dark_mode { 0.35 } else { 0.25 });
     visuals.selection.stroke = egui::Stroke::new(1.0_f32, pal.accent);
 
     ctx.set_visuals(visuals);
@@ -1404,7 +1680,11 @@ mod tests {
     #[test]
     fn ttc_parses_both_faces_and_ignores_localized_names() {
         let ttc = build_fake_ttc(&[
-            ("Test Family".to_string(), "Regular".to_string(), Some((0x0411, "テストファミリー".to_string()))),
+            (
+                "Test Family".to_string(),
+                "Regular".to_string(),
+                Some((0x0411, "テストファミリー".to_string())),
+            ),
             ("Test Family".to_string(), "Bold".to_string(), None),
             ("Other Family".to_string(), "Italic".to_string(), None),
         ]);
@@ -1483,7 +1763,9 @@ mod tests {
         let s: StudioSettings = serde_json::from_str(r#"{"ui_scale":1.0}"#).unwrap();
         assert!(!s.dark_mode);
         assert!(s.recent_files.is_empty());
-        let s: StudioSettings = serde_json::from_str(r#"{"ui_scale":1.15,"dark_mode":true,"recent_files":["a"]}"#).unwrap();
+        let s: StudioSettings =
+            serde_json::from_str(r#"{"ui_scale":1.15,"dark_mode":true,"recent_files":["a"]}"#)
+                .unwrap();
         assert!(s.dark_mode);
         assert_eq!(sanitize_ui_scale(9.0), 1.5);
         assert_eq!(sanitize_ui_scale(0.1), 0.85);
@@ -1496,13 +1778,169 @@ mod tests {
         assert_eq!(FONT_CACHE_VERSION, 3);
     }
 
+    fn temp_settings_path(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "oxide_settings_{}_{}_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+            SEQ.fetch_add(1, Ordering::Relaxed),
+            tag
+        ))
+    }
+
+    fn utf16_bom_bytes(text: &str, little_endian: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        if little_endian {
+            out.extend_from_slice(&[0xFF, 0xFE]);
+        } else {
+            out.extend_from_slice(&[0xFE, 0xFF]);
+        }
+        for unit in text.encode_utf16() {
+            out.extend_from_slice(&if little_endian {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn settings_load_strips_utf8_and_utf16_boms() {
+        let json = r#"{"ui_scale":1.25,"recent_files":["C:\\docs\\a.oxpub"],"dark_mode":true}"#;
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("plain-utf8", json.as_bytes().to_vec()),
+            ("utf8-bom", {
+                let mut b = vec![0xEF, 0xBB, 0xBF];
+                b.extend_from_slice(json.as_bytes());
+                b
+            }),
+            ("utf16le-bom", utf16_bom_bytes(json, true)),
+            ("utf16be-bom", utf16_bom_bytes(json, false)),
+        ];
+        for (tag, bytes) in cases {
+            let path = temp_settings_path(tag);
+            std::fs::write(&path, &bytes).expect("write settings fixture");
+            let loaded = StudioSettings::load_from_path(&path);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(loaded.ui_scale, 1.25, "case {tag}");
+            assert!(loaded.dark_mode, "case {tag}");
+            assert_eq!(loaded.recent_files, vec!["C:\\docs\\a.oxpub"], "case {tag}");
+        }
+    }
+
+    #[test]
+    fn settings_load_clamps_invalid_values_and_ignores_garbage() {
+        let path = temp_settings_path("clamp");
+        std::fs::write(&path, br#"{"ui_scale":9.0,"dark_mode":true}"#).unwrap();
+        let loaded = StudioSettings::load_from_path(&path);
+        assert_eq!(loaded.ui_scale, 1.5);
+        assert!(loaded.dark_mode);
+        std::fs::write(&path, br#"{"ui_scale":0.01}"#).unwrap();
+        assert_eq!(StudioSettings::load_from_path(&path).ui_scale, 0.85);
+
+        // Invalid JSON (with a BOM) and a BOM-only file both fall back to defaults.
+        std::fs::write(&path, b"\xEF\xBB\xBF{not json").unwrap();
+        let fallback = StudioSettings::load_from_path(&path);
+        assert_eq!(fallback.ui_scale, 1.0);
+        assert!(!fallback.dark_mode);
+        std::fs::write(&path, b"\xEF\xBB\xBF").unwrap();
+        assert_eq!(StudioSettings::load_from_path(&path).ui_scale, 1.0);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(StudioSettings::load_from_path(&path).ui_scale, 1.0);
+    }
+
+    /// Verifies that a settings file written by `save()` into a temp `%APPDATA%` is picked up by
+    /// `StudioSettings::load()` (simulating an app restart) and that the saved scale is accepted
+    /// by egui's `set_pixels_per_point` (the call app.rs makes at startup).
+    #[test]
+    fn saved_ui_scale_is_loaded_from_temp_appdata_and_applies_to_egui_context() {
+        use std::ffi::OsString;
+        use std::sync::Mutex;
+
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        struct EnvRestore(Option<OsString>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("APPDATA", v),
+                        None => std::env::remove_var("APPDATA"),
+                    }
+                }
+            }
+        }
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base = std::env::temp_dir().join(format!(
+            "oxide_appdata_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).expect("create temp APPDATA");
+
+        let old = std::env::var_os("APPDATA");
+        let _restore = EnvRestore(old);
+        // SAFETY: test-only environment mutation; serialized by ENV_LOCK and restored on drop.
+        unsafe {
+            std::env::set_var("APPDATA", &base);
+        }
+
+        // Simulate a saved non-BOM settings file produced by the app itself.
+        let saved = StudioSettings {
+            ui_scale: 1.25,
+            recent_files: vec!["C:\\docs\\saved.oxpub".to_string()],
+            dark_mode: true,
+        };
+        saved.save();
+        let settings_path = app_data_path(SETTINGS_FILE);
+        let raw = std::fs::read(&settings_path).expect("settings file should be written");
+        assert!(
+            !raw.starts_with(&[0xEF, 0xBB, 0xBF]),
+            "saved settings must be plain UTF-8 (no BOM)"
+        );
+
+        // Simulated restart: load from %APPDATA% as new() does.
+        let loaded = StudioSettings::load();
+        assert_eq!(loaded.ui_scale, 1.25);
+        assert!(loaded.dark_mode);
+        assert_eq!(loaded.recent_files, vec!["C:\\docs\\saved.oxpub"]);
+
+        // Mirror app.rs startup: theme is applied, then pixels_per_point is set from ui_scale.
+        // egui applies a new pixels_per_point at the start of the next frame, so run one frame.
+        let ctx = eframe::egui::Context::default();
+        apply_studio_theme(&ctx, loaded.dark_mode);
+        ctx.set_pixels_per_point(loaded.ui_scale.clamp(0.85_f32, 1.5_f32));
+        let _ = ctx.run(eframe::egui::RawInput::default(), |_| {});
+        assert!(
+            (ctx.pixels_per_point() - 1.25).abs() < 1e-3,
+            "egui pixels_per_point={} (expected 1.25)",
+            ctx.pixels_per_point()
+        );
+
+        // Leave the tiny temp APPDATA directory in place: another test (ONNX end-to-end) may be
+        // writing under %APPDATA% concurrently when this test restores the original environment.
+        let _ = &base;
+    }
+
     /// Optional real-font smoke test (skips gracefully on machines without these Windows fonts).
     #[cfg(target_os = "windows")]
     #[test]
     fn real_windows_font_resolution_and_ttc_face_validation() {
         let fonts_dir = std::path::Path::new(r"C:\Windows\Fonts");
         if fonts_dir.join("ariblk.ttf").is_file() {
-            assert!(resolve_font_path("ariblk.ttf").is_some(), "seeded relative name should resolve");
+            assert!(
+                resolve_font_path("ariblk.ttf").is_some(),
+                "seeded relative name should resolve"
+            );
             assert!(
                 resolve_font_path(r"C:\Windows\Fonts\ariblk.ttf").is_some(),
                 "absolute system font path should resolve"
@@ -1525,7 +1963,10 @@ mod tests {
                 assert_eq!(face.index, 0);
                 assert_eq!(face.style, "Regular");
                 let bytes = std::fs::read(&yahei).expect("read msyh.ttc");
-                assert!(is_valid_font(&bytes, face.index), "ab_glyph should validate TTC face 0");
+                assert!(
+                    is_valid_font(&bytes, face.index),
+                    "ab_glyph should validate TTC face 0"
+                );
                 // Index past the collection end must be rejected, not panic.
                 assert!(!is_valid_font(&bytes, 99));
             }

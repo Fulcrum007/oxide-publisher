@@ -10,7 +10,10 @@ extern "system" {
     pub(crate) fn OpenClipboard(hWndNewOwner: *mut std::ffi::c_void) -> i32;
     pub(crate) fn CloseClipboard() -> i32;
     pub(crate) fn EmptyClipboard() -> i32;
-    pub(crate) fn SetClipboardData(uFormat: u32, hMem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    pub(crate) fn SetClipboardData(
+        uFormat: u32,
+        hMem: *mut std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
     pub(crate) fn GetClipboardData(uFormat: u32) -> *mut std::ffi::c_void;
     pub(crate) fn IsClipboardFormatAvailable(format: u32) -> i32;
     pub(crate) fn RegisterClipboardFormatW(lpszFormat: *const u16) -> u32;
@@ -102,11 +105,12 @@ pub fn open_path_in_default_app(path: &str) -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        std::process::Command::new(opener)
-            .arg(path)
-            .spawn()
-            .is_ok()
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        std::process::Command::new(opener).arg(path).spawn().is_ok()
     }
 }
 
@@ -145,7 +149,11 @@ pub fn read_windows_clipboard_text() -> Option<String> {
                 let slice = std::slice::from_raw_parts(ptr, len);
                 let text = String::from_utf16_lossy(slice);
                 GlobalUnlock(h);
-                if text.is_empty() { None } else { Some(text) }
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text)
+                }
             } else if IsClipboardFormatAvailable(CF_TEXT) != 0 {
                 let h = GetClipboardData(CF_TEXT);
                 if h.is_null() {
@@ -172,7 +180,14 @@ pub fn read_windows_clipboard_text() -> Option<String> {
                     return None;
                 }
                 // Convert using the system ANSI code page (CP_ACP == 0).
-                let needed = MultiByteToWideChar(0, 0, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0);
+                let needed = MultiByteToWideChar(
+                    0,
+                    0,
+                    bytes.as_ptr(),
+                    bytes.len() as i32,
+                    std::ptr::null_mut(),
+                    0,
+                );
                 if needed <= 0 {
                     return Some(String::from_utf8_lossy(&bytes).to_string());
                 }
@@ -190,7 +205,11 @@ pub fn read_windows_clipboard_text() -> Option<String> {
                 }
                 wide.truncate(written as usize);
                 let text = String::from_utf16_lossy(&wide);
-                if text.is_empty() { None } else { Some(text) }
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text)
+                }
             } else {
                 None
             }
@@ -229,7 +248,12 @@ pub fn windows_clipboard_has_text() -> bool {
 #[cfg(target_os = "windows")]
 #[link(name = "shell32")]
 extern "system" {
-    pub(crate) fn DragQueryFileW(hDrop: *mut std::ffi::c_void, iFile: u32, lpszFile: *mut u16, cch: u32) -> u32;
+    pub(crate) fn DragQueryFileW(
+        hDrop: *mut std::ffi::c_void,
+        iFile: u32,
+        lpszFile: *mut u16,
+        cch: u32,
+    ) -> u32;
     pub(crate) fn ShellExecuteW(
         hwnd: *mut std::ffi::c_void,
         lpOperation: *const u16,
@@ -327,8 +351,6 @@ extern "system" {
         rop: u32,
     ) -> i32;
 }
-
-
 
 #[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
@@ -428,7 +450,15 @@ fn build_clipboard_dib(w: usize, h: usize, rgba: &[u8], v5: bool) -> Option<Vec<
     put_i32(&mut out, 8, h as i32);
     put_u16(&mut out, 12, 1);
     put_u16(&mut out, 14, 32);
-    put_u32(&mut out, 16, if v5 { 3 /* BI_BITFIELDS */ } else { 0 });
+    put_u32(
+        &mut out,
+        16,
+        if v5 {
+            3 /* BI_BITFIELDS */
+        } else {
+            0
+        },
+    );
     put_u32(&mut out, 20, pixels as u32);
     put_i32(&mut out, 24, 3780);
     put_i32(&mut out, 28, 3780);
@@ -440,7 +470,7 @@ fn build_clipboard_dib(w: usize, h: usize, rgba: &[u8], v5: bool) -> Option<Vec<
         put_u32(&mut out, 48, 0x0000_00FF); // blue mask
         put_u32(&mut out, 52, 0xFF00_0000); // alpha mask
         put_u32(&mut out, 56, 0x7352_4742); // LCS_sRGB ('sRGB')
-        // Endpoints/gamma/intent/profile are zero.
+                                            // Endpoints/gamma/intent/profile are zero.
     }
 
     // Bottom-up BGRA pixels.
@@ -518,8 +548,10 @@ fn parse_dib_to_rgba(raw: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         return None;
     }
     let le_u16 = |off: usize| u16::from_le_bytes([raw[off], raw[off + 1]]);
-    let le_u32 = |off: usize| u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
-    let le_i32 = |off: usize| i32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+    let le_u32 =
+        |off: usize| u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+    let le_i32 =
+        |off: usize| i32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
 
     let bi_size = le_u32(0) as usize;
     let w_raw = le_i32(4);
@@ -553,7 +585,11 @@ fn parse_dib_to_rgba(raw: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
 
     // Bit masks: for a 40-byte BITMAPINFOHEADER + BI_BITFIELDS they follow the header.
     // V4/V5 headers carry masks inside the header itself.
-    let extra_masks = if comp == 3 && bi_size == 40 { 12usize } else { 0 };
+    let extra_masks = if comp == 3 && bi_size == 40 {
+        12usize
+    } else {
+        0
+    };
     if comp == 3 && bi_size != 40 && bi_size < 52 {
         return None;
     }
@@ -715,7 +751,18 @@ fn clipboard_get_hdrop_image_path() -> Option<String> {
                 .to_ascii_lowercase();
             if matches!(
                 ext.as_str(),
-                "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tiff" | "tif" | "webp" | "svg" | "ico" | "heic" | "heif"
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "bmp"
+                    | "gif"
+                    | "tiff"
+                    | "tif"
+                    | "webp"
+                    | "svg"
+                    | "ico"
+                    | "heic"
+                    | "heif"
             ) {
                 Some(path_str)
             } else {
@@ -816,7 +863,8 @@ const OFN_EXPLORER: u32 = 0x0008_0000;
 #[cfg(target_os = "windows")]
 const OFN_OPEN_FLAGS: u32 = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
 #[cfg(target_os = "windows")]
-const OFN_SAVE_FLAGS: u32 = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+const OFN_SAVE_FLAGS: u32 =
+    OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
 #[cfg(target_os = "windows")]
 const DIALOG_FILE_BUF_LEN: usize = 4096;
 
@@ -923,7 +971,11 @@ fn ensure_proof_extension(path: &str, filter_index: u32) -> String {
         return path.to_string();
     }
     match cur {
-        None => format!("{}.{}", path.trim_end_matches('.'), if want_jpeg { "jpg" } else { "png" }),
+        None => format!(
+            "{}.{}",
+            path.trim_end_matches('.'),
+            if want_jpeg { "jpg" } else { "png" }
+        ),
         Some(_) => {
             let mut p = std::path::PathBuf::from(path);
             p.set_extension(if want_jpeg { "jpg" } else { "png" });
@@ -971,6 +1023,35 @@ pub enum PrinterPaperLookup {
     QueryFailed,
 }
 
+/// Picks the driver paper ID whose short/long dimensions (in tenths of a millimetre) best match
+/// the target within ±2.5 mm. Pure helper so the matching logic is unit-testable without a printer.
+#[cfg(target_os = "windows")]
+fn select_paper_id(
+    paper_ids: &[u16],
+    paper_sizes: &[WIN_POINT],
+    target_short_mm10: i32,
+    target_long_mm10: i32,
+) -> Option<i16> {
+    let usable = paper_ids.len().min(paper_sizes.len());
+    let mut best_id: Option<i16> = None;
+    let mut best_err = i32::MAX;
+    for i in 0..usable {
+        let s = paper_sizes[i].x.min(paper_sizes[i].y);
+        let l = paper_sizes[i].x.max(paper_sizes[i].y);
+        let err_s = (s - target_short_mm10).abs();
+        let err_l = (l - target_long_mm10).abs();
+        // Allow +/-2.5 mm (25 tenths of a mm) for 215.9x330.2 vs 216x330 vs 215x330 rounding.
+        if err_s <= 25 && err_l <= 25 {
+            let total_err = err_s + err_l;
+            if total_err < best_err {
+                best_err = total_err;
+                best_id = Some(paper_ids[i] as i16);
+            }
+        }
+    }
+    best_id
+}
+
 /// Queries the target Windows printer driver via DeviceCapabilitiesW (DC_PAPERS + DC_PAPERSIZE)
 /// to find the exact driver-specific paper ID matching the requested sheet dimensions (in 0.1 mm).
 /// Fixes 8.5" x 13" (Folio / Long Bond) on Epson, Canon, and Brother drivers that use custom form IDs.
@@ -1004,19 +1085,28 @@ pub unsafe fn find_printer_paper_id_for_size(
     let result = (|| -> PrinterPaperLookup {
         // DEVNAMES is WORD-aligned inside the HGLOBAL; use unaligned reads to be explicit.
         let dn: DEVNAMES = std::ptr::read_unaligned(base as *const DEVNAMES);
+        // DEVNAMES string offsets are in UTF-16 code units (characters), not bytes:
+        // the 8-byte DEVNAMES header is 4 characters, so the first string offset is 4.
+        const DEVNAMES_CHARS: usize = std::mem::size_of::<DEVNAMES>() / 2;
         let dev_off = dn.wDeviceOffset as usize;
         let port_off = dn.wOutputOffset as usize;
-        if dev_off < std::mem::size_of::<DEVNAMES>() || port_off < std::mem::size_of::<DEVNAMES>() {
+        if dev_off < DEVNAMES_CHARS
+            || port_off < DEVNAMES_CHARS
+            || dev_off.saturating_mul(2) >= block_size
+            || port_off.saturating_mul(2) >= block_size
+        {
             return PrinterPaperLookup::QueryFailed;
         }
 
-        // Reads a NUL-terminated UTF-16 string at `off`, refusing to run past the HGLOBAL block.
-        let read_cstr = |off: usize| -> Option<Vec<u16>> {
-            if off >= block_size {
+        // Reads a NUL-terminated UTF-16 string at character offset `off_chars`, refusing to run
+        // past the HGLOBAL block.
+        let read_cstr = |off_chars: usize| -> Option<Vec<u16>> {
+            let start = off_chars.checked_mul(2)?;
+            if start >= block_size {
                 return None;
             }
             let mut out: Vec<u16> = Vec::new();
-            let mut pos = off;
+            let mut pos = start;
             while pos + 2 <= block_size {
                 let ch = std::ptr::read_unaligned(base.add(pos) as *const u16);
                 if ch == 0 {
@@ -1056,7 +1146,11 @@ pub unsafe fn find_printer_paper_id_for_size(
             std::ptr::null_mut(),
             std::ptr::null(),
         );
-        if n_papers == 0 || n_papers == u32::MAX || n_papers != n_sizes || n_papers as usize > MAX_PAPERS {
+        if n_papers == 0
+            || n_papers == u32::MAX
+            || n_papers != n_sizes
+            || n_papers as usize > MAX_PAPERS
+        {
             return PrinterPaperLookup::QueryFailed;
         }
         let count = n_papers as usize;
@@ -1086,28 +1180,20 @@ pub unsafe fn find_printer_paper_id_for_size(
             paper_sizes.as_mut_ptr() as *mut std::ffi::c_void,
             std::ptr::null(),
         );
-        if r1 == u32::MAX || r2 == u32::MAX || r1 as usize > alloc_count || r2 as usize > alloc_count {
+        if r1 == u32::MAX
+            || r2 == u32::MAX
+            || r1 as usize > alloc_count
+            || r2 as usize > alloc_count
+        {
             return PrinterPaperLookup::QueryFailed;
         }
         let usable = count.min(r1 as usize).min(r2 as usize);
-
-        let mut best_id: Option<i16> = None;
-        let mut best_err = i32::MAX;
-        for i in 0..usable {
-            let s = paper_sizes[i].x.min(paper_sizes[i].y);
-            let l = paper_sizes[i].x.max(paper_sizes[i].y);
-            let err_s = (s - target_short_mm10).abs();
-            let err_l = (l - target_long_mm10).abs();
-            // Allow ±2.5 mm (25 tenths of mm) for 215.9x330.2 vs 216x330 vs 215x330 rounding.
-            if err_s <= 25 && err_l <= 25 {
-                let total_err = err_s + err_l;
-                if total_err < best_err {
-                    best_err = total_err;
-                    best_id = Some(paper_ids[i] as i16);
-                }
-            }
-        }
-        match best_id {
+        match select_paper_id(
+            &paper_ids[..usable],
+            &paper_sizes[..usable],
+            target_short_mm10,
+            target_long_mm10,
+        ) {
             Some(id) => PrinterPaperLookup::Matched(id),
             None => PrinterPaperLookup::NotInDriverTable,
         }
@@ -1126,9 +1212,10 @@ pub fn open_project_file_dialog() -> Option<String> {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let filter: Vec<u16> = "Oxide Publisher Project (*.oxpub)\0*.oxpub\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+        let filter: Vec<u16> =
+            "Oxide Publisher Project (*.oxpub)\0*.oxpub\0All Files (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
 
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -1141,7 +1228,10 @@ pub fn open_project_file_dialog() -> Option<String> {
 
         let res = unsafe { GetOpenFileNameW(&mut ofn) };
         if res != 0 {
-            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
             let path = String::from_utf16_lossy(&file_buf[..len]);
             if !path.is_empty() && std::path::Path::new(&path).exists() {
                 return Some(path);
@@ -1157,16 +1247,16 @@ pub fn open_project_file_dialog() -> Option<String> {
     }
 }
 
-
-
 pub fn save_image_proof_dialog(default_name: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         let mut file_buf = vec![0u16; DIALOG_FILE_BUF_LEN];
         fill_dialog_default_name(&mut file_buf, default_name);
         let title = to_wide_nul("Export 300 DPI Client Proof (PNG / JPG)");
-        let filter: Vec<u16> = "PNG Image (*.png)\0*.png\0JPEG Image (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0\0"
-            .encode_utf16().collect();
+        let filter: Vec<u16> =
+            "PNG Image (*.png)\0*.png\0JPEG Image (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0\0"
+                .encode_utf16()
+                .collect();
 
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -1179,7 +1269,10 @@ pub fn save_image_proof_dialog(default_name: &str) -> Option<String> {
         ofn.Flags = OFN_SAVE_FLAGS;
 
         if unsafe { GetSaveFileNameW(&mut ofn) } != 0 {
-            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
             let path = String::from_utf16_lossy(&file_buf[..len]);
             if !path.is_empty() {
                 let normalized = ensure_proof_extension(&path, ofn.nFilterIndex);
@@ -1202,7 +1295,8 @@ pub fn open_csv_file_dialog() -> Option<String> {
         let mut file_buf = vec![0u16; DIALOG_FILE_BUF_LEN];
         let title = to_wide_nul("Load CSV File for Variable Data Merge");
         let filter: Vec<u16> = "CSV Files (*.csv)\0*.csv\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16().collect();
+            .encode_utf16()
+            .collect();
 
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -1214,9 +1308,14 @@ pub fn open_csv_file_dialog() -> Option<String> {
         ofn.Flags = OFN_OPEN_FLAGS;
 
         if unsafe { GetOpenFileNameW(&mut ofn) } != 0 {
-            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
             let path = String::from_utf16_lossy(&file_buf[..len]);
-            if !path.is_empty() && std::path::Path::new(&path).exists() { return Some(path); }
+            if !path.is_empty() && std::path::Path::new(&path).exists() {
+                return Some(path);
+            }
         } else {
             report_commdlg_error();
         }
@@ -1256,7 +1355,10 @@ pub fn save_pdf_file_dialog(default_name: &str) -> Option<String> {
 
         let res = unsafe { GetSaveFileNameW(&mut ofn) };
         if res != 0 {
-            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
             let path = String::from_utf16_lossy(&file_buf[..len]);
             if !path.is_empty() {
                 let normalized = ensure_pdf_extension(&path);
@@ -1269,7 +1371,9 @@ pub fn save_pdf_file_dialog(default_name: &str) -> Option<String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let raw_name = default_name.trim_end_matches(".oxpub").trim_end_matches(".pdf");
+        let raw_name = default_name
+            .trim_end_matches(".oxpub")
+            .trim_end_matches(".pdf");
         Some(format!("{}.pdf", raw_name))
     }
 }
@@ -1286,9 +1390,10 @@ pub fn save_project_file_dialog(default_name: &str) -> Option<String> {
         fill_dialog_default_name(&mut file_buf, &def_clean);
 
         let title = to_wide_nul("Save Oxide Publisher Project");
-        let filter: Vec<u16> = "Oxide Publisher Project (*.oxpub)\0*.oxpub\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+        let filter: Vec<u16> =
+            "Oxide Publisher Project (*.oxpub)\0*.oxpub\0All Files (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
         let def_ext = to_wide_nul("oxpub");
 
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
@@ -1303,7 +1408,10 @@ pub fn save_project_file_dialog(default_name: &str) -> Option<String> {
 
         let res = unsafe { GetSaveFileNameW(&mut ofn) };
         if res != 0 {
-            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
             let path = String::from_utf16_lossy(&file_buf[..len]);
             if !path.is_empty() {
                 return Some(path);
@@ -1352,68 +1460,221 @@ pub(crate) struct BitmapData {
 #[link(name = "gdiplus")]
 #[allow(dead_code)]
 extern "system" {
-    pub(crate) fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut std::ffi::c_void) -> i32;
+    pub(crate) fn GdiplusStartup(
+        token: *mut usize,
+        input: *const GdiplusStartupInput,
+        output: *mut std::ffi::c_void,
+    ) -> i32;
     pub(crate) fn GdiplusShutdown(token: usize);
-    pub(crate) fn GdipCreateBitmapFromFile(filename: *const u16, bitmap: *mut *mut std::ffi::c_void) -> i32;
+    pub(crate) fn GdipCreateBitmapFromFile(
+        filename: *const u16,
+        bitmap: *mut *mut std::ffi::c_void,
+    ) -> i32;
     pub(crate) fn GdipGetImageWidth(image: *mut std::ffi::c_void, width: *mut u32) -> i32;
     pub(crate) fn GdipGetImageHeight(image: *mut std::ffi::c_void, height: *mut u32) -> i32;
-    pub(crate) fn GdipBitmapLockBits(bitmap: *mut std::ffi::c_void, rect: *const GDIRect, flags: u32, format: i32, lockedBitmapData: *mut BitmapData) -> i32;
-    pub(crate) fn GdipBitmapUnlockBits(bitmap: *mut std::ffi::c_void, lockedBitmapData: *mut BitmapData) -> i32;
+    pub(crate) fn GdipBitmapLockBits(
+        bitmap: *mut std::ffi::c_void,
+        rect: *const GDIRect,
+        flags: u32,
+        format: i32,
+        lockedBitmapData: *mut BitmapData,
+    ) -> i32;
+    pub(crate) fn GdipBitmapUnlockBits(
+        bitmap: *mut std::ffi::c_void,
+        lockedBitmapData: *mut BitmapData,
+    ) -> i32;
     pub(crate) fn GdipDisposeImage(image: *mut std::ffi::c_void) -> i32;
     #[allow(dead_code)]
     pub(crate) fn GdipSaveGraphics(graphics: *mut std::ffi::c_void, state: *mut u32) -> i32;
     #[allow(dead_code)]
     pub(crate) fn GdipRestoreGraphics(graphics: *mut std::ffi::c_void, state: u32) -> i32;
     #[allow(dead_code)]
-    pub(crate) fn GdipSetInterpolationMode(graphics: *mut std::ffi::c_void, interpolationMode: i32) -> i32;
+    pub(crate) fn GdipSetInterpolationMode(
+        graphics: *mut std::ffi::c_void,
+        interpolationMode: i32,
+    ) -> i32;
     #[allow(dead_code)]
-    pub(crate) fn GdipCreateLineBrushFromRect(rect: *const GDIRectF, color1: u32, color2: u32, mode: i32, wrapMode: i32, lineGradient: *mut *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipCreateLineBrushFromRectWithAngle(rect: *const GDIRectF, color1: u32, color2: u32, angle: f32, isAngleScalable: i32, wrapMode: i32, lineGradient: *mut *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipSetClipPath(graphics: *mut std::ffi::c_void, path: *mut std::ffi::c_void, combineMode: i32) -> i32;
-    pub(crate) fn GdipSetClipRect(graphics: *mut std::ffi::c_void, x: f32, y: f32, width: f32, height: f32, combineMode: i32) -> i32;
+    pub(crate) fn GdipCreateLineBrushFromRect(
+        rect: *const GDIRectF,
+        color1: u32,
+        color2: u32,
+        mode: i32,
+        wrapMode: i32,
+        lineGradient: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    pub(crate) fn GdipCreateLineBrushFromRectWithAngle(
+        rect: *const GDIRectF,
+        color1: u32,
+        color2: u32,
+        angle: f32,
+        isAngleScalable: i32,
+        wrapMode: i32,
+        lineGradient: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    pub(crate) fn GdipSetClipPath(
+        graphics: *mut std::ffi::c_void,
+        path: *mut std::ffi::c_void,
+        combineMode: i32,
+    ) -> i32;
+    pub(crate) fn GdipSetClipRect(
+        graphics: *mut std::ffi::c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        combineMode: i32,
+    ) -> i32;
     #[allow(dead_code)]
     pub(crate) fn GdipResetClip(graphics: *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipCreateBitmapFromScan0(width: i32, height: i32, stride: i32, format: i32, scan0: *mut u8, bitmap: *mut *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipGetImageGraphicsContext(image: *mut std::ffi::c_void, graphics: *mut *mut std::ffi::c_void) -> i32;
+    pub(crate) fn GdipCreateBitmapFromScan0(
+        width: i32,
+        height: i32,
+        stride: i32,
+        format: i32,
+        scan0: *mut u8,
+        bitmap: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    pub(crate) fn GdipGetImageGraphicsContext(
+        image: *mut std::ffi::c_void,
+        graphics: *mut *mut std::ffi::c_void,
+    ) -> i32;
     pub(crate) fn GdipGraphicsClear(graphics: *mut std::ffi::c_void, color: u32) -> i32;
     pub(crate) fn GdipSetSmoothingMode(graphics: *mut std::ffi::c_void, mode: i32) -> i32;
     pub(crate) fn GdipSetTextRenderingHint(graphics: *mut std::ffi::c_void, mode: i32) -> i32;
     pub(crate) fn GdipCreateSolidFill(color: u32, brush: *mut *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipCreatePen1(color: u32, width: f32, unit: i32, pen: *mut *mut std::ffi::c_void) -> i32;
+    pub(crate) fn GdipCreatePen1(
+        color: u32,
+        width: f32,
+        unit: i32,
+        pen: *mut *mut std::ffi::c_void,
+    ) -> i32;
     pub(crate) fn GdipSetPenLineJoin(pen: *mut std::ffi::c_void, join: i32) -> i32;
     pub(crate) fn GdipSetPenDashStyle(pen: *mut std::ffi::c_void, dashStyle: i32) -> i32;
-    pub(crate) fn GdipSetPenDashArray(pen: *mut std::ffi::c_void, dashArray: *const f32, count: i32) -> i32;
+    pub(crate) fn GdipSetPenDashArray(
+        pen: *mut std::ffi::c_void,
+        dashArray: *const f32,
+        count: i32,
+    ) -> i32;
     pub(crate) fn GdipSetPenDashCap197819(pen: *mut std::ffi::c_void, dashCap: i32) -> i32;
-    pub(crate) fn GdipFillRectangle(graphics: *mut std::ffi::c_void, brush: *mut std::ffi::c_void, x: f32, y: f32, width: f32, height: f32) -> i32;
-    pub(crate) fn GdipDrawRectangle(graphics: *mut std::ffi::c_void, pen: *mut std::ffi::c_void, x: f32, y: f32, width: f32, height: f32) -> i32;
-    pub(crate) fn GdipFillEllipse(graphics: *mut std::ffi::c_void, brush: *mut std::ffi::c_void, x: f32, y: f32, width: f32, height: f32) -> i32;
-    pub(crate) fn GdipDrawEllipse(graphics: *mut std::ffi::c_void, pen: *mut std::ffi::c_void, x: f32, y: f32, width: f32, height: f32) -> i32;
+    pub(crate) fn GdipFillRectangle(
+        graphics: *mut std::ffi::c_void,
+        brush: *mut std::ffi::c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> i32;
+    pub(crate) fn GdipDrawRectangle(
+        graphics: *mut std::ffi::c_void,
+        pen: *mut std::ffi::c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> i32;
+    pub(crate) fn GdipFillEllipse(
+        graphics: *mut std::ffi::c_void,
+        brush: *mut std::ffi::c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> i32;
+    pub(crate) fn GdipDrawEllipse(
+        graphics: *mut std::ffi::c_void,
+        pen: *mut std::ffi::c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> i32;
     pub(crate) fn GdipCreatePath(brushMode: i32, path: *mut *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipAddPathArc(path: *mut std::ffi::c_void, x: f32, y: f32, width: f32, height: f32, startAngle: f32, sweepAngle: f32) -> i32;
-    pub(crate) fn GdipAddPathLine(path: *mut std::ffi::c_void, x1: f32, y1: f32, x2: f32, y2: f32) -> i32;
+    pub(crate) fn GdipAddPathArc(
+        path: *mut std::ffi::c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        startAngle: f32,
+        sweepAngle: f32,
+    ) -> i32;
+    pub(crate) fn GdipAddPathLine(
+        path: *mut std::ffi::c_void,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+    ) -> i32;
     pub(crate) fn GdipClosePathFigure(path: *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipFillPath(graphics: *mut std::ffi::c_void, brush: *mut std::ffi::c_void, path: *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipDrawPath(graphics: *mut std::ffi::c_void, pen: *mut std::ffi::c_void, path: *mut std::ffi::c_void) -> i32;
+    pub(crate) fn GdipFillPath(
+        graphics: *mut std::ffi::c_void,
+        brush: *mut std::ffi::c_void,
+        path: *mut std::ffi::c_void,
+    ) -> i32;
+    pub(crate) fn GdipDrawPath(
+        graphics: *mut std::ffi::c_void,
+        pen: *mut std::ffi::c_void,
+        path: *mut std::ffi::c_void,
+    ) -> i32;
     pub(crate) fn GdipDeletePath(path: *mut std::ffi::c_void) -> i32;
     pub(crate) fn GdipDeleteBrush(brush: *mut std::ffi::c_void) -> i32;
     pub(crate) fn GdipDeletePen(pen: *mut std::ffi::c_void) -> i32;
     pub(crate) fn GdipDeleteGraphics(graphics: *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipCreateFontFamilyFromName(name: *const u16, fontCollection: *mut std::ffi::c_void, fontFamily: *mut *mut std::ffi::c_void) -> i32;
+    pub(crate) fn GdipCreateFontFamilyFromName(
+        name: *const u16,
+        fontCollection: *mut std::ffi::c_void,
+        fontFamily: *mut *mut std::ffi::c_void,
+    ) -> i32;
     pub(crate) fn GdipDeleteFontFamily(fontFamily: *mut std::ffi::c_void) -> i32;
     #[allow(dead_code)]
-    pub(crate) fn GdipCreateFont(fontFamily: *mut std::ffi::c_void, emSize: f32, style: i32, unit: i32, font: *mut *mut std::ffi::c_void) -> i32;
+    pub(crate) fn GdipCreateFont(
+        fontFamily: *mut std::ffi::c_void,
+        emSize: f32,
+        style: i32,
+        unit: i32,
+        font: *mut *mut std::ffi::c_void,
+    ) -> i32;
     #[allow(dead_code)]
     pub(crate) fn GdipDeleteFont(font: *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipCreateStringFormat(formatFlags: i32, language: u16, format: *mut *mut std::ffi::c_void) -> i32;
+    pub(crate) fn GdipCreateStringFormat(
+        formatFlags: i32,
+        language: u16,
+        format: *mut *mut std::ffi::c_void,
+    ) -> i32;
     pub(crate) fn GdipDeleteStringFormat(format: *mut std::ffi::c_void) -> i32;
     pub(crate) fn GdipSetStringFormatAlign(format: *mut std::ffi::c_void, align: i32) -> i32;
     pub(crate) fn GdipSetStringFormatLineAlign(format: *mut std::ffi::c_void, align: i32) -> i32;
-    pub(crate) fn GdipAddPathString(path: *mut std::ffi::c_void, string: *const u16, length: i32, family: *mut std::ffi::c_void, style: i32, emSize: f32, layoutRect: *const GDIRectF, format: *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipTranslateWorldTransform(graphics: *mut std::ffi::c_void, dx: f32, dy: f32, order: i32) -> i32;
-    pub(crate) fn GdipRotateWorldTransform(graphics: *mut std::ffi::c_void, angle: f32, order: i32) -> i32;
+    pub(crate) fn GdipAddPathString(
+        path: *mut std::ffi::c_void,
+        string: *const u16,
+        length: i32,
+        family: *mut std::ffi::c_void,
+        style: i32,
+        emSize: f32,
+        layoutRect: *const GDIRectF,
+        format: *mut std::ffi::c_void,
+    ) -> i32;
+    pub(crate) fn GdipTranslateWorldTransform(
+        graphics: *mut std::ffi::c_void,
+        dx: f32,
+        dy: f32,
+        order: i32,
+    ) -> i32;
+    pub(crate) fn GdipRotateWorldTransform(
+        graphics: *mut std::ffi::c_void,
+        angle: f32,
+        order: i32,
+    ) -> i32;
     #[allow(dead_code)]
     pub(crate) fn GdipResetWorldTransform(graphics: *mut std::ffi::c_void) -> i32;
-    pub(crate) fn GdipDrawImageRect(graphics: *mut std::ffi::c_void, image: *mut std::ffi::c_void, x: f32, y: f32, width: f32, height: f32) -> i32;
+    pub(crate) fn GdipDrawImageRect(
+        graphics: *mut std::ffi::c_void,
+        image: *mut std::ffi::c_void,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> i32;
 }
 
 #[cfg(target_os = "windows")]
@@ -1446,7 +1707,10 @@ pub fn open_image_file_dialog() -> Option<String> {
 
         let res = unsafe { GetOpenFileNameW(&mut ofn) };
         if res != 0 {
-            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
             let path = String::from_utf16_lossy(&file_buf[..len]);
             if !path.is_empty() && std::path::Path::new(&path).exists() {
                 return Some(path);
@@ -1536,7 +1800,12 @@ pub fn parse_bmp_bytes(data: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     Some((w, h, rgba))
 }
 
-pub fn downsample_rgba_if_needed(w: usize, h: usize, rgba: Vec<u8>, max_dim: usize) -> (usize, usize, Vec<u8>) {
+pub fn downsample_rgba_if_needed(
+    w: usize,
+    h: usize,
+    rgba: Vec<u8>,
+    max_dim: usize,
+) -> (usize, usize, Vec<u8>) {
     if w <= max_dim && h <= max_dim {
         return (w, h, rgba);
     }
@@ -1551,7 +1820,7 @@ pub fn downsample_rgba_if_needed(w: usize, h: usize, rgba: Vec<u8>, max_dim: usi
             let sx = ((nx as f32 / scale).floor() as usize).min(w - 1);
             let src_idx = (sy * w + sx) * 4;
             let dst_idx = (ny * new_w + nx) * 4;
-            new_rgba[dst_idx..dst_idx+4].copy_from_slice(&rgba[src_idx..src_idx+4]);
+            new_rgba[dst_idx..dst_idx + 4].copy_from_slice(&rgba[src_idx..src_idx + 4]);
         }
     }
     (new_w, new_h, new_rgba)
@@ -1598,15 +1867,18 @@ mod wic {
     use std::ffi::c_void;
 
     pub const CLSID_WIC_IMAGING_FACTORY: [u8; 16] = [
-        0xe8, 0x06, 0x7d, 0x31, 0x24, 0x5f, 0x3d, 0x43, 0xbd, 0xf7, 0x79, 0xce, 0x68, 0xd8, 0xab, 0xc2,
+        0xe8, 0x06, 0x7d, 0x31, 0x24, 0x5f, 0x3d, 0x43, 0xbd, 0xf7, 0x79, 0xce, 0x68, 0xd8, 0xab,
+        0xc2,
     ];
     // IID_IWICImagingFactory = {EC5EC8A9-C395-4314-9C77-54D7A935FF70} (wincodec.h)
     pub const IID_IWIC_IMAGING_FACTORY: [u8; 16] = [
-        0xa9, 0xc8, 0x5e, 0xec, 0x95, 0xc3, 0x14, 0x43, 0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70,
+        0xa9, 0xc8, 0x5e, 0xec, 0x95, 0xc3, 0x14, 0x43, 0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff,
+        0x70,
     ];
     // GUID_WICPixelFormat32bppRGBA = {F5C7AD2D-6A8D-43DD-A7A8-A29935261AE9} (wincodec.h)
     pub const GUID_WIC_PIXEL_FORMAT_32BPP_RGBA: [u8; 16] = [
-        0x2d, 0xad, 0xc7, 0xf5, 0x8d, 0x6a, 0xdd, 0x43, 0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a, 0xe9,
+        0x2d, 0xad, 0xc7, 0xf5, 0x8d, 0x6a, 0xdd, 0x43, 0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a,
+        0xe9,
     ];
 
     #[repr(C)]
@@ -1635,7 +1907,8 @@ mod wic {
         pub create_decoder: usize,
         pub create_encoder: usize,
         pub create_palette: usize,
-        pub create_format_converter: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+        pub create_format_converter:
+            unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
     }
 
     #[repr(C)]
@@ -1665,8 +1938,17 @@ mod wic {
         pub get_pixel_format: usize,
         pub get_resolution: usize,
         pub copy_palette: usize,
-        pub copy_pixels: unsafe extern "system" fn(*mut c_void, *const c_void, u32, u32, *mut u8) -> i32,
-        pub initialize: unsafe extern "system" fn(*mut c_void, *mut c_void, *const u8, u32, *const c_void, f64, u32) -> i32,
+        pub copy_pixels:
+            unsafe extern "system" fn(*mut c_void, *const c_void, u32, u32, *mut u8) -> i32,
+        pub initialize: unsafe extern "system" fn(
+            *mut c_void,
+            *mut c_void,
+            *const u8,
+            u32,
+            *const c_void,
+            f64,
+            u32,
+        ) -> i32,
     }
 
     /// Releases any COM interface pointer (Release is at vtable index 2 for all of them).
@@ -1725,7 +2007,11 @@ fn render_svg_to_rgba_with_base(
 
     let rtree = resvg::usvg::Tree::from_data(data, &opt).ok()?;
     let size = rtree.size();
-    if !size.width().is_finite() || !size.height().is_finite() || size.width() <= 0.0 || size.height() <= 0.0 {
+    if !size.width().is_finite()
+        || !size.height().is_finite()
+        || size.width() <= 0.0
+        || size.height() <= 0.0
+    {
         return None;
     }
     let sz = size.to_int_size();
@@ -1735,8 +2021,10 @@ fn render_svg_to_rgba_with_base(
     // Always downscale oversized SVGs (2048px target max edge); upscale small ones by at most 4x.
     let max_edge = base_w.max(base_h) as f32;
     let target_scale = (2048.0_f32 / max_edge).min(4.0);
-    let target_w = (((base_w as f32) * target_scale).round().max(1.0) as u32).clamp(1, MAX_SVG_EDGE);
-    let target_h = (((base_h as f32) * target_scale).round().max(1.0) as u32).clamp(1, MAX_SVG_EDGE);
+    let target_w =
+        (((base_w as f32) * target_scale).round().max(1.0) as u32).clamp(1, MAX_SVG_EDGE);
+    let target_h =
+        (((base_h as f32) * target_scale).round().max(1.0) as u32).clamp(1, MAX_SVG_EDGE);
     if target_w as u64 * target_h as u64 > MAX_SVG_PIXELS {
         return None;
     }
@@ -1811,7 +2099,9 @@ pub fn decode_windows_wic(path: &str) -> Option<(usize, usize, Vec<u8>)> {
 
             let decoder_vtbl = *(decoder_ptr as *mut *mut wic::IWICBitmapDecoderVtbl);
             let mut frame_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-            if ((*decoder_vtbl).get_frame)(decoder_ptr, 0, &mut frame_ptr) != 0 || frame_ptr.is_null() {
+            if ((*decoder_vtbl).get_frame)(decoder_ptr, 0, &mut frame_ptr) != 0
+                || frame_ptr.is_null()
+            {
                 wic::release(decoder_ptr);
                 wic::release(factory_ptr);
                 return None;
@@ -1966,7 +2256,9 @@ pub fn decode_windows_gdiplus(path: &str) -> Option<(usize, usize, Vec<u8>)> {
                 };
 
                 let pixel_format_32bpp_argb = 0x0026200A;
-                if GdipBitmapLockBits(bitmap, &rect, 1, pixel_format_32bpp_argb, &mut bdata) == 0 && !bdata.scan0.is_null() {
+                if GdipBitmapLockBits(bitmap, &rect, 1, pixel_format_32bpp_argb, &mut bdata) == 0
+                    && !bdata.scan0.is_null()
+                {
                     let stride = bdata.stride as isize;
                     // Reject nonsensical negative/too-small strides before pointer arithmetic.
                     if stride < 0 || (stride as usize) < width.saturating_mul(4) {
@@ -2008,7 +2300,13 @@ pub fn decode_windows_gdiplus(path: &str) -> Option<(usize, usize, Vec<u8>)> {
     None
 }
 
-pub fn calculate_effective_dpi(orig_w: usize, orig_h: usize, frame_w: f32, frame_h: f32, crop: &ImageCrop) -> u32 {
+pub fn calculate_effective_dpi(
+    orig_w: usize,
+    orig_h: usize,
+    frame_w: f32,
+    frame_h: f32,
+    crop: &ImageCrop,
+) -> u32 {
     let crop_l = crop.left.clamp(0.0, 0.90);
     let crop_r = crop.right.clamp(0.0, 0.90);
     let crop_t = crop.top.clamp(0.0, 0.90);
@@ -2120,7 +2418,8 @@ pub fn load_image_bytes(path: &str) -> Option<(usize, usize, Vec<u8>)> {
         return None;
     }
 
-    let ext = p.extension()
+    let ext = p
+        .extension()
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
@@ -2170,8 +2469,6 @@ pub fn load_image_bytes(path: &str) -> Option<(usize, usize, Vec<u8>)> {
     None
 }
 
-
-
 // ============================================================================
 // AI ONNX PORTRAIT MATTING (ID PHOTO BACKGROUND REMOVER — ONNX Runtime via `ort`)
 // ============================================================================
@@ -2206,9 +2503,74 @@ impl IdBackdrop {
 
 const EMBEDDED_U2NETP_ONNX: &[u8] = include_bytes!("../models/u2netp.onnx");
 
-pub fn remove_background_onnx(image_path: &str, backdrop: IdBackdrop) -> Result<String, String> {
-    use ort::session::Session;
+/// Shared ORT environment + u2netp session. The first caller (UI action, background job, or
+/// diagnostics) initializes it; failures are cached so repeated attempts do not re-download or
+/// re-parse the model.
+static ORT_SESSION: std::sync::OnceLock<Result<std::sync::Mutex<ort::session::Session>, String>> =
+    std::sync::OnceLock::new();
+
+fn ort_session_mutex() -> Result<&'static std::sync::Mutex<ort::session::Session>, String> {
+    let cell = ORT_SESSION.get_or_init(|| {
+        let env = ort::init()
+            .build()
+            .map_err(|e| format!("ORT env error: {}", e))?;
+        let sess = ort::session::Session::builder(&env)
+            .map_err(|e| format!("ORT builder error: {}", e))?
+            .commit_from_memory(EMBEDDED_U2NETP_ONNX)
+            .map_err(|e| format!("ORT model load error: {}", e))?;
+        Ok(std::sync::Mutex::new(sess))
+    });
+    cell.as_ref().map_err(|e| e.clone())
+}
+
+/// Size of the embedded u2netp.onnx model in bytes.
+pub fn onnx_model_bytes() -> usize {
+    EMBEDDED_U2NETP_ONNX.len()
+}
+
+/// Reports ONNX Runtime status without running inference. The first call initializes the ORT
+/// environment and loads the embedded model (shared with background removal); if another job is
+/// using the session, reports it as busy instead of blocking.
+pub fn onnx_runtime_status() -> String {
+    let already_initialized = ORT_SESSION.get().is_some();
+    match ort_session_mutex() {
+        Ok(mutex) => {
+            let lock_state = match mutex.try_lock() {
+                Ok(_) => "session available",
+                Err(std::sync::TryLockError::WouldBlock) => "session busy (in use by another job)",
+                Err(std::sync::TryLockError::Poisoned(_)) => "session lock poisoned",
+            };
+            format!(
+                "ready - ONNX Runtime CPU session loaded (embedded u2netp.onnx, {} bytes; {}; {})",
+                EMBEDDED_U2NETP_ONNX.len(),
+                if already_initialized {
+                    "already initialized"
+                } else {
+                    "initialized by diagnostics"
+                },
+                lock_state
+            )
+        }
+        Err(e) => format!("unavailable - {}", e),
+    }
+}
+
+/// Removes the background of `image_path` with the embedded u2netp model. `cancel` is polled
+/// before/after heavy stages and periodically during input preparation and compositing; when set,
+/// the function returns `Err("Cancelled")` and removes any partial output. Safe to call from a
+/// background worker thread (the ORT session is serialized behind a mutex).
+pub fn remove_background_onnx_with_cancel(
+    image_path: &str,
+    backdrop: IdBackdrop,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String, String> {
     use ort::value::Tensor;
+    use std::sync::atomic::Ordering;
+
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    if cancelled() {
+        return Err("Cancelled".to_string());
+    }
 
     let log_err = |stage: &str, msg: String| -> String {
         let full = format!("{}: {}", stage, msg);
@@ -2218,6 +2580,9 @@ pub fn remove_background_onnx(image_path: &str, backdrop: IdBackdrop) -> Result<
 
     let (orig_w, orig_h, rgba) = load_image_bytes(image_path)
         .ok_or_else(|| format!("Could not load image: {}", image_path))?;
+    if cancelled() {
+        return Err("Cancelled".to_string());
+    }
 
     let src_img = image::RgbaImage::from_raw(orig_w as u32, orig_h as u32, rgba)
         .ok_or_else(|| "Invalid RGBA image buffer".to_string())?;
@@ -2229,19 +2594,14 @@ pub fn remove_background_onnx(image_path: &str, backdrop: IdBackdrop) -> Result<
         NET_SZ as u32,
         image::imageops::FilterType::Triangle,
     );
+    if cancelled() {
+        return Err("Cancelled".to_string());
+    }
 
-    static ORT_SESSION: std::sync::OnceLock<Result<std::sync::Mutex<Session>, String>> = std::sync::OnceLock::new();
-    let session_mutex = ORT_SESSION
-        .get_or_init(|| {
-            let env = ort::init().build().map_err(|e| format!("ORT env error: {}", e))?;
-            let sess = Session::builder(&env)
-                .map_err(|e| format!("ORT builder error: {}", e))?
-                .commit_from_memory(EMBEDDED_U2NETP_ONNX)
-                .map_err(|e| format!("ORT model load error: {}", e))?;
-            Ok(std::sync::Mutex::new(sess))
-        })
-        .as_ref()
-        .map_err(|e| log_err("ORT session init", e.clone()))?;
+    let session_mutex = ort_session_mutex().map_err(|e| log_err("ORT session init", e))?;
+    if cancelled() {
+        return Err("Cancelled".to_string());
+    }
     let mut session = session_mutex
         .lock()
         .map_err(|e| log_err("ORT session lock error", e.to_string()))?;
@@ -2252,6 +2612,9 @@ pub fn remove_background_onnx(image_path: &str, backdrop: IdBackdrop) -> Result<
     for c in 0..3 {
         let c_off = c * NET_SZ * NET_SZ;
         for y in 0..NET_SZ {
+            if y % 32 == 0 && cancelled() {
+                return Err("Cancelled".to_string());
+            }
             let row_off = c_off + y * NET_SZ;
             for x in 0..NET_SZ {
                 let px = resized.get_pixel(x as u32, y as u32);
@@ -2263,9 +2626,16 @@ pub fn remove_background_onnx(image_path: &str, backdrop: IdBackdrop) -> Result<
     let input_tensor = Tensor::from_array(([1usize, 3, NET_SZ, NET_SZ], input_data))
         .map_err(|e| log_err("ORT tensor error", e.to_string()))?;
 
+    if cancelled() {
+        return Err("Cancelled".to_string());
+    }
+    // ORT's synchronous run is not interruptible; cancellation is checked before and after it.
     let outputs = session
         .run(ort::inputs![input_tensor])
         .map_err(|e| log_err("ORT inference error", e.to_string()))?;
+    if cancelled() {
+        return Err("Cancelled".to_string());
+    }
 
     let (_shape, matte_slice) = outputs[0]
         .try_extract_tensor::<f32>()
@@ -2278,18 +2648,32 @@ pub fn remove_background_onnx(image_path: &str, backdrop: IdBackdrop) -> Result<
     let mut min_v = f32::INFINITY;
     let mut max_v = f32::NEG_INFINITY;
     for &v in &matte_slice[..NET_SZ * NET_SZ] {
-        if v < min_v { min_v = v; }
-        if v > max_v { max_v = v; }
+        if v < min_v {
+            min_v = v;
+        }
+        if v > max_v {
+            max_v = v;
+        }
     }
     let denom = (max_v - min_v).max(1e-6_f32);
 
     let mut small_mask = image::GrayImage::new(NET_SZ as u32, NET_SZ as u32);
     for (i, &v) in matte_slice[..NET_SZ * NET_SZ].iter().enumerate() {
+        if i % 4096 == 0 && cancelled() {
+            return Err("Cancelled".to_string());
+        }
         let norm = ((v - min_v) / denom).clamp(0.0_f32, 1.0_f32);
         let sharpened = ((norm - 0.08_f32) / 0.84_f32).clamp(0.0_f32, 1.0_f32);
         let x = (i % NET_SZ) as u32;
         let y = (i / NET_SZ) as u32;
         small_mask.put_pixel(x, y, image::Luma([(sharpened * 255.0_f32).round() as u8]));
+    }
+    // Release the ORT outputs/session before the potentially long full-resolution composite so
+    // diagnostics (try_lock) or a later job are not blocked behind this one.
+    drop(outputs);
+    drop(session);
+    if cancelled() {
+        return Err("Cancelled".to_string());
     }
 
     let full_mask = image::imageops::resize(
@@ -2298,30 +2682,85 @@ pub fn remove_background_onnx(image_path: &str, backdrop: IdBackdrop) -> Result<
         orig_h as u32,
         image::imageops::FilterType::Triangle,
     );
+    if cancelled() {
+        return Err("Cancelled".to_string());
+    }
 
     let mut out_img = image::RgbaImage::new(orig_w as u32, orig_h as u32);
     let bg_rgb = backdrop.rgb();
     for y in 0..orig_h as u32 {
+        if y % 64 == 0 && cancelled() {
+            return Err("Cancelled".to_string());
+        }
         for x in 0..orig_w as u32 {
             let fg = src_img.get_pixel(x, y);
             let a = (full_mask.get_pixel(x, y)[0] as f32 / 255.0_f32) * (fg[3] as f32 / 255.0_f32);
             if let Some(bg) = bg_rgb {
-                let r = (fg[0] as f32 * a + bg[0] as f32 * (1.0_f32 - a)).round().clamp(0.0, 255.0) as u8;
-                let g = (fg[1] as f32 * a + bg[1] as f32 * (1.0_f32 - a)).round().clamp(0.0, 255.0) as u8;
-                let b = (fg[2] as f32 * a + bg[2] as f32 * (1.0_f32 - a)).round().clamp(0.0, 255.0) as u8;
+                let r = (fg[0] as f32 * a + bg[0] as f32 * (1.0_f32 - a))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let g = (fg[1] as f32 * a + bg[1] as f32 * (1.0_f32 - a))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let b = (fg[2] as f32 * a + bg[2] as f32 * (1.0_f32 - a))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
                 out_img.put_pixel(x, y, image::Rgba([r, g, b, 255]));
             } else {
-                out_img.put_pixel(x, y, image::Rgba([fg[0], fg[1], fg[2], (a * 255.0_f32).round().clamp(0.0, 255.0) as u8]));
+                out_img.put_pixel(
+                    x,
+                    y,
+                    image::Rgba([
+                        fg[0],
+                        fg[1],
+                        fg[2],
+                        (a * 255.0_f32).round().clamp(0.0, 255.0) as u8,
+                    ]),
+                );
             }
         }
     }
+    if cancelled() {
+        return Err("Cancelled".to_string());
+    }
 
     let dest = unique_asset_path("processed_assets", "id_matte", "png");
-    out_img
-        .save(&dest)
-        .map_err(|e| format!("Failed to save processed PNG: {}", e))?;
+    if let Err(e) = out_img.save(&dest) {
+        let _ = std::fs::remove_file(&dest);
+        return Err(format!("Failed to save processed PNG: {}", e));
+    }
+    if cancelled() {
+        let _ = std::fs::remove_file(&dest);
+        return Err("Cancelled".to_string());
+    }
+    let dest_str = dest.to_string_lossy().to_string();
 
-    Ok(dest.to_string_lossy().to_string())
+    // Re-probe the saved PNG so callers can rely on its dimensions before replacing an element.
+    let probe_result = probe_image_dimensions(&dest_str);
+    if cancelled() {
+        let _ = std::fs::remove_file(&dest);
+        return Err("Cancelled".to_string());
+    }
+    match probe_result {
+        Some((pw, ph)) if pw == orig_w && ph == orig_h => Ok(dest_str),
+        Some((pw, ph)) => {
+            let _ = std::fs::remove_file(&dest);
+            Err(format!(
+                "Saved background-removal output has unexpected dimensions {}x{} (expected {}x{})",
+                pw, ph, orig_w, orig_h
+            ))
+        }
+        None => {
+            let _ = std::fs::remove_file(&dest);
+            Err("Saved background-removal output could not be re-probed".to_string())
+        }
+    }
+}
+
+/// Synchronous/no-cancel wrapper kept for existing callers.
+pub fn remove_background_onnx(image_path: &str, backdrop: IdBackdrop) -> Result<String, String> {
+    static NEVER_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    remove_background_onnx_with_cancel(image_path, backdrop, &NEVER_CANCEL)
 }
 
 #[cfg(test)]
@@ -2483,7 +2922,9 @@ mod tests {
 
     #[test]
     fn clipboard_dib_build_roundtrip_v5_and_v1() {
-        let rgba = vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 255, 255, 255, 255];
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 255, 255, 255, 255,
+        ];
         for v5 in [false, true] {
             let dib = build_clipboard_dib(2, 2, &rgba, v5).expect("build DIB");
             let (w, h, parsed) = parse_dib_to_rgba(&dib).expect("parse built DIB");
@@ -2513,8 +2954,14 @@ mod tests {
     fn svg_render_caps_huge_dimensions() {
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="100000"><rect width="100%" height="100%" fill="#ff0000"/></svg>"##;
         let (w, h, rgba) = render_svg_to_rgba(svg).expect("svg rendered");
-        assert!(w <= MAX_SVG_EDGE as usize && h <= MAX_SVG_EDGE as usize, "dims {w}x{h}");
-        assert!(w <= 2048 && h <= 2048, "default target should be capped at 2048, got {w}x{h}");
+        assert!(
+            w <= MAX_SVG_EDGE as usize && h <= MAX_SVG_EDGE as usize,
+            "dims {w}x{h}"
+        );
+        assert!(
+            w <= 2048 && h <= 2048,
+            "default target should be capped at 2048, got {w}x{h}"
+        );
         assert!(rgba.len() == w * h * 4);
         assert_eq!(&rgba[0..3], &[255, 0, 0]);
     }
@@ -2552,7 +2999,10 @@ mod tests {
         let path = temp_path("probe.bmp");
         let bmp = make_bmp(2, 2, 24, &[0u8; 16]);
         std::fs::write(&path, &bmp).expect("write bmp");
-        assert_eq!(probe_image_dimensions(&path.to_string_lossy()), Some((2, 2)));
+        assert_eq!(
+            probe_image_dimensions(&path.to_string_lossy()),
+            Some((2, 2))
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2562,12 +3012,132 @@ mod tests {
         // IID_IWICImagingFactory {EC5EC8A9-C395-4314-9C77-54D7A935FF70}
         assert_eq!(
             wic::IID_IWIC_IMAGING_FACTORY,
-            [0xa9, 0xc8, 0x5e, 0xec, 0x95, 0xc3, 0x14, 0x43, 0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70]
+            [
+                0xa9, 0xc8, 0x5e, 0xec, 0x95, 0xc3, 0x14, 0x43, 0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35,
+                0xff, 0x70
+            ]
         );
         // GUID_WICPixelFormat32bppRGBA {F5C7AD2D-6A8D-43DD-A7A8-A29935261AE9}
         assert_eq!(
             wic::GUID_WIC_PIXEL_FORMAT_32BPP_RGBA,
-            [0x2d, 0xad, 0xc7, 0xf5, 0x8d, 0x6a, 0xdd, 0x43, 0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a, 0xe9]
+            [
+                0x2d, 0xad, 0xc7, 0xf5, 0x8d, 0x6a, 0xdd, 0x43, 0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26,
+                0x1a, 0xe9
+            ]
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn select_paper_id_matches_closest_driver_size() {
+        let ids = [1u16, 14, 9, 8];
+        let sizes = [
+            WIN_POINT { x: 2159, y: 2794 }, // Letter
+            WIN_POINT { x: 2159, y: 3302 }, // 8.5 x 13
+            WIN_POINT { x: 2100, y: 2970 }, // A4
+            WIN_POINT { x: 2970, y: 4200 }, // A3
+        ];
+        assert_eq!(select_paper_id(&ids, &sizes, 2159, 3302), Some(14));
+        assert_eq!(select_paper_id(&ids, &sizes, 2100, 2970), Some(9));
+        assert_eq!(select_paper_id(&ids, &sizes, 2160, 3300), Some(14)); // within tolerance
+        assert_eq!(select_paper_id(&ids, &sizes, 1000, 1000), None);
+        assert_eq!(select_paper_id(&[], &sizes, 2100, 2970), None);
+        assert_eq!(select_paper_id(&ids, &[], 2100, 2970), None);
+    }
+
+    /// Uses the default printer's real PrintDlg DEVNAMES block (skips when no printer exists) to
+    /// exercise the DEVNAMES character-offset parsing and DeviceCapabilities path.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn printer_paper_lookup_handles_real_devnames() {
+        unsafe {
+            let mut pd: PRINTDLGW = std::mem::zeroed();
+            pd.lStructSize = std::mem::size_of::<PRINTDLGW>() as u32;
+            pd.Flags = 0x0000_0400; // PD_RETURNDEFAULT
+            if PrintDlgW(&mut pd) == 0 {
+                if !pd.hDevMode.is_null() {
+                    GlobalFree(pd.hDevMode);
+                }
+                if !pd.hDevNames.is_null() {
+                    GlobalFree(pd.hDevNames);
+                }
+                return;
+            }
+            let has_devnames = !pd.hDevNames.is_null();
+            if has_devnames {
+                let lookup = find_printer_paper_id_for_size(pd.hDevNames, 2159, 3302);
+                assert!(
+                    matches!(
+                        lookup,
+                        PrinterPaperLookup::Matched(_) | PrinterPaperLookup::NotInDriverTable
+                    ),
+                    "default printer DEVNAMES should be readable; got {:?}",
+                    lookup
+                );
+                if let PrinterPaperLookup::Matched(id) = lookup {
+                    assert!(id > 0);
+                }
+            }
+            if !pd.hDevMode.is_null() {
+                GlobalFree(pd.hDevMode);
+            }
+            if !pd.hDevNames.is_null() {
+                GlobalFree(pd.hDevNames);
+            }
+        }
+    }
+
+    #[test]
+    fn onnx_model_is_embedded_and_status_is_reported() {
+        assert!(
+            onnx_model_bytes() > 4_000_000,
+            "embedded u2netp.onnx is missing/too small"
+        );
+        assert_eq!(onnx_model_bytes(), EMBEDDED_U2NETP_ONNX.len());
+        let status = onnx_runtime_status();
+        assert!(
+            status.starts_with("ready") || status.starts_with("unavailable"),
+            "status: {status}"
+        );
+        assert!(status.contains("u2netp.onnx") || status.contains("unavailable"));
+    }
+
+    #[test]
+    fn onnx_cancel_before_start_returns_cancelled() {
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let err = remove_background_onnx_with_cancel(
+            "this-file-does-not-exist.png",
+            IdBackdrop::Transparent,
+            &cancel,
+        )
+        .expect_err("must be cancelled before loading");
+        assert_eq!(err, "Cancelled");
+    }
+
+    /// End-to-end ONNX matte on a tiny synthetic BMP; skipped when ORT cannot initialize.
+    #[test]
+    fn onnx_matte_output_is_validated_and_reprobeable() {
+        let status = onnx_runtime_status();
+        if !status.starts_with("ready") {
+            eprintln!("skipping ONNX end-to-end test: {status}");
+            return;
+        }
+        let input = temp_path("onnx_input.bmp");
+        let row_bytes = 48usize;
+        let bmp = make_bmp(16, 16, 24, &vec![160u8; 16 * row_bytes]);
+        std::fs::write(&input, &bmp).expect("write input bmp");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let result = remove_background_onnx_with_cancel(
+            &input.to_string_lossy(),
+            IdBackdrop::White,
+            &cancel,
+        );
+        let _ = std::fs::remove_file(&input);
+        let out_path = result.expect("background removal should succeed");
+        assert_eq!(probe_image_dimensions(&out_path), Some((16, 16)));
+        let (w, h, rgba) = load_image_bytes(&out_path).expect("output should load");
+        assert_eq!((w, h), (16, 16));
+        assert_eq!(rgba.len(), 16 * 16 * 4);
+        let _ = std::fs::remove_file(&out_path);
     }
 }

@@ -8,6 +8,7 @@ use std::time::Instant;
 
 const EDIT_SESSION_TEMP_ID: &str = "oxide_inspector_edit_session";
 const MODAL_WAS_OPEN_TEMP_ID: &str = "oxide_modal_was_open";
+const PAGE_RENAME_FOCUS_TEMP_ID: &str = "oxide_page_rename_focus_flag";
 const EDIT_KEY_PAGE_NUMBERING: u64 = u64::MAX - 1;
 const EDIT_KEY_ABOUT_AUTHOR: u64 = u64::MAX - 2;
 
@@ -25,6 +26,7 @@ fn truncate_for_toolbar(text: &str, max_chars: usize) -> String {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct DialogFlags {
+    recovery: bool,
     page_number: bool,
     insert_page: bool,
     print_setup: bool,
@@ -36,10 +38,14 @@ struct DialogFlags {
     about: bool,
     help: bool,
     pending_close: bool,
+    page_rename: bool,
+    data_merge: bool,
+    spread_preview: bool,
 }
 
 fn any_dialog_flag(flags: &DialogFlags) -> bool {
-    flags.page_number
+    flags.recovery
+        || flags.page_number
         || flags.insert_page
         || flags.print_setup
         || flags.print_layout_options
@@ -50,6 +56,92 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.about
         || flags.help
         || flags.pending_close
+        || flags.page_rename
+        || flags.data_merge
+        || flags.spread_preview
+}
+
+/// Drag-and-drop payload for reordering page thumbnails in the Pages deck.
+#[derive(Clone, Copy, Debug)]
+struct PageDragPayload {
+    from: usize,
+}
+
+/// One settled inspector edit (topbar or Properties deck) with the pre-edit state
+/// needed for single- and multi-selection undo.
+struct InspectorEditUndo {
+    primary_id: ElementId,
+    editing_master: bool,
+    page_id: u64,
+    before: LayoutElement,
+    after: LayoutElement,
+    /// When the edit came from an independent multi-selection, the pre-edit state of
+    /// every selected element (including the primary). `None` for single/group edits.
+    selected_before: Option<Vec<(ElementId, LayoutElement)>>,
+}
+
+/// Whether an inspector edit should propagate to all selected elements. A single
+/// grouped object is treated as one unit so its members keep their relative layout.
+fn inspector_propagates_to_selection(selected_count: usize, is_single_group: bool) -> bool {
+    selected_count > 1 && !is_single_group
+}
+
+/// Pair index into `imposition::spread_pairs(page_count)` for the active page.
+fn spread_preview_pair_index(active_page_idx: usize, page_count: usize) -> usize {
+    if page_count == 0 {
+        0
+    } else {
+        active_page_idx.min(page_count - 1) / 2
+    }
+}
+
+/// Landscape counterpart of a portrait target paper, used once when the user selects
+/// the saddle-stitch Booklet layout. Already-landscape targets are unchanged.
+fn booklet_landscape_target(paper: PageFormat) -> PageFormat {
+    let dim = paper.dimensions_pt();
+    if dim.x >= dim.y {
+        return paper;
+    }
+    match paper {
+        PageFormat::LetterPortrait => PageFormat::LetterLandscape,
+        PageFormat::FolioPortrait => PageFormat::FolioLandscape,
+        PageFormat::LegalPortrait => PageFormat::LegalLandscape,
+        PageFormat::A4Portrait => PageFormat::A4Landscape,
+        PageFormat::A3Portrait => PageFormat::A3Landscape,
+        // There is no TabloidLandscape preset; use the equivalent custom size.
+        PageFormat::Tabloid => PageFormat::Custom {
+            width_pt: dim.y,
+            height_pt: dim.x,
+        },
+        PageFormat::Custom {
+            width_pt,
+            height_pt,
+        } if height_pt > width_pt => PageFormat::Custom {
+            width_pt: height_pt,
+            height_pt: width_pt,
+        },
+        other => other,
+    }
+}
+
+/// Validates a page label for the rename dialog: non-empty after trimming.
+fn page_rename_valid_name(buffer: &str) -> Result<String, &'static str> {
+    let trimmed = buffer.trim();
+    if trimmed.is_empty() {
+        Err("Page name cannot be empty.")
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+/// Label for Print Setup's PDF image-quality combo box.
+fn pdf_quality_label(q: PdfJpegQuality) -> &'static str {
+    match q {
+        PdfJpegQuality::Auto => "Auto (DPI-based)",
+        PdfJpegQuality::Compact => "Compact (JPEG 80)",
+        PdfJpegQuality::High => "High (JPEG 92)",
+        PdfJpegQuality::Maximum => "Maximum (JPEG 100)",
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +204,11 @@ fn edit_session_should_snapshot(ctx: &egui::Context, key: EditSessionKey) -> boo
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::new(EDIT_SESSION_TEMP_ID),
-                EditSession { key, focus_id, created_frame: frame_nr },
+                EditSession {
+                    key,
+                    focus_id,
+                    created_frame: frame_nr,
+                },
             );
         });
     } else {
@@ -164,11 +260,20 @@ fn range_status_label(
 ) -> (String, Option<String>) {
     match result {
         Ok(indices) => (
-            format!("({} of {} {})", indices.len(), total_units, unit_name.to_lowercase()),
+            format!(
+                "({} of {} {})",
+                indices.len(),
+                total_units,
+                unit_name.to_lowercase()
+            ),
             None,
         ),
         Err(err) => (
-            format!("(invalid range — 0 of {} {})", total_units, unit_name.to_lowercase()),
+            format!(
+                "(invalid range — 0 of {} {})",
+                total_units,
+                unit_name.to_lowercase()
+            ),
             Some(err.clone()),
         ),
     }
@@ -192,13 +297,21 @@ fn pin_full_image_for_new_crop(
     // Same sanitisation order as the canvas renderer: single side <= 90%,
     // combined per axis <= 95%.
     let sanitize = |c: &ImageCrop| -> (f32, f32, f32, f32) {
-        let left = if c.left.is_finite() { c.left.clamp(0.0, 0.90) } else { 0.0 };
+        let left = if c.left.is_finite() {
+            c.left.clamp(0.0, 0.90)
+        } else {
+            0.0
+        };
         let right = if c.right.is_finite() {
             c.right.clamp(0.0, (0.95 - left).max(0.0))
         } else {
             0.0
         };
-        let top = if c.top.is_finite() { c.top.clamp(0.0, 0.90) } else { 0.0 };
+        let top = if c.top.is_finite() {
+            c.top.clamp(0.0, 0.90)
+        } else {
+            0.0
+        };
         let bottom = if c.bottom.is_finite() {
             c.bottom.clamp(0.0, (0.95 - top).max(0.0))
         } else {
@@ -226,7 +339,11 @@ fn pin_full_image_for_new_crop(
     // Local centre shift of the aperture (opposite edge stays fixed).
     let qx = ((new_l - new_r) - (old_l - old_r)) * full_w * 0.5_f32;
     let qy = ((new_t - new_b) - (old_t - old_b)) * full_h * 0.5_f32;
-    let rot = if rotation_deg.is_finite() { rotation_deg.to_radians() } else { 0.0 };
+    let rot = if rotation_deg.is_finite() {
+        rotation_deg.to_radians()
+    } else {
+        0.0
+    };
     let (sin, cos) = (rot.sin(), rot.cos());
     let c0 = rect0.center();
     // Rotation compensation (same as canvas crop_drag_update): keep the full
@@ -260,9 +377,11 @@ fn draw_modal_backdrop(ctx: &egui::Context, modal_open: bool) {
         .interactable(false)
         .show(ctx, |ui| {
             if modal_open {
-                ui.painter()
-                    .with_clip_rect(screen)
-                    .rect_filled(screen, 0.0_f32, egui::Color32::from_black_alpha(96));
+                ui.painter().with_clip_rect(screen).rect_filled(
+                    screen,
+                    0.0_f32,
+                    egui::Color32::from_black_alpha(96),
+                );
             }
         });
 }
@@ -270,6 +389,7 @@ fn draw_modal_backdrop(ctx: &egui::Context, modal_open: bool) {
 impl OxidePublisherApp {
     fn dialog_flags(&self) -> DialogFlags {
         DialogFlags {
+            recovery: self.show_recovery_prompt,
             page_number: self.show_page_number_dialog,
             insert_page: self.show_insert_page_dialog,
             print_setup: self.show_print_setup_dialog,
@@ -281,6 +401,9 @@ impl OxidePublisherApp {
             about: self.show_about_dialog,
             help: self.show_help_guide_dialog,
             pending_close: self.pending_close_tab_idx.is_some(),
+            page_rename: self.show_page_rename_dialog,
+            data_merge: self.show_data_merge_dialog,
+            spread_preview: self.show_spread_preview,
         }
     }
 
@@ -289,8 +412,21 @@ impl OxidePublisherApp {
     }
 
     /// Escape closes the topmost dialog / prompt. Returns true if something was closed.
+    /// The recovery prompt is mandatory (Recover / Discard only), so Escape is ignored there.
     fn cancel_top_dialog(&mut self) -> bool {
-        if self.show_help_guide_dialog {
+        if self.show_recovery_prompt {
+            false
+        } else if self.show_page_rename_dialog {
+            self.show_page_rename_dialog = false;
+            self.page_rename_buffer.clear();
+            true
+        } else if self.show_data_merge_dialog {
+            self.show_data_merge_dialog = false;
+            true
+        } else if self.show_spread_preview {
+            self.show_spread_preview = false;
+            true
+        } else if self.show_help_guide_dialog {
             self.show_help_guide_dialog = false;
             true
         } else if self.show_about_dialog {
@@ -325,6 +461,124 @@ impl OxidePublisherApp {
             true
         } else {
             false
+        }
+    }
+
+    /// Opens the page-rename modal prefilled with the page's current label.
+    fn begin_page_rename(&mut self, idx: usize) {
+        if let Some(page) = self.doc.pages.get(idx) {
+            self.page_rename_idx = idx;
+            self.page_rename_buffer = page.label.clone();
+            self.show_page_rename_dialog = true;
+        } else {
+            self.notify("That page no longer exists");
+        }
+    }
+
+    /// Opens the Spread Preview workflow window on a specific page's facing-page pair.
+    fn open_spread_preview_page(&mut self, page_idx: usize) {
+        self.spread_preview_idx = spread_preview_pair_index(page_idx, self.doc.pages.len());
+        self.show_spread_preview = true;
+    }
+
+    /// Opens the Spread Preview workflow window on the active page's facing-page pair.
+    fn open_spread_preview(&mut self) {
+        self.open_spread_preview_page(self.doc.active_page_idx);
+    }
+
+    /// Collects printer/driver/DEVMODE/ONNX diagnostics, writes them to the app-data folder,
+    /// notifies the path, and opens the report with the default text viewer.
+    fn run_print_diagnostics(&mut self) {
+        let report = print_diag::collect_print_diagnostics();
+        let path = app_data_path("print_diagnostics.txt");
+        match atomic_write_file(&path, report.as_bytes()) {
+            Ok(()) => {
+                let opened = open_path_in_default_app(path.to_string_lossy().as_ref());
+                if opened {
+                    self.notify(format!(
+                        "Print diagnostics saved and opened: {}",
+                        path.display()
+                    ));
+                } else {
+                    self.notify(format!(
+                        "Print diagnostics saved (could not open automatically): {}",
+                        path.display()
+                    ));
+                }
+            }
+            Err(err) => {
+                self.notify(format!("Could not write print diagnostics: {}", err));
+            }
+        }
+    }
+
+    /// Opens the crash log when present (written by the crash telemetry hook), otherwise
+    /// opens the app-data folder. Always reports the path that was opened.
+    fn open_crash_log_or_app_data(&mut self) {
+        let log_path = app_data_path("oxide_publisher_crash.log");
+        let (target, is_log) = if log_path.is_file() {
+            (log_path.clone(), true)
+        } else {
+            let dir = log_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            (dir, false)
+        };
+        let opened = open_path_in_default_app(target.to_string_lossy().as_ref());
+        let kind = if is_log {
+            "Crash log"
+        } else {
+            "Crash log not found; app data folder"
+        };
+        if opened {
+            self.notify(format!("{} opened: {}", kind, target.display()));
+        } else {
+            self.notify(format!(
+                "{} (could not open automatically): {}",
+                kind,
+                target.display()
+            ));
+        }
+    }
+
+    /// Propagates a settled inspector edit to the rest of an independent multi-selection
+    /// and pushes one pre-edit undo snapshot at the start of the edit session.
+    fn settle_inspector_edit(
+        &mut self,
+        ctx: &egui::Context,
+        edit: InspectorEditUndo,
+        propagate: bool,
+    ) {
+        if !layout_element_changed(&edit.before, &edit.after) {
+            return;
+        }
+        // Propagate on every changed frame of a session (e.g. each step of a slider drag),
+        // not only on the frame that opens the undo entry.
+        if propagate {
+            self.propagate_primary_edit_to_selection(
+                edit.primary_id,
+                &edit.before,
+                &edit.after,
+                edit.editing_master,
+            );
+        }
+        // Preflight can change during a continuing typing/drag session too (the snapshot only
+        // fires once, on the first changed frame).
+        self.preflight_dirty = true;
+        let key = EditSessionKey {
+            tab: self.active_tab_idx,
+            master: edit.editing_master,
+            page_id: edit.page_id,
+            elem_id: edit.primary_id,
+        };
+        if edit_session_should_snapshot(ctx, key) {
+            if let Some(before_list) = edit.selected_before {
+                self.push_selected_pre_edit_undo(before_list, edit.editing_master);
+            } else {
+                self.push_element_pre_edit_undo(edit.primary_id, edit.editing_master, edit.before);
+            }
         }
     }
 
@@ -433,7 +687,7 @@ impl eframe::App for OxidePublisherApp {
                     .any(|e| !matches!(e, egui::Event::PointerMoved(_)))
         });
 
-		// Promote fonts queued on the previous frame now that egui has rebuilt its font atlas
+        // Promote fonts queued on the previous frame now that egui has rebuilt its font atlas
         if !self.pending_font_families.is_empty() {
             for fam in self.pending_font_families.drain() {
                 self.valid_font_families.insert(fam);
@@ -450,7 +704,9 @@ impl eframe::App for OxidePublisherApp {
             };
             for elem in active_elems.values() {
                 if let ElementPayload::TextFrame { style, .. } = &elem.payload {
-                    if !style.font_family.is_empty() && !self.valid_font_families.contains(&style.font_family) {
+                    if !style.font_family.is_empty()
+                        && !self.valid_font_families.contains(&style.font_family)
+                    {
                         missing_fonts.push(style.font_family.clone());
                     }
                 }
@@ -458,6 +714,14 @@ impl eframe::App for OxidePublisherApp {
             for fam in missing_fonts {
                 self.ensure_font_loaded(ctx, &fam);
             }
+        }
+
+        // 1a. Drain completed background jobs early (PDF/N-up/batch/print/ONNX outcomes are
+        // applied on the UI thread, with notifications, before panels read document state).
+        self.poll_jobs(ctx);
+        let job_active = self.job_active();
+        if job_active {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
         if self.active_tool == ToolKind::Eyedropper {
@@ -470,7 +734,8 @@ impl eframe::App for OxidePublisherApp {
             if let Ok(mut pending) = self.pending_image_loads.lock() {
                 pending.remove(&res.cache_key);
             }
-            let color_img = egui::ColorImage::from_rgba_unmultiplied([res.width, res.height], &res.rgba);
+            let color_img =
+                egui::ColorImage::from_rgba_unmultiplied([res.width, res.height], &res.rgba);
             let tex_id = format!("{}::{:?}", res.cache_key.0, res.cache_key.1);
             let tex = ctx.load_texture(&tex_id, color_img, egui::TextureOptions::LINEAR);
             self.image_texture_cache.insert(res.cache_key, tex);
@@ -548,331 +813,435 @@ impl eframe::App for OxidePublisherApp {
         // context menu) is open, so shortcuts never mutate the document behind a popup.
         let background_popup_open = !modal_open && ctx.memory(|m| m.any_popup_open());
         if !modal_open && !background_popup_open {
-        // 3. F1 Quick Start & User Guide shortcut
-        if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
-            self.show_help_guide_dialog = true;
-        }
+            // 3. F1 Quick Start & User Guide shortcut
+            if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+                self.show_help_guide_dialog = true;
+            }
 
-        // Keyboard Shortcuts
-        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::S)) {
-            self.save_project_as();
-            self.clear_autosave_if_workspace_clean();
-        } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S)) {
-            self.save_project();
-            self.clear_autosave_if_workspace_clean();
-        }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::O)) { self.open_project(); }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::N)) {
-            self.new_document_tab(PublisherDocument::default(), "Created New Blank Document");
-        }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::W)) {
-            self.request_close_tab(self.active_tab_idx);
-        }
-        if self.tabs.len() > 1 && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Tab)) {
-            let backwards = ctx.input(|i| i.modifiers.shift);
-            let next_idx = if backwards {
-                if self.active_tab_idx == 0 { self.tabs.len() - 1 } else { self.active_tab_idx - 1 }
-            } else {
-                (self.active_tab_idx + 1) % self.tabs.len()
-            };
-            self.switch_to_tab(next_idx);
-        }
-        let is_typing = self.editing_text_id.is_some() || self.editing_table_cell.is_some() || ctx.wants_keyboard_input();
+            // Keyboard Shortcuts
+            if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::S)) {
+                self.save_project_as();
+                self.clear_autosave_if_workspace_clean();
+            } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S)) {
+                self.save_project();
+                self.clear_autosave_if_workspace_clean();
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::O)) {
+                self.open_project();
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::N)) {
+                self.new_document_tab(PublisherDocument::default(), "Created New Blank Document");
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::W)) {
+                self.request_close_tab(self.active_tab_idx);
+            }
+            if self.tabs.len() > 1
+                && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Tab))
+            {
+                let backwards = ctx.input(|i| i.modifiers.shift);
+                let next_idx = if backwards {
+                    if self.active_tab_idx == 0 {
+                        self.tabs.len() - 1
+                    } else {
+                        self.active_tab_idx - 1
+                    }
+                } else {
+                    (self.active_tab_idx + 1) % self.tabs.len()
+                };
+                self.switch_to_tab(next_idx);
+            }
+            let is_typing = self.editing_text_id.is_some()
+                || self.editing_table_cell.is_some()
+                || ctx.wants_keyboard_input();
 
-        // Process egui system clipboard events & inter-app sharing
-        let mut pasted_text_from_event = None;
-        let mut handled_copy_event = false;
-        let mut handled_cut_event = false;
-        let mut handled_paste_event = false;
-        let events = ctx.input(|i| i.events.clone());
-        for event in &events {
-            match event {
-                egui::Event::Copy => {
-                    if !is_typing {
-                        self.copy_selected(Some(ctx));
-                        handled_copy_event = true;
+            // Process egui system clipboard events & inter-app sharing
+            let mut pasted_text_from_event = None;
+            let mut handled_copy_event = false;
+            let mut handled_cut_event = false;
+            let mut handled_paste_event = false;
+            let events = ctx.input(|i| i.events.clone());
+            for event in &events {
+                match event {
+                    egui::Event::Copy => {
+                        if !is_typing {
+                            self.copy_selected(Some(ctx));
+                            handled_copy_event = true;
+                        }
                     }
-                }
-                egui::Event::Cut => {
-                    if !is_typing {
-                        self.cut_selected(Some(ctx));
-                        handled_cut_event = true;
+                    egui::Event::Cut => {
+                        if !is_typing {
+                            self.cut_selected(Some(ctx));
+                            handled_cut_event = true;
+                        }
                     }
-                }
-                egui::Event::Paste(text)
-                    if !is_typing => {
+                    egui::Event::Paste(text) if !is_typing => {
                         pasted_text_from_event = Some(text.clone());
                         handled_paste_event = true;
                     }
-                _ => {}
-            }
-        }
-
-        if let Some(p_text) = pasted_text_from_event {
-            self.paste_clipboard_content(Some(p_text));
-        }
-
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::E)) { self.export_pdf_to_file(true); }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::P)) { self.print_document(); }
-
-        if self.is_crop_mode && ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
-            self.is_crop_mode = false;
-            self.active_crop_handle = None;
-            self.crop_initial_full_rect = None;
-            self.notify("Crop Applied");
-        }
-
-        let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
-        if !is_typing {
-            if ctrl && ctx.input(|i| i.key_pressed(egui::Key::D)) {
-                self.duplicate_selected();
-            }
-            if ctrl && ctx.input(|i| i.key_pressed(egui::Key::A)) {
-                let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
-                self.selected_ids.clear();
-                for (&eid, elem) in &page.elements {
-                    let layer_ok = self.doc.layers.iter().find(|l| l.id == elem.layer_id).map(|l| l.visible && !l.locked).unwrap_or(true);
-                    if elem.visible && !elem.locked && layer_ok {
-                        self.selected_ids.insert(eid);
-                    }
+                    _ => {}
                 }
-                self.selected_id = self.selected_ids.iter().next_back().copied();
-                let count = self.selected_ids.len();
-                self.notify(format!("Selected All ({} objects)", count));
             }
-            if ctrl && ctx.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::G)) {
-                self.ungroup_selected();
-            } else if ctrl && ctx.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::G)) {
-                self.group_selected();
-            }
-            if !handled_copy_event && ctrl && ctx.input(|i| i.key_pressed(egui::Key::C)) {
-                self.copy_selected(Some(ctx));
-            }
-            if !handled_cut_event && ctrl && ctx.input(|i| i.key_pressed(egui::Key::X)) {
-                self.cut_selected(Some(ctx));
-            }
-            if !handled_paste_event && ctrl && ctx.input(|i| i.key_pressed(egui::Key::V)) {
-                self.paste_with_os_text();
-                handled_paste_event = true;
-            }
-        }
 
-        // Fallback for Windows: egui-winit swallows Ctrl+V when the OS clipboard
-        // holds an image (CF_DIB/PNG/CF_HDROP) without CF_UNICODETEXT.
-        #[cfg(target_os = "windows")]
-        {
-            if ctrl_v_poll_edge
-                && !handled_paste_event
-                && !is_typing
-                && ctx.input(|i| i.focused)
-                && !windows_clipboard_has_text()
+            if let Some(p_text) = pasted_text_from_event {
+                self.paste_clipboard_content(Some(p_text));
+            }
+
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::E)) {
+                self.export_pdf_to_file(true);
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::P)) {
+                self.print_document();
+            }
+
+            if self.is_crop_mode
+                && ctx
+                    .input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape))
             {
-                self.paste_clipboard_content(None);
+                self.is_crop_mode = false;
+                self.active_crop_handle = None;
+                self.crop_initial_full_rect = None;
+                self.notify("Crop Applied");
             }
-        }
 
-        if !is_typing {
-            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) { self.undo(); }
-            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Y)) { self.redo(); }
-            let ctrl_open_b = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && (i.key_pressed(egui::Key::OpenBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::OpenBracket, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift))));
-            let ctrl_close_b = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && (i.key_pressed(egui::Key::CloseBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::CloseBracket, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift))));
-            let ctrl_shift_open_b = ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && (i.key_pressed(egui::Key::OpenBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::OpenBracket, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift))));
-            let ctrl_shift_close_b = ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && (i.key_pressed(egui::Key::CloseBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::CloseBracket, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift))));
-            if ctrl_shift_close_b {
-                self.bring_to_front();
-            } else if ctrl_shift_open_b {
-                self.send_to_back();
-            } else if ctrl_open_b {
-                self.adjust_selected_font_size(-1.0_f32);
-            } else if ctrl_close_b {
-                self.adjust_selected_font_size(1.0_f32);
-            }
-            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Semicolon)) {
-                self.doc.guides.show_user_guides = !self.doc.guides.show_user_guides;
-                let msg = if self.doc.guides.show_user_guides { "Ruler Guidelines Shown (Ctrl+;)" } else { "Ruler Guidelines Hidden (Ctrl+;)" };
-                self.notify(msg);
-            }
-            // GIMP-Style Eyedropper Shortcut: 'I'
-            if ctx.input(|i| i.key_pressed(egui::Key::I)) {
-                if self.active_tool == ToolKind::Eyedropper {
-                    self.active_tool = ToolKind::Pointer;
-                    self.eyedropper_page_buffer = None;
-                    self.notify("Pointer Tool (V)");
-                } else {
-                    self.active_tool = ToolKind::Eyedropper;
-                    self.eyedropper_page_buffer = None;
-                    self.clear_transient_modes();
-                    self.notify("Eyedropper Tool (I): Click any element or image to pick color");
+            let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            if !is_typing {
+                if ctrl && ctx.input(|i| i.key_pressed(egui::Key::D)) {
+                    self.duplicate_selected();
                 }
-            }
-        }
-
-        // Return to Pointer on Escape from Eyedropper
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.active_tool == ToolKind::Eyedropper {
-            self.active_tool = ToolKind::Pointer;
-            self.eyedropper_loaded_color = None;
-            self.eyedropper_target = None;
-            self.eyedropper_page_buffer = None;
-            self.notify("Pointer Tool (V)");
-        }
-
-        // Drag & Drop Single or Multiple Image / .oxpub files directly onto the canvas
-        let (has_hovered, dropped_paths) = ctx.input(|i| {
-            let paths: Vec<std::path::PathBuf> = i
-                .raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| f.path.clone())
-                .collect();
-            (!i.raw.hovered_files.is_empty(), paths)
-        });
-        if has_hovered || !dropped_paths.is_empty() {
-            ctx.request_repaint();
-        }
-        if !dropped_paths.is_empty() {
-            self.handle_dropped_files(dropped_paths);
-        }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num0)) { self.first_frame_fit = true; }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num1)) { self.viewport.zoom = 1.0_f32; }
-        if !is_typing && ctx.input(|i| i.key_pressed(egui::Key::F2)) {
-            if let Some(id) = self.selected_id {
-                let kind = {
-                    let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
-                    page.elements.get(&id).map(|e| match e.payload {
-                        ElementPayload::TextFrame { .. } => 1u8,
-                        ElementPayload::Table { .. } => 2u8,
-                        _ => 0u8,
-                    }).unwrap_or(0u8)
-                };
-                if kind == 1 {
-                    self.snapshot_for_undo();
-                    self.editing_text_id = Some(id);
-                    self.just_started_text_edit = true;
-                    self.notify("Editing Text (Esc to finish)");
-                } else if kind == 2 {
-                    self.snapshot_for_undo();
-                    self.editing_table_cell = Some((id, 0, 0));
-                    self.just_started_table_edit = true;
-                    self.notify("Editing Table Cell (Tab to next, Esc to finish)");
-                }
-            }
-        }
-        
-        // SAFE KEYBOARD SHORTCUTS: Only trigger when not typing in inline text editor!
-        if !ctx.wants_keyboard_input() && self.editing_text_id.is_none() && self.editing_table_cell.is_none() {
-            // Delete key: deletes selected element OR selected guideline
-            if ctx.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
-                if let Some(g_idx) = self.selected_user_guide.take() {
-                    if g_idx < self.doc.user_guides.len() {
-                        self.snapshot_for_undo();
-                        self.doc.user_guides.remove(g_idx);
-                        self.notify("Deleted Guideline");
-                    }
-                } else {
-                    self.delete_selected();
-                }
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
-                if self.is_crop_mode {
-                    self.is_crop_mode = false;
-                    self.notify("Crop Applied");
-                }
-                self.selected_user_guide = None;
-            }
-            let no_ctrl_alt = !ctx.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.alt);
-            let shift_only = no_ctrl_alt && ctx.input(|i| i.modifiers.shift);
-            let plain_key = no_ctrl_alt && !ctx.input(|i| i.modifiers.shift);
-
-            if no_ctrl_alt && ctx.input(|i| i.key_pressed(egui::Key::Home)) { self.bring_to_front(); }
-            if no_ctrl_alt && ctx.input(|i| i.key_pressed(egui::Key::End)) { self.send_to_back(); }
-            if shift_only && ctx.input(|i| i.key_pressed(egui::Key::H)) { self.flip_selected_horizontal(); }
-            if shift_only && ctx.input(|i| i.key_pressed(egui::Key::V)) { self.flip_selected_vertical(); }
-            if plain_key {
-                if ctx.input(|i| i.key_pressed(egui::Key::V)) {
-                    self.active_tool = ToolKind::Pointer;
-                    self.eyedropper_page_buffer = None;
-                    self.notify("Pointer / Select Tool (V)");
-                } else if ctx.input(|i| i.key_pressed(egui::Key::H)) {
-                    self.active_tool = ToolKind::Hand;
-                    self.clear_transient_modes();
-                    self.notify("Hand / Pan Tool (H)");
-                } else if ctx.input(|i| i.key_pressed(egui::Key::T)) {
-                    self.active_tool = ToolKind::TextFrame;
-                    self.clear_transient_modes();
-                    self.notify("Text Frame Tool (T)");
-                } else if ctx.input(|i| i.key_pressed(egui::Key::P)) {
-                    self.active_tool = ToolKind::PictureFrame;
-                    self.clear_transient_modes();
-                    self.notify("Picture Frame Tool (P)");
-                } else if ctx.input(|i| i.key_pressed(egui::Key::G)) {
-                    self.active_tool = ToolKind::Table;
-                    self.clear_transient_modes();
-                    self.notify("Table Grid Tool (G)");
-                } else if ctx.input(|i| i.key_pressed(egui::Key::R)) {
-                    self.active_tool = ToolKind::Rectangle;
-                    self.clear_transient_modes();
-                    self.notify("Rectangle Tool (R)");
-                } else if ctx.input(|i| i.key_pressed(egui::Key::O)) {
-                    self.active_tool = ToolKind::Ellipse;
-                    self.clear_transient_modes();
-                    self.notify("Ellipse / Circle Tool (O)");
-                } else if ctx.input(|i| i.key_pressed(egui::Key::L)) {
-                    self.active_tool = ToolKind::Line;
-                    self.clear_transient_modes();
-                    self.notify("Line Tool (L)");
-                }
-            }
-        }
-
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Backslash)) { self.show_right_sidebar = !self.show_right_sidebar; }
-        if !is_typing && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::M)) {
-            self.doc.editing_master_page = !self.doc.editing_master_page;
-            self.select_single(None);
-            self.editing_text_id = None;
-            self.editing_table_cell = None;
-            self.eyedropper_page_buffer = None;
-            self.clear_transient_modes();
-            self.notify(if self.doc.editing_master_page { "Entered Master Page View" } else { "Returned to Normal View" });
-        }
-
-        // Keyboard Arrow Nudging
-        if let Some(id) = self.selected_id {
-            if !ctx.wants_keyboard_input() && self.editing_text_id.is_none() && self.editing_table_cell.is_none() {
-                let (k_l, k_r, k_u, k_d, shift) = ctx.input(|i| (
-                    i.key_pressed(egui::Key::ArrowLeft),
-                    i.key_pressed(egui::Key::ArrowRight),
-                    i.key_pressed(egui::Key::ArrowUp),
-                    i.key_pressed(egui::Key::ArrowDown),
-                    i.modifiers.shift,
-                ));
-                if k_l || k_r || k_u || k_d {
-                    let can_nudge = {
-                        let page = if self.doc.editing_master_page { &self.doc.master_page } else { &self.doc.pages[self.doc.active_page_idx] };
-                        page.elements.get(&id).map(|e| {
-                            let layer_locked = self.doc.layers.iter().find(|l| l.id == e.layer_id).map(|l| l.locked).unwrap_or(false);
-                            !e.locked && !layer_locked
-                        }).unwrap_or(false)
+                if ctrl && ctx.input(|i| i.key_pressed(egui::Key::A)) {
+                    let page = if self.doc.editing_master_page {
+                        &self.doc.master_page
+                    } else {
+                        &self.doc.pages[self.doc.active_page_idx]
                     };
-                    if can_nudge {
+                    self.selected_ids.clear();
+                    for (&eid, elem) in &page.elements {
+                        let layer_ok = self
+                            .doc
+                            .layers
+                            .iter()
+                            .find(|l| l.id == elem.layer_id)
+                            .map(|l| l.visible && !l.locked)
+                            .unwrap_or(true);
+                        if elem.visible && !elem.locked && layer_ok {
+                            self.selected_ids.insert(eid);
+                        }
+                    }
+                    self.selected_id = self.selected_ids.iter().next_back().copied();
+                    let count = self.selected_ids.len();
+                    self.notify(format!("Selected All ({} objects)", count));
+                }
+                if ctrl && ctx.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::G)) {
+                    self.ungroup_selected();
+                } else if ctrl && ctx.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::G)) {
+                    self.group_selected();
+                }
+                if !handled_copy_event && ctrl && ctx.input(|i| i.key_pressed(egui::Key::C)) {
+                    self.copy_selected(Some(ctx));
+                }
+                if !handled_cut_event && ctrl && ctx.input(|i| i.key_pressed(egui::Key::X)) {
+                    self.cut_selected(Some(ctx));
+                }
+                if !handled_paste_event && ctrl && ctx.input(|i| i.key_pressed(egui::Key::V)) {
+                    self.paste_with_os_text();
+                    handled_paste_event = true;
+                }
+            }
+
+            // Fallback for Windows: egui-winit swallows Ctrl+V when the OS clipboard
+            // holds an image (CF_DIB/PNG/CF_HDROP) without CF_UNICODETEXT.
+            #[cfg(target_os = "windows")]
+            {
+                if ctrl_v_poll_edge
+                    && !handled_paste_event
+                    && !is_typing
+                    && ctx.input(|i| i.focused)
+                    && !windows_clipboard_has_text()
+                {
+                    self.paste_clipboard_content(None);
+                }
+            }
+
+            if !is_typing {
+                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
+                    self.undo();
+                }
+                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Y)) {
+                    self.redo();
+                }
+                let ctrl_open_b = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && (i.key_pressed(egui::Key::OpenBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::OpenBracket, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift))));
+                let ctrl_close_b = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && (i.key_pressed(egui::Key::CloseBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::CloseBracket, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift))));
+                let ctrl_shift_open_b = ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && (i.key_pressed(egui::Key::OpenBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::OpenBracket, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift))));
+                let ctrl_shift_close_b = ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && (i.key_pressed(egui::Key::CloseBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::CloseBracket, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift))));
+                if ctrl_shift_close_b {
+                    self.bring_to_front();
+                } else if ctrl_shift_open_b {
+                    self.send_to_back();
+                } else if ctrl_open_b {
+                    self.adjust_selected_font_size(-1.0_f32);
+                } else if ctrl_close_b {
+                    self.adjust_selected_font_size(1.0_f32);
+                }
+                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Semicolon)) {
+                    self.doc.guides.show_user_guides = !self.doc.guides.show_user_guides;
+                    let msg = if self.doc.guides.show_user_guides {
+                        "Ruler Guidelines Shown (Ctrl+;)"
+                    } else {
+                        "Ruler Guidelines Hidden (Ctrl+;)"
+                    };
+                    self.notify(msg);
+                }
+                // GIMP-Style Eyedropper Shortcut: 'I'
+                if ctx.input(|i| i.key_pressed(egui::Key::I)) {
+                    if self.active_tool == ToolKind::Eyedropper {
+                        self.active_tool = ToolKind::Pointer;
+                        self.eyedropper_page_buffer = None;
+                        self.notify("Pointer Tool (V)");
+                    } else {
+                        self.active_tool = ToolKind::Eyedropper;
+                        self.eyedropper_page_buffer = None;
+                        self.clear_transient_modes();
+                        self.notify(
+                            "Eyedropper Tool (I): Click any element or image to pick color",
+                        );
+                    }
+                }
+            }
+
+            // Return to Pointer on Escape from Eyedropper
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                && self.active_tool == ToolKind::Eyedropper
+            {
+                self.active_tool = ToolKind::Pointer;
+                self.eyedropper_loaded_color = None;
+                self.eyedropper_target = None;
+                self.eyedropper_page_buffer = None;
+                self.notify("Pointer Tool (V)");
+            }
+
+            // Drag & Drop Single or Multiple Image / .oxpub files directly onto the canvas
+            let (has_hovered, dropped_paths) = ctx.input(|i| {
+                let paths: Vec<std::path::PathBuf> = i
+                    .raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect();
+                (!i.raw.hovered_files.is_empty(), paths)
+            });
+            if has_hovered || !dropped_paths.is_empty() {
+                ctx.request_repaint();
+            }
+            if !dropped_paths.is_empty() {
+                self.handle_dropped_files(dropped_paths);
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num0)) {
+                self.first_frame_fit = true;
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num1)) {
+                self.viewport.zoom = 1.0_f32;
+            }
+            if !is_typing && ctx.input(|i| i.key_pressed(egui::Key::F2)) {
+                if let Some(id) = self.selected_id {
+                    let kind = {
+                        let page = if self.doc.editing_master_page {
+                            &self.doc.master_page
+                        } else {
+                            &self.doc.pages[self.doc.active_page_idx]
+                        };
+                        page.elements
+                            .get(&id)
+                            .map(|e| match e.payload {
+                                ElementPayload::TextFrame { .. } => 1u8,
+                                ElementPayload::Table { .. } => 2u8,
+                                _ => 0u8,
+                            })
+                            .unwrap_or(0u8)
+                    };
+                    if kind == 1 {
                         self.snapshot_for_undo();
-                        let step = if shift { 10.0_f32 } else { 1.0_f32 };
-                        let mut nudge_ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
-                        if !nudge_ids.contains(&id) { nudge_ids.push(id); }
-                        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
-                        for nid in nudge_ids {
-                            if let Some(elem) = page.elements.get_mut(&nid) {
-                                if !elem.locked {
-                                    if k_l { elem.x -= step; }
-                                    if k_r { elem.x += step; }
-                                    if k_u { elem.y -= step; }
-                                    if k_d { elem.y += step; }
+                        self.editing_text_id = Some(id);
+                        self.just_started_text_edit = true;
+                        self.notify("Editing Text (Esc to finish)");
+                    } else if kind == 2 {
+                        self.snapshot_for_undo();
+                        self.editing_table_cell = Some((id, 0, 0));
+                        self.just_started_table_edit = true;
+                        self.notify("Editing Table Cell (Tab to next, Esc to finish)");
+                    }
+                }
+            }
+
+            // SAFE KEYBOARD SHORTCUTS: Only trigger when not typing in inline text editor!
+            if !ctx.wants_keyboard_input()
+                && self.editing_text_id.is_none()
+                && self.editing_table_cell.is_none()
+            {
+                // Delete key: deletes selected element OR selected guideline
+                if ctx.input(|i| {
+                    i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)
+                }) {
+                    if let Some(g_idx) = self.selected_user_guide.take() {
+                        if g_idx < self.doc.user_guides.len() {
+                            self.snapshot_for_undo();
+                            self.doc.user_guides.remove(g_idx);
+                            self.notify("Deleted Guideline");
+                        }
+                    } else {
+                        self.delete_selected();
+                    }
+                }
+                if ctx
+                    .input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter))
+                {
+                    if self.is_crop_mode {
+                        self.is_crop_mode = false;
+                        self.notify("Crop Applied");
+                    }
+                    self.selected_user_guide = None;
+                }
+                let no_ctrl_alt =
+                    !ctx.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.alt);
+                let shift_only = no_ctrl_alt && ctx.input(|i| i.modifiers.shift);
+                let plain_key = no_ctrl_alt && !ctx.input(|i| i.modifiers.shift);
+
+                if no_ctrl_alt && ctx.input(|i| i.key_pressed(egui::Key::Home)) {
+                    self.bring_to_front();
+                }
+                if no_ctrl_alt && ctx.input(|i| i.key_pressed(egui::Key::End)) {
+                    self.send_to_back();
+                }
+                if shift_only && ctx.input(|i| i.key_pressed(egui::Key::H)) {
+                    self.flip_selected_horizontal();
+                }
+                if shift_only && ctx.input(|i| i.key_pressed(egui::Key::V)) {
+                    self.flip_selected_vertical();
+                }
+                if plain_key {
+                    if ctx.input(|i| i.key_pressed(egui::Key::V)) {
+                        self.active_tool = ToolKind::Pointer;
+                        self.eyedropper_page_buffer = None;
+                        self.notify("Pointer / Select Tool (V)");
+                    } else if ctx.input(|i| i.key_pressed(egui::Key::H)) {
+                        self.active_tool = ToolKind::Hand;
+                        self.clear_transient_modes();
+                        self.notify("Hand / Pan Tool (H)");
+                    } else if ctx.input(|i| i.key_pressed(egui::Key::T)) {
+                        self.active_tool = ToolKind::TextFrame;
+                        self.clear_transient_modes();
+                        self.notify("Text Frame Tool (T)");
+                    } else if ctx.input(|i| i.key_pressed(egui::Key::P)) {
+                        self.active_tool = ToolKind::PictureFrame;
+                        self.clear_transient_modes();
+                        self.notify("Picture Frame Tool (P)");
+                    } else if ctx.input(|i| i.key_pressed(egui::Key::G)) {
+                        self.active_tool = ToolKind::Table;
+                        self.clear_transient_modes();
+                        self.notify("Table Grid Tool (G)");
+                    } else if ctx.input(|i| i.key_pressed(egui::Key::R)) {
+                        self.active_tool = ToolKind::Rectangle;
+                        self.clear_transient_modes();
+                        self.notify("Rectangle Tool (R)");
+                    } else if ctx.input(|i| i.key_pressed(egui::Key::O)) {
+                        self.active_tool = ToolKind::Ellipse;
+                        self.clear_transient_modes();
+                        self.notify("Ellipse / Circle Tool (O)");
+                    } else if ctx.input(|i| i.key_pressed(egui::Key::L)) {
+                        self.active_tool = ToolKind::Line;
+                        self.clear_transient_modes();
+                        self.notify("Line Tool (L)");
+                    }
+                }
+            }
+
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Backslash)) {
+                self.show_right_sidebar = !self.show_right_sidebar;
+            }
+            if !is_typing && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::M)) {
+                self.doc.editing_master_page = !self.doc.editing_master_page;
+                self.select_single(None);
+                self.editing_text_id = None;
+                self.editing_table_cell = None;
+                self.eyedropper_page_buffer = None;
+                self.clear_transient_modes();
+                self.notify(if self.doc.editing_master_page {
+                    "Entered Master Page View"
+                } else {
+                    "Returned to Normal View"
+                });
+            }
+
+            // Keyboard Arrow Nudging
+            if let Some(id) = self.selected_id {
+                if !ctx.wants_keyboard_input()
+                    && self.editing_text_id.is_none()
+                    && self.editing_table_cell.is_none()
+                {
+                    let (k_l, k_r, k_u, k_d, shift) = ctx.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::ArrowLeft),
+                            i.key_pressed(egui::Key::ArrowRight),
+                            i.key_pressed(egui::Key::ArrowUp),
+                            i.key_pressed(egui::Key::ArrowDown),
+                            i.modifiers.shift,
+                        )
+                    });
+                    if k_l || k_r || k_u || k_d {
+                        let can_nudge = {
+                            let page = if self.doc.editing_master_page {
+                                &self.doc.master_page
+                            } else {
+                                &self.doc.pages[self.doc.active_page_idx]
+                            };
+                            page.elements
+                                .get(&id)
+                                .map(|e| {
+                                    let layer_locked = self
+                                        .doc
+                                        .layers
+                                        .iter()
+                                        .find(|l| l.id == e.layer_id)
+                                        .map(|l| l.locked)
+                                        .unwrap_or(false);
+                                    !e.locked && !layer_locked
+                                })
+                                .unwrap_or(false)
+                        };
+                        if can_nudge {
+                            self.snapshot_for_undo();
+                            let step = if shift { 10.0_f32 } else { 1.0_f32 };
+                            let mut nudge_ids: Vec<ElementId> =
+                                self.selected_ids.iter().copied().collect();
+                            if !nudge_ids.contains(&id) {
+                                nudge_ids.push(id);
+                            }
+                            let page = if self.doc.editing_master_page {
+                                &mut self.doc.master_page
+                            } else {
+                                &mut self.doc.pages[self.doc.active_page_idx]
+                            };
+                            for nid in nudge_ids {
+                                if let Some(elem) = page.elements.get_mut(&nid) {
+                                    if !elem.locked {
+                                        if k_l {
+                                            elem.x -= step;
+                                        }
+                                        if k_r {
+                                            elem.x += step;
+                                        }
+                                        if k_u {
+                                            elem.y -= step;
+                                        }
+                                        if k_d {
+                                            elem.y += step;
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
         } // if !modal_open
 
         // --------------------------------------------------------------------
@@ -982,8 +1351,23 @@ impl eframe::App for OxidePublisherApp {
                             self.notify("Cleared CSV Data Merge");
                             ui.close_menu();
                         }
+                    if ui.button("🗂 Data Merge & Batch Export...").on_hover_text("Preview CSV rows and export one PDF per row into an output folder").clicked() {
+                        self.show_data_merge_dialog = true;
+                        ui.close_menu();
+                    }
                     ui.separator();
-                    if ui.button(if self.print_setup_settings.layout_mode != PrintLayoutMode::OnePagePerSheet { "📑 Export PDF (Multi-Up Tiled Layout) (Ctrl+E)..." } else { "📑 Export PDF (Single Page) (Ctrl+E)..." }).clicked() {
+                    let export_label = match self.print_setup_settings.layout_mode {
+                        PrintLayoutMode::OnePagePerSheet => "📑 Export PDF (Single Page) (Ctrl+E)...",
+                        PrintLayoutMode::Booklet => "📑 Export Booklet PDF (Ctrl+E)...",
+                        PrintLayoutMode::MultipleCopiesPerSheet | PrintLayoutMode::MultiplePagesPerSheet => {
+                            "📑 Export PDF (Multi-Up Tiled Layout) (Ctrl+E)..."
+                        }
+                    };
+                    if ui
+                        .add_enabled(!job_active, egui::Button::new(export_label))
+                        .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
+                        .clicked()
+                    {
                         self.export_pdf_to_file(true);
                         ui.close_menu();
                     }
@@ -991,25 +1375,22 @@ impl eframe::App for OxidePublisherApp {
                         self.open_print_setup_dialog();
                         ui.close_menu();
                     }
-                    if ui.button("📑 Export Single Page PDF (1:1)...").clicked() {
-                        let raw_title = self.doc.title.trim_end_matches(".oxpub").trim_end_matches(".pdf");
-                        let def_name = format!("{}_single.pdf", raw_title);
-                        if let Some(export_path) = save_pdf_file_dialog(&def_name) {
-                            let dpi = self.print_setup_settings.print_dpi;
-                            match NativePdfExport::build_pdf_stream(&self.doc, self.export_crop_marks, dpi) {
-                                Ok(pdf_bytes) => match std::fs::write(&export_path, &pdf_bytes) {
-                                    Ok(_) => {
-                                        let sz_kb = pdf_bytes.len() as f32 / 1024.0_f32;
-                                        self.notify(format!(
-                                            "Saved PDF (Single Page, rasterized at {:.0} DPI): {} ({:.1} KB)",
-                                            dpi, export_path, sz_kb
-                                        ));
-                                    }
-                                    Err(e) => self.notify(format!("Failed to save PDF: {}", e)),
-                                },
-                                Err(err) => self.notify(format!("PDF export failed: {}", err)),
-                            }
-                        }
+                    if ui
+                        .add_enabled(!job_active, egui::Button::new("📑 Export Single Pages PDF (1:1 per page)..."))
+                        .on_hover_text("Exports every document page 1:1, ignoring multi-up/booklet layout. In One Page per Sheet layout, the print range applies; otherwise all pages are exported.")
+                        .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
+                        .clicked()
+                    {
+                        self.export_single_pages_pdf_to_file(true);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("🩺 Print Diagnostics...").on_hover_text("Collect printer, driver, DEVMODE and runtime diagnostics into print_diagnostics.txt and open the report").clicked() {
+                        self.run_print_diagnostics();
+                        ui.close_menu();
+                    }
+                    if ui.button("🗂 Open Crash Log / App Data").on_hover_text("Open the crash log if present, otherwise the Oxide Studio Publisher app-data folder").clicked() {
+                        self.open_crash_log_or_app_data();
                         ui.close_menu();
                     }
                     ui.separator();
@@ -1229,6 +1610,10 @@ impl eframe::App for OxidePublisherApp {
                         self.notify(if !is_master { "Entered Master Page View" } else { "Returned to Normal View" });
                         ui.close_menu();
                     }
+                    if ui.button("📖 Spread Preview...").on_hover_text("Preview the facing-page pair around the active page").clicked() {
+                        self.open_spread_preview();
+                        ui.close_menu();
+                    }
                     ui.separator();
                     if ui.button("⛶ Fit Page to Window (Ctrl+0)").clicked() {
                         self.first_frame_fit = true;
@@ -1269,6 +1654,10 @@ impl eframe::App for OxidePublisherApp {
                     }
                     if ui.button("⎘ Duplicate Current Page").clicked() {
                         self.page_duplicate(self.doc.active_page_idx);
+                        ui.close_menu();
+                    }
+                    if ui.button("✎ Rename Page...").on_hover_text("Rename the active page (also available from the Pages deck)").clicked() {
+                        self.begin_page_rename(self.doc.active_page_idx);
                         ui.close_menu();
                     }
                     if ui.button("▲ Move Current Page Up").clicked() {
@@ -1357,6 +1746,15 @@ impl eframe::App for OxidePublisherApp {
                         self.show_about_dialog = true;
                         ui.close_menu();
                     }
+                    ui.separator();
+                    if ui.button("🩺 Print Diagnostics...").on_hover_text("Save printer/driver/DEVMODE/runtime diagnostics to print_diagnostics.txt and open the report").clicked() {
+                        self.run_print_diagnostics();
+                        ui.close_menu();
+                    }
+                    if ui.button("🗂 Open Crash Log / App Data").on_hover_text("Open the crash log if present, otherwise the app-data folder").clicked() {
+                        self.open_crash_log_or_app_data();
+                        ui.close_menu();
+                    }
                 });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1408,16 +1806,33 @@ impl eframe::App for OxidePublisherApp {
                         ui.spacing_mut().item_spacing.x = 4.0_f32;
                         for idx in 0..tab_count {
                             let is_active = idx == self.active_tab_idx;
-                            let is_dirty = if is_active { active_dirty } else { self.tabs[idx].is_dirty };
+                            let is_dirty = if is_active {
+                                active_dirty
+                            } else {
+                                self.tabs[idx].is_dirty
+                            };
                             let title = self.tab_display_title(idx);
                             let hover_path = if is_active {
-                                self.current_project_path.clone().unwrap_or_else(|| title.clone())
+                                self.current_project_path
+                                    .clone()
+                                    .unwrap_or_else(|| title.clone())
                             } else {
-                                self.tabs[idx].current_project_path.clone().unwrap_or_else(|| title.clone())
+                                self.tabs[idx]
+                                    .current_project_path
+                                    .clone()
+                                    .unwrap_or_else(|| title.clone())
                             };
-                            let label_str = if is_dirty { format!("● {}", title) } else { title };
+                            let label_str = if is_dirty {
+                                format!("● {}", title)
+                            } else {
+                                title
+                            };
 
-                            let tab_fill = if is_active { pal.deck_bg } else { egui::Color32::TRANSPARENT };
+                            let tab_fill = if is_active {
+                                pal.deck_bg
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
                             let tab_stroke = if is_active {
                                 egui::Stroke::new(1.0_f32, pal.accent)
                             } else {
@@ -1433,27 +1848,48 @@ impl eframe::App for OxidePublisherApp {
                                     ui.horizontal(|ui| {
                                         let txt = egui::RichText::new(&label_str)
                                             .size(11.0_f32)
-                                            .font(if is_active { semibold_font(11.0_f32) } else { egui::FontId::proportional(11.0_f32) })
-                                            .color(if is_active { pal.accent } else { pal.text_main });
-                                        let lbl_resp = ui.add(egui::Label::new(txt).sense(egui::Sense::click()))
-                                            .on_hover_text(format!("{}\n(Middle-click to close)", hover_path));
+                                            .font(if is_active {
+                                                semibold_font(11.0_f32)
+                                            } else {
+                                                egui::FontId::proportional(11.0_f32)
+                                            })
+                                            .color(if is_active {
+                                                pal.accent
+                                            } else {
+                                                pal.text_main
+                                            });
+                                        let lbl_resp = ui
+                                            .add(egui::Label::new(txt).sense(egui::Sense::click()))
+                                            .on_hover_text(format!(
+                                                "{}\n(Middle-click to close)",
+                                                hover_path
+                                            ));
                                         if lbl_resp.clicked() {
                                             tab_to_select = Some(idx);
                                         }
                                         if lbl_resp.middle_clicked() {
                                             tab_to_close = Some(idx);
                                         }
-                                        let close_btn = egui::Button::new(egui::RichText::new("×").size(11.0_f32).color(pal.text_muted))
-                                            .frame(false)
-                                            .min_size(egui::vec2(14.0_f32, 14.0_f32));
-                                        if ui.add(close_btn).on_hover_text("Close tab (Ctrl+W)").clicked() {
+                                        let close_btn = egui::Button::new(
+                                            egui::RichText::new("×")
+                                                .size(11.0_f32)
+                                                .color(pal.text_muted),
+                                        )
+                                        .frame(false)
+                                        .min_size(egui::vec2(14.0_f32, 14.0_f32));
+                                        if ui
+                                            .add(close_btn)
+                                            .on_hover_text("Close tab (Ctrl+W)")
+                                            .clicked()
+                                        {
                                             tab_to_close = Some(idx);
                                         }
                                     });
                                 });
                         }
 
-                        if ui.button(egui::RichText::new("＋").size(11.5_f32))
+                        if ui
+                            .button(egui::RichText::new("＋").size(11.5_f32))
                             .on_hover_text("New Blank Document Tab (Ctrl+N)")
                             .clicked()
                         {
@@ -1482,7 +1918,7 @@ impl eframe::App for OxidePublisherApp {
         let mut top_font_to_load: Option<String> = None;
         let mut topbar_add_page = false;
         let mut topbar_clear_editing_text = false;
-        let mut topbar_undo: Option<(ElementId, bool, u64, LayoutElement, LayoutElement)> = None;
+        let mut topbar_undo: Option<InspectorEditUndo> = None;
         let track_topbar_edit = !modal_open && edit_input_this_frame;
 
         egui::TopBottomPanel::top("top_tier2_context_strip").show(ctx, |ui| {
@@ -1498,6 +1934,13 @@ impl eframe::App for OxidePublisherApp {
             ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
             ui.horizontal_wrapped(|ui| {
                 let topbar_master = self.doc.editing_master_page;
+                // A grouped object is one logical unit; keep its members' relative layout. Any
+                // selection containing group members stays primary-only (app enforces this too).
+                let topbar_single_group = self.is_selection_single_group();
+                let topbar_has_group = self.selected_id.map(|id| self.doc.element_groups.contains_key(&id)).unwrap_or(false)
+                    || self.selected_ids.iter().any(|id| self.doc.element_groups.contains_key(id));
+                let topbar_multi = track_topbar_edit
+                    && inspector_propagates_to_selection(self.selected_ids.len(), topbar_single_group || topbar_has_group);
                 let page = if topbar_master { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
                 let topbar_page_id = page.id;
                 let u = self.doc.unit_system;
@@ -1508,6 +1951,11 @@ impl eframe::App for OxidePublisherApp {
                 }
 
                 if let Some(id) = self.selected_id {
+                    let topbar_selected_before = if topbar_multi {
+                        Some(multi_edit::capture_selected_before(page, &self.selected_ids, id))
+                    } else {
+                        None
+                    };
                     if let Some(elem) = page.elements.get_mut(&id) {
                         // Snapshot lazily: only clone on frames that can actually edit, and only
                         // push an undo entry if the element really changed (see post-panel settle).
@@ -1524,8 +1972,13 @@ impl eframe::App for OxidePublisherApp {
                             };
                             ui.label(egui::RichText::new(grp_tag).size(10.5_f32).color(egui::Color32::from_rgb(16, 150, 90)));
                             if self.selected_ids.len() > 1 {
-                                ui.label(egui::RichText::new("· edits apply to primary only").size(10.0_f32).color(pal.text_muted))
-                                    .on_hover_text("Topbar and Properties inspector edits change only the primary element. Canvas drags, palette colors, align/duplicate/delete and transform commands apply to all selected objects.");
+                                if topbar_single_group || topbar_has_group {
+                                    ui.label(egui::RichText::new("· grouped: edits apply to primary only").size(10.0_f32).color(pal.text_muted))
+                                        .on_hover_text("A single grouped object keeps its members' relative layout: topbar/Properties edits change the primary object only. Drag the group on canvas or use Arrange to transform the whole group.");
+                                } else {
+                                    ui.label(egui::RichText::new("· edits apply to all selected").size(10.0_f32).color(pal.text_muted))
+                                        .on_hover_text("Topbar and Properties geometry, opacity and matching-payload style/fill edits are applied to every unlocked selected object. Mixed payload kinds receive geometry/opacity only; table cells/dimensions, text content and image paths are never copied.");
+                                }
                             }
                             if self.selected_ids.len() > 1 && !all_one_grp && ui.button("⊞ Group").on_hover_text("Group selected objects (Ctrl+G)").clicked() {
                                 triggered_action = Some(DtpAction::GroupSelected);
@@ -1675,7 +2128,6 @@ impl eframe::App for OxidePublisherApp {
                                 ui.add(egui::DragValue::new(&mut style.font_size).speed(0.5_f32).clamp_range(6.0..=144.0).suffix(" pt"));
                                 let is_shrink = style.auto_shrink_to_fit;
                                 if ui.selectable_label(is_shrink, "⚡ Fit").on_hover_text("⚡ Auto-Shrink to Fit: Automatically scale down font size when text overflows frame boundaries").clicked() {
-                                    
                                     style.auto_shrink_to_fit = !is_shrink;
                                     ui.ctx().request_repaint();
                                 }
@@ -2003,7 +2455,14 @@ impl eframe::App for OxidePublisherApp {
                         if ui.button("⎘ Duplicate").clicked() { triggered_action = Some(DtpAction::Duplicate); }
                         if ui.button("🗑 Delete").clicked() { triggered_action = Some(DtpAction::Delete); }
                         if let Some(before) = elem_before {
-                            topbar_undo = Some((id, topbar_master, topbar_page_id, before, elem.clone()));
+                            topbar_undo = Some(InspectorEditUndo {
+                                primary_id: id,
+                                editing_master: topbar_master,
+                                page_id: topbar_page_id,
+                                before,
+                                after: elem.clone(),
+                                selected_before: topbar_selected_before,
+                            });
                         }
                     }
                 } else {
@@ -2024,14 +2483,11 @@ impl eframe::App for OxidePublisherApp {
         });
 
         // Settle inspector edits: compare pre/post so exactly one pre-edit snapshot is pushed per
-        // typing / dragging session (and none for no-op focus/click events).
-        if let Some((eid, master, page_id, before, after)) = topbar_undo {
-            if layout_element_changed(&before, &after) {
-                let key = EditSessionKey { tab: self.active_tab_idx, master, page_id, elem_id: eid };
-                if edit_session_should_snapshot(ctx, key) {
-                    self.push_element_pre_edit_undo(eid, master, before);
-                }
-            }
+        // typing / dragging session (and none for no-op focus/click events). Independent
+        // multi-selections propagate the primary edit to every selected element first.
+        if let Some(edit) = topbar_undo {
+            let propagate = edit.selected_before.is_some();
+            self.settle_inspector_edit(ctx, edit, propagate);
         }
         if topbar_clear_editing_text {
             self.editing_text_id = None;
@@ -2163,8 +2619,14 @@ impl eframe::App for OxidePublisherApp {
 
         if let Some(tool) = dbl_insert_tool {
             match tool {
-                ToolKind::Rectangle => self.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle"),
-                ToolKind::RoundedRect => self.insert_shape_direct(ShapeKind::RoundedRect { corner_radius: 16.0 }, "Rounded Rectangle"),
+                ToolKind::Rectangle => self
+                    .insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle"),
+                ToolKind::RoundedRect => self.insert_shape_direct(
+                    ShapeKind::RoundedRect {
+                        corner_radius: 16.0,
+                    },
+                    "Rounded Rectangle",
+                ),
                 ToolKind::Ellipse => self.insert_shape_direct(ShapeKind::Ellipse, "Circle"),
                 ToolKind::Triangle => self.insert_shape_direct(ShapeKind::Triangle, "Triangle"),
                 ToolKind::Diamond => self.insert_shape_direct(ShapeKind::Diamond, "Diamond"),
@@ -2176,7 +2638,9 @@ impl eframe::App for OxidePublisherApp {
                 ToolKind::Cloud => self.insert_shape_direct(ShapeKind::Cloud, "Cloud"),
                 ToolKind::Line => self.insert_shape_direct(ShapeKind::Line, "Line"),
                 ToolKind::Arrow => self.insert_shape_direct(ShapeKind::Arrow, "Arrow Right"),
-                ToolKind::DimensionLine => self.insert_shape_direct(ShapeKind::DimensionLine, "Dimension Line"),
+                ToolKind::DimensionLine => {
+                    self.insert_shape_direct(ShapeKind::DimensionLine, "Dimension Line")
+                }
                 ToolKind::TextFrame => self.insert_body_text(),
                 ToolKind::Table => self.insert_table_direct(3, 3),
                 ToolKind::PictureFrame => {
@@ -2205,7 +2669,13 @@ impl eframe::App for OxidePublisherApp {
                                 image_path: None,
                                 effective_dpi: 300,
                                 caption: "Image Asset".into(),
-                                stroke: StrokeStyle { color: [175, 185, 200, 255], width: 1.5_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                                stroke: StrokeStyle {
+                                    color: [175, 185, 200, 255],
+                                    width: 1.5_f32,
+                                    dashed: false,
+                                    dotted: false,
+                                    dash_pattern: DashPattern::Solid,
+                                },
                                 fill: FillStyle::Solid([245, 248, 252, 255]),
                                 corner_radius: 0.0_f32,
                                 shadow: ShadowEffect::default(),
@@ -2216,7 +2686,11 @@ impl eframe::App for OxidePublisherApp {
                                 lock_aspect_ratio: true,
                             },
                         };
-                        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                        let page = if self.doc.editing_master_page {
+                            &mut self.doc.master_page
+                        } else {
+                            &mut self.doc.pages[self.doc.active_page_idx]
+                        };
                         page.elements.insert(new_id, elem);
                         self.select_single(Some(new_id));
                         self.notify("Inserted Picture Frame");
@@ -2238,7 +2712,10 @@ impl eframe::App for OxidePublisherApp {
                     self.eyedropper_page_buffer = None;
                     self.notify("Eyedropper Tool (I): Click any element or image to pick color");
                 }
-                t => self.notify(format!("{:?} Tool Active: Click or drag on canvas to place", t)),
+                t => self.notify(format!(
+                    "{:?} Tool Active: Click or drag on canvas to place",
+                    t
+                )),
             }
         }
 
@@ -2252,7 +2729,7 @@ impl eframe::App for OxidePublisherApp {
         let mut sb_table_action: Option<DtpAction> = None;
         let mut clear_editing_text_id = false;
         let mut sb_lock_changed: Option<(ElementId, bool)> = None;
-        let mut sb_undo: Option<(ElementId, bool, u64, LayoutElement, LayoutElement)> = None;
+        let mut sb_undo: Option<InspectorEditUndo> = None;
         let track_sb_edit = !modal_open && edit_input_this_frame;
         if self.show_right_sidebar {
             egui::SidePanel::right("right_dtp_sidebar")
@@ -2283,16 +2760,33 @@ impl eframe::App for OxidePublisherApp {
                         match self.active_deck {
                             SidebarDeck::Properties => {
                                 let sb_master = self.doc.editing_master_page;
+                                // A grouped object is one logical unit; keep its members' relative
+                                // layout. Any selection containing group members stays primary-only.
+                                let sb_single_group = self.is_selection_single_group();
+                                let sb_has_group = self.selected_id.map(|id| self.doc.element_groups.contains_key(&id)).unwrap_or(false)
+                                    || self.selected_ids.iter().any(|id| self.doc.element_groups.contains_key(id));
+                                let selected_count = self.selected_ids.len();
+                                let sb_multi = track_sb_edit
+                                    && inspector_propagates_to_selection(selected_count, sb_single_group || sb_has_group);
                                 let page = if sb_master { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
                                 let sb_page_id = page.id;
-                                let selected_count = self.selected_ids.len();
                                 if let Some(id) = self.selected_id {
+                                    let sb_selected_before = if sb_multi {
+                                        Some(multi_edit::capture_selected_before(page, &self.selected_ids, id))
+                                    } else {
+                                        None
+                                    };
                                     if let Some(elem) = page.elements.get_mut(&id) {
                                         let sb_elem_before = if track_sb_edit { Some(elem.clone()) } else { None };
                                         ui.heading(egui::RichText::new(&elem.name).size(13.0_f32).font(semibold_font(13.0_f32)));
                                         if selected_count > 1 {
-                                            ui.label(egui::RichText::new(format!("Editing primary element only ({} selected)", selected_count)).size(10.5_f32).color(pal.text_muted))
-                                                .on_hover_text("Properties edits change only the primary element. Canvas drags, palette colors, align/duplicate/delete and transform commands apply to all selected objects.");
+                                            if sb_single_group || sb_has_group {
+                                                ui.label(egui::RichText::new(format!("Grouped selection ({}): editing primary only", selected_count)).size(10.5_f32).color(pal.text_muted))
+                                                    .on_hover_text("A single grouped object keeps its members' relative layout: Properties edits change the primary object only. Drag the group on canvas or use Arrange to transform the whole group.");
+                                            } else {
+                                                ui.label(egui::RichText::new(format!("Editing primary + {} selected", selected_count.saturating_sub(1))).size(10.5_f32).color(pal.text_muted))
+                                                    .on_hover_text("Properties geometry, opacity and matching-payload style/fill edits are applied to every unlocked selected object. Mixed payload kinds receive geometry/opacity only; table cells/dimensions, text content and image paths are never copied.");
+                                            }
                                         }
                                         ui.separator();
 
@@ -2882,7 +3376,14 @@ impl eframe::App for OxidePublisherApp {
                                             }
                                         }
                                         if let Some(before) = sb_elem_before {
-                                            sb_undo = Some((id, sb_master, sb_page_id, before, elem.clone()));
+                                            sb_undo = Some(InspectorEditUndo {
+                                                primary_id: id,
+                                                editing_master: sb_master,
+                                                page_id: sb_page_id,
+                                                before,
+                                                after: elem.clone(),
+                                                selected_before: sb_selected_before,
+                                            });
                                         }
                                     }
                                 } else {
@@ -2957,6 +3458,8 @@ impl eframe::App for OxidePublisherApp {
                             }
                             SidebarDeck::Pages => {
                                 let mut page_action: Option<PagePanelAction> = None;
+                                let mut page_rename_request: Option<usize> = None;
+                                let mut page_reorder_request: Option<(usize, usize)> = None;
                                 let mut rendered_thumb_this_frame = false;
                                 let total_p = self.doc.pages.len();
                                 self.selected_page_indices.retain(|&i| i < total_p);
@@ -2973,7 +3476,7 @@ impl eframe::App for OxidePublisherApp {
                                 ui.horizontal(|ui| {
                                     ui.heading(egui::RichText::new(format!("Pages ({})", total_p)).size(13.0_f32).font(semibold_font(13.0_f32)));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.button(egui::RichText::new("📑 Insert Pages...").size(11.0_f32))
+                                        if ui.button(egui::RichText::new("📑 Insert...").size(11.0_f32))
                                             .on_hover_text("Open Insert Page Dialog (Add, duplicate, or position multiple pages)")
                                             .clicked()
                                         {
@@ -2983,11 +3486,27 @@ impl eframe::App for OxidePublisherApp {
                                             self.insert_page_position_mode = 0;
                                             self.show_insert_page_dialog = true;
                                         }
-                                        if ui.button(egui::RichText::new("➕ New Blank").size(11.0_f32))
+                                        if ui.button(egui::RichText::new("➕ New").size(11.0_f32))
                                             .on_hover_text("Quick Add 1 Blank Page at End")
                                             .clicked()
                                         {
                                             page_action = Some(PagePanelAction::AddBlankAfter(total_p.saturating_sub(1)));
+                                        }
+                                        if total_p > 0
+                                            && ui
+                                                .button(egui::RichText::new("📖").size(12.0_f32))
+                                                .on_hover_text("Spread Preview (facing pages around the active page)")
+                                                .clicked()
+                                        {
+                                            self.open_spread_preview();
+                                        }
+                                        if total_p > 0
+                                            && ui
+                                                .button(egui::RichText::new("✎").size(12.0_f32))
+                                                .on_hover_text("Rename Current Page...")
+                                                .clicked()
+                                        {
+                                            page_rename_request = Some(self.doc.active_page_idx);
                                         }
                                     });
                                 });
@@ -3045,8 +3564,19 @@ impl eframe::App for OxidePublisherApp {
                                     }).unwrap_or_else(|| format!("Page {}", p_idx + 1));
 
                                     let card_resp = ui.group(|ui| {
-                                        // Header Row: Badge, Page Title & Publisher Action Buttons
+                                        // Header Row: Drag Grip, Badge, Page Title & Publisher Action Buttons
                                         ui.horizontal(|ui| {
+                                            let grip_resp = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new("⋮⋮")
+                                                            .size(11.0_f32)
+                                                            .color(pal.text_muted),
+                                                    )
+                                                    .sense(egui::Sense::drag()),
+                                                )
+                                                .on_hover_text("Drag to reorder page — drop above or below another page card");
+                                            grip_resp.dnd_set_drag_payload(PageDragPayload { from: p_idx });
                                             let badge_resp = ui.add(
                                                 egui::Label::new(
                                                     egui::RichText::new(format!("[{}]", p_idx + 1))
@@ -3111,8 +3641,11 @@ impl eframe::App for OxidePublisherApp {
 
                                         ui.add_space(2.0_f32);
 
-                                        // Thumbnail Card with Paper Drop Shadow
-                                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(thumb_w, thumb_h), egui::Sense::click());
+                                        // Thumbnail Card with Paper Drop Shadow. Dragging the thumbnail
+                                        // (or the header grip) starts a page-reorder drag; a plain
+                                        // click still selects the page.
+                                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(thumb_w, thumb_h), egui::Sense::click_and_drag());
+                                        resp.dnd_set_drag_payload(PageDragPayload { from: p_idx });
                                         if resp.clicked() {
                                             let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
                                             let shift = ui.input(|i| i.modifiers.shift);
@@ -3137,6 +3670,15 @@ impl eframe::App for OxidePublisherApp {
                                                 ui.label(egui::RichText::new(format!("Page {}: {}", p_idx + 1, page_label)).font(semibold_font(11.0_f32)).color(pal.accent));
                                                 ui.separator();
                                             }
+                                            if total_p > 0 && ui.button("✎ Rename Page...").clicked() {
+                                                page_rename_request = Some(p_idx);
+                                                ui.close_menu();
+                                            }
+                                            if total_p > 0 && ui.button("📖 Spread Preview...").on_hover_text("Preview the facing-page pair around this page").clicked() {
+                                                self.open_spread_preview_page(p_idx);
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
                                             if ui.button("➕ Insert Pages (Multi-Page Dialog)...").clicked() {
                                                 self.insert_page_target_idx = p_idx;
                                                 self.insert_page_count = 1;
@@ -3283,6 +3825,12 @@ impl eframe::App for OxidePublisherApp {
                                         if is_active {
                                             ui.add_space(2.0_f32);
                                             ui.horizontal_wrapped(|ui| {
+                                                if ui.button("✎ Rename").on_hover_text("Rename this page").clicked() {
+                                                    page_rename_request = Some(p_idx);
+                                                }
+                                                if ui.button("📖 Spread").on_hover_text("Preview facing pages around this page").clicked() {
+                                                    self.open_spread_preview_page(p_idx);
+                                                }
                                                 if ui.button("⎘ Duplicate").on_hover_text("Duplicate current page").clicked() {
                                                     page_action = Some(PagePanelAction::Duplicate(p_idx));
                                                 }
@@ -3302,6 +3850,42 @@ impl eframe::App for OxidePublisherApp {
                                             });
                                         }
                                     }).response;
+
+                                    // Drag-and-drop reorder: paint a drop line and call page_reorder on release.
+                                    let drag_hover = card_resp.dnd_hover_payload::<PageDragPayload>().is_some();
+                                    let drag_drop = card_resp.dnd_release_payload::<PageDragPayload>();
+                                    if drag_hover {
+                                        let pointer_y = ui
+                                            .ctx()
+                                            .pointer_interact_pos()
+                                            .or_else(|| ui.ctx().pointer_hover_pos())
+                                            .map(|p| p.y)
+                                            .unwrap_or(card_resp.rect.center().y);
+                                        let drop_after = pointer_y > card_resp.rect.center().y;
+                                        let line_y = if drop_after {
+                                            card_resp.rect.bottom()
+                                        } else {
+                                            card_resp.rect.top()
+                                        };
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(card_resp.rect.left() + 2.0_f32, line_y),
+                                                egui::pos2(card_resp.rect.right() - 2.0_f32, line_y),
+                                            ],
+                                            egui::Stroke::new(2.5_f32, pal.accent),
+                                        );
+                                        if let Some(dropped) = drag_drop {
+                                            let mut to = if drop_after { p_idx + 1 } else { p_idx };
+                                            if dropped.from < to {
+                                                to = to.saturating_sub(1);
+                                            }
+                                            to = to.min(total_p.saturating_sub(1));
+                                            if dropped.from < total_p && dropped.from != to {
+                                                page_reorder_request = Some((dropped.from, to));
+                                            }
+                                        }
+                                    }
+
                                     if self.scroll_to_page_idx == Some(p_idx) {
                                         let align = if p_idx + 1 >= total_p { egui::Align::BOTTOM } else { egui::Align::Center };
                                         ui.scroll_to_rect(card_resp.rect.expand2(egui::vec2(0.0_f32, 14.0_f32)), Some(align));
@@ -3356,6 +3940,12 @@ impl eframe::App for OxidePublisherApp {
                                         self.page_rename(idx, label);
                                     }
                                     None => {}
+                                }
+                                if let Some(idx) = page_rename_request {
+                                    self.begin_page_rename(idx);
+                                }
+                                if let Some((from, to)) = page_reorder_request {
+                                    self.page_reorder(from, to);
                                 }
                                 if self.scroll_to_page_idx.is_some() {
                                     ctx.request_repaint();
@@ -3470,7 +4060,10 @@ impl eframe::App for OxidePublisherApp {
                                             PreflightSeverity::Info => "ℹ",
                                         };
                                         let page_tag = if issue.is_master {
-                                            "Master".to_string()
+                                            // Master text overset is reported per real page (tokens like
+                                            // {#serial} can fit early pages but overflow later ones);
+                                            // non-text master issues are reported once at page 1.
+                                            format!("Master · P{}", issue.page_index + 1)
                                         } else {
                                             format!("P{}", issue.page_index + 1)
                                         };
@@ -3486,7 +4079,12 @@ impl eframe::App for OxidePublisherApp {
                                 }
                                 if let Some((p_idx, elem_id, detail, is_master)) = jump_to_issue {
                                     if is_master {
-                                        // Master-page issues live on the master page; switch into master view.
+                                        // Master-page issues live on the master page; switch into master
+                                        // view ON the reported page so canvas token expansion (e.g.
+                                        // {#serial}/CSV) matches the page where the issue occurred.
+                                        if p_idx < self.doc.pages.len() {
+                                            self.doc.active_page_idx = p_idx;
+                                        }
                                         self.doc.editing_master_page = true;
                                         self.select_single(elem_id);
                                         self.editing_text_id = None;
@@ -3508,44 +4106,31 @@ impl eframe::App for OxidePublisherApp {
                                 ui.separator();
                                 ui.checkbox(&mut self.export_crop_marks, "Include Commercial Crop & Bleed Marks");
                                 ui.add_space(4.0_f32);
-                                if ui.button("📑 Export PDF (Single Pages)")
-                                    .on_hover_text("Rasterized at the print DPI (Win32 GDI+) and saved as a PDF 1.7 file")
+                                if ui
+                                    .add_enabled(!job_active, egui::Button::new("📑 Export PDF (Single Pages)"))
+                                    .on_hover_text("Exports every page 1:1 as a PDF via a background job. In One Page per Sheet layout the print range applies; in N-up/Booklet layouts all document pages are exported. Quality/vector options come from Print Setup.")
+                                    .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
                                     .clicked()
                                 {
-                                    let raw_title = self.doc.title.trim_end_matches(".oxpub").trim_end_matches(".pdf");
-                                    let def_name = format!("{}.pdf", raw_title);
-                                    if let Some(export_path) = save_pdf_file_dialog(&def_name) {
-                                        let dpi = self.print_setup_settings.print_dpi;
-                                        match NativePdfExport::build_pdf_stream(&self.doc, self.export_crop_marks, dpi) {
-                                            Ok(pdf_bytes) => match std::fs::write(&export_path, &pdf_bytes) {
-                                                Ok(_) => {
-                                                    let sz_kb = pdf_bytes.len() as f32 / 1024.0_f32;
-                                                    let opened = open_path_in_default_app(&export_path);
-                                                    self.notify(format!(
-                                                        "Saved PDF (Single Pages, rasterized at {:.0} DPI): {} ({:.1} KB){}",
-                                                        dpi,
-                                                        export_path,
-                                                        sz_kb,
-                                                        if opened { "" } else { " — could not open automatically" }
-                                                    ));
-                                                }
-                                                Err(e) => self.notify(format!("Failed to save PDF: {}", e)),
-                                            },
-                                            Err(err) => self.notify(format!("PDF export failed: {}", err)),
-                                        }
-                                    }
+                                    self.export_single_pages_pdf_to_file(true);
                                 }
 
                                 ui.add_space(6.0_f32);
                                 ui.separator();
-                                ui.heading(egui::RichText::new("Multi-Up Tiled Imposition").size(12.0_f32).font(semibold_font(12.0_f32)).color(pal.accent));
+                                let is_booklet_deck = self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet;
+                                ui.heading(egui::RichText::new(if is_booklet_deck { "Booklet Imposition (2-Up Sides)" } else { "Multi-Up Tiled Imposition" }).size(12.0_f32).font(semibold_font(12.0_f32)).color(pal.accent));
                                 let grid_summary = self.print_setup_settings.calculate_grid(&self.doc);
                                 ui.label(egui::RichText::new(format!("Sheet: {}", self.print_setup_settings.target_paper.label())).font(semibold_font(11.0_f32)));
-                                ui.label(format!("Fitted Grid: {} × {} = {} tiles/sheet", grid_summary.cols, grid_summary.rows, grid_summary.tiles_per_sheet));
+                                if self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet {
+                                    ui.label(format!("Booklet: 2 pages per side — {} side(s) total", grid_summary.total_sheets));
+                                } else {
+                                    ui.label(format!("Fitted Grid: {} × {} = {} tiles/sheet", grid_summary.cols, grid_summary.rows, grid_summary.tiles_per_sheet));
+                                }
                                 let mode_str = match self.print_setup_settings.layout_mode {
                                     PrintLayoutMode::OnePagePerSheet => "One page per sheet",
                                     PrintLayoutMode::MultipleCopiesPerSheet => "Multiple copies of single page",
                                     PrintLayoutMode::MultiplePagesPerSheet => "Multiple pages per sheet (N-Up)",
+                                    PrintLayoutMode::Booklet => "Saddle-stitch booklet (2-up sides; print duplex)",
                                 };
                                 ui.label(format!("Mode: {}", mode_str));
                                 ui.add_space(4.0_f32);
@@ -3553,14 +4138,24 @@ impl eframe::App for OxidePublisherApp {
                                     self.open_print_setup_dialog();
                                 }
                                 let range_check = self.print_setup_settings.validate_page_range(grid_summary.total_sheets);
+                                let tiled_export_label = if is_booklet_deck { "📑 Export Booklet PDF" } else { "📑 Export Tiled PDF" };
+                                let print_sheets_label = if is_booklet_deck { "🖨 Print Sides" } else { "🖨 Print Sheets" };
                                 ui.horizontal(|ui| {
-                                    if ui.button("📑 Export Tiled PDF").clicked() {
+                                    if ui
+                                        .add_enabled(!job_active, egui::Button::new(tiled_export_label))
+                                        .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
+                                        .clicked()
+                                    {
                                         match &range_check {
                                             Ok(_) => self.export_nup_pdf_to_file(),
                                             Err(err) => self.notify(format!("Cannot export: {}", err)),
                                         }
                                     }
-                                    if ui.button("🖨 Print Sheets").clicked() {
+                                    if ui
+                                        .add_enabled(!job_active, egui::Button::new(print_sheets_label))
+                                        .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
+                                        .clicked()
+                                    {
                                         match &range_check {
                                             Ok(_) => self.print_nup_document(),
                                             Err(err) => self.notify(format!("Cannot print: {}", err)),
@@ -3574,20 +4169,21 @@ impl eframe::App for OxidePublisherApp {
         }
 
         // Settle sidebar edits: one pre-edit snapshot per typing/drag session, never per frame.
-        if let Some((eid, master, page_id, before, after)) = sb_undo {
-            if layout_element_changed(&before, &after) {
-                let key = EditSessionKey { tab: self.active_tab_idx, master, page_id, elem_id: eid };
-                if edit_session_should_snapshot(ctx, key) {
-                    self.push_element_pre_edit_undo(eid, master, before);
-                }
-            }
+        // Independent multi-selections propagate the primary edit and undo all selected elements.
+        if let Some(edit) = sb_undo {
+            let propagate = edit.selected_before.is_some();
+            self.settle_inspector_edit(ctx, edit, propagate);
         }
         if clear_editing_text_id {
             self.editing_text_id = None;
         }
         if let Some((lid, now_locked)) = sb_lock_changed {
             self.snapshot_for_undo();
-            let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
             if let Some(elem) = page.elements.get_mut(&lid) {
                 elem.locked = now_locked;
             }
@@ -3756,43 +4352,86 @@ impl eframe::App for OxidePublisherApp {
         // --------------------------------------------------------------------
         // BOTTOM STATUS BAR (LibreOffice Draw Figure 4 & Figure 17 Standard)
         // --------------------------------------------------------------------
-        egui::TopBottomPanel::bottom("bottom_status_bar").exact_height(24.0_f32).show(ctx, |ui| {
-            if modal_open {
-                ui.set_enabled(false);
-            }
-            ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(format!("Page {} of {}", self.doc.active_page_idx + 1, self.doc.pages.len())).size(11.0_f32));
-                ui.separator();
-
-                if let Some(msg) = &self.status_notification {
-                    if msg.1.elapsed().as_secs_f32() < 4.0_f32 {
-                        ui.label(egui::RichText::new(&msg.0).size(11.0_f32).color(pal.accent).font(semibold_font(11.0_f32)));
-                        ui.separator();
-                    }
+        egui::TopBottomPanel::bottom("bottom_status_bar")
+            .exact_height(24.0_f32)
+            .show(ctx, |ui| {
+                if modal_open {
+                    ui.set_enabled(false);
                 }
-
-                let u = self.doc.unit_system;
-                ui.label(egui::RichText::new(format!("Cursor: X: {}  Y: {}", u.format(self.mouse_doc_pos.x), u.format(self.mouse_doc_pos.y))).size(11.0_f32).color(pal.text_muted));
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Inches, "in");
-                    ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Millimeters, "mm");
-                    ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Points, "pt");
-
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Page {} of {}",
+                            self.doc.active_page_idx + 1,
+                            self.doc.pages.len()
+                        ))
+                        .size(11.0_f32),
+                    );
                     ui.separator();
-                    let pct = (self.viewport.zoom * 100.0_f32).round() as u32;
-                    ui.label(egui::RichText::new(format!("{}%", pct)).size(11.0_f32).font(semibold_font(11.0_f32)));
-                    if ui.button("+").clicked() { self.viewport.zoom = (self.viewport.zoom * 1.15_f32).clamp(0.15_f32, 6.0_f32); }
-                    ui.add(egui::Slider::new(&mut self.viewport.zoom, 0.2_f32..=4.0_f32).show_value(false));
-                    if ui.button("-").clicked() { self.viewport.zoom = (self.viewport.zoom * 0.85_f32).clamp(0.15_f32, 6.0_f32); }
 
-                    ui.separator();
-                    if ui.button("⛶ Fit Page").on_hover_text("Fit page into window (Ctrl+0)").clicked() {
-                        self.first_frame_fit = true;
+                    if let Some(msg) = &self.status_notification {
+                        if msg.1.elapsed().as_secs_f32() < 4.0_f32 {
+                            ui.label(
+                                egui::RichText::new(&msg.0)
+                                    .size(11.0_f32)
+                                    .color(pal.accent)
+                                    .font(semibold_font(11.0_f32)),
+                            );
+                            ui.separator();
+                        }
                     }
+
+                    let u = self.doc.unit_system;
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Cursor: X: {}  Y: {}",
+                            u.format(self.mouse_doc_pos.x),
+                            u.format(self.mouse_doc_pos.y)
+                        ))
+                        .size(11.0_f32)
+                        .color(pal.text_muted),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Inches, "in");
+                        ui.selectable_value(
+                            &mut self.doc.unit_system,
+                            UnitSystem::Millimeters,
+                            "mm",
+                        );
+                        ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Points, "pt");
+
+                        ui.separator();
+                        let pct = (self.viewport.zoom * 100.0_f32).round() as u32;
+                        ui.label(
+                            egui::RichText::new(format!("{}%", pct))
+                                .size(11.0_f32)
+                                .font(semibold_font(11.0_f32)),
+                        );
+                        if ui.button("+").clicked() {
+                            self.viewport.zoom =
+                                (self.viewport.zoom * 1.15_f32).clamp(0.15_f32, 6.0_f32);
+                        }
+                        ui.add(
+                            egui::Slider::new(&mut self.viewport.zoom, 0.2_f32..=4.0_f32)
+                                .show_value(false),
+                        );
+                        if ui.button("-").clicked() {
+                            self.viewport.zoom =
+                                (self.viewport.zoom * 0.85_f32).clamp(0.15_f32, 6.0_f32);
+                        }
+
+                        ui.separator();
+                        if ui
+                            .button("⛶ Fit Page")
+                            .on_hover_text("Fit page into window (Ctrl+0)")
+                            .clicked()
+                        {
+                            self.first_frame_fit = true;
+                        }
+                    });
                 });
             });
-        });
 
         // --------------------------------------------------------------------
         // CENTRAL PASTEBOARD VIEWPORT & INTERACTIVE CANVAS
@@ -3812,7 +4451,11 @@ impl eframe::App for OxidePublisherApp {
         if self.show_page_number_dialog {
             let mut open = true;
             // Snapshot page-numbering changes once per typing/drag session (pre/post compare).
-            let pn_before = if edit_input_this_frame { Some(self.doc.page_numbering) } else { None };
+            let pn_before = if edit_input_this_frame {
+                Some(self.doc.page_numbering)
+            } else {
+                None
+            };
             let mut insert_page_token = false;
             egui::Window::new("Page & Serial Number Format")
                 .open(&mut open)
@@ -3845,16 +4488,24 @@ impl eframe::App for OxidePublisherApp {
                     ui.add_space(4.0_f32);
                     ui.horizontal(|ui| {
                         ui.label("Start numbering at:");
-                        ui.add(egui::DragValue::new(&mut self.doc.page_numbering.start_number).clamp_range(1..=100_000));
+                        ui.add(
+                            egui::DragValue::new(&mut self.doc.page_numbering.start_number)
+                                .clamp_range(1..=100_000),
+                        );
                     });
-                    ui.checkbox(&mut self.doc.page_numbering.show_on_first_page, "Show on first page");
+                    ui.checkbox(
+                        &mut self.doc.page_numbering.show_on_first_page,
+                        "Show on first page",
+                    );
 
                     ui.separator();
                     if ui.button("Insert in Selected Frame").clicked() {
                         insert_page_token = true;
                     }
                 });
-            if !open { self.show_page_number_dialog = false; }
+            if !open {
+                self.show_page_number_dialog = false;
+            }
             if let Some(before) = pn_before {
                 if self.doc.page_numbering != before {
                     let key = EditSessionKey {
@@ -3866,6 +4517,9 @@ impl eframe::App for OxidePublisherApp {
                     if edit_session_should_snapshot(ctx, key) {
                         self.push_page_numbering_pre_edit_undo(before);
                     }
+                    // Page tokens affect overset/preflight on every continuing edit frame, not
+                    // only the frame that opens the undo session.
+                    self.preflight_dirty = true;
                 }
             }
             if insert_page_token {
@@ -3876,7 +4530,10 @@ impl eframe::App for OxidePublisherApp {
                     let is_text_frame = if master {
                         self.doc.master_page.elements.get(&id)
                     } else {
-                        self.doc.pages.get(page_idx).and_then(|p| p.elements.get(&id))
+                        self.doc
+                            .pages
+                            .get(page_idx)
+                            .and_then(|p| p.elements.get(&id))
                     }
                     .map(|elem| matches!(elem.payload, ElementPayload::TextFrame { .. }))
                     .unwrap_or(false);
@@ -3916,25 +4573,66 @@ impl eframe::App for OxidePublisherApp {
                 .default_width(360.0_f32)
                 .show(ctx, |ui| {
                     ui.add_space(2.0_f32);
-                    ui.label(egui::RichText::new("Number of new pages:").font(semibold_font(12.0_f32)));
+                    ui.label(
+                        egui::RichText::new("Number of new pages:").font(semibold_font(12.0_f32)),
+                    );
                     ui.horizontal(|ui| {
                         ui.label("Count:");
-                        ui.add(egui::DragValue::new(&mut self.insert_page_count).clamp_range(1..=100).speed(0.25));
-                        if ui.button("+1").clicked() { self.insert_page_count = (self.insert_page_count + 1).min(100); }
-                        if ui.button("+5").clicked() { self.insert_page_count = (self.insert_page_count + 5).min(100); }
-                        if ui.button("+10").clicked() { self.insert_page_count = (self.insert_page_count + 10).min(100); }
+                        ui.add(
+                            egui::DragValue::new(&mut self.insert_page_count)
+                                .clamp_range(1..=100)
+                                .speed(0.25),
+                        );
+                        if ui.button("+1").clicked() {
+                            self.insert_page_count = (self.insert_page_count + 1).min(100);
+                        }
+                        if ui.button("+5").clicked() {
+                            self.insert_page_count = (self.insert_page_count + 5).min(100);
+                        }
+                        if ui.button("+10").clicked() {
+                            self.insert_page_count = (self.insert_page_count + 10).min(100);
+                        }
                     });
 
                     ui.separator();
                     ui.label(egui::RichText::new("Options:").font(semibold_font(12.0_f32)));
-                    ui.radio_value(&mut self.insert_page_mode_duplicate, false, "📄 Insert blank pages");
-                    ui.radio_value(&mut self.insert_page_mode_duplicate, true, format!("⎘ Duplicate all objects from Page {}", self.insert_page_target_idx + 1));
+                    ui.radio_value(
+                        &mut self.insert_page_mode_duplicate,
+                        false,
+                        "📄 Insert blank pages",
+                    );
+                    ui.radio_value(
+                        &mut self.insert_page_mode_duplicate,
+                        true,
+                        format!(
+                            "⎘ Duplicate all objects from Page {}",
+                            self.insert_page_target_idx + 1
+                        ),
+                    );
 
                     ui.separator();
                     ui.label(egui::RichText::new("Position:").font(semibold_font(12.0_f32)));
-                    ui.radio_value(&mut self.insert_page_position_mode, 0, format!("After current page (Page {})", self.insert_page_target_idx + 1));
-                    ui.radio_value(&mut self.insert_page_position_mode, 1, format!("Before current page (Page {})", self.insert_page_target_idx + 1));
-                    ui.radio_value(&mut self.insert_page_position_mode, 2, "At end of publication");
+                    ui.radio_value(
+                        &mut self.insert_page_position_mode,
+                        0,
+                        format!(
+                            "After current page (Page {})",
+                            self.insert_page_target_idx + 1
+                        ),
+                    );
+                    ui.radio_value(
+                        &mut self.insert_page_position_mode,
+                        1,
+                        format!(
+                            "Before current page (Page {})",
+                            self.insert_page_target_idx + 1
+                        ),
+                    );
+                    ui.radio_value(
+                        &mut self.insert_page_position_mode,
+                        2,
+                        "At end of publication",
+                    );
 
                     if total_p > 1 {
                         ui.separator();
@@ -3944,8 +4642,17 @@ impl eframe::App for OxidePublisherApp {
                                 .selected_text(format!("Page {}", self.insert_page_target_idx + 1))
                                 .show_ui(ui, |ui| {
                                     for idx in 0..total_p {
-                                        let lbl = self.doc.pages.get(idx).map(|p| p.label.clone()).unwrap_or_else(|| format!("Page {}", idx + 1));
-                                        ui.selectable_value(&mut self.insert_page_target_idx, idx, format!("{}: {}", idx + 1, lbl));
+                                        let lbl = self
+                                            .doc
+                                            .pages
+                                            .get(idx)
+                                            .map(|p| p.label.clone())
+                                            .unwrap_or_else(|| format!("Page {}", idx + 1));
+                                        ui.selectable_value(
+                                            &mut self.insert_page_target_idx,
+                                            idx,
+                                            format!("{}: {}", idx + 1, lbl),
+                                        );
                                     }
                                 });
                         });
@@ -3953,11 +4660,22 @@ impl eframe::App for OxidePublisherApp {
 
                     ui.separator();
                     ui.horizontal(|ui| {
-                        if ui.button(egui::RichText::new("✔ OK").font(semibold_font(12.0_f32))).clicked() {
+                        if ui
+                            .button(egui::RichText::new("✔ OK").font(semibold_font(12.0_f32)))
+                            .clicked()
+                        {
                             if self.insert_page_mode_duplicate {
-                                self.page_duplicate_batch(self.insert_page_count, self.insert_page_position_mode, self.insert_page_target_idx);
+                                self.page_duplicate_batch(
+                                    self.insert_page_count,
+                                    self.insert_page_position_mode,
+                                    self.insert_page_target_idx,
+                                );
                             } else {
-                                self.page_add_batch(self.insert_page_count, self.insert_page_position_mode, self.insert_page_target_idx);
+                                self.page_add_batch(
+                                    self.insert_page_count,
+                                    self.insert_page_position_mode,
+                                    self.insert_page_target_idx,
+                                );
                             }
                             self.show_insert_page_dialog = false;
                         }
@@ -3966,15 +4684,18 @@ impl eframe::App for OxidePublisherApp {
                         }
                     });
                 });
-            if !open { self.show_insert_page_dialog = false; }
+            if !open {
+                self.show_insert_page_dialog = false;
+            }
         }
 
-
-                if self.show_print_setup_dialog {
+        if self.show_print_setup_dialog {
             let mut open = true;
             let u = self.doc.unit_system;
             let grid = self.print_setup_settings.calculate_grid(&self.doc);
-            self.print_preview_sheet_idx = self.print_preview_sheet_idx.min(grid.total_sheets.saturating_sub(1));
+            self.print_preview_sheet_idx = self
+                .print_preview_sheet_idx
+                .min(grid.total_sheets.saturating_sub(1));
 
             egui::Window::new("Print & Multi-Up Layout Setup")
                 .open(&mut open)
@@ -3983,22 +4704,44 @@ impl eframe::App for OxidePublisherApp {
                 .default_size([960.0_f32, 540.0_f32])
                 .min_size([800.0_f32, 460.0_f32])
                 .show(ctx, |ui| {
+                    // Capture the dialog's available height before entering the horizontal row:
+                    // inside a horizontal layout `available_height()` is only one row tall, which
+                    // previously collapsed the left scroll viewport to ~64 px and hid every control
+                    // below the Print/Copies tile.
+                    let dialog_h = ui.available_height();
                     ui.horizontal(|ui| {
                         // --------------------------------------------------------------------
-                        // LEFT SIDEBAR: Clean, unclipped Publisher Print Pane (No ScrollArea collapse!)
+                        // LEFT SIDEBAR: scrollable Publisher Print Pane (v1.3 adds PDF/Booklet
+                        // options; the scroll area keeps Print/Export/Close reachable at any window height).
                         // --------------------------------------------------------------------
                         let left_w = 310.0_f32;
-                        ui.vertical(|ui| {
+                        let left_h = (dialog_h - 4.0_f32).clamp(280.0_f32, 2000.0_f32);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(left_w, left_h),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
                             ui.set_width(left_w);
                             ui.set_min_width(left_w);
                             ui.set_max_width(left_w);
+                            let left_scroll_h = left_h;
+                            egui::ScrollArea::vertical()
+                                .id_source("pub_print_setup_left_scroll")
+                                .max_height(left_scroll_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                            ui.set_width(left_w - 14.0_f32);
 
                             // 1. Large Publisher Print Tile & Copies
                             ui.horizontal(|ui| {
                                 let print_btn = egui::Button::new(
                                     egui::RichText::new("🖨\nPrint").size(13.0_f32).font(semibold_font(13.0_f32))
                                 ).min_size(egui::vec2(68.0_f32, 50.0_f32));
-                                if ui.add(print_btn).on_hover_text("Send publication to printer using current layout options").clicked() {
+                                if ui
+                                    .add_enabled(!job_active, print_btn)
+                                    .on_hover_text("Send publication to printer using current layout options (async spool job; range applies to pages/sides)")
+                                    .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
+                                    .clicked()
+                                {
                                     match self.print_setup_settings.validate_page_range(grid.total_sheets) {
                                         Ok(_) => self.print_nup_document(),
                                         Err(err) => self.notify(format!("Cannot print: {}", err)),
@@ -4025,7 +4768,7 @@ impl eframe::App for OxidePublisherApp {
                             // 2. Printer Selection Section
                             ui.label(egui::RichText::new("Printer").size(12.0_f32).font(semibold_font(12.0_f32)).color(pal.text_main));
                             ui.group(|ui| {
-                                ui.set_width(left_w - 12.0_f32);
+                                ui.set_width(left_w - 20.0_f32);
                                 ui.horizontal(|ui| {
                                     ui.label(egui::RichText::new("🖨").size(16.0_f32).color(pal.accent));
                                     ui.vertical(|ui| {
@@ -4045,8 +4788,9 @@ impl eframe::App for OxidePublisherApp {
                             // 3a. Sheets / Pages to Print Dropdown (Interactive Range Controls)
                             let total_units = grid.total_sheets;
                             let is_one_page_mode = self.print_setup_settings.layout_mode == PrintLayoutMode::OnePagePerSheet;
-                            let unit_name = if is_one_page_mode { "Pages" } else { "Sheets" };
-                            let unit_name_sing = if is_one_page_mode { "Page" } else { "Sheet" };
+                            let is_booklet = self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet;
+                            let unit_name = if is_one_page_mode { "Pages" } else if is_booklet { "Sides" } else { "Sheets" };
+                            let unit_name_sing = if is_one_page_mode { "Page" } else if is_booklet { "Side" } else { "Sheet" };
 
                             let range_combo_title = if self.print_setup_settings.print_all_pages {
                                 format!("Print All {} (All {} {})", unit_name, total_units, unit_name.to_lowercase())
@@ -4094,6 +4838,23 @@ impl eframe::App for OxidePublisherApp {
                                     ui.label(egui::RichText::new(format!("⚠ {}", err)).size(10.5_f32).color(egui::Color32::from_rgb(200, 40, 40)));
                                 }
                             }
+                            if is_booklet {
+                                ui.label(
+                                    egui::RichText::new("Scope: All sides / Custom side range / Current previewed side — used by Print, Export Booklet PDF and N-up export. Each output side is one page; print duplex and fold along the spine.")
+                                        .size(10.0_f32)
+                                        .color(pal.text_muted),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(if is_one_page_mode {
+                                        "Scope: All pages / Custom page range / Current previewed page — used by Print and PDF export."
+                                    } else {
+                                        "Scope: All sheets / Custom sheet range / Current previewed sheet — used by Print and PDF export."
+                                    })
+                                    .size(10.0_f32)
+                                    .color(pal.text_muted),
+                                );
+                            }
 
                             ui.add_space(3.0_f32);
                             ui.horizontal(|ui| {
@@ -4113,6 +4874,39 @@ impl eframe::App for OxidePublisherApp {
                                     .on_hover_text("Horizontally flip sheets during rasterization so stickers adhere to inside vehicle glass or for heat transfer / sublimation paper");
                             });
 
+                            ui.add_space(3.0_f32);
+                            // PDF export options (single-page + N-up/booklet exporters read these from PrintSetupSettings).
+                            ui.horizontal(|ui| {
+                                ui.label("PDF image quality:");
+                                egui::ComboBox::from_id_source("pub_print_pdf_quality_cb")
+                                    .selected_text(pdf_quality_label(self.print_setup_settings.pdf_jpeg_quality))
+                                    .width(170.0_f32)
+                                    .show_ui(ui, |ui| {
+                                        for q in [
+                                            PdfJpegQuality::Auto,
+                                            PdfJpegQuality::Compact,
+                                            PdfJpegQuality::High,
+                                            PdfJpegQuality::Maximum,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut self.print_setup_settings.pdf_jpeg_quality,
+                                                q,
+                                                pdf_quality_label(q),
+                                            );
+                                        }
+                                    });
+                            });
+                            ui.checkbox(
+                                &mut self.print_setup_settings.pdf_vector,
+                                "Vector PDF (experimental)",
+                            )
+                            .on_hover_text("Uses the vector PDF builder even on Windows. Experimental: complex effects may still rasterize. Applies to PDF exports, not to printer output.");
+                            ui.label(
+                                egui::RichText::new("PDF options apply to single-page, N-up and booklet exports. Printing always uses the selected DPI.")
+                                    .size(10.0_f32)
+                                    .color(pal.text_muted),
+                            );
+
                             ui.add_space(4.0_f32);
 
                             // 3b. Imposition Layout Option Dropdown (Microsoft Publisher Standard)
@@ -4120,6 +4914,7 @@ impl eframe::App for OxidePublisherApp {
                                 PrintLayoutMode::MultiplePagesPerSheet => "Multiple pages per sheet",
                                 PrintLayoutMode::MultipleCopiesPerSheet => "Multiple copies per sheet",
                                 PrintLayoutMode::OnePagePerSheet => "One page per sheet",
+                                PrintLayoutMode::Booklet => "Saddle-stitch booklet (2-up sides; duplex)",
                             };
 
                             egui::ComboBox::from_id_source("pub_print_layout_mode_cb")
@@ -4142,7 +4937,68 @@ impl eframe::App for OxidePublisherApp {
                                         self.print_setup_settings.layout_mode = PrintLayoutMode::OnePagePerSheet;
                                         self.print_preview_sheet_idx = 0;
                                     }
+                                    if ui.selectable_label(self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet, "Saddle-stitch booklet (2-up sides; print duplex)").clicked() {
+                                        let entering_booklet = self.print_setup_settings.layout_mode != PrintLayoutMode::Booklet;
+                                        self.print_setup_settings.layout_mode = PrintLayoutMode::Booklet;
+                                        self.print_preview_sheet_idx = 0;
+                                        // Flip a portrait target paper to its landscape counterpart once,
+                                        // only when entering Booklet (later manual orientation choices stick).
+                                        if entering_booklet {
+                                            let target = booklet_landscape_target(self.print_setup_settings.target_paper);
+                                            if target != self.print_setup_settings.target_paper {
+                                                self.print_setup_settings.target_paper = target;
+                                                self.notify(format!(
+                                                    "Booklet: target paper switched to {}",
+                                                    self.print_setup_settings.target_paper.label()
+                                                ));
+                                            }
+                                        }
+                                    }
                                 });
+
+                            if self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet {
+                                ui.add_space(3.0_f32);
+                                ui.group(|ui| {
+                                    ui.set_width(left_w - 14.0_f32);
+                                    ui.label(egui::RichText::new("🧷 Saddle-Stitch Booklet").font(semibold_font(11.0_f32)).color(pal.accent));
+                                    ui.horizontal(|ui| {
+                                        ui.label("Creep compensation:");
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.print_setup_settings.booklet_creep_pt)
+                                                .speed(0.1_f32)
+                                                .clamp_range(0.0_f32..=72.0_f32)
+                                                .suffix(" pt"),
+                                        )
+                                        .on_hover_text("Maximum inner-page shift toward the spine (0 = off). Compensates for folded paper thickness; outermost sheet is not shifted.");
+                                    });
+                                    ui.label(
+                                        egui::RichText::new("Duplex: each output side is one booklet side (front/back alternate per physical sheet). Print duplex — flip on short edge — and fold along the spine; the printer dialog controls duplexing.")
+                                            .size(10.0_f32)
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("Fixed 2-up grid: Auto-Yield, Auto-fit grid, margins and First-Sheet start row/column are ignored for Booklet.")
+                                            .size(10.0_f32)
+                                            .color(pal.text_muted),
+                                    );
+                                    let fits_sheet = grid.sheet_dim.x + 0.5_f32
+                                        >= grid.page_dim.x * 2.0_f32
+                                        && grid.sheet_dim.y + 0.5_f32 >= grid.page_dim.y;
+                                    if !fits_sheet {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "⚠ Two {:.2} × {:.2} in pages do not fit the {:.2} × {:.2} in target sheet. Choose a larger landscape sheet (e.g., A3 landscape for A4 pages, Tabloid for Letter pages) before printing/exporting.",
+                                                grid.page_dim.x / POINTS_PER_INCH,
+                                                grid.page_dim.y / POINTS_PER_INCH,
+                                                grid.sheet_dim.x / POINTS_PER_INCH,
+                                                grid.sheet_dim.y / POINTS_PER_INCH,
+                                            ))
+                                            .size(10.5_f32)
+                                            .color(egui::Color32::from_rgb(200, 40, 40)),
+                                        );
+                                    }
+                                });
+                            }
 
                             ui.add_space(4.0_f32);
                             ui.horizontal(|ui| {
@@ -4245,42 +5101,81 @@ impl eframe::App for OxidePublisherApp {
 
                             ui.add_space(4.0_f32);
 
-                            // 3f. Automated Sheet Yield & Imposition Optimizer
-                            let (opt_format, opt_tiles, _opt_sheets, _opt_cov, opt_advice) = self.print_setup_settings.find_optimal_yield(&self.doc);
-                            let is_already_optimal = opt_format == self.print_setup_settings.target_paper;
+                            // 3f. Automated Sheet Yield & Imposition Optimizer (disabled for Booklet:
+                            // its 2-up grid is fixed by the saddle-stitch side order).
+                            if self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet {
+                                ui.group(|ui| {
+                                    ui.set_width(left_w - 20.0_f32);
+                                    ui.label(egui::RichText::new("⚡ Auto-Yield Optimizer").font(semibold_font(11.0_f32)).color(pal.text_muted));
+                                    ui.label(
+                                        egui::RichText::new("Disabled for Booklet: the 2-up saddle-stitch grid is fixed, so auto-fit/auto-yield choices do not apply.")
+                                            .size(10.5_f32)
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::new(egui::RichText::new("⚡ Apply Optimal Orientation").font(semibold_font(11.0_f32))),
+                                    )
+                                    .on_disabled_hover_text("Auto-Yield is disabled while Saddle-Stitch Booklet layout is selected");
+                                });
+                            } else {
+                                let (opt_format, opt_tiles, _opt_sheets, _opt_cov, opt_advice) = self.print_setup_settings.find_optimal_yield(&self.doc);
+                                let is_already_optimal = opt_format == self.print_setup_settings.target_paper;
 
-                            ui.group(|ui| {
-                                ui.set_width(left_w - 20.0_f32);
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("⚡ Auto-Yield Optimizer").font(semibold_font(11.0_f32)).color(pal.accent));
-                                    if is_already_optimal {
-                                        ui.label(egui::RichText::new("✔ Maximum Yield").size(10.0_f32).color(egui::Color32::from_rgb(40, 180, 80)));
+                                ui.group(|ui| {
+                                    ui.set_width(left_w - 20.0_f32);
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("⚡ Auto-Yield Optimizer").font(semibold_font(11.0_f32)).color(pal.accent));
+                                        if is_already_optimal {
+                                            ui.label(egui::RichText::new("✔ Maximum Yield").size(10.0_f32).color(egui::Color32::from_rgb(40, 180, 80)));
+                                        }
+                                    });
+                                    ui.label(egui::RichText::new(&opt_advice).size(10.5_f32).color(if is_already_optimal { pal.text_muted } else { pal.accent }));
+                                    if !is_already_optimal {
+                                        ui.add_space(2.0_f32);
+                                        if ui.button(egui::RichText::new("⚡ Apply Optimal Orientation").font(semibold_font(11.0_f32)))
+                                            .on_hover_text("Automatically switch sheet orientation to maximize stickers/decals per sheet and minimize paper waste")
+                                            .clicked()
+                                        {
+                                            self.print_setup_settings.target_paper = opt_format;
+                                            self.print_setup_settings.auto_calculate_grid = true;
+                                            self.print_preview_sheet_idx = 0;
+                                            self.notify(format!("Applied optimal layout: {} ({} tiles/sheet)", opt_format.label(), opt_tiles));
+                                        }
                                     }
                                 });
-                                ui.label(egui::RichText::new(&opt_advice).size(10.5_f32).color(if is_already_optimal { pal.text_muted } else { pal.accent }));
-                                if !is_already_optimal {
-                                    ui.add_space(2.0_f32);
-                                    if ui.button(egui::RichText::new("⚡ Apply Optimal Orientation").font(semibold_font(11.0_f32)))
-                                        .on_hover_text("Automatically switch sheet orientation to maximize stickers/decals per sheet and minimize paper waste")
-                                        .clicked()
-                                    {
-                                        self.print_setup_settings.target_paper = opt_format;
-                                        self.print_setup_settings.auto_calculate_grid = true;
-                                        self.print_preview_sheet_idx = 0;
-                                        self.notify(format!("Applied optimal layout: {} ({} tiles/sheet)", opt_format.label(), opt_tiles));
-                                    }
-                                }
-                            });
+                            }
 
                             ui.add_space(8.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
 
-                            // Action Buttons: Export PDF & Close
+                            // Action Buttons: Export PDF & Close (all exports go through the app's async
+                            // job methods; no direct builder calls from the UI).
                             ui.horizontal(|ui| {
-                                if ui.button(egui::RichText::new("📑 Export Imposed PDF...").font(semibold_font(11.5_f32))).clicked() {
+                                let export_label = if self.print_setup_settings.layout_mode == PrintLayoutMode::OnePagePerSheet {
+                                    "📑 Export PDF..."
+                                } else if self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet {
+                                    "📑 Export Booklet PDF..."
+                                } else {
+                                    "📑 Export Imposed PDF..."
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !job_active,
+                                        egui::Button::new(egui::RichText::new(export_label).font(semibold_font(11.5_f32))),
+                                    )
+                                    .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
+                                    .clicked()
+                                {
                                     match self.print_setup_settings.validate_page_range(grid.total_sheets) {
-                                        Ok(_) => self.export_nup_pdf_to_file(),
+                                        Ok(_) => {
+                                            if self.print_setup_settings.layout_mode == PrintLayoutMode::OnePagePerSheet {
+                                                self.export_pdf_to_file(true);
+                                            } else {
+                                                self.export_nup_pdf_to_file();
+                                            }
+                                        }
                                         Err(err) => self.notify(format!("Cannot export: {}", err)),
                                     }
                                 }
@@ -4289,6 +5184,7 @@ impl eframe::App for OxidePublisherApp {
                                     self.show_print_layout_options_subdialog = false;
                                 }
                             });
+                                });
                         });
 
                         ui.separator();
@@ -4297,6 +5193,8 @@ impl eframe::App for OxidePublisherApp {
                         // RIGHT PREVIEW AREA: Large Microsoft Publisher True Sheet & Dimension Rulers
                         // --------------------------------------------------------------------
                         ui.vertical(|ui| {
+                            let is_booklet_preview = self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet;
+                            let preview_unit = if is_booklet_preview { "Side" } else { "Sheet" };
                             // Top Preview Toolbar: Sheet Navigation & Dimension Breadcrumb
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new("Print Preview").size(13.0_f32).font(semibold_font(13.0_f32)));
@@ -4306,7 +5204,7 @@ impl eframe::App for OxidePublisherApp {
                                 if ui.add_enabled(can_prev, egui::Button::new("◀ Prev")).clicked() {
                                     self.print_preview_sheet_idx = self.print_preview_sheet_idx.saturating_sub(1);
                                 }
-                                ui.label(egui::RichText::new(format!("Sheet {} of {}", self.print_preview_sheet_idx + 1, grid.total_sheets)).font(semibold_font(11.5_f32)));
+                                ui.label(egui::RichText::new(format!("{} {} of {}", preview_unit, self.print_preview_sheet_idx + 1, grid.total_sheets)).font(semibold_font(11.5_f32)));
                                 let can_next = self.print_preview_sheet_idx + 1 < grid.total_sheets;
                                 if ui.add_enabled(can_next, egui::Button::new("Next ▶")).clicked() {
                                     self.print_preview_sheet_idx += 1;
@@ -4328,11 +5226,16 @@ impl eframe::App for OxidePublisherApp {
                                 }
 
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!(
+                                    let grid_label = if is_booklet_preview {
+                                        format!("Booklet: 2 pages/side — {} side(s)", grid.total_sheets)
+                                    } else {
+                                        format!(
                                             "Grid: {} cols × {} rows = {} tiles/sheet",
                                             grid.cols, grid.rows, grid.tiles_per_sheet
-                                        )).size(11.5_f32).font(semibold_font(11.5_f32)).color(pal.accent)
+                                        )
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(grid_label).size(11.5_f32).font(semibold_font(11.5_f32)).color(pal.accent)
                                     );
                                 });
                             });
@@ -4420,6 +5323,7 @@ impl eframe::App for OxidePublisherApp {
                                 self.print_setup_settings.draw_cut_guides.hash(&mut hasher);
                                 self.print_setup_settings.draw_crop_marks.hash(&mut hasher);
                                 self.print_setup_settings.mirror_image.hash(&mut hasher);
+                                (self.print_setup_settings.booklet_creep_pt.to_bits()).hash(&mut hasher);
                                 (self.print_setup_settings.sheet_margin_left.to_bits()).hash(&mut hasher);
                                 (self.print_setup_settings.sheet_margin_top.to_bits()).hash(&mut hasher);
                                 (self.print_setup_settings.sheet_margin_right.to_bits()).hash(&mut hasher);
@@ -4450,8 +5354,10 @@ impl eframe::App for OxidePublisherApp {
                                 }
                             }
 
-                            // Printable margin guide outline (only for multi-up tiling modes)
-                            if self.print_setup_settings.layout_mode != PrintLayoutMode::OnePagePerSheet {
+                            // Printable margin guide outline (multi-up tiling only; Booklet ignores margins)
+                            if self.print_setup_settings.layout_mode != PrintLayoutMode::OnePagePerSheet
+                                && self.print_setup_settings.layout_mode != PrintLayoutMode::Booklet
+                            {
                                 let ml = sheet_rect.left() + self.print_setup_settings.sheet_margin_left * scale;
                                 let mr = sheet_rect.right() - self.print_setup_settings.sheet_margin_right * scale;
                                 let mt = sheet_rect.top() + self.print_setup_settings.sheet_margin_top * scale;
@@ -4462,20 +5368,53 @@ impl eframe::App for OxidePublisherApp {
                                     egui::Stroke::new(0.8_f32, egui::Color32::from_rgba_unmultiplied(0, 120, 215, 80))
                                 );
                             }
-                            let start_slot_all = (self.print_setup_settings.start_row.clamp(1, grid.rows) - 1) * grid.cols
-                                + (self.print_setup_settings.start_col.clamp(1, grid.cols) - 1);
+                            // Booklet sides are ordered by output-side index; side `cur_sheet` maps
+                            // directly to left/right document pages (None = blank padding).
+                            let booklet_side = if is_booklet_preview {
+                                imposition::booklet_sides(self.doc.pages.len()).get(cur_sheet).copied()
+                            } else {
+                                None
+                            };
+                            let start_slot_all = if is_booklet_preview {
+                                0
+                            } else {
+                                (self.print_setup_settings.start_row.clamp(1, grid.rows) - 1) * grid.cols
+                                    + (self.print_setup_settings.start_col.clamp(1, grid.cols) - 1)
+                            };
 
                             for r in 0..grid.rows {
                                 for c in 0..grid.cols {
                                     let slot = r * grid.cols + c;
                                     let global_slot = cur_sheet * grid.tiles_per_sheet + slot;
-                                    let tx = sheet_rect.left() + (grid.start_x + (c as f32) * grid.step_x) * scale;
-                                    let ty = sheet_rect.top() + (grid.start_y + (r as f32) * grid.step_y) * scale;
+                                    let (tx, ty) = if is_booklet_preview {
+                                        let (left_shift, right_shift) = imposition::booklet_creep_for_side(
+                                            cur_sheet,
+                                            grid.total_sheets,
+                                            self.print_setup_settings.booklet_creep_pt,
+                                        );
+                                        let x_off = if c == 0 {
+                                            grid.start_x + left_shift
+                                        } else {
+                                            grid.start_x + grid.page_dim.x + right_shift
+                                        };
+                                        (
+                                            sheet_rect.left() + x_off * scale,
+                                            sheet_rect.top() + grid.start_y * scale,
+                                        )
+                                    } else {
+                                        (
+                                            sheet_rect.left() + (grid.start_x + (c as f32) * grid.step_x) * scale,
+                                            sheet_rect.top() + (grid.start_y + (r as f32) * grid.step_y) * scale,
+                                        )
+                                    };
                                     let tw = grid.page_dim.x * scale;
                                     let th = grid.page_dim.y * scale;
                                     let tile_rect = egui::Rect::from_min_size(egui::pos2(tx, ty), egui::vec2(tw, th));
 
-                                    let (target_page_idx, tile_item_idx) = if global_slot < start_slot_all {
+                                    let (target_page_idx, tile_item_idx) = if is_booklet_preview {
+                                        let p = booklet_side.and_then(|s| if c == 0 { s.left } else { s.right });
+                                        (p, 0)
+                                    } else if global_slot < start_slot_all {
                                         (None, 0) // Slot skipped by First Sheet Start row/column
                                     } else {
                                         let item_idx = global_slot - start_slot_all;
@@ -4494,6 +5433,7 @@ impl eframe::App for OxidePublisherApp {
                                             PrintLayoutMode::MultiplePagesPerSheet => {
                                                 if item_idx < total_pages { Some(item_idx) } else { None }
                                             }
+                                            PrintLayoutMode::Booklet => None,
                                         };
                                         (p, item_idx)
                                     };
@@ -4533,6 +5473,11 @@ impl eframe::App for OxidePublisherApp {
                                         painter.rect_filled(egui::Rect::from_min_size(tile_rect.left_top(), egui::vec2(22.0, 13.0)), 1.0_f32, egui::Color32::from_black_alpha(130));
                                         painter.text(tile_rect.left_top() + egui::vec2(11.0, 6.5), egui::Align2::CENTER_CENTER, badge, egui::FontId::monospace(8.0_f32), egui::Color32::WHITE);
                                         }
+                                    } else if is_booklet_preview && booklet_side.is_some() {
+                                        // Booklet padding page: the side still prints, with a blank half.
+                                        painter.rect_filled(tile_rect, 1.0_f32, egui::Color32::WHITE);
+                                        painter.rect_stroke(tile_rect, 0.0_f32, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(220, 224, 230)));
+                                        painter.text(tile_rect.center(), egui::Align2::CENTER_CENTER, "Blank", egui::FontId::proportional(8.0_f32), egui::Color32::from_rgb(180, 186, 196));
                                     } else {
                                         // Hatched empty / unused slot
                                         painter.rect_filled(tile_rect, 1.0_f32, egui::Color32::from_rgb(245, 246, 248));
@@ -4568,8 +5513,9 @@ impl eframe::App for OxidePublisherApp {
                             // Bottom Status Line
                             let range_summary = match self.print_setup_settings.validate_page_range(grid.total_sheets) {
                                 Ok(indices) => format!(
-                                    "{} Sheet{}",
+                                    "{} {}{}",
                                     indices.len(),
+                                    preview_unit,
                                     if indices.len() == 1 { "" } else { "s" }
                                 ),
                                 Err(err) => format!("⚠ Invalid range ({})", err),
@@ -4610,6 +5556,14 @@ impl eframe::App for OxidePublisherApp {
                 .show(ctx, |ui| {
                     ui.set_width(360.0_f32);
                     ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                    let lo_booklet = self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet;
+                    if lo_booklet {
+                        ui.label(
+                            egui::RichText::new("Booklet layout: First-Sheet start and auto/manual grid controls are ignored (fixed 2-up sides).")
+                                .size(10.5_f32)
+                                .color(pal.accent),
+                        );
+                    }
 
                     ui.horizontal(|ui| {
                         // Left Group: First Sheet start coordinates
@@ -4619,18 +5573,27 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(2.0_f32);
                             egui::Grid::new("lo_first_sheet_grid").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
                                 ui.label("Start row:");
-                                ui.add(egui::DragValue::new(&mut self.print_setup_settings.start_row).clamp_range(1..=12));
+                                ui.add_enabled(
+                                    !lo_booklet,
+                                    egui::DragValue::new(&mut self.print_setup_settings.start_row).clamp_range(1..=12),
+                                );
                                 ui.end_row();
 
                                 ui.label("Start column:");
-                                ui.add(egui::DragValue::new(&mut self.print_setup_settings.start_col).clamp_range(1..=12));
+                                ui.add_enabled(
+                                    !lo_booklet,
+                                    egui::DragValue::new(&mut self.print_setup_settings.start_col).clamp_range(1..=12),
+                                );
                                 ui.end_row();
                             });
                         });
 
-                        // Right Group: All Sheets Margins & Gaps
+                        // Right Group: All Sheets Margins & Gaps (ignored by fixed 2-up Booklet layout)
                         ui.group(|ui| {
                             ui.set_width(195.0_f32);
+                            if lo_booklet {
+                                ui.set_enabled(false);
+                            }
                             ui.label(egui::RichText::new("All Sheets:").font(semibold_font(11.5_f32)));
                             ui.add_space(2.0_f32);
                             let lo_spd = match u {
@@ -4672,6 +5635,24 @@ impl eframe::App for OxidePublisherApp {
                         });
                     });
 
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(
+                            !lo_booklet,
+                            egui::Checkbox::new(&mut self.print_setup_settings.auto_calculate_grid, "Auto-fit grid"),
+                        )
+                        .on_hover_text("Automatically choose the column/row grid that fits the most pages/tiles on each sheet")
+                        .on_disabled_hover_text("Auto-fit grid is disabled for Booklet (fixed 2 × 1 sides)");
+                        if lo_booklet {
+                            ui.label(egui::RichText::new("Booklet: fixed 2 × 1 grid").size(10.0_f32).color(pal.text_muted));
+                        } else if !self.print_setup_settings.auto_calculate_grid {
+                            ui.label("Cols:");
+                            ui.add(egui::DragValue::new(&mut self.print_setup_settings.manual_cols).clamp_range(1..=12));
+                            ui.label("Rows:");
+                            ui.add(egui::DragValue::new(&mut self.print_setup_settings.manual_rows).clamp_range(1..=12));
+                        }
+                    });
+
                     ui.add_space(4.0_f32);
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -4684,7 +5665,132 @@ impl eframe::App for OxidePublisherApp {
                         });
                     });
                 });
-            if !lo_open { self.show_print_layout_options_subdialog = false; }
+            if !lo_open {
+                self.show_print_layout_options_subdialog = false;
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // PAGE RENAME MODAL (Page menu / Pages deck)
+        // --------------------------------------------------------------------
+        if !self.show_page_rename_dialog {
+            ctx.data_mut(|d| d.remove::<bool>(egui::Id::new(PAGE_RENAME_FOCUS_TEMP_ID)));
+        }
+        if self.show_page_rename_dialog {
+            let mut open = true;
+            let mut confirm = false;
+            let mut cancel = false;
+            let page_count = self.doc.pages.len();
+            let idx = self.page_rename_idx;
+            let original_label = self
+                .doc
+                .pages
+                .get(idx)
+                .map(|p| p.label.clone())
+                .unwrap_or_default();
+            // The modal-transition cleanup surrenders all focus on the frame after this dialog
+            // opens (to release a background inline editor); re-request focus once on that frame
+            // so the rename field keeps its autofocus without stealing Tab focus on later frames.
+            let modal_transitioned = modal_open && !was_modal_open;
+            egui::Window::new("✎ Rename Page")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(360.0_f32)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_width(330.0_f32);
+                    let page_exists = idx < page_count;
+                    ui.label(
+                        egui::RichText::new(if page_exists {
+                            format!("Page {} of {}", idx + 1, page_count)
+                        } else {
+                            "That page no longer exists".to_string()
+                        })
+                        .font(semibold_font(11.5_f32))
+                        .color(pal.accent),
+                    );
+                    if page_exists {
+                        ui.label(
+                            egui::RichText::new(format!("Current name: {}", original_label))
+                                .size(10.5_f32)
+                                .color(pal.text_muted),
+                        );
+                    }
+                    ui.add_space(4.0_f32);
+                    let edit_id = egui::Id::new("oxide_page_rename_edit");
+                    let focus_flag = egui::Id::new(PAGE_RENAME_FOCUS_TEMP_ID);
+                    let first_frame =
+                        !ctx.data(|d| d.get_temp::<bool>(focus_flag).unwrap_or(false));
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.page_rename_buffer)
+                            .id(edit_id)
+                            .hint_text("Page name")
+                            .desired_width(320.0_f32),
+                    );
+                    if (first_frame || modal_transitioned) && !resp.has_focus() {
+                        resp.request_focus();
+                        ctx.data_mut(|d| d.insert_temp(focus_flag, true));
+                    }
+                    let valid_now = page_rename_valid_name(&self.page_rename_buffer);
+                    if resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && valid_now.is_ok()
+                        && page_exists
+                    {
+                        confirm = true;
+                    }
+                    match &valid_now {
+                        Ok(_) if page_exists => {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Press Enter to rename. Leading/trailing spaces are trimmed.",
+                                )
+                                .size(10.0_f32)
+                                .color(pal.text_muted),
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            ui.label(
+                                egui::RichText::new(format!("⚠ {}", err))
+                                    .size(10.5_f32)
+                                    .color(egui::Color32::from_rgb(200, 40, 40)),
+                            );
+                        }
+                    }
+                    ui.add_space(6.0_f32);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                valid_now.is_ok() && page_exists,
+                                egui::Button::new("✔ Rename"),
+                            )
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if !open || cancel {
+                self.show_page_rename_dialog = false;
+                self.page_rename_buffer.clear();
+            } else if confirm {
+                match page_rename_valid_name(&self.page_rename_buffer) {
+                    Ok(name) if idx < self.doc.pages.len() => {
+                        self.page_rename(idx, name);
+                        self.show_page_rename_dialog = false;
+                        self.page_rename_buffer.clear();
+                    }
+                    _ => {
+                        // Invalid/empty name or vanished page: keep the modal open; inline
+                        // validation above explains what to fix.
+                    }
+                }
+            }
         }
 
         if self.show_page_setup_dialog {
@@ -4705,9 +5811,15 @@ impl eframe::App for OxidePublisherApp {
                 .default_width(360.0_f32)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Measurement Units:").font(semibold_font(11.5_f32)));
+                        ui.label(
+                            egui::RichText::new("Measurement Units:").font(semibold_font(11.5_f32)),
+                        );
                         ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Inches, "in");
-                        ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Millimeters, "mm");
+                        ui.selectable_value(
+                            &mut self.doc.unit_system,
+                            UnitSystem::Millimeters,
+                            "mm",
+                        );
                         ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Points, "pt");
                     });
                     ui.separator();
@@ -4725,25 +5837,42 @@ impl eframe::App for OxidePublisherApp {
                         PageFormat::A3Portrait,
                         PageFormat::Tabloid,
                         PageFormat::BusinessCardUS,
-                        PageFormat::Custom { width_pt: 252.0_f32, height_pt: 252.0_f32 }, // 3.5 × 3.5 in Square
-                        PageFormat::Custom { width_pt: 288.0_f32, height_pt: 288.0_f32 }, // 4.0 × 4.0 in Square
-                        PageFormat::Custom { width_pt: 288.0_f32, height_pt: 432.0_f32 }, // 4.0 × 6.0 in Photo
-                        PageFormat::Custom { width_pt: 360.0_f32, height_pt: 504.0_f32 }, // 5.0 × 7.0 in Invitation
-                        PageFormat::VehicleDecal,                                           // 4.5 × 4.0 in
+                        PageFormat::Custom {
+                            width_pt: 252.0_f32,
+                            height_pt: 252.0_f32,
+                        }, // 3.5 × 3.5 in Square
+                        PageFormat::Custom {
+                            width_pt: 288.0_f32,
+                            height_pt: 288.0_f32,
+                        }, // 4.0 × 4.0 in Square
+                        PageFormat::Custom {
+                            width_pt: 288.0_f32,
+                            height_pt: 432.0_f32,
+                        }, // 4.0 × 6.0 in Photo
+                        PageFormat::Custom {
+                            width_pt: 360.0_f32,
+                            height_pt: 504.0_f32,
+                        }, // 5.0 × 7.0 in Invitation
+                        PageFormat::VehicleDecal, // 4.5 × 4.0 in
                     ];
-                    egui::ScrollArea::vertical().max_height(140.0_f32).show(ui, |ui| {
-                        for p in presets {
-                            let is_sel = self.doc.format.is_same_preset(&p);
-                            if ui.selectable_label(is_sel, p.label()).clicked() {
-                                self.snapshot_for_undo();
-                                self.doc.format = p;
-                                self.first_frame_fit = true;
+                    egui::ScrollArea::vertical()
+                        .max_height(140.0_f32)
+                        .show(ui, |ui| {
+                            for p in presets {
+                                let is_sel = self.doc.format.is_same_preset(&p);
+                                if ui.selectable_label(is_sel, p.label()).clicked() {
+                                    self.snapshot_for_undo();
+                                    self.doc.format = p;
+                                    self.first_frame_fit = true;
+                                }
                             }
-                        }
-                    });
+                        });
 
                     ui.separator();
-                    ui.label(egui::RichText::new("Custom Page Dimensions:").font(semibold_font(12.0_f32)));
+                    ui.label(
+                        egui::RichText::new("Custom Page Dimensions:")
+                            .font(semibold_font(12.0_f32)),
+                    );
                     let cur_dim = self.doc.format.dimensions_pt();
                     let mut w_val = u.from_points(cur_dim.x);
                     let mut h_val = u.from_points(cur_dim.y);
@@ -4754,7 +5883,7 @@ impl eframe::App for OxidePublisherApp {
                             egui::DragValue::new(&mut w_val)
                                 .speed(spd)
                                 .clamp_range(min_dim_val..=max_dim_val)
-                                .suffix(format!(" {}", u.label()))
+                                .suffix(format!(" {}", u.label())),
                         );
                         ui.end_row();
 
@@ -4763,17 +5892,24 @@ impl eframe::App for OxidePublisherApp {
                             egui::DragValue::new(&mut h_val)
                                 .speed(spd)
                                 .clamp_range(min_dim_val..=max_dim_val)
-                                .suffix(format!(" {}", u.label()))
+                                .suffix(format!(" {}", u.label())),
                         );
                         ui.end_row();
 
-                        if w_resp.drag_started() || w_resp.gained_focus() || h_resp.drag_started() || h_resp.gained_focus() {
+                        if w_resp.drag_started()
+                            || w_resp.gained_focus()
+                            || h_resp.drag_started()
+                            || h_resp.gained_focus()
+                        {
                             self.snapshot_for_undo();
                         }
                         if w_resp.changed() || h_resp.changed() {
                             let new_w_pt = u.to_points(w_val).max(36.0);
                             let new_h_pt = u.to_points(h_val).max(36.0);
-                            self.doc.format = PageFormat::Custom { width_pt: new_w_pt, height_pt: new_h_pt };
+                            self.doc.format = PageFormat::Custom {
+                                width_pt: new_w_pt,
+                                height_pt: new_h_pt,
+                            };
                             self.first_frame_fit = true;
                         }
                     });
@@ -4781,25 +5917,45 @@ impl eframe::App for OxidePublisherApp {
                     ui.add_space(2.0_f32);
                     ui.horizontal(|ui| {
                         ui.label("Quick Sizes:");
-                        if ui.button("3.5 × 3.5 in").on_hover_text("Set square 3.5 × 3.5 in (252 × 252 pt)").clicked() {
+                        if ui
+                            .button("3.5 × 3.5 in")
+                            .on_hover_text("Set square 3.5 × 3.5 in (252 × 252 pt)")
+                            .clicked()
+                        {
                             self.snapshot_for_undo();
-                            self.doc.format = PageFormat::Custom { width_pt: 3.5 * POINTS_PER_INCH, height_pt: 3.5 * POINTS_PER_INCH };
+                            self.doc.format = PageFormat::Custom {
+                                width_pt: 3.5 * POINTS_PER_INCH,
+                                height_pt: 3.5 * POINTS_PER_INCH,
+                            };
                             self.first_frame_fit = true;
                         }
                         if ui.button("4 × 6 in").clicked() {
                             self.snapshot_for_undo();
-                            self.doc.format = PageFormat::Custom { width_pt: 4.0 * POINTS_PER_INCH, height_pt: 6.0 * POINTS_PER_INCH };
+                            self.doc.format = PageFormat::Custom {
+                                width_pt: 4.0 * POINTS_PER_INCH,
+                                height_pt: 6.0 * POINTS_PER_INCH,
+                            };
                             self.first_frame_fit = true;
                         }
                         if ui.button("5 × 7 in").clicked() {
                             self.snapshot_for_undo();
-                            self.doc.format = PageFormat::Custom { width_pt: 5.0 * POINTS_PER_INCH, height_pt: 7.0 * POINTS_PER_INCH };
+                            self.doc.format = PageFormat::Custom {
+                                width_pt: 5.0 * POINTS_PER_INCH,
+                                height_pt: 7.0 * POINTS_PER_INCH,
+                            };
                             self.first_frame_fit = true;
                         }
-                        if ui.button("🔃 Swap W↔H").on_hover_text("Swap Width and Height (Flip Orientation)").clicked() {
+                        if ui
+                            .button("🔃 Swap W↔H")
+                            .on_hover_text("Swap Width and Height (Flip Orientation)")
+                            .clicked()
+                        {
                             let dim = self.doc.format.dimensions_pt();
                             self.snapshot_for_undo();
-                            self.doc.format = PageFormat::Custom { width_pt: dim.y, height_pt: dim.x };
+                            self.doc.format = PageFormat::Custom {
+                                width_pt: dim.y,
+                                height_pt: dim.x,
+                            };
                             self.first_frame_fit = true;
                         }
                     });
@@ -4807,43 +5963,89 @@ impl eframe::App for OxidePublisherApp {
                     ui.separator();
                     ui.label(egui::RichText::new("Margins:").font(semibold_font(12.0_f32)));
                     let cur_dim_for_margins = self.doc.format.dimensions_pt();
-                    let max_margin_pt = (cur_dim_for_margins.x.min(cur_dim_for_margins.y) * 0.45_f32).max(1.0);
+                    let max_margin_pt =
+                        (cur_dim_for_margins.x.min(cur_dim_for_margins.y) * 0.45_f32).max(1.0);
                     let max_m_val = u.from_points(max_margin_pt);
 
                     egui::Grid::new("page_margins_setup_grid").show(ui, |ui| {
                         ui.label("Top:");
                         let mut top_v = u.from_points(self.doc.margins.top);
-                        let top_r = ui.add(egui::DragValue::new(&mut top_v).speed(spd * 0.5).clamp_range(0.0..=max_m_val).suffix(format!(" {}", u.label())));
-                        if top_r.drag_started() || top_r.gained_focus() { self.snapshot_for_undo(); }
-                        if top_r.changed() { self.doc.margins.top = u.to_points(top_v); }
+                        let top_r = ui.add(
+                            egui::DragValue::new(&mut top_v)
+                                .speed(spd * 0.5)
+                                .clamp_range(0.0..=max_m_val)
+                                .suffix(format!(" {}", u.label())),
+                        );
+                        if top_r.drag_started() || top_r.gained_focus() {
+                            self.snapshot_for_undo();
+                        }
+                        if top_r.changed() {
+                            self.doc.margins.top = u.to_points(top_v);
+                        }
                         ui.end_row();
 
                         ui.label("Bottom:");
                         let mut bot_v = u.from_points(self.doc.margins.bottom);
-                        let bot_r = ui.add(egui::DragValue::new(&mut bot_v).speed(spd * 0.5).clamp_range(0.0..=max_m_val).suffix(format!(" {}", u.label())));
-                        if bot_r.drag_started() || bot_r.gained_focus() { self.snapshot_for_undo(); }
-                        if bot_r.changed() { self.doc.margins.bottom = u.to_points(bot_v); }
+                        let bot_r = ui.add(
+                            egui::DragValue::new(&mut bot_v)
+                                .speed(spd * 0.5)
+                                .clamp_range(0.0..=max_m_val)
+                                .suffix(format!(" {}", u.label())),
+                        );
+                        if bot_r.drag_started() || bot_r.gained_focus() {
+                            self.snapshot_for_undo();
+                        }
+                        if bot_r.changed() {
+                            self.doc.margins.bottom = u.to_points(bot_v);
+                        }
                         ui.end_row();
 
                         ui.label("Left:");
                         let mut left_v = u.from_points(self.doc.margins.inside_left);
-                        let left_r = ui.add(egui::DragValue::new(&mut left_v).speed(spd * 0.5).clamp_range(0.0..=max_m_val).suffix(format!(" {}", u.label())));
-                        if left_r.drag_started() || left_r.gained_focus() { self.snapshot_for_undo(); }
-                        if left_r.changed() { self.doc.margins.inside_left = u.to_points(left_v); }
+                        let left_r = ui.add(
+                            egui::DragValue::new(&mut left_v)
+                                .speed(spd * 0.5)
+                                .clamp_range(0.0..=max_m_val)
+                                .suffix(format!(" {}", u.label())),
+                        );
+                        if left_r.drag_started() || left_r.gained_focus() {
+                            self.snapshot_for_undo();
+                        }
+                        if left_r.changed() {
+                            self.doc.margins.inside_left = u.to_points(left_v);
+                        }
                         ui.end_row();
 
                         ui.label("Right:");
                         let mut right_v = u.from_points(self.doc.margins.outside_right);
-                        let right_r = ui.add(egui::DragValue::new(&mut right_v).speed(spd * 0.5).clamp_range(0.0..=max_m_val).suffix(format!(" {}", u.label())));
-                        if right_r.drag_started() || right_r.gained_focus() { self.snapshot_for_undo(); }
-                        if right_r.changed() { self.doc.margins.outside_right = u.to_points(right_v); }
+                        let right_r = ui.add(
+                            egui::DragValue::new(&mut right_v)
+                                .speed(spd * 0.5)
+                                .clamp_range(0.0..=max_m_val)
+                                .suffix(format!(" {}", u.label())),
+                        );
+                        if right_r.drag_started() || right_r.gained_focus() {
+                            self.snapshot_for_undo();
+                        }
+                        if right_r.changed() {
+                            self.doc.margins.outside_right = u.to_points(right_v);
+                        }
                         ui.end_row();
 
                         ui.label("Bleed:");
                         let mut bl_v = u.from_points(self.doc.margins.bleed);
-                        let bl_r = ui.add(egui::DragValue::new(&mut bl_v).speed(spd * 0.2).clamp_range(0.0..=u.from_points(72.0)).suffix(format!(" {}", u.label())));
-                        if bl_r.drag_started() || bl_r.gained_focus() { self.snapshot_for_undo(); }
-                        if bl_r.changed() { self.doc.margins.bleed = u.to_points(bl_v); }
+                        let bl_r = ui.add(
+                            egui::DragValue::new(&mut bl_v)
+                                .speed(spd * 0.2)
+                                .clamp_range(0.0..=u.from_points(72.0))
+                                .suffix(format!(" {}", u.label())),
+                        );
+                        if bl_r.drag_started() || bl_r.gained_focus() {
+                            self.snapshot_for_undo();
+                        }
+                        if bl_r.changed() {
+                            self.doc.margins.bleed = u.to_points(bl_v);
+                        }
                         ui.end_row();
                     });
 
@@ -4858,7 +6060,9 @@ impl eframe::App for OxidePublisherApp {
                         }
                     });
                 });
-            if !open { self.show_page_setup_dialog = false; }
+            if !open {
+                self.show_page_setup_dialog = false;
+            }
         }
 
         if self.show_layout_guides_dialog {
@@ -4872,10 +6076,26 @@ impl eframe::App for OxidePublisherApp {
                 .show(ctx, |ui| {
                     ui.label(egui::RichText::new("Grid Guides:").font(semibold_font(12.0_f32)));
                     let mut guide_changed = false;
-                    if ui.checkbox(&mut self.doc.guides.show_columns, "Show Grid Guides on Page (Columns & Rows)").changed() { guide_changed = true; }
+                    if ui
+                        .checkbox(
+                            &mut self.doc.guides.show_columns,
+                            "Show Grid Guides on Page (Columns & Rows)",
+                        )
+                        .changed()
+                    {
+                        guide_changed = true;
+                    }
                     ui.horizontal(|ui| {
                         ui.label("Columns:");
-                        if ui.add(egui::DragValue::new(&mut self.doc.guides.columns_count).clamp_range(1..=12)).changed() { guide_changed = true; }
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut self.doc.guides.columns_count)
+                                    .clamp_range(1..=12),
+                            )
+                            .changed()
+                        {
+                            guide_changed = true;
+                        }
                         let max_gut = self.doc.unit_system.from_points(144.0_f32);
                         let gut_spd = match self.doc.unit_system {
                             UnitSystem::Inches => 0.05_f32,
@@ -4884,9 +6104,21 @@ impl eframe::App for OxidePublisherApp {
                         };
                         let gut_suf = format!(" {}", self.doc.unit_system.label());
                         ui.label("Gutter:");
-                        let mut gut_v = self.doc.unit_system.from_points(self.doc.guides.column_gutter_pt);
-                        if ui.add(egui::DragValue::new(&mut gut_v).speed(gut_spd).clamp_range(0.0..=max_gut).suffix(&gut_suf)).changed() {
-                            self.doc.guides.column_gutter_pt = self.doc.unit_system.to_points(gut_v);
+                        let mut gut_v = self
+                            .doc
+                            .unit_system
+                            .from_points(self.doc.guides.column_gutter_pt);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut gut_v)
+                                    .speed(gut_spd)
+                                    .clamp_range(0.0..=max_gut)
+                                    .suffix(&gut_suf),
+                            )
+                            .changed()
+                        {
+                            self.doc.guides.column_gutter_pt =
+                                self.doc.unit_system.to_points(gut_v);
                             guide_changed = true;
                         }
                     });
@@ -4899,20 +6131,53 @@ impl eframe::App for OxidePublisherApp {
                         };
                         let gut_suf = format!(" {}", self.doc.unit_system.label());
                         ui.label("Rows:");
-                        if ui.add(egui::DragValue::new(&mut self.doc.guides.row_guides_count).clamp_range(1..=12)).changed() { guide_changed = true; }
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut self.doc.guides.row_guides_count)
+                                    .clamp_range(1..=12),
+                            )
+                            .changed()
+                        {
+                            guide_changed = true;
+                        }
                         ui.label("Gutter:");
-                        let mut rgut_v = self.doc.unit_system.from_points(self.doc.guides.row_gutter_pt);
-                        if ui.add(egui::DragValue::new(&mut rgut_v).speed(gut_spd).clamp_range(0.0..=max_gut).suffix(&gut_suf)).changed() {
+                        let mut rgut_v = self
+                            .doc
+                            .unit_system
+                            .from_points(self.doc.guides.row_gutter_pt);
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut rgut_v)
+                                    .speed(gut_spd)
+                                    .clamp_range(0.0..=max_gut)
+                                    .suffix(&gut_suf),
+                            )
+                            .changed()
+                        {
                             self.doc.guides.row_gutter_pt = self.doc.unit_system.to_points(rgut_v);
                             guide_changed = true;
                         }
                     });
-                    if ui.checkbox(&mut self.doc.guides.show_row_center_guides, "Add center guide between columns and rows").changed() { guide_changed = true; }
+                    if ui
+                        .checkbox(
+                            &mut self.doc.guides.show_row_center_guides,
+                            "Add center guide between columns and rows",
+                        )
+                        .changed()
+                    {
+                        guide_changed = true;
+                    }
                     if guide_changed {
                         ui.ctx().request_repaint();
                     }
                     ui.separator();
-                    if ui.button("⚡ Convert to Draggable Ruler Guidelines").on_hover_text("Generate movable ruler guidelines matching this column and row grid").clicked() {
+                    if ui
+                        .button("⚡ Convert to Draggable Ruler Guidelines")
+                        .on_hover_text(
+                            "Generate movable ruler guidelines matching this column and row grid",
+                        )
+                        .clicked()
+                    {
                         self.snapshot_for_undo();
                         self.doc.guides.show_columns = false; // Turn off static lines to avoid duplicate overlapping lines
                         self.doc.user_guides.clear();
@@ -4920,30 +6185,60 @@ impl eframe::App for OxidePublisherApp {
                         let usable_w = (page_dim.x - m.inside_left - m.outside_right).max(10.0);
                         let cols = (self.doc.guides.columns_count as f32).max(1.0);
                         let col_gut = self.doc.guides.column_gutter_pt;
-                        let col_w = if cols > 1.0 { ((usable_w - col_gut * (cols - 1.0)) / cols).max(10.0) } else { usable_w };
+                        let col_w = if cols > 1.0 {
+                            ((usable_w - col_gut * (cols - 1.0)) / cols).max(10.0)
+                        } else {
+                            usable_w
+                        };
 
                         for c in 0..self.doc.guides.columns_count {
                             let lx = m.inside_left + c as f32 * (col_w + col_gut);
                             let rx = lx + col_w;
-                            self.doc.user_guides.push(UserGuideLine { orientation: GuideOrientation::Vertical, position_pt: lx });
-                            self.doc.user_guides.push(UserGuideLine { orientation: GuideOrientation::Vertical, position_pt: rx });
-                            if self.doc.guides.show_center_guides || self.doc.guides.show_row_center_guides {
-                                self.doc.user_guides.push(UserGuideLine { orientation: GuideOrientation::Vertical, position_pt: lx + col_w * 0.5 });
+                            self.doc.user_guides.push(UserGuideLine {
+                                orientation: GuideOrientation::Vertical,
+                                position_pt: lx,
+                            });
+                            self.doc.user_guides.push(UserGuideLine {
+                                orientation: GuideOrientation::Vertical,
+                                position_pt: rx,
+                            });
+                            if self.doc.guides.show_center_guides
+                                || self.doc.guides.show_row_center_guides
+                            {
+                                self.doc.user_guides.push(UserGuideLine {
+                                    orientation: GuideOrientation::Vertical,
+                                    position_pt: lx + col_w * 0.5,
+                                });
                             }
                         }
 
                         let usable_h = (page_dim.y - m.top - m.bottom).max(10.0);
                         let rows = (self.doc.guides.row_guides_count as f32).max(1.0);
                         let row_gut = self.doc.guides.row_gutter_pt;
-                        let row_h = if rows > 1.0 { ((usable_h - row_gut * (rows - 1.0)) / rows).max(10.0) } else { usable_h };
+                        let row_h = if rows > 1.0 {
+                            ((usable_h - row_gut * (rows - 1.0)) / rows).max(10.0)
+                        } else {
+                            usable_h
+                        };
 
                         for r in 0..self.doc.guides.row_guides_count {
                             let ty = m.top + r as f32 * (row_h + row_gut);
                             let by = ty + row_h;
-                            self.doc.user_guides.push(UserGuideLine { orientation: GuideOrientation::Horizontal, position_pt: ty });
-                            self.doc.user_guides.push(UserGuideLine { orientation: GuideOrientation::Horizontal, position_pt: by });
-                            if self.doc.guides.show_center_guides || self.doc.guides.show_row_center_guides {
-                                self.doc.user_guides.push(UserGuideLine { orientation: GuideOrientation::Horizontal, position_pt: ty + row_h * 0.5 });
+                            self.doc.user_guides.push(UserGuideLine {
+                                orientation: GuideOrientation::Horizontal,
+                                position_pt: ty,
+                            });
+                            self.doc.user_guides.push(UserGuideLine {
+                                orientation: GuideOrientation::Horizontal,
+                                position_pt: by,
+                            });
+                            if self.doc.guides.show_center_guides
+                                || self.doc.guides.show_row_center_guides
+                            {
+                                self.doc.user_guides.push(UserGuideLine {
+                                    orientation: GuideOrientation::Horizontal,
+                                    position_pt: ty + row_h * 0.5,
+                                });
                             }
                         }
                         self.notify("Converted Grid into Draggable Ruler Guidelines");
@@ -4961,7 +6256,9 @@ impl eframe::App for OxidePublisherApp {
                         self.show_layout_guides_dialog = false;
                     }
                 });
-            if !open { self.show_layout_guides_dialog = false; }
+            if !open {
+                self.show_layout_guides_dialog = false;
+            }
         }
 
         // ====================================================================
@@ -4974,8 +6271,8 @@ impl eframe::App for OxidePublisherApp {
                 // saving or closing the wrong tab.
                 self.pending_close_tab_idx = None;
             } else {
-            let mut open = true;
-            egui::Window::new("Save Changes Before Closing?")
+                let mut open = true;
+                egui::Window::new("Save Changes Before Closing?")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -5032,9 +6329,9 @@ impl eframe::App for OxidePublisherApp {
                         });
                     });
                 });
-            if !open {
-                self.pending_close_tab_idx = None;
-            }
+                if !open {
+                    self.pending_close_tab_idx = None;
+                }
             }
         }
 
@@ -5055,15 +6352,26 @@ impl eframe::App for OxidePublisherApp {
                     ui.horizontal(|ui| {
                         ui.label("Units:");
                         for u in [SheetUnit::Points, SheetUnit::Inches, SheetUnit::Millimeters] {
-                            if ui.selectable_label(self.sheet_imposition_cfg.unit == u, u.label()).clicked() && prev_unit != u {
+                            if ui
+                                .selectable_label(self.sheet_imposition_cfg.unit == u, u.label())
+                                .clicked()
+                                && prev_unit != u
+                            {
                                 let c = &mut self.sheet_imposition_cfg;
-                                c.sheet_w = (u.from_pt(prev_unit.to_pt(c.sheet_w)) * 100.0).round() / 100.0;
-                                c.sheet_h = (u.from_pt(prev_unit.to_pt(c.sheet_h)) * 100.0).round() / 100.0;
-                                c.item_w = (u.from_pt(prev_unit.to_pt(c.item_w)) * 100.0).round() / 100.0;
-                                c.item_h = (u.from_pt(prev_unit.to_pt(c.item_h)) * 100.0).round() / 100.0;
-                                c.margin = (u.from_pt(prev_unit.to_pt(c.margin)) * 100.0).round() / 100.0;
-                                c.gap_x = (u.from_pt(prev_unit.to_pt(c.gap_x)) * 100.0).round() / 100.0;
-                                c.gap_y = (u.from_pt(prev_unit.to_pt(c.gap_y)) * 100.0).round() / 100.0;
+                                c.sheet_w =
+                                    (u.from_pt(prev_unit.to_pt(c.sheet_w)) * 100.0).round() / 100.0;
+                                c.sheet_h =
+                                    (u.from_pt(prev_unit.to_pt(c.sheet_h)) * 100.0).round() / 100.0;
+                                c.item_w =
+                                    (u.from_pt(prev_unit.to_pt(c.item_w)) * 100.0).round() / 100.0;
+                                c.item_h =
+                                    (u.from_pt(prev_unit.to_pt(c.item_h)) * 100.0).round() / 100.0;
+                                c.margin =
+                                    (u.from_pt(prev_unit.to_pt(c.margin)) * 100.0).round() / 100.0;
+                                c.gap_x =
+                                    (u.from_pt(prev_unit.to_pt(c.gap_x)) * 100.0).round() / 100.0;
+                                c.gap_y =
+                                    (u.from_pt(prev_unit.to_pt(c.gap_y)) * 100.0).round() / 100.0;
                                 c.unit = u;
                             }
                         }
@@ -5074,28 +6382,91 @@ impl eframe::App for OxidePublisherApp {
                     let mut dims_changed = false;
                     ui.horizontal(|ui| {
                         ui.label(format!("Sheet ({}):", unit_lbl));
-                        dims_changed |= ui.add(egui::DragValue::new(&mut self.sheet_imposition_cfg.sheet_w).speed(0.1).clamp_range(0.5..=2000.0).prefix("W ")).changed();
-                        dims_changed |= ui.add(egui::DragValue::new(&mut self.sheet_imposition_cfg.sheet_h).speed(0.1).clamp_range(0.5..=2000.0).prefix("H ")).changed();
+                        dims_changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.sheet_imposition_cfg.sheet_w)
+                                    .speed(0.1)
+                                    .clamp_range(0.5..=2000.0)
+                                    .prefix("W "),
+                            )
+                            .changed();
+                        dims_changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.sheet_imposition_cfg.sheet_h)
+                                    .speed(0.1)
+                                    .clamp_range(0.5..=2000.0)
+                                    .prefix("H "),
+                            )
+                            .changed();
                     });
                     ui.horizontal(|ui| {
                         ui.label(format!("Photo ({}):", unit_lbl));
-                        dims_changed |= ui.add(egui::DragValue::new(&mut self.sheet_imposition_cfg.item_w).speed(0.05).clamp_range(0.1..=2000.0).prefix("W ")).changed();
-                        dims_changed |= ui.add(egui::DragValue::new(&mut self.sheet_imposition_cfg.item_h).speed(0.05).clamp_range(0.1..=2000.0).prefix("H ")).changed();
+                        dims_changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.sheet_imposition_cfg.item_w)
+                                    .speed(0.05)
+                                    .clamp_range(0.1..=2000.0)
+                                    .prefix("W "),
+                            )
+                            .changed();
+                        dims_changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.sheet_imposition_cfg.item_h)
+                                    .speed(0.05)
+                                    .clamp_range(0.1..=2000.0)
+                                    .prefix("H "),
+                            )
+                            .changed();
                     });
                     ui.horizontal(|ui| {
                         ui.label(format!("Margin / Gap ({}):", unit_lbl));
-                        dims_changed |= ui.add(egui::DragValue::new(&mut self.sheet_imposition_cfg.margin).speed(0.02).clamp_range(0.0..=500.0).prefix("M ")).changed();
-                        dims_changed |= ui.add(egui::DragValue::new(&mut self.sheet_imposition_cfg.gap_x).speed(0.02).clamp_range(0.0..=500.0).prefix("GX ")).changed();
-                        dims_changed |= ui.add(egui::DragValue::new(&mut self.sheet_imposition_cfg.gap_y).speed(0.02).clamp_range(0.0..=500.0).prefix("GY ")).changed();
+                        dims_changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.sheet_imposition_cfg.margin)
+                                    .speed(0.02)
+                                    .clamp_range(0.0..=500.0)
+                                    .prefix("M "),
+                            )
+                            .changed();
+                        dims_changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.sheet_imposition_cfg.gap_x)
+                                    .speed(0.02)
+                                    .clamp_range(0.0..=500.0)
+                                    .prefix("GX "),
+                            )
+                            .changed();
+                        dims_changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut self.sheet_imposition_cfg.gap_y)
+                                    .speed(0.02)
+                                    .clamp_range(0.0..=500.0)
+                                    .prefix("GY "),
+                            )
+                            .changed();
                     });
                     if dims_changed {
                         self.sheet_imposition_cfg.auto_fit_grid();
                     }
                     ui.horizontal(|ui| {
                         ui.label("Grid:");
-                        ui.add(egui::DragValue::new(&mut self.sheet_imposition_cfg.rows).clamp_range(1..=50).prefix("Rows "));
-                        ui.add(egui::DragValue::new(&mut self.sheet_imposition_cfg.cols).clamp_range(1..=50).prefix("Cols "));
-                        if ui.button("Auto-Fit").on_hover_text("Recalculate maximum rows & columns that fit inside sheet margins").clicked() {
+                        ui.add(
+                            egui::DragValue::new(&mut self.sheet_imposition_cfg.rows)
+                                .clamp_range(1..=50)
+                                .prefix("Rows "),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut self.sheet_imposition_cfg.cols)
+                                .clamp_range(1..=50)
+                                .prefix("Cols "),
+                        );
+                        if ui
+                            .button("Auto-Fit")
+                            .on_hover_text(
+                                "Recalculate maximum rows & columns that fit inside sheet margins",
+                            )
+                            .clicked()
+                        {
                             self.sheet_imposition_cfg.auto_fit_grid();
                         }
                     });
@@ -5105,15 +6476,38 @@ impl eframe::App for OxidePublisherApp {
                         egui::ComboBox::from_id_source("sheet_impose_backdrop")
                             .selected_text(self.sheet_imposition_cfg.backdrop.label())
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.sheet_imposition_cfg.backdrop, SheetBackdropChoice::KeepCurrent, "Keep Current Image");
-                                ui.selectable_value(&mut self.sheet_imposition_cfg.backdrop, SheetBackdropChoice::Backdrop(IdBackdrop::Transparent), "Transparent");
-                                ui.selectable_value(&mut self.sheet_imposition_cfg.backdrop, SheetBackdropChoice::Backdrop(IdBackdrop::White), "Pure White");
-                                ui.selectable_value(&mut self.sheet_imposition_cfg.backdrop, SheetBackdropChoice::Backdrop(IdBackdrop::Blue), "Studio Blue");
-                                ui.selectable_value(&mut self.sheet_imposition_cfg.backdrop, SheetBackdropChoice::Backdrop(IdBackdrop::Red), "ID Red");
+                                ui.selectable_value(
+                                    &mut self.sheet_imposition_cfg.backdrop,
+                                    SheetBackdropChoice::KeepCurrent,
+                                    "Keep Current Image",
+                                );
+                                ui.selectable_value(
+                                    &mut self.sheet_imposition_cfg.backdrop,
+                                    SheetBackdropChoice::Backdrop(IdBackdrop::Transparent),
+                                    "Transparent",
+                                );
+                                ui.selectable_value(
+                                    &mut self.sheet_imposition_cfg.backdrop,
+                                    SheetBackdropChoice::Backdrop(IdBackdrop::White),
+                                    "Pure White",
+                                );
+                                ui.selectable_value(
+                                    &mut self.sheet_imposition_cfg.backdrop,
+                                    SheetBackdropChoice::Backdrop(IdBackdrop::Blue),
+                                    "Studio Blue",
+                                );
+                                ui.selectable_value(
+                                    &mut self.sheet_imposition_cfg.backdrop,
+                                    SheetBackdropChoice::Backdrop(IdBackdrop::Red),
+                                    "ID Red",
+                                );
                             });
                     });
 
-                    ui.checkbox(&mut self.sheet_imposition_cfg.draw_cut_marks, "Draw corner cut marks");
+                    ui.checkbox(
+                        &mut self.sheet_imposition_cfg.draw_cut_marks,
+                        "Draw corner cut marks",
+                    );
                     ui.add_space(8.0_f32);
                     ui.horizontal(|ui| {
                         if ui.button("Generate Sheet Tab").clicked() {
@@ -5134,7 +6528,12 @@ impl eframe::App for OxidePublisherApp {
             let mut open = true;
             let dirty_active = self.has_unsaved_changes();
             let dirty_tabs_count = (if dirty_active { 1 } else { 0 })
-                + self.tabs.iter().enumerate().filter(|(i, t)| *i != self.active_tab_idx && t.is_dirty).count();
+                + self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, t)| *i != self.active_tab_idx && t.is_dirty)
+                    .count();
             // Name a tab that is actually dirty rather than always the active one.
             let dirty_example_title = if dirty_active {
                 self.doc.title.clone()
@@ -5156,7 +6555,11 @@ impl eframe::App for OxidePublisherApp {
             } else {
                 dirty_example_title
             };
-            let save_label = if dirty_tabs_count > 1 { "💾 Save All" } else { "💾 Save" };
+            let save_label = if dirty_tabs_count > 1 {
+                "💾 Save All"
+            } else {
+                "💾 Save"
+            };
             egui::Window::new("Save Changes Before Exiting?")
                 .open(&mut open)
                 .collapsible(false)
@@ -5232,7 +6635,11 @@ impl eframe::App for OxidePublisherApp {
         if self.show_about_dialog {
             let mut open = true;
             // Author metadata edits are undoable (one snapshot per typing session).
-            let author_before = if edit_input_this_frame { Some(self.doc.author.clone()) } else { None };
+            let author_before = if edit_input_this_frame {
+                Some(self.doc.author.clone())
+            } else {
+                None
+            };
             egui::Window::new("About Oxide Studio Publisher")
                 .open(&mut open)
                 .collapsible(false)
@@ -5647,6 +7054,11 @@ impl eframe::App for OxidePublisherApp {
             }
         }
 
+        // Workflow windows owned by ui_workflow.rs: mandatory recovery prompt, background job
+        // progress/cancel, Data Merge dialog and Spread Preview. Called unconditionally each frame
+        // (it checks its own flags); drawn after the local dialogs so recovery/progress sit on top.
+        self.render_workflow_windows(ctx);
+
         // Expire inspector edit sessions once focus / pointer interaction ends.
         edit_session_maintain(ctx);
     }
@@ -5676,7 +7088,8 @@ mod ui_helper_tests {
 
     #[test]
     fn each_dialog_flag_opens_modal_state() {
-        let variants: [fn(&mut DialogFlags); 11] = [
+        let variants: [fn(&mut DialogFlags); 15] = [
+            |f| f.recovery = true,
             |f| f.page_number = true,
             |f| f.insert_page = true,
             |f| f.print_setup = true,
@@ -5688,6 +7101,9 @@ mod ui_helper_tests {
             |f| f.about = true,
             |f| f.help = true,
             |f| f.pending_close = true,
+            |f| f.page_rename = true,
+            |f| f.data_merge = true,
+            |f| f.spread_preview = true,
         ];
         for set in variants {
             let mut flags = DialogFlags::default();
@@ -5714,8 +7130,17 @@ mod ui_helper_tests {
 
     #[test]
     fn drag_session_spans_frames_but_a_new_press_starts_a_new_snapshot() {
-        let key = EditSessionKey { tab: 0, master: false, page_id: 1, elem_id: 2 };
-        let drag = EditSession { key, focus_id: None, created_frame: 7 };
+        let key = EditSessionKey {
+            tab: 0,
+            master: false,
+            page_id: 1,
+            elem_id: 2,
+        };
+        let drag = EditSession {
+            key,
+            focus_id: None,
+            created_frame: 7,
+        };
         // Same frame the press created the session: keep it (slider/drag press changes the value).
         assert!(edit_session_continues(&drag, key, None, true, 7));
         // A later pointer press starts a separate interaction => a new undo snapshot.
@@ -5726,11 +7151,32 @@ mod ui_helper_tests {
 
     #[test]
     fn focused_field_session_ends_when_focus_moves_or_is_lost() {
-        let key = EditSessionKey { tab: 0, master: false, page_id: 1, elem_id: 2 };
+        let key = EditSessionKey {
+            tab: 0,
+            master: false,
+            page_id: 1,
+            elem_id: 2,
+        };
         let field_id = egui::Id::new("field");
-        let session = EditSession { key, focus_id: Some(field_id), created_frame: 1 };
-        assert!(edit_session_continues(&session, key, Some(field_id), true, 9));
-        assert!(!edit_session_continues(&session, key, Some(egui::Id::new("other")), false, 9));
+        let session = EditSession {
+            key,
+            focus_id: Some(field_id),
+            created_frame: 1,
+        };
+        assert!(edit_session_continues(
+            &session,
+            key,
+            Some(field_id),
+            true,
+            9
+        ));
+        assert!(!edit_session_continues(
+            &session,
+            key,
+            Some(egui::Id::new("other")),
+            false,
+            9
+        ));
         assert!(!edit_session_continues(&session, key, None, false, 9));
     }
 
@@ -5738,7 +7184,10 @@ mod ui_helper_tests {
     fn trim_slider_pins_full_image_unrotated() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
         let crop0 = ImageCrop::default();
-        let crop_new = ImageCrop { left: 0.2, ..ImageCrop::default() };
+        let crop_new = ImageCrop {
+            left: 0.2,
+            ..ImageCrop::default()
+        };
         let (new_rect, crop) =
             pin_full_image_for_new_crop(rect, 0.0, false, false, &crop0, &crop_new);
         assert!((new_rect.left() - 20.0).abs() < 1e-3);
@@ -5755,7 +7204,10 @@ mod ui_helper_tests {
     fn trim_slider_pins_full_image_with_flip() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
         let crop0 = ImageCrop::default();
-        let crop_new = ImageCrop { left: 0.2, ..ImageCrop::default() };
+        let crop_new = ImageCrop {
+            left: 0.2,
+            ..ImageCrop::default()
+        };
         let (new_rect, crop) =
             pin_full_image_for_new_crop(rect, 0.0, true, false, &crop0, &crop_new);
         // Flip H: image-space left trim is displayed on the right -> right edge moves left.
@@ -5770,7 +7222,10 @@ mod ui_helper_tests {
     fn trim_slider_rotated_full_image_footprint_stays_fixed() {
         let rect = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(100.0, 100.0));
         let crop0 = ImageCrop::default();
-        let crop_new = ImageCrop { right: 0.2, ..ImageCrop::default() };
+        let crop_new = ImageCrop {
+            right: 0.2,
+            ..ImageCrop::default()
+        };
         let rotation = 90.0_f32;
         let full0 = crate::ui_canvas::picture_full_rect(rect, &crop0, false, false);
         let (new_rect, crop) =
@@ -5799,5 +7254,78 @@ mod ui_helper_tests {
             pts
         };
         assert_eq!(world_corners(rect, full0), world_corners(new_rect, full1));
+    }
+
+    #[test]
+    fn spread_pair_index_uses_facing_page_pairs() {
+        assert_eq!(spread_preview_pair_index(0, 5), 0);
+        assert_eq!(spread_preview_pair_index(1, 5), 0);
+        assert_eq!(spread_preview_pair_index(2, 5), 1);
+        assert_eq!(spread_preview_pair_index(4, 5), 2);
+        assert_eq!(spread_preview_pair_index(99, 4), 1);
+        assert_eq!(spread_preview_pair_index(0, 0), 0);
+    }
+
+    #[test]
+    fn booklet_selection_flips_only_portrait_targets() {
+        assert_eq!(
+            booklet_landscape_target(PageFormat::A4Portrait),
+            PageFormat::A4Landscape
+        );
+        assert_eq!(
+            booklet_landscape_target(PageFormat::LetterPortrait),
+            PageFormat::LetterLandscape
+        );
+        assert_eq!(
+            booklet_landscape_target(PageFormat::A4Landscape),
+            PageFormat::A4Landscape
+        );
+        match booklet_landscape_target(PageFormat::Tabloid) {
+            PageFormat::Custom {
+                width_pt,
+                height_pt,
+            } => assert!(width_pt > height_pt),
+            other => panic!("expected landscape custom Tabloid, got {:?}", other),
+        }
+        match booklet_landscape_target(PageFormat::Custom {
+            width_pt: 300.0,
+            height_pt: 500.0,
+        }) {
+            PageFormat::Custom {
+                width_pt,
+                height_pt,
+            } => {
+                assert_eq!(width_pt, 500.0);
+                assert_eq!(height_pt, 300.0);
+            }
+            other => panic!("expected swapped custom page, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn page_rename_validation_trims_and_rejects_empty_names() {
+        assert_eq!(page_rename_valid_name("  Cover  "), Ok("Cover".to_string()));
+        assert!(page_rename_valid_name("   ").is_err());
+        assert!(page_rename_valid_name("").is_err());
+    }
+
+    #[test]
+    fn inspector_propagation_skips_single_group_but_covers_multi_selection() {
+        assert!(!inspector_propagates_to_selection(1, false));
+        assert!(!inspector_propagates_to_selection(3, true));
+        assert!(inspector_propagates_to_selection(2, false));
+        assert!(inspector_propagates_to_selection(5, false));
+    }
+
+    #[test]
+    fn pdf_quality_labels_cover_all_presets() {
+        for q in [
+            PdfJpegQuality::Auto,
+            PdfJpegQuality::Compact,
+            PdfJpegQuality::High,
+            PdfJpegQuality::Maximum,
+        ] {
+            assert!(!pdf_quality_label(q).is_empty());
+        }
     }
 }

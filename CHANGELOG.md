@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.3.0] — Production Workflow release (in progress)
+## [1.3.0] — Production Workflow release (2026-12-15)
 
 ### Background jobs and responsiveness
 - Added a background job engine for PDF export, N-up export, data-merge batch export, background
@@ -22,10 +22,16 @@
   printable area, DirectML/ONNX availability for the manual printer matrix.
 
 ### Text and preflight
-- Shared text layout core for wrapping, explicit newlines, column fill, auto-shrink and overset;
-  canvas, preflight and (where practical) export paths use the same line-breaking rules.
+- Shared text layout core for wrapping, explicit newlines, sequential column fill, auto-shrink,
+  line height, alignment and justification. Canvas, preflight, GDI+ raster and vector PDF export
+  all consume it (each with its own font metrics); raster line spacing now honors the layout
+  factor and justified text follows the shared rules.
 - Master-page overset is checked on every page after page-number/CSV token expansion (not only
-  page 0); non-text master issues are reported once.
+  page 0); non-text master issues are reported once. Auto-shrink frames that cannot fit at 5 pt
+  are now flagged.
+- Fixed Print Setup's left pane scroll viewport collapsing to one row (which hid all controls
+  below Print/Copies); all printer, paper, PDF quality/vector, Booklet, creep and export controls
+  are visible and scrollable again.
 
 ### Workflow
 - Multi-selection inspector: geometry, opacity, text style, fills/strokes, picture color/crop/

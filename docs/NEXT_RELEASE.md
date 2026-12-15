@@ -248,8 +248,8 @@ maps the fields above; `any_dialog_flag` includes them; `cancel_top_dialog` igno
 - Job progress window when `active_job.is_some()` (title, stage, progress bar; if total==0 show
   spinner/"working"; Cancel -> `cancel_active_job()`); non-modal.
 - Data merge dialog when `show_data_merge_dialog`: CSV headers/row count, first rows preview,
-  output folder hint (`csv_source_path` parent / `_merge`), "Export one PDF per row" ->
-  `start_csv_batch_export()`, close; state changes via fields.
+  output folder hint (`<csv parent>/_merge`, fallback `Documents/oxide_merge_<UTC timestamp>`),
+  "Export one PDF per row" -> `start_csv_batch_export()`, close; state changes via fields.
 - Spread preview when `show_spread_preview`: two-page facing preview around
   `spread_preview_idx`, Prev/Next, page labels; render pages at 96 DPI via
   `NativePageRasterizer::render_page_layout_to_rgb` and `ctx.load_texture` (cache in egui temp

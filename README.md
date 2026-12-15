@@ -1,114 +1,182 @@
-# Oxide Studio Publisher Pro
+# Oxide Studio Publisher Pro 1.3
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
-`eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and optional ONNX background removal.
+`eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
 
-The current review/hardening pass fixed data-loss, document-corruption, modal-input, undo,
-print/PDF, image/font, and untrusted-input defects. See [Known limitations](#known-limitations)
-for what is intentionally not covered.
+Version 1.3 adds a production-workflow layer: background jobs with progress/cancel, PDF export
+options and a saddle-stitch booklet layout, a shared text-layout core, page rename/reorder,
+multi-selection inspector edits, startup autosave recovery, CSV batch export, a read-only spread
+preview, printer diagnostics, and CI/release/installer tooling.
 
 ## Features
 
 - Vector drawing tools (shapes, lines/arrows, dimension lines, connectors), picture frames,
   multi-column text frames, tables, and rich fills/strokes/shadows.
-- Dual rulers, draggable guide lines, column/row guides, baseline grid, zoom/pan, and snapping.
-- Master page design and multi-page documents with a page thumbnail deck and multi-tab workspace.
-- Four prepress layers (visibility, lock, printable), alignment/distribution, grouping, rotation,
-  and picture cropping/flipping.
-- Templates (decal, brochure, business-card matrix, tent-card flyer) and batch sheet imposition.
-- On-demand preflight: overset text, missing/low-DPI images, hairline strokes, bleed gaps, plus
-  master-page auditing and expanded CSV/page-number tokens.
-- N-up/step-and-repeat print layout, native Windows printing, page proofs, and PDF 1.7 export.
-- CSV data merge, page/serial numbering, PNG/JPEG/WebP/SVG/TIFF/BMP/GIF input, HEIC through the
-  Windows WIC/HEIF codec when installed, EXIF orientation for image-crate formats, and ONNX
-  portrait background removal using the embedded `models/u2netp.onnx` model.
+- Dual rulers, draggable guides, column/row guides, baseline grid, zoom/pan, and snapping.
+- Master page design, multi-page documents, Page thumbnails with rename + drag reorder, and a
+  multi-tab workspace.
+- Four prepress layers, alignment/distribution, grouping, rotation, picture cropping/flipping.
+- Multi-selection inspector: geometry, opacity and matching-payload styles/fills apply to the
+  whole selection with one undo step (groups keep primary-only editing; see limitations).
+- On-demand preflight: overset text, missing/low-DPI images, hairlines, bleed, master content
+  checked per page after token expansion.
+- N-up/step-and-repeat, sheet imposition, and a 2-up saddle-stitch **Booklet** layout mode with
+  front/back ordering, blank padding, creep compensation, and preview/print/PDF parity.
+- Windows printing (driver-managed copies, printable-area fit) and PDF 1.7 export with
+  Media/Crop/Trim/Bleed boxes, crop marks, metadata, JPEG quality presets, page range, and an
+  experimental vector export option.
+- Background jobs with a progress/cancel window for PDF export, print spooling, background
+  removal, and CSV batch export.
+- Data merge: `{#column}` tokens, CSV preview with `Data Merge & Batch Export`, one PDF per row.
+- Startup recovery prompt for an auto-saved multi-tab session (mandatory Recover/Discard).
+- Read-only facing-page Spread Preview.
+- Print Diagnostics and crash-log/app-data shortcuts, plus a console `oxide-diag` utility
+  (`print-diagnostics`, `print-sample`, `export-pdf`).
+- PNG/JPEG/WebP/SVG/TIFF/BMP/GIF input, HEIC through the installed Windows codec, EXIF orientation
+  on the image-crate path, and ONNX portrait matting (`models/u2netp.onnx`).
 
 ## Requirements
 
-- Windows 10/11 x64 (the app and the PDF/print engine are Windows-specific; a reduced vector
-  fallback exists for non-Windows builds but is not the supported target).
+- Windows 10/11 x64. The app and print/PDF engine are Windows-specific; a reduced vector fallback
+  exists for non-Windows builds but is not the supported target.
 - Rust stable (tested with 1.99.1) and the MSVC build tools.
-- `ort` downloads/caches a prebuilt ONNX Runtime at build time (network access or a warm cache
-  is required on a clean machine).
-- At runtime the executable imports `DirectML.dll`. Windows 11 includes it in `System32`; older
-  Windows versions may need the DirectML redistributable placed beside the executable. Do not
-  ship a zero-byte `DirectML.dll` next to the exe.
+- `ort` downloads/caches a prebuilt ONNX Runtime at build time (network or a warm cache is needed
+  on a clean machine).
+- **DirectML at runtime.** `oxide-studio-publisher.exe` and `oxide-diag.exe` statically link ONNX
+  Runtime and import `DirectML.dll` (plus `dxgi.dll`/`d3d12.dll`) at load time; there is no
+  separate `onnxruntime.dll`. Windows 11 supplies `C:\Windows\System32\DirectML.dll`. Windows 10
+  needs the DirectML redistributable in System32 or beside the exe. The installer warns when
+  System32 lacks DirectML. Never ship the zero-byte `DirectML.dll` placeholder or the debug
+  symlink that `ort` creates in `target/`; `scripts/build-release.ps1` excludes them.
+- Inference currently runs on ONNX Runtime's CPU provider (DirectML is a linked runtime
+  dependency; background removal does not require a GPU).
 
-## Build, run, test
+## Build, test, diagnostics, release
 
 ```powershell
 cargo check --all-targets
-cargo test                       # unit tests (86 at the time of writing)
-cargo clippy --all-targets -- -D warnings   # clean
-cargo run --release
+cargo test                              # 179 unit tests at the time of writing
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+cargo run --release --bin oxide-diag -- version
 ```
 
-Release output: `target/release/oxide-studio-publisher.exe`.
-A ready-to-run package is rebuilt as `target/release/oxide-studio-publisher-1.2.7-win64.zip`
-(executable + this README; DirectML is provided by Windows rather than bundled).
+`oxide-diag` is a console binary that does not open a window:
+
+```powershell
+# Environment, DirectML/ONNX, default printer + printer list, driver/port, DEVMODE/device caps,
+# paper sizes and printable area. Writes the report to a file as well.
+.\target\release\oxide-diag.exe print-diagnostics --out print-diagnostics.txt
+
+# Deterministic A4 test page (edge markers, colour bars, table, optional crop marks/vector).
+.\target\release\oxide-diag.exe print-sample --output print-test.pdf --dpi 300 --crop-marks
+
+# Headless export of a saved project (honours saved Print Setup, including N-up/Booklet).
+.\target\release\oxide-diag.exe export-pdf --input project.oxpub --output out.pdf --dpi 300 --pages 1-3,5
+```
+
+Release packaging:
+
+```powershell
+.\scripts\build-release.ps1 -SkipChecks -Installer   # requires Inno Setup 6 for the installer
+.\scripts\print-matrix.ps1                           # generates test PDFs + diagnostics for the manual matrix
+```
+
+The release workflow (`.github/workflows/release.yml`) builds the zip and Inno Setup installer on
+a `v*` tag; signing runs only when `WINDOWS_CERT_PFX_BASE64` / `WINDOWS_CERT_PASSWORD` secrets are
+configured. Without a certificate the artifacts are unsigned.
 
 ## Files and data
 
-- `.oxpub` is plain JSON with a `schema_version`; older files without newer fields are accepted
-  through `serde(default)`, and legacy range buffers are converted on load.
-- On open the document is validated/repaired: non-finite numbers are rejected, IDs are made
-  unique and `next_element_id` is advanced, tables/layers/guides are normalized, and unknown
-  layers are mapped to a printable one. `validate_for_save` runs before every write.
-- Project saves and autosaves are atomic (sibling temp file + sync + rename). Autosave is a
-  multi-tab session in `%APPDATA%\OxideStudioPublisher\oxide_autosave_session.json`, with legacy
-  `oxide_autosave.oxpub` recovery supported as an untitled dirty document.
-- Settings, font cache, clipboard/processed assets, and the appended crash log also live under
-  `%APPDATA%\OxideStudioPublisher` (falling back to `%LOCALAPPDATA%`).
-- Packaging copies images into `<stem>_assets` with collision-free names and fails on missing or
-  unreadable sources. It is an export copy and does not retarget the live document.
+- `.oxpub` is plain JSON with `schema_version`; older files load through `serde(default)` and
+  legacy page-range buffers are converted. New v1.3 fields and `Booklet` are not understood by
+  pre-1.3 builds.
+- On open the document is validated/repaired (finite numbers, unique IDs and groups, tables,
+  layers/guides, element/table/crop bounds). `validate_for_save` runs before every write. External
+  clipboard JSON for `LayoutElement`/arrays is sanitized: values are finite-checked and clamped,
+  table/crop/column invariants are enforced, unknown layers are mapped, and >512 tables, >1000
+  elements or non-finite values are rejected.
+- Saves, autosaves, PDFs, batch files and diagnostics are written atomically where the destination
+  is a file (temp sibling + sync + rename).
+- Autosave is a multi-tab session under `%APPDATA%\OxideStudioPublisher` (fallback
+  `%LOCALAPPDATA%`). On launch `Recover Unsaved Work?` is shown when an autosave exists; it must
+  be answered with Recover or Discard, so the recovery data cannot be overwritten or silently
+  deleted. Legacy `oxide_autosave.oxpub` recovery is supported as an untitled dirty document.
+- Data merge batch output goes to `<CSV folder>\_merge` or
+  `Documents\oxide_merge_<UTC timestamp>`; row files are `<stem>_row_0001.pdf` (reserved names
+  sanitized). Cancel keeps already-written complete PDFs; no rollback is attempted.
+- Settings, font cache, processed assets, clipboard assets, crash log and diagnostics live in the
+  same app-data folder. Settings accept UTF-8/UTF-16 BOMs.
+- Packaging copies images into `<stem>_assets` with collision-free names and fails on missing
+  sources; it does not retarget the live document.
 
 ## Print and PDF behavior
 
-- Windows PDF export renders pages/sheets with GDI+ at the chosen DPI (300/600), embeds JPEG
-  pages, and writes correct MediaBox/CropBox/TrimBox/BleedBox values. Any page/sheet failure
-  aborts the export instead of silently dropping pages. A 200 MP raster cap prevents OOM and
-  returns an actionable error.
-- Crop marks reserve at least 18 pt of bleed, fit inside that reserve, and interior N-up marks
-  are clipped to the available gutter. With zero gutters no interior marks are drawn.
-- Master-page content is always included in print/PDF/preview/thumbnails; the “Show Master Page
-  Items” control is canvas-view-only.
-- Cut marks from sheet imposition are placed on a printable layer, and an imposed sheet keeps
-  its own custom sheet size for 1:1 printing.
-- Printing lets the Windows driver manage copies/collation (`PD_USEDEVMODECOPIESANDCOLLATE`);
-  the sheet is scaled/centered into the printer's actual printable area, and “Print to file” is
-  disabled rather than silently mishandled.
-- Non-Windows PDF uses the base-14 vector fallback. It is usable for simple text/shapes but is
-  not fully WYSIWYG (see below).
+- Windows single-page and N-up PDFs render with GDI+ at the selected DPI (300/600), embed JPEG
+  pages, and write Media/Crop/Trim/Bleed boxes. Any page/sheet failure aborts the export. A 200 MP
+  raster cap returns a clear error instead of risking OOM.
+- PDF options: JPEG quality (Auto/Compact/High/Maximum), metadata title/author/creator, page range
+  (all/custom/current previewed page), crop marks, and an experimental **vector** builder
+  (`Vector PDF` in Print Setup). Single-page export honors the page range; N-up/Booklet honor the
+  side/sheet range.
+- Crop marks reserve at least 18 pt bleed, fit that reserve, and interior N-up marks are limited
+  by the available gutter. Zero-gutter sheets draw no interior marks.
+- Master-page content is always included in print/PDF/preview/thumbnails; the "Show Master Page
+  Items" control is canvas-view-only.
+- Booklet is 2-up saddle stitch: each output side is one page (front/back alternate per physical
+  sheet), pages are padded to a multiple of four, and left/right pages shift toward the spine by
+  `sheet_index * creep`. Print duplex "flip on short edge" in the driver (or manually) and fold.
+  The target sheet must fit two document pages (e.g., A3 landscape for A4 portrait pages).
+- Printing runs `PrintDlg` on the UI thread and spools sheets in a background worker (one
+  `StartDoc`, `AbortDoc` on cancel). The driver owns copies/collation
+  (`PD_USEDEVMODECOPIESANDCOLLATE`), the sheet is scaled/centered into the actual printable area,
+  and "Print to file" is disabled.
+- Non-Windows PDF uses the base-14 vector fallback; non-Windows printing remains synchronous `lp`.
 
 ## Known limitations
 
-- **Text layout is not one shared engine.** The canvas (egui), GDI+ print/PDF raster path, and
-  non-Windows vector path lay out and wrap text independently. Overset text is clipped in the
-  canvas and raster/vector exporters, but line-height factors, column balancing, auto-shrink,
-  justified text, and font substitution can still differ between canvas and output. The raster
-  path still uses GDI+'s default line spacing. Preflight overset checks are estimates; master
-  overset is expanded at page index 0 only.
-- **Vector fallback** (non-Windows only) keeps base-14 fonts, ignores element/color alpha,
-  gradients and several line/shape semantics, and stores images uncompressed without alpha.
-  Windows never uses this path.
-- **Flip** is a true mirror for pictures and arrows only; other element types are skipped with a
-  notification rather than silently rotated. Rotating remains available for all elements.
-- **Multi-selection editing:** canvas drags, palette colors, align/distribute/duplicate/delete,
-  and transforms apply to the whole selection; the topbar/Properties inspector edits the primary
-  element only and now says so explicitly.
-- **Preflight** flags unassigned/missing/unreadable picture frames as errors, so image-placeholder
-  templates show errors until their placeholders are filled.
-- **Background removal** runs synchronously on the UI thread, assumes the first ONNX output is
-  the matte, and caches a failed runtime initialization.
-- **EXIF orientation** is applied on the `image` crate decode path (JPEG/TIFF/WebP); images that
-  fall through to WIC/GDI+ (HEIC/ICO/codec-only formats) are not auto-oriented.
-- **SVG** external/relative `<image href>` reads are intentionally blocked (data URIs only);
-  small SVGs are upscaled up to 4× for rasterization, and system fonts are loaded once for
-  `<text>`.
-- **External JSON pasted as a clipboard LayoutElement** is not fully sanitized for arbitrary
-  table/crop/column payloads; saving refuses invalid documents rather than writing them.
-- Windows printing and real printer drivers are compile/static verified only; run a real-driver
-  print test matrix before release.
-- Font cache/asset files and the embedded ONNX model are the only bundled runtime data; no
-  auto-updater or code signing is configured.
+- **Shared layout, not pixel-identical WYSIWYG.** Canvas, preflight, raster GDI+ and vector
+  exporters now share `text_layout` line-breaking, explicit newlines, sequential columns, min/max
+  auto-shrink, line-height and alignment/justify rules. Each uses different font metrics (egui,
+  approx, GDI+, base-14), so line breaks and fitted sizes can differ near boundaries. Table cell
+  text and the inline text editor still use their own layout. Raster justified decorations are
+  drawn per word; vector uses base-14 substitutes, and unsupported WinAnsi glyphs become `?`.
+  There is no full shared text-flow engine (linked frames, inline style runs, hyphenation).
+- **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
+  base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
+  shape/picture clipping and justified text; it is not a print-certified prepress path.
+- **Booklet** is 2-up only (no 4-up signatures), one side per PDF/print page; duplex is external.
+  Creep is a linear per-sheet offset. When creep overlaps halves, interior crop marks are
+  suppressed and guides may overlap.
+- **Printing hardware is not verified by CI.** Use `docs/PRINT_TEST_MATRIX.md`; the worker uses
+  the PrintDlg-created HDC from another thread single-owner. If a driver rejects cross-thread DC
+  use, a worker-side `CreateDCW` fallback is needed. Print dialog itself is intentionally modal.
+- **Multi-selection inspector** propagates absolute geometry/opacity and matching-payload style/
+  fill/crop/table-border/padding; text content, table cells/dimensions, image paths and identities
+  are never copied. Any selection containing grouped objects stays primary-only to preserve the
+  group's relative layout. Canvas drags and Arrange still transform the whole group.
+- **Spread Preview is read-only**; editing is still single-page.
+- **Preflight** flags unassigned/missing/unreadable picture frames, so placeholder templates show
+  errors until filled. Master text is checked per page; non-text master issues once. Overset uses
+  a 0.55-em approximate measurer for preflight and the shared 5 pt auto-shrink floor; a frame
+  shorter than one line overflows non-empty text. Auto-shrink frames that cannot fit even at 5 pt
+  are now reported.
+- **Background removal** runs asynchronously on CPU; cancel is checked between load/resize/
+  inference/composite/save (in-flight inference is not interruptible), and the generated PNG is
+  re-probed before use. It takes the first ONNX output, caches a failed runtime init, and a cancel
+  after successful output deletes the new file. HEIC/HEIF/RAW require installed Windows codecs;
+  EXIF orientation applies only on the image-crate path (JPEG/TIFF/WebP), not WIC/GDI+.
+- **SVG** external/relative `<image href>` reads are blocked (data URIs only); small SVGs are
+  upscaled up to 4×, system fonts are loaded for `<text>`.
+- **Data merge** uses `{#column}` tokens; there is no separate column-mapping UI. Batch rows use
+  the current print range/options, PDF metadata uses the document title, and cancel leaves
+  completed row PDFs.
+- **Performance:** dirty tracking caches the content baseline; print preview and spread preview
+  still recompute per-page hashes each frame, and undo snapshots clone the whole document (40
+  entries). Very large documents (100+ pages) and 600 DPI exports can be slow; exports/prints are
+  cancellable between pages/sheets.
+- **Distribution:** no auto-updater; no code-signing certificate is included; hardware printer
+  behavior and installer execution on a clean Windows 10 machine remain manual release checks.
+  `oxide-diag` also imports DirectML, so on a Windows 10 machine without DirectML neither binary
+  starts (the installer warns).
 - No license file is currently present in the repository; licensing is up to the project owner.

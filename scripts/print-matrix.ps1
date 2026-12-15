@@ -1,9 +1,10 @@
 param(
-    [string]$OutDir = "$PSScriptRoot\..\print-matrix",
+    [string]$OutDir = "$PSScriptRoot\..\target\print-matrix",
     [switch]$Open
 )
 
-$ErrorActionPreference = 'Stop'
+# Native commands write progress to stderr; keep Continue and check $LASTEXITCODE explicitly.
+$ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
 

@@ -1,0 +1,335 @@
+//! Console diagnostics / headless export helper for Oxide Studio Publisher.
+//!
+//! This binary does not open a window. It exists so release/QA can:
+//!  * collect printer/runtime diagnostics for the manual print matrix,
+//!  * generate a known print-test PDF, and
+//!  * export a project headlessly (useful in CI and for driver tests).
+
+use oxide_studio_publisher::*;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::process::exit(run(&args));
+}
+
+fn print_help() {
+    println!(
+        "oxide-diag {}\n\
+         Usage:\n\
+           oxide-diag version\n\
+           oxide-diag print-diagnostics [--out <file>]\n\
+           oxide-diag print-sample --output <pdf> [--dpi 300] [--crop-marks] [--vector]\n\
+           oxide-diag export-pdf --input <project.oxpub> --output <pdf> [--dpi N] [--pages 1-3,5] [--crop-marks] [--vector]\n\
+         \n\
+         export-pdf honours the project's saved Print Setup (including N-up and Booklet layouts).",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn run(args: &[String]) -> i32 {
+    let Some(cmd) = args.first().map(String::as_str) else {
+        print_help();
+        return 0;
+    };
+    let rest = &args[1..];
+    let result = match cmd {
+        "help" | "--help" | "-h" => {
+            print_help();
+            Ok(())
+        }
+        "version" | "--version" => {
+            println!("oxide-diag {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "print-diagnostics" => cmd_print_diagnostics(rest),
+        "print-sample" => cmd_print_sample(rest),
+        "export-pdf" => cmd_export_pdf(rest),
+        other => Err(format!("unknown command '{other}' (try --help)")),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("error: {err}");
+            1
+        }
+    }
+}
+
+/// Split arguments into flags, options (`--name value` / `--name=value`) and positionals.
+#[derive(Default)]
+struct ParsedArgs {
+    flags: Vec<String>,
+    options: Vec<(String, String)>,
+    positionals: Vec<String>,
+}
+
+fn parse_args(args: &[String], value_options: &[&str]) -> Result<ParsedArgs, String> {
+    let mut out = ParsedArgs::default();
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if let Some(eq) = arg.find('=') {
+            let name = &arg[..eq];
+            if name.starts_with("--") && value_options.contains(&name) {
+                out.options
+                    .push((name.to_string(), arg[eq + 1..].to_string()));
+                i += 1;
+                continue;
+            }
+        }
+        if arg.starts_with("--") {
+            if value_options.contains(&arg.as_str()) {
+                let Some(value) = args.get(i + 1) else {
+                    return Err(format!("option {arg} needs a value"));
+                };
+                out.options.push((arg.clone(), value.clone()));
+                i += 2;
+            } else {
+                out.flags.push(arg.clone());
+                i += 1;
+            }
+        } else {
+            out.positionals.push(arg.clone());
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+impl ParsedArgs {
+    fn flag(&self, name: &str) -> bool {
+        self.flags.iter().any(|f| f == name)
+    }
+    fn option(&self, name: &str) -> Option<&str> {
+        self.options
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        return Err(format!(
+            "output directory does not exist: {}",
+            parent.display()
+        ));
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "output path has no file name".to_string())?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".{name}.tmp-{}-{nonce}", std::process::id()));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("finalize {}: {e}", path.display())
+    })
+}
+
+fn cmd_print_diagnostics(args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(args, &["--out"])?;
+    let report = collect_print_diagnostics();
+    print!("{report}");
+    if let Some(out) = parsed.option("--out") {
+        let path = PathBuf::from(out);
+        write_atomic(&path, report.as_bytes())?;
+        println!("\nReport written to {}", path.display());
+    }
+    Ok(())
+}
+
+fn progress_printer(current: usize, total: usize, stage: &str) {
+    if total > 0 {
+        eprintln!("  {stage}: {current}/{total}");
+    } else {
+        eprintln!("  {stage}");
+    }
+}
+
+fn build_options(
+    title: Option<&str>,
+    author: Option<&str>,
+    vector: bool,
+    page_indices: Option<Vec<usize>>,
+) -> PdfExportOptions {
+    PdfExportOptions {
+        jpeg_quality: None,
+        vector,
+        page_indices,
+        metadata_title: title.map(str::to_string),
+        metadata_author: author.map(str::to_string),
+        metadata_creator: Some("Oxide Studio Publisher / oxide-diag".to_string()),
+    }
+}
+
+fn cmd_print_sample(args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(args, &["--output", "--dpi"])?;
+    let output = parsed
+        .option("--output")
+        .ok_or_else(|| "print-sample requires --output <pdf>".to_string())?;
+    let dpi = parsed
+        .option("--dpi")
+        .map(|s| s.parse::<f32>().map_err(|_| format!("invalid --dpi '{s}'")))
+        .transpose()?
+        .unwrap_or(300.0_f32);
+    let doc = sample_print_test_document();
+    let opts = build_options(
+        Some(&doc.title),
+        doc.author.as_deref(),
+        parsed.flag("--vector"),
+        None,
+    );
+    let cancel = AtomicBool::new(false);
+    eprintln!("Rendering print test page at {dpi:.0} DPI...");
+    let bytes = build_pdf_stream_with_options(
+        &doc,
+        parsed.flag("--crop-marks"),
+        dpi,
+        &opts,
+        &cancel,
+        &mut progress_printer,
+    )?;
+    let path = PathBuf::from(output);
+    write_atomic(&path, &bytes)?;
+    println!(
+        "Wrote {} ({} bytes, {dpi:.0} DPI)",
+        path.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+fn load_project(path: &Path) -> Result<PublisherDocument, String> {
+    let content =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut doc: PublisherDocument =
+        serde_json::from_str(&content).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    doc.repair_loaded_document()
+        .map_err(|e| format!("repair {}: {e}", path.display()))?;
+    // Resolve relative image paths against the project folder, matching the GUI's open path.
+    if let Some(base_dir) = path.parent() {
+        let resolve = |elem: &mut LayoutElement| {
+            if let ElementPayload::PictureFrame {
+                image_path: Some(p),
+                ..
+            } = &mut elem.payload
+            {
+                let candidate = Path::new(p.as_str());
+                if candidate.is_relative() {
+                    let joined = base_dir.join(candidate);
+                    if joined.exists() {
+                        *p = joined.to_string_lossy().to_string();
+                    }
+                }
+            }
+        };
+        for elem in doc.master_page.elements.values_mut() {
+            resolve(elem);
+        }
+        for page in &mut doc.pages {
+            for elem in page.elements.values_mut() {
+                resolve(elem);
+            }
+        }
+    }
+    Ok(doc)
+}
+
+fn cmd_export_pdf(args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(args, &["--input", "--output", "--dpi", "--pages"])?;
+    let input = parsed
+        .option("--input")
+        .ok_or_else(|| "export-pdf requires --input <project.oxpub>".to_string())?;
+    let output = parsed
+        .option("--output")
+        .ok_or_else(|| "export-pdf requires --output <pdf>".to_string())?;
+    let doc = load_project(Path::new(input))?;
+    let mut settings = doc.print_setup.clone().unwrap_or_default();
+    if let Some(dpi) = parsed.option("--dpi") {
+        settings.print_dpi = dpi
+            .parse::<f32>()
+            .map_err(|_| format!("invalid --dpi '{dpi}'"))?;
+    }
+    if let Some(pages) = parsed.option("--pages") {
+        settings.print_all_pages = false;
+        settings.page_range_text = pages.to_string();
+    }
+    let vector = parsed.flag("--vector") || settings.pdf_vector;
+    let include_marks = parsed.flag("--crop-marks") || settings.draw_crop_marks;
+
+    if settings.layout_mode == PrintLayoutMode::OnePagePerSheet {
+        let page_indices = if settings.print_all_pages && parsed.option("--pages").is_none() {
+            None
+        } else {
+            let indices = settings
+                .validate_page_range(doc.pages.len())
+                .map_err(|e| format!("invalid page range: {e}"))?;
+            if indices.is_empty() {
+                return Err("no pages selected".to_string());
+            }
+            Some(indices)
+        };
+        let opts = build_options(
+            Some(&doc.title),
+            doc.author.as_deref(),
+            vector,
+            page_indices,
+        );
+        let cancel = AtomicBool::new(false);
+        eprintln!(
+            "Exporting {} page(s) at {:.0} DPI{}...",
+            opts.page_indices.as_ref().map_or(doc.pages.len(), Vec::len),
+            settings.print_dpi,
+            if vector { " (vector)" } else { "" }
+        );
+        let bytes = build_pdf_stream_with_options(
+            &doc,
+            include_marks,
+            settings.print_dpi,
+            &opts,
+            &cancel,
+            &mut progress_printer,
+        )?;
+        let path = PathBuf::from(output);
+        write_atomic(&path, &bytes)?;
+        println!("Wrote {} ({} bytes)", path.display(), bytes.len());
+        return Ok(());
+    }
+
+    // N-up / Booklet / step-and-repeat: the range is a sheet range.
+    let grid = settings.calculate_grid(&doc);
+    if parsed.option("--pages").is_some() || !settings.print_all_pages {
+        let sheets = settings
+            .validate_page_range(grid.total_sheets)
+            .map_err(|e| format!("invalid sheet range: {e}"))?;
+        if sheets.is_empty() {
+            return Err("no sheets selected".to_string());
+        }
+    }
+    let opts = build_options(Some(&doc.title), doc.author.as_deref(), vector, None);
+    let cancel = AtomicBool::new(false);
+    eprintln!(
+        "Exporting N-up sheets ({} total, {} DPI){}...",
+        grid.total_sheets,
+        settings.print_dpi,
+        if vector { " (vector)" } else { "" }
+    );
+    let bytes =
+        build_nup_pdf_stream_with_options(&doc, &settings, &opts, &cancel, &mut progress_printer)?;
+    let path = PathBuf::from(output);
+    write_atomic(&path, &bytes)?;
+    println!("Wrote {} ({} bytes)", path.display(), bytes.len());
+    Ok(())
+}

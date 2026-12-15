@@ -3,7 +3,10 @@ param(
     [switch]$Installer
 )
 
-$ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 turns cargo's stderr progress into a terminating error when
+# ErrorActionPreference is Stop; keep native commands non-terminating and check $LASTEXITCODE
+# explicitly (all cargo/ISCC invocations below do).
+$ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
 
@@ -42,8 +45,9 @@ $files = @(
     'docs\PRINT_TEST_MATRIX.md'
 )
 foreach ($f in $files) {
-    $src = Join-Path $root $f
-    if (-not (Test-Path -LiteralPath $src)) { throw "Missing release input: $f" }
+    # Executables come from target\release; documentation from the repository root.
+    $src = if ($f -like '*.exe') { Join-Path $release $f } else { Join-Path $root $f }
+    if (-not (Test-Path -LiteralPath $src)) { throw "Missing release input: $f ($src)" }
     Copy-Item -LiteralPath $src -Destination (Join-Path $stage (Split-Path $f -Leaf)) -Force
 }
 
@@ -53,18 +57,24 @@ Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Compression
 Write-Host "Created $zip"
 
 if ($Installer) {
-    $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
-    if (-not $iscc) {
+    $isccPath = $null
+    $isccCmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+    if ($isccCmd) {
+        $isccPath = $isccCmd.Source
+    } else {
         $candidates = @(
-            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
-            'C:\Program Files\Inno Setup 6\ISCC.exe'
-        ) | Where-Object { Test-Path -LiteralPath $_ }
-        if ($candidates) { $iscc = Get-Item -LiteralPath $candidates[0] }
+            @(
+                'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+                'C:\Program Files\Inno Setup 6\ISCC.exe',
+                (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+            ) | Where-Object { Test-Path -LiteralPath $_ }
+        )
+        if ($candidates.Count -gt 0) { $isccPath = $candidates[0] }
     }
-    if (-not $iscc) {
+    if (-not $isccPath) {
         throw 'Inno Setup (ISCC.exe) not found. Install Inno Setup 6 or rerun without -Installer.'
     }
-    & $iscc.Source (Join-Path $root 'installer\oxide-studio-publisher.iss')
+    & $isccPath (Join-Path $root 'installer\oxide-studio-publisher.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup build failed' }
     Write-Host "Created installer in $(Join-Path $root 'dist')"
 }

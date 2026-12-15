@@ -1,4 +1,5 @@
 /target/
+/dist/
 *.pdb
 *.zip
 
@@ -10,8 +11,10 @@
 /oxide_font_cache.json
 /oxide_publisher_crash.log
 /oxide_bg_error.log
+/print_diagnostics.txt
 /clipboard_assets/
 /processed_assets/
+/print-matrix/
 
 # Legacy one-off patch/sed scripts kept out of the source history
 /apply_*.py
@@ -25,3 +28,4 @@
 *.bak
 check-output.txt
 clippy-output.txt
+clippy-fix.log

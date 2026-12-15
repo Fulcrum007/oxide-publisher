@@ -1,6 +1,12 @@
+use crate::imposition::BookletSide;
+use crate::text_layout::{
+    layout_text_with_meta, ApproxTextMeasurer, LineMeta, TextLayoutInput, TextLayoutLine,
+    TextMeasurer,
+};
 use crate::*;
 use eframe::egui;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // 5. PDF 1.7 STREAM ENGINE (DETERMINISTIC RASTER ON WINDOWS, VECTOR FALLBACK ELSEWHERE)
 // ============================================================================
@@ -61,7 +67,11 @@ impl PdfPageBoxes {
     }
 
     fn with_bleed(page_w: f32, page_h: f32, bleed: f32) -> Self {
-        let b = if bleed.is_finite() { bleed.max(0.0_f32) } else { 0.0_f32 };
+        let b = if bleed.is_finite() {
+            bleed.max(0.0_f32)
+        } else {
+            0.0_f32
+        };
         Self {
             media_w: page_w + b * 2.0_f32,
             media_h: page_h + b * 2.0_f32,
@@ -73,7 +83,14 @@ impl PdfPageBoxes {
     }
 
     fn validate(&self) -> Result<(), String> {
-        let values = [self.media_w, self.media_h, self.trim_x0, self.trim_y0, self.trim_x1, self.trim_y1];
+        let values = [
+            self.media_w,
+            self.media_h,
+            self.trim_x0,
+            self.trim_y0,
+            self.trim_x1,
+            self.trim_y1,
+        ];
         if values.iter().any(|v| !v.is_finite()) {
             return Err("Page geometry contains a non-finite value".to_string());
         }
@@ -115,12 +132,28 @@ fn tile_crop_mark_reach(
     if cols == 0 || rows == 0 || !tile_x.is_finite() || !tile_y.is_finite() {
         return (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
     }
-    let gap_h = if gap_h.is_finite() { gap_h.max(0.0_f32) } else { 0.0_f32 };
-    let gap_v = if gap_v.is_finite() { gap_v.max(0.0_f32) } else { 0.0_f32 };
+    let gap_h = if gap_h.is_finite() {
+        gap_h.max(0.0_f32)
+    } else {
+        0.0_f32
+    };
+    let gap_v = if gap_v.is_finite() {
+        gap_v.max(0.0_f32)
+    } else {
+        0.0_f32
+    };
     let left_raw = if col == 0 { tile_x } else { gap_h * 0.5_f32 };
-    let right_raw = if col + 1 >= cols { sheet_w - (tile_x + page_w) } else { gap_h * 0.5_f32 };
+    let right_raw = if col + 1 >= cols {
+        sheet_w - (tile_x + page_w)
+    } else {
+        gap_h * 0.5_f32
+    };
     let top_raw = if row == 0 { tile_y } else { gap_v * 0.5_f32 };
-    let bottom_raw = if row + 1 >= rows { sheet_h - (tile_y + page_h) } else { gap_v * 0.5_f32 };
+    let bottom_raw = if row + 1 >= rows {
+        sheet_h - (tile_y + page_h)
+    } else {
+        gap_v * 0.5_f32
+    };
     let clean = |v: f32| -> f32 {
         if !v.is_finite() || v < CROP_MARK_MIN_LEN_PT {
             0.0_f32
@@ -128,7 +161,12 @@ fn tile_crop_mark_reach(
             v.min(CROP_MARK_MAX_LEN_PT)
         }
     };
-    (clean(left_raw), clean(right_raw), clean(top_raw), clean(bottom_raw))
+    (
+        clean(left_raw),
+        clean(right_raw),
+        clean(top_raw),
+        clean(bottom_raw),
+    )
 }
 
 /// Bleed reserve used for commercial marks. Kept in one place so raster and
@@ -206,7 +244,9 @@ pub fn escape_pdf_string(s: &str) -> String {
             '\u{0178}' => push_pdf_octal(&mut out, 0x9F),
             // Low-risk typographic fallbacks that are not in WinAnsi.
             '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2015}' | '\u{2212}' => out.push('-'),
-            '\u{00A0}' | '\u{2007}' | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{200B}' => out.push(' '),
+            '\u{00A0}' | '\u{2007}' | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{200B}' => {
+                out.push(' ')
+            }
             '\t' => out.push(' '),
             c if (c as u32) >= 32 && (c as u32) <= 126 => out.push(c),
             c if (c as u32) >= 160 && (c as u32) <= 255 => {
@@ -231,7 +271,8 @@ pub fn estimate_pdf_text_width(text: &str, font_size: f32, is_bold: bool) -> f32
                 'c' | 'k' | 's' | 'v' | 'x' | 'y' | 'z' | 'J' => 0.556_f32,
                 'a' | 'b' | 'd' | 'e' | 'g' | 'h' | 'n' | 'o' | 'p' | 'q' | 'u' => 0.611_f32,
                 '0'..='9' => 0.556_f32,
-                'A' | 'B' | 'C' | 'D' | 'E' | 'G' | 'H' | 'K' | 'N' | 'O' | 'P' | 'R' | 'S' | 'U' | 'V' | 'X' | 'Y' => 0.722_f32,
+                'A' | 'B' | 'C' | 'D' | 'E' | 'G' | 'H' | 'K' | 'N' | 'O' | 'P' | 'R' | 'S'
+                | 'U' | 'V' | 'X' | 'Y' => 0.722_f32,
                 'F' | 'L' | 'T' | 'Z' => 0.611_f32,
                 'm' | 'M' => 0.833_f32,
                 'w' | 'W' => 0.944_f32,
@@ -246,7 +287,8 @@ pub fn estimate_pdf_text_width(text: &str, font_size: f32, is_bold: bool) -> f32
                 'c' | 's' | 'k' | 'v' | 'x' | 'y' | 'z' | 'J' => 0.500_f32,
                 'a' | 'b' | 'd' | 'e' | 'g' | 'h' | 'n' | 'o' | 'p' | 'q' | 'u' => 0.556_f32,
                 '0'..='9' => 0.556_f32,
-                'A' | 'B' | 'E' | 'F' | 'K' | 'P' | 'R' | 'S' | 'T' | 'U' | 'V' | 'X' | 'Y' | 'Z' => 0.667_f32,
+                'A' | 'B' | 'E' | 'F' | 'K' | 'P' | 'R' | 'S' | 'T' | 'U' | 'V' | 'X' | 'Y'
+                | 'Z' => 0.667_f32,
                 'C' | 'D' | 'G' | 'H' | 'N' | 'O' | 'Q' => 0.722_f32,
                 'M' => 0.833_f32,
                 'm' => 0.833_f32,
@@ -261,8 +303,490 @@ pub fn estimate_pdf_text_width(text: &str, font_size: f32, is_bold: bool) -> f32
     width_units * font_size
 }
 
+// ============================================================================
+// SHARED TEXT LAYOUT CONSUMER GLUE (v1.3)
+// ============================================================================
+//
+// Raster and vector TextFrames now consume `text_layout::layout_text_with_meta`:
+// wrapping, explicit newlines, sequential column fill, auto-shrink and line
+// height come from the shared core; this module only supplies a `TextMeasurer`
+// for each renderer and applies alignment/justification (the core intentionally
+// leaves that to consumers). Canvas and preflight use the same core with their
+// own measurers (egui / ApproxTextMeasurer), so layout *logic* is shared but
+// line breaks can still differ when glyph metrics differ. This is not a claim
+// of pixel-identical WYSIWYG.
 
+const PDF_TIMES_R: [u16; 95] = [
+    250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500, 500,
+    500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444, 921, 722, 667, 667, 722, 611,
+    556, 722, 722, 333, 389, 722, 611, 889, 722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722,
+    722, 611, 333, 278, 333, 469, 500, 333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500,
+    278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
+];
 
+const PDF_TIMES_B: [u16; 95] = [
+    250, 333, 555, 500, 500, 1000, 833, 278, 333, 333, 500, 570, 250, 333, 250, 278, 500, 500, 500,
+    500, 500, 500, 500, 500, 500, 500, 333, 333, 570, 570, 570, 500, 930, 722, 667, 722, 722, 667,
+    611, 778, 778, 389, 500, 778, 667, 944, 722, 778, 611, 778, 722, 556, 667, 722, 722, 1000, 722,
+    722, 667, 333, 278, 333, 581, 500, 333, 500, 556, 444, 556, 444, 333, 500, 556, 278, 333, 556,
+    278, 833, 556, 500, 556, 556, 444, 389, 333, 556, 500, 722, 500, 500, 444, 394, 220, 394, 520,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VectorFontFamily {
+    Sans,
+    Serif,
+    Mono,
+}
+
+/// The vector builder maps arbitrary families onto the base-14 fonts. Use the
+/// same classification (serif wins over mono, matching the old font-tag code).
+fn vector_font_family(family: &str) -> VectorFontFamily {
+    let is_serif =
+        family.contains("Times") || family.contains("Georgia") || family.contains("Serif");
+    let is_mono =
+        family.contains("Consolas") || family.contains("Courier") || family.contains("Mono");
+    if is_serif {
+        VectorFontFamily::Serif
+    } else if is_mono {
+        VectorFontFamily::Mono
+    } else {
+        VectorFontFamily::Sans
+    }
+}
+
+fn vector_font_tag(family: VectorFontFamily, bold: bool, italic: bool) -> &'static str {
+    match (family, bold, italic) {
+        (VectorFontFamily::Serif, false, false) => "/F5",
+        (VectorFontFamily::Serif, true, false) => "/F6",
+        (VectorFontFamily::Serif, false, true) => "/F7",
+        (VectorFontFamily::Serif, true, true) => "/F8",
+        (VectorFontFamily::Mono, false, false) => "/F9",
+        (VectorFontFamily::Mono, true, false) => "/F10",
+        (VectorFontFamily::Mono, false, true) => "/F11",
+        (VectorFontFamily::Mono, true, true) => "/F12",
+        (VectorFontFamily::Sans, false, false) => "/F1",
+        (VectorFontFamily::Sans, true, false) => "/F2",
+        (VectorFontFamily::Sans, false, true) => "/F3",
+        (VectorFontFamily::Sans, true, true) => "/F4",
+    }
+}
+
+fn estimate_pdf_times_width(text: &str, is_bold: bool) -> f32 {
+    let table: &[u16; 95] = if is_bold { &PDF_TIMES_B } else { &PDF_TIMES_R };
+    let mut units = 0.0_f32;
+    for ch in text.chars() {
+        let code = ch as u32;
+        let em = if (32..=126).contains(&code) {
+            table[(code - 32) as usize] as f32 / 1000.0_f32
+        } else if ch.is_whitespace() {
+            0.25_f32
+        } else {
+            // Approximate unencoded/WinAnsi accented glyphs.
+            0.5_f32
+        };
+        units += em;
+    }
+    units
+}
+
+/// Base-14 width estimate used for vector text layout. Sans uses the existing
+/// Helvetica AFM-style table, Serif uses compact Times tables, Mono uses the
+/// fixed 600/1000 Courier advance. Italic variants share the upright advance
+/// widths in the standard base-14 sets (except small Times-Italic differences),
+/// so `italic` is intentionally not part of the width estimate.
+#[derive(Clone, Copy, Debug)]
+struct Base14TextMeasurer {
+    family: VectorFontFamily,
+    bold: bool,
+}
+
+impl Base14TextMeasurer {
+    fn from_style(style: &TextStyle) -> Self {
+        Self {
+            family: vector_font_family(&style.font_family),
+            bold: style.bold,
+        }
+    }
+}
+
+impl TextMeasurer for Base14TextMeasurer {
+    fn measure_width(&self, text: &str, font_size: f32) -> f32 {
+        if text.is_empty() || !font_size.is_finite() || font_size <= 0.0_f32 {
+            return 0.0_f32;
+        }
+        let em = match self.family {
+            VectorFontFamily::Mono => text.chars().count() as f32 * 0.6_f32,
+            VectorFontFamily::Sans => estimate_pdf_text_width(text, 1.0_f32, self.bold),
+            VectorFontFamily::Serif => estimate_pdf_times_width(text, self.bold),
+        };
+        if em.is_finite() {
+            (em * font_size).max(0.0_f32)
+        } else {
+            0.0_f32
+        }
+    }
+}
+
+/// Horizontal offset (points) of a shared-layout line inside its column.
+/// Mirrors the canvas consumer contract: core lines are left-aligned by
+/// default; Center/Right move by the measured slack without clamping, and
+/// Justified lines are positioned at the column left (stretched word-by-word
+/// when eligible).
+fn text_align_offset(align: HorizontalAlign, column_width_pt: f32, line_width_pt: f32) -> f32 {
+    match align {
+        HorizontalAlign::Left | HorizontalAlign::Justified => 0.0_f32,
+        HorizontalAlign::Center => (column_width_pt - line_width_pt) * 0.5_f32,
+        HorizontalAlign::Right => column_width_pt - line_width_pt,
+    }
+}
+
+/// Vertical offset (points) for a column with `used_height_pt` inside the
+/// content height. Overflowing columns stay pinned to the top.
+fn text_vertical_shift(align: VerticalAlign, content_height_pt: f32, used_height_pt: f32) -> f32 {
+    match align {
+        VerticalAlign::Top => 0.0_f32,
+        VerticalAlign::Center => ((content_height_pt - used_height_pt) * 0.5_f32).max(0.0_f32),
+        VerticalAlign::Bottom => (content_height_pt - used_height_pt).max(0.0_f32),
+    }
+}
+
+/// Used height (points) of every column: `last_line.y + line_height - pad_top`.
+fn text_column_heights(
+    lines: &[TextLayoutLine],
+    column_count: usize,
+    padding_top_pt: f32,
+) -> Vec<f32> {
+    let cols = column_count.max(1);
+    let mut heights = vec![0.0_f32; cols];
+    for line in lines {
+        let c = line.column.min(cols - 1);
+        let used = (line.y + line.line_height - padding_top_pt).max(0.0_f32);
+        if used > heights[c] {
+            heights[c] = used;
+        }
+    }
+    heights
+}
+
+/// Which shared-layout lines should be stretched for `Justified`: not the last
+/// line of their paragraph, not the last line of their column, at least two
+/// words, and actual slack left in the column. Mirrors `ui_canvas.rs`.
+fn justified_line_flags(
+    lines: &[TextLayoutLine],
+    meta: &[LineMeta],
+    column_count: usize,
+    column_width_pt: f32,
+) -> Vec<bool> {
+    let cols = column_count.max(1);
+    let mut last_in_column = vec![usize::MAX; cols];
+    for (i, line) in lines.iter().enumerate() {
+        let c = line.column.min(cols - 1);
+        last_in_column[c] = i;
+    }
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let c = line.column.min(cols - 1);
+            let not_last_in_paragraph = meta
+                .get(i)
+                .map(|m| !m.is_last_in_paragraph)
+                .unwrap_or(false);
+            let not_last_in_column = last_in_column[c] != i;
+            let has_gap = column_width_pt - line.width > 0.05_f32;
+            not_last_in_paragraph
+                && not_last_in_column
+                && has_gap
+                && line.text.split_whitespace().count() >= 2
+        })
+        .collect()
+}
+
+/// Word placements for a justified line: `(word, x_offset_pt)` relative to the
+/// line start. Leading indentation and inter-word whitespace are preserved in
+/// the natural width; slack up to `target_width_pt` is distributed evenly over
+/// the gaps. Mirrors `ui_canvas::justify_line_words`.
+fn justify_line_words<F: Fn(&str) -> f32>(
+    line_text: &str,
+    target_width_pt: f32,
+    measure: F,
+) -> Option<Vec<(String, f32)>> {
+    if !target_width_pt.is_finite() || target_width_pt <= 0.0_f32 {
+        return None;
+    }
+    let mut words: Vec<&str> = Vec::new();
+    let mut separators: Vec<&str> = Vec::new();
+    let mut rest = line_text;
+
+    let leading_len = rest.len() - rest.trim_start().len();
+    let leading = &rest[..leading_len];
+    rest = &rest[leading_len..];
+
+    while !rest.is_empty() {
+        let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(word_end);
+        if word.is_empty() {
+            break;
+        }
+        words.push(word);
+        let ws_len = after.len() - after.trim_start().len();
+        let (ws, after_ws) = after.split_at(ws_len);
+        separators.push(ws);
+        rest = after_ws;
+    }
+    if words.len() < 2 {
+        return None;
+    }
+
+    let lead_w = if leading.is_empty() {
+        0.0_f32
+    } else {
+        measure(leading).max(0.0_f32)
+    };
+    let word_widths: Vec<f32> = words.iter().map(|w| measure(w).max(0.0_f32)).collect();
+    let sep_widths: Vec<f32> = separators
+        .iter()
+        .take(words.len() - 1)
+        .map(|s| {
+            if s.is_empty() {
+                0.0_f32
+            } else {
+                measure(s).max(0.0_f32)
+            }
+        })
+        .collect();
+    let natural: f32 = lead_w + word_widths.iter().sum::<f32>() + sep_widths.iter().sum::<f32>();
+    let extra = target_width_pt - natural;
+    if extra <= 0.05_f32 {
+        return None;
+    }
+    let gap_extra = extra / (words.len() - 1) as f32;
+
+    let mut placements: Vec<(String, f32)> = Vec::with_capacity(words.len());
+    let mut x = lead_w;
+    for (i, word) in words.iter().enumerate() {
+        placements.push(((*word).to_string(), x));
+        x += word_widths[i];
+        if i + 1 < words.len() {
+            x += sep_widths[i] + gap_extra;
+        }
+    }
+    Some(placements)
+}
+
+/// Build the shared layout input for a TextFrame. Values are passed raw; the
+/// core sanitizes padding/font size/line height/columns itself.
+fn text_frame_layout_input<'a>(
+    display_text: &'a str,
+    elem: &LayoutElement,
+    style: &TextStyle,
+    columns: usize,
+    column_gutter_pt: f32,
+    padding_pt: [f32; 4],
+) -> TextLayoutInput<'a> {
+    TextLayoutInput {
+        text: display_text,
+        frame_width: elem.width,
+        frame_height: elem.height,
+        padding_pt,
+        columns,
+        column_gutter_pt,
+        font_size: style.font_size,
+        line_height_factor: style.line_height_factor,
+        auto_shrink: style.auto_shrink_to_fit,
+    }
+}
+
+// ----------------------------------------------------------------------------
+// GDI+ measurer for raster TextFrames
+// ----------------------------------------------------------------------------
+
+#[cfg(target_os = "windows")]
+#[link(name = "gdiplus")]
+#[allow(non_snake_case)]
+extern "system" {
+    /// Flat-API measurement entry point; not exposed by win32_media yet, so it
+    /// is declared locally to keep this task within src/pdf_export.rs.
+    fn GdipMeasureString(
+        graphics: *mut std::ffi::c_void,
+        string: *const u16,
+        length: i32,
+        font: *mut std::ffi::c_void,
+        layout_rect: *const GDIRectF,
+        string_format: *mut std::ffi::c_void,
+        bounding_box: *mut GDIRectF,
+        codepoints_fitted: *mut i32,
+        lines_filled: *mut i32,
+    ) -> i32;
+}
+
+/// Measures one line with the same GDI+ family/style that raster text drawing
+/// uses. A dedicated 1:1 scratch Graphics (unit-pixel font at the requested
+/// point size) keeps measurements independent of the page DPI/world transform;
+/// the renderer scales the fitted point size by the export scale.
+///
+/// Construction failure or a failed `GdipMeasureString` call falls back to
+/// `ApproxTextMeasurer` (0.55 em per character), so layout always completes.
+/// Fonts/sizes and measured strings are cached for the lifetime of one frame.
+#[cfg(target_os = "windows")]
+struct GdipTextMeasurer {
+    graphics: *mut std::ffi::c_void,
+    bitmap: *mut std::ffi::c_void,
+    family: *mut std::ffi::c_void,
+    style: i32,
+    format: *mut std::ffi::c_void,
+    fonts: std::cell::RefCell<HashMap<u32, *mut std::ffi::c_void>>,
+    widths: std::cell::RefCell<HashMap<(String, u32), f32>>,
+}
+
+#[cfg(target_os = "windows")]
+impl GdipTextMeasurer {
+    /// `family` is borrowed (owned by the text-frame renderer) and must outlive
+    /// this measurer. `style` is the GDI+ bold/italic mask (underline/strike
+    /// do not change advances and are intentionally excluded).
+    unsafe fn new(family: *mut std::ffi::c_void, style: i32) -> Option<Self> {
+        if family.is_null() {
+            return None;
+        }
+        let mut bitmap = std::ptr::null_mut();
+        // 8x8 32bpp ARGB scratch bitmap; only its Graphics is used.
+        if GdipCreateBitmapFromScan0(8, 8, 32, 0x26200A, std::ptr::null_mut(), &mut bitmap) != 0
+            || bitmap.is_null()
+        {
+            if !bitmap.is_null() {
+                GdipDisposeImage(bitmap);
+            }
+            return None;
+        }
+        let mut graphics = std::ptr::null_mut();
+        if GdipGetImageGraphicsContext(bitmap, &mut graphics) != 0 || graphics.is_null() {
+            if !bitmap.is_null() {
+                GdipDisposeImage(bitmap);
+            }
+            return None;
+        }
+        // Match the page renderer's anti-aliased text hint.
+        GdipSetTextRenderingHint(graphics, 4);
+        let mut format = std::ptr::null_mut();
+        // NoWrap (0x1000) | MeasureTrailingSpaces (0x0800) | NoClip (0x4000):
+        // measure the whole line's advance, including spaces, without wrapping.
+        if GdipCreateStringFormat(0x5800, 0, &mut format) != 0 || format.is_null() {
+            if !format.is_null() {
+                GdipDeleteStringFormat(format);
+            }
+            GdipDeleteGraphics(graphics);
+            GdipDisposeImage(bitmap);
+            return None;
+        }
+        Some(Self {
+            graphics,
+            bitmap,
+            family,
+            style,
+            format,
+            fonts: std::cell::RefCell::new(HashMap::new()),
+            widths: std::cell::RefCell::new(HashMap::new()),
+        })
+    }
+
+    fn measure_uncached(&self, text: &str, font_size: f32) -> f32 {
+        let size_bits = font_size.to_bits();
+        let font = {
+            let mut fonts = self.fonts.borrow_mut();
+            if let Some(&font) = fonts.get(&size_bits) {
+                font
+            } else {
+                let mut font = std::ptr::null_mut();
+                // UnitPixel (2): em size and returned width use the same numeric
+                // units as the frame coordinates (points at 1x scale).
+                let status =
+                    unsafe { GdipCreateFont(self.family, font_size, self.style, 2, &mut font) };
+                if status != 0 || font.is_null() {
+                    if !font.is_null() {
+                        unsafe {
+                            GdipDeleteFont(font);
+                        }
+                    }
+                    return ApproxTextMeasurer::default().measure_width(text, font_size);
+                }
+                fonts.insert(size_bits, font);
+                font
+            }
+        };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let layout_rect = GDIRectF {
+            x: 0.0_f32,
+            y: 0.0_f32,
+            width: 1.0e6_f32,
+            height: 1.0e6_f32,
+        };
+        let mut bbox = GDIRectF {
+            x: 0.0_f32,
+            y: 0.0_f32,
+            width: 0.0_f32,
+            height: 0.0_f32,
+        };
+        let mut codepoints_fitted = 0_i32;
+        let mut lines_filled = 0_i32;
+        let status = unsafe {
+            GdipMeasureString(
+                self.graphics,
+                wide.as_ptr(),
+                wide.len() as i32,
+                font,
+                &layout_rect,
+                self.format,
+                &mut bbox,
+                &mut codepoints_fitted,
+                &mut lines_filled,
+            )
+        };
+        if status == 0 && bbox.width.is_finite() {
+            bbox.width.max(0.0_f32)
+        } else {
+            ApproxTextMeasurer::default().measure_width(text, font_size)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl TextMeasurer for GdipTextMeasurer {
+    fn measure_width(&self, text: &str, font_size: f32) -> f32 {
+        if text.is_empty() || !font_size.is_finite() || font_size <= 0.0_f32 {
+            return 0.0_f32;
+        }
+        let key = (text.to_string(), font_size.to_bits());
+        if let Some(width) = self.widths.borrow().get(&key) {
+            return *width;
+        }
+        let width = self.measure_uncached(text, font_size);
+        self.widths.borrow_mut().insert(key, width);
+        width
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for GdipTextMeasurer {
+    fn drop(&mut self) {
+        unsafe {
+            for (_, font) in self.fonts.get_mut().drain() {
+                if !font.is_null() {
+                    GdipDeleteFont(font);
+                }
+            }
+            if !self.format.is_null() {
+                GdipDeleteStringFormat(self.format);
+            }
+            if !self.graphics.is_null() {
+                GdipDeleteGraphics(self.graphics);
+            }
+            if !self.bitmap.is_null() {
+                GdipDisposeImage(self.bitmap);
+            }
+        }
+    }
+}
 
 #[cfg(target_os = "windows")]
 pub static GDI_TOKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -289,6 +813,114 @@ pub fn ensure_gdiplus_started() -> bool {
     GDI_TOKEN.load(std::sync::atomic::Ordering::SeqCst) != 0
 }
 
+/// Emits one pre-wrapped vector text run (shadow, outline/fill) at a baseline.
+/// The caller owns layout positions, justification spacing and decorations.
+#[allow(clippy::too_many_arguments)]
+fn append_vector_text_run(
+    stream_ops: &mut String,
+    text: &str,
+    pos_x: f32,
+    baseline_y: f32,
+    font_tag: &str,
+    font_size: f32,
+    style: &TextStyle,
+    tr: f32,
+    tg: f32,
+    tb: f32,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let clean_line = escape_pdf_string(text);
+
+    // 1. Text Drop Shadow in PDF
+    if style.shadow.enabled {
+        let sr = style.shadow.color[0] as f32 / 255.0_f32;
+        let sg = style.shadow.color[1] as f32 / 255.0_f32;
+        let sb = style.shadow.color[2] as f32 / 255.0_f32;
+        stream_ops.push_str("q\n0 Tr ");
+        stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", sr, sg, sb));
+        stream_ops.push_str("BT\n");
+        stream_ops.push_str(&format!("{} {:.2} Tf\n", font_tag, font_size));
+        stream_ops.push_str(&format!(
+            "{:.2} {:.2} Td\n",
+            pos_x + style.shadow.offset_x,
+            baseline_y - style.shadow.offset_y
+        ));
+        stream_ops.push_str(&format!("({}) Tj\n", clean_line));
+        stream_ops.push_str("ET\nQ\n");
+    }
+
+    // 2. Text Outline & Fill (PostScript standard 2 Tr = fill + stroke)
+    if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+        let or = style.outline_color[0] as f32 / 255.0_f32;
+        let og = style.outline_color[1] as f32 / 255.0_f32;
+        let ob = style.outline_color[2] as f32 / 255.0_f32;
+        let sw = (style.outline_width * 1.5_f32).max(0.75_f32);
+        stream_ops.push_str("q\n");
+        stream_ops.push_str(&format!(
+            "{:.2} w 1 J 1 j {:.3} {:.3} {:.3} RG {:.3} {:.3} {:.3} rg\n",
+            sw, or, og, ob, tr, tg, tb
+        ));
+        stream_ops.push_str("BT\n");
+        stream_ops.push_str(&format!("{} {:.2} Tf\n", font_tag, font_size));
+        stream_ops.push_str("2 Tr\n");
+        stream_ops.push_str(&format!("{:.2} {:.2} Td\n", pos_x, baseline_y));
+        stream_ops.push_str(&format!("({}) Tj\n", clean_line));
+        stream_ops.push_str("ET\nQ\n");
+    } else {
+        stream_ops.push_str("q\n0 Tr ");
+        stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", tr, tg, tb));
+        stream_ops.push_str("BT\n");
+        stream_ops.push_str(&format!("{} {:.2} Tf\n", font_tag, font_size));
+        stream_ops.push_str(&format!("{:.2} {:.2} Td\n", pos_x, baseline_y));
+        stream_ops.push_str(&format!("({}) Tj\n", clean_line));
+        stream_ops.push_str("ET\nQ\n");
+    }
+}
+
+/// Underline/strikethrough for a laid-out line. `width` is the natural line
+/// width normally, or the full column width for stretched justified lines.
+#[allow(clippy::too_many_arguments)]
+fn append_vector_text_decorations(
+    stream_ops: &mut String,
+    pos_x: f32,
+    width: f32,
+    baseline_y: f32,
+    font_size: f32,
+    style: &TextStyle,
+    tr: f32,
+    tg: f32,
+    tb: f32,
+) {
+    if style.underline {
+        let u_y = baseline_y - font_size * 0.14_f32;
+        stream_ops.push_str(&format!(
+            "{:.3} {:.3} {:.3} RG 1.2 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+            tr,
+            tg,
+            tb,
+            pos_x,
+            u_y,
+            pos_x + width,
+            u_y
+        ));
+    }
+    if style.strikethrough {
+        let s_y = baseline_y + font_size * 0.30_f32;
+        stream_ops.push_str(&format!(
+            "{:.3} {:.3} {:.3} RG 1.2 w {:.2} {:.2} m {:.2} {:.2} l S\n",
+            tr,
+            tg,
+            tb,
+            pos_x,
+            s_y,
+            pos_x + width,
+            s_y
+        ));
+    }
+}
+
 pub struct NativePageRasterizer;
 
 #[cfg(target_os = "windows")]
@@ -300,7 +932,9 @@ impl NativePageRasterizer {
         pts: &[(f32, f32)],
         closed: bool,
     ) {
-        if pts.len() < 2 { return; }
+        if pts.len() < 2 {
+            return;
+        }
         let mut path = std::ptr::null_mut();
         if GdipCreatePath(0, &mut path) == 0 && !path.is_null() {
             for i in 0..pts.len() - 1 {
@@ -381,7 +1015,9 @@ impl NativePageRasterizer {
         for candidate in candidates {
             let wide: Vec<u16> = candidate.encode_utf16().chain(std::iter::once(0)).collect();
             let mut family = std::ptr::null_mut();
-            if GdipCreateFontFamilyFromName(wide.as_ptr(), std::ptr::null_mut(), &mut family) == 0 && !family.is_null() {
+            if GdipCreateFontFamilyFromName(wide.as_ptr(), std::ptr::null_mut(), &mut family) == 0
+                && !family.is_null()
+            {
                 return Some(family);
             }
         }
@@ -417,12 +1053,132 @@ impl NativePageRasterizer {
         let uy = dy / len;
         let nx = -uy;
         let ny = ux;
-        let p1 = (to.0 - ux * arrow_len + nx * arrow_len * 0.4_f32, to.1 - uy * arrow_len + ny * arrow_len * 0.4_f32);
-        let p2 = (to.0 - ux * arrow_len - nx * arrow_len * 0.4_f32, to.1 - uy * arrow_len - ny * arrow_len * 0.4_f32);
+        let p1 = (
+            to.0 - ux * arrow_len + nx * arrow_len * 0.4_f32,
+            to.1 - uy * arrow_len + ny * arrow_len * 0.4_f32,
+        );
+        let p2 = (
+            to.0 - ux * arrow_len - nx * arrow_len * 0.4_f32,
+            to.1 - uy * arrow_len - ny * arrow_len * 0.4_f32,
+        );
         if let Some(brush) = Self::create_solid_brush(color) {
             Self::gdip_render_poly(g, Some(brush), None, &[to, p1, p2], true);
             GdipDeleteBrush(brush);
         }
+    }
+
+    /// Draws one already-wrapped, no-wrap text run with the same shadow,
+    /// outline and fill stack the old column-level renderer used. `x`/`y` are
+    /// the top-left of the run's line box in device coordinates; the shared
+    /// layout core positions lines, so GDI+ must not wrap or align them.
+    ///
+    /// # Safety
+    /// `g`, `family` and `fmt` must be live GDI+ handles from this rasterizer's
+    /// validated graphics context. `family`/`fmt` are not freed here.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_text_run(
+        g: *mut std::ffi::c_void,
+        family: *mut std::ffi::c_void,
+        fmt: *mut std::ffi::c_void,
+        gdi_style: i32,
+        font_size_px: f32,
+        text: &str,
+        x: f32,
+        y: f32,
+        style: &TextStyle,
+        scale: f32,
+        opacity: f32,
+    ) {
+        if g.is_null()
+            || family.is_null()
+            || fmt.is_null()
+            || text.is_empty()
+            || font_size_px <= 0.0_f32
+        {
+            return;
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        if wide.is_empty() {
+            return;
+        }
+        let with_op =
+            |c: [u8; 4]| -> [u8; 4] { [c[0], c[1], c[2], ((c[3] as f32) * opacity).round() as u8] };
+        // NoWrap + NoClip is configured on `fmt`; a large layout rect keeps
+        // GDI+ from introducing its own wrapping or height clipping. The line's
+        // top-left comes from the shared layout core, so Near/Near alignment
+        // places glyphs at that line-box origin.
+        let layout_rect = GDIRectF {
+            x,
+            y,
+            width: 1.0e6_f32,
+            height: 1.0e6_f32,
+        };
+        let Some(path) = Self::create_path() else {
+            return;
+        };
+        if GdipAddPathString(
+            path,
+            wide.as_ptr(),
+            wide.len() as i32,
+            family,
+            gdi_style,
+            font_size_px,
+            &layout_rect,
+            fmt,
+        ) != 0
+        {
+            GdipDeletePath(path);
+            return;
+        }
+
+        // 1. Drop shadow (behind outline/fill; shadow offset in screen pixels).
+        if style.shadow.enabled {
+            if let Some(s_brush) =
+                Self::create_solid_brush(Self::to_argb(with_op(style.shadow.color)))
+            {
+                if let Some(s_path) = Self::create_path() {
+                    let s_rect = GDIRectF {
+                        x: x + style.shadow.offset_x * scale,
+                        y: y + style.shadow.offset_y * scale,
+                        width: layout_rect.width,
+                        height: layout_rect.height,
+                    };
+                    if GdipAddPathString(
+                        s_path,
+                        wide.as_ptr(),
+                        wide.len() as i32,
+                        family,
+                        gdi_style,
+                        font_size_px,
+                        &s_rect,
+                        fmt,
+                    ) == 0
+                    {
+                        GdipFillPath(g, s_brush, s_path);
+                    }
+                    GdipDeletePath(s_path);
+                }
+                GdipDeleteBrush(s_brush);
+            }
+        }
+
+        // 2. Outline behind fill with rounded joins.
+        if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+            let pen_w = style.outline_width * scale * 2.0_f32;
+            if let Some(pen) = Self::create_pen(Self::to_argb(with_op(style.outline_color)), pen_w)
+            {
+                GdipSetPenLineJoin(pen, 2);
+                GdipDrawPath(g, pen, path);
+                GdipDeletePen(pen);
+            }
+        }
+
+        // 3. Fill on top of the outline.
+        if let Some(brush) = Self::create_solid_brush(Self::to_argb(with_op(style.color))) {
+            GdipFillPath(g, brush, path);
+            GdipDeleteBrush(brush);
+        }
+        GdipDeletePath(path);
     }
 
     /// Renders all supplied elements into a GDI+ graphics context.
@@ -444,9 +1200,18 @@ impl NativePageRasterizer {
                 return;
             }
             for elem in elements {
-                if !elem.visible { continue; }
-                let layer_ok = doc.layers.iter().find(|l| l.id == elem.layer_id).map(|l| l.visible && l.printable).unwrap_or(true);
-                if !layer_ok { continue; }
+                if !elem.visible {
+                    continue;
+                }
+                let layer_ok = doc
+                    .layers
+                    .iter()
+                    .find(|l| l.id == elem.layer_id)
+                    .map(|l| l.visible && l.printable)
+                    .unwrap_or(true);
+                if !layer_ok {
+                    continue;
+                }
                 let ex = elem.x * scale;
                 let ey = elem.y * scale;
                 let ew = elem.width * scale;
@@ -465,186 +1230,386 @@ impl NativePageRasterizer {
                 }
 
                 match &elem.payload {
-                    ElementPayload::Shape { kind, fill, stroke, shadow } => {
+                    ElementPayload::Shape {
+                        kind,
+                        fill,
+                        stroke,
+                        shadow,
+                    } => {
                         let op = elem.opacity.clamp(0.0_f32, 1.0_f32);
                         let with_op = |c: [u8; 4]| -> [u8; 4] {
                             [c[0], c[1], c[2], ((c[3] as f32) * op).round() as u8]
                         };
                         if shadow.enabled {
-                            if let Some(sb) = Self::create_solid_brush(Self::to_argb(with_op(shadow.color))) {
-                            let sx = ex + shadow.offset_x * scale;
-                            let sy = ey + shadow.offset_y * scale;
-                            match kind {
-                                ShapeKind::Rectangle { corner_radius } | ShapeKind::RoundedRect { corner_radius } => {
-                                    let sr = (corner_radius * scale).min(ew * 0.5_f32).min(eh * 0.5_f32);
-                                    if sr > 1.0_f32 {
-                                        if let Some(spath) = Self::create_path() {
-                                            let d = sr * 2.0_f32;
-                                            GdipAddPathArc(spath, sx, sy, d, d, 180.0_f32, 90.0_f32);
-                                            GdipAddPathArc(spath, sx + ew - d, sy, d, d, 270.0_f32, 90.0_f32);
-                                            GdipAddPathArc(spath, sx + ew - d, sy + eh - d, d, d, 0.0_f32, 90.0_f32);
-                                            GdipAddPathArc(spath, sx, sy + eh - d, d, d, 90.0_f32, 90.0_f32);
-                                            GdipClosePathFigure(spath);
-                                            GdipFillPath(g, sb, spath);
-                                            GdipDeletePath(spath);
-                                        }
-                                    } else {
-                                        GdipFillRectangle(g, sb, sx, sy, ew, eh);
-                                    }
-                                }
-                                ShapeKind::Circle | ShapeKind::Ellipse => {
-                                    GdipFillEllipse(g, sb, sx, sy, ew, eh);
-                                }
-                                ShapeKind::Triangle => {
-                                    let pts = [(sx + ew * 0.5_f32, sy), (sx + ew, sy + eh), (sx, sy + eh)];
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::RightTriangle => {
-                                    let pts = [(sx, sy), (sx + ew, sy + eh), (sx, sy + eh)];
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Diamond => {
-                                    let pts = [(sx + ew * 0.5_f32, sy), (sx + ew, sy + eh * 0.5_f32), (sx + ew * 0.5_f32, sy + eh), (sx, sy + eh * 0.5_f32)];
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Octagon => {
-                                    let k = 0.29289_f32;
-                                    let pts = [
-                                        (sx + ew * k, sy), (sx + ew * (1.0 - k), sy),
-                                        (sx + ew, sy + eh * k), (sx + ew, sy + eh * (1.0 - k)),
-                                        (sx + ew * (1.0 - k), sy + eh), (sx + ew * k, sy + eh),
-                                        (sx, sy + eh * (1.0 - k)), (sx, sy + eh * k),
-                                    ];
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Hexagon => {
-                                    let (cx, cy, rx, ry) = (sx + ew * 0.5_f32, sy + eh * 0.5_f32, ew * 0.5_f32, eh * 0.5_f32);
-                                    let pts: Vec<(f32, f32)> = (0..6).map(|i| {
-                                        let a = std::f32::consts::PI / 3.0_f32 * i as f32;
-                                        (cx + a.cos() * rx, cy + a.sin() * ry)
-                                    }).collect();
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Star4 | ShapeKind::Star5 | ShapeKind::Star6 => {
-                                    let points = match kind { ShapeKind::Star4 => 4, ShapeKind::Star5 => 5, _ => 6 };
-                                    let inner = match points { 4 => 0.38_f32, 5 => 0.381966_f32, _ => 0.55_f32 };
-                                    let (cx, cy, rx, ry) = (sx + ew * 0.5_f32, sy + eh * 0.5_f32, ew * 0.5_f32, eh * 0.5_f32);
-                                    let total = points * 2;
-                                    let pts: Vec<(f32, f32)> = (0..total).map(|i| {
-                                        let a = (i as f32) * (std::f32::consts::TAU / total as f32) - std::f32::consts::FRAC_PI_2;
-                                        let m = if i % 2 == 0 { 1.0_f32 } else { inner };
-                                        (cx + a.cos() * rx * m, cy + a.sin() * ry * m)
-                                    }).collect();
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Callout => {
-                                    let by = sy + eh * 0.78_f32;
-                                    let cr = (8.0_f32 * scale).min(eh * 0.15_f32);
-                                    let pts = [
-                                        (sx + cr, sy), (sx + ew - cr, sy), (sx + ew, sy + cr), (sx + ew, by - cr),
-                                        (sx + ew - cr, by), (sx + ew * 0.45_f32, by), (sx + ew * 0.18_f32, sy + eh),
-                                        (sx + ew * 0.28_f32, by), (sx + cr, by), (sx, by - cr), (sx, sy + cr),
-                                    ];
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Cross => {
-                                    let (w3, h3) = (ew / 3.0_f32, eh / 3.0_f32);
-                                    let pts = [
-                                        (sx + w3, sy), (sx + 2.0 * w3, sy), (sx + 2.0 * w3, sy + h3),
-                                        (sx + ew, sy + h3), (sx + ew, sy + 2.0 * h3), (sx + 2.0 * w3, sy + 2.0 * h3),
-                                        (sx + 2.0 * w3, sy + eh), (sx + w3, sy + eh), (sx + w3, sy + 2.0 * h3),
-                                        (sx, sy + 2.0 * h3), (sx, sy + h3), (sx + w3, sy + h3),
-                                    ];
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Heart => {
-                                    let pts: Vec<(f32, f32)> = (0..36).map(|i| {
-                                        let t = (i as f32) * (std::f32::consts::TAU / 36.0_f32);
-                                        let rx = 16.0_f32 * t.sin().powi(3);
-                                        let ry = -(13.0_f32 * t.cos() - 5.0_f32 * (2.0_f32 * t).cos() - 2.0_f32 * (3.0_f32 * t).cos() - (4.0_f32 * t).cos());
-                                        (sx + ((rx + 16.0_f32) / 32.0_f32) * ew, sy + ((ry + 17.0_f32) / 29.0_f32) * eh)
-                                    }).collect();
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Trapezoid => {
-                                    let pts = [(sx + ew * 0.2_f32, sy), (sx + ew * 0.8_f32, sy), (sx + ew, sy + eh), (sx, sy + eh)];
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Parallelogram => {
-                                    let pts = [(sx + ew * 0.25_f32, sy), (sx + ew, sy), (sx + ew * 0.75_f32, sy + eh), (sx, sy + eh)];
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::RibbonBanner => {
-                                    let pts = [
-                                        (sx, sy), (sx + ew, sy), (sx + ew * 0.92_f32, sy + eh * 0.5_f32),
-                                        (sx + ew, sy + eh), (sx, sy + eh), (sx + ew * 0.08_f32, sy + eh * 0.5_f32),
-                                    ];
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Cylinder => {
-                                    let rx = ew * 0.5_f32;
-                                    let ry = (eh * 0.18_f32).min(ew * 0.35_f32).max(2.0_f32);
-                                    let (cx, cy_top, cy_bot) = (sx + rx, sy + ry, sy + eh - ry);
-                                    let mut pts = Vec::with_capacity(36);
-                                    pts.push((sx, cy_top));
-                                    pts.push((sx, cy_bot));
-                                    for i in 1..=15 {
-                                        let a = (i as f32) * (std::f32::consts::PI / 16.0_f32);
-                                        pts.push((cx - a.cos() * rx, cy_bot + a.sin() * ry));
-                                    }
-                                    pts.push((sx + ew, cy_bot));
-                                    pts.push((sx + ew, cy_top));
-                                    for i in 1..=15 {
-                                        let a = (i as f32) * (std::f32::consts::PI / 16.0_f32);
-                                        pts.push((cx + a.cos() * rx, cy_top - a.sin() * ry));
-                                    }
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Cloud => {
-                                    let beziers: &[PdfBezier] = &[
-                                        ((0.18, 0.82), (0.35, 0.88), (0.65, 0.88), (0.82, 0.82)),
-                                        ((0.82, 0.82), (1.00, 0.82), (1.00, 0.52), (0.86, 0.44)),
-                                        ((0.86, 0.44), (0.92, 0.22), (0.70, 0.16), (0.60, 0.24)),
-                                        ((0.60, 0.24), (0.58, 0.04), (0.32, 0.04), (0.30, 0.25)),
-                                        ((0.30, 0.25), (0.18, 0.16), (0.06, 0.32), (0.12, 0.48)),
-                                        ((0.12, 0.48), (-0.02, 0.54), (-0.02, 0.78), (0.18, 0.82)),
-                                    ];
-                                    let mut pts = Vec::with_capacity(36);
-                                    for &(p0, p1, p2, p3) in beziers {
-                                        for s in 0..6 {
-                                            let t = s as f32 / 6.0_f32;
-                                            let omt = 1.0_f32 - t;
-                                            let bx = omt*omt*omt * p0.0 + 3.0*omt*omt*t * p1.0 + 3.0*omt*t*t * p2.0 + t*t*t * p3.0;
-                                            let by = omt*omt*omt * p0.1 + 3.0*omt*omt*t * p1.1 + 3.0*omt*t*t * p2.1 + t*t*t * p3.1;
-                                            pts.push((sx + bx * ew, sy + by * eh));
-                                        }
-                                    }
-                                    Self::gdip_render_poly(g, Some(sb), None, &pts, true);
-                                }
-                                ShapeKind::Line | ShapeKind::Arrow | ShapeKind::ArrowLeft | ShapeKind::DoubleArrow | ShapeKind::DimensionLine | ShapeKind::OrthogonalConnector => {
-                                    if let Some(spen) = Self::create_pen(Self::to_argb(with_op(shadow.color)), (stroke.width * scale).max(1.0_f32)) {
-                                        if matches!(kind, ShapeKind::OrthogonalConnector) {
-                                            let mid_x = sx + ew * 0.5_f32;
-                                            Self::gdip_render_poly(g, None, Some(spen), &[(sx, sy), (mid_x, sy), (mid_x, sy + eh), (sx + ew, sy + eh)], false);
-                                        } else if matches!(kind, ShapeKind::DimensionLine) {
-                                            let mid_y = sy + eh * 0.5_f32;
-                                            Self::gdip_render_poly(g, None, Some(spen), &[(sx, mid_y), (sx + ew, mid_y)], false);
+                            if let Some(sb) =
+                                Self::create_solid_brush(Self::to_argb(with_op(shadow.color)))
+                            {
+                                let sx = ex + shadow.offset_x * scale;
+                                let sy = ey + shadow.offset_y * scale;
+                                match kind {
+                                    ShapeKind::Rectangle { corner_radius }
+                                    | ShapeKind::RoundedRect { corner_radius } => {
+                                        let sr = (corner_radius * scale)
+                                            .min(ew * 0.5_f32)
+                                            .min(eh * 0.5_f32);
+                                        if sr > 1.0_f32 {
+                                            if let Some(spath) = Self::create_path() {
+                                                let d = sr * 2.0_f32;
+                                                GdipAddPathArc(
+                                                    spath, sx, sy, d, d, 180.0_f32, 90.0_f32,
+                                                );
+                                                GdipAddPathArc(
+                                                    spath,
+                                                    sx + ew - d,
+                                                    sy,
+                                                    d,
+                                                    d,
+                                                    270.0_f32,
+                                                    90.0_f32,
+                                                );
+                                                GdipAddPathArc(
+                                                    spath,
+                                                    sx + ew - d,
+                                                    sy + eh - d,
+                                                    d,
+                                                    d,
+                                                    0.0_f32,
+                                                    90.0_f32,
+                                                );
+                                                GdipAddPathArc(
+                                                    spath,
+                                                    sx,
+                                                    sy + eh - d,
+                                                    d,
+                                                    d,
+                                                    90.0_f32,
+                                                    90.0_f32,
+                                                );
+                                                GdipClosePathFigure(spath);
+                                                GdipFillPath(g, sb, spath);
+                                                GdipDeletePath(spath);
+                                            }
                                         } else {
-                                            Self::gdip_render_poly(g, None, Some(spen), &[(sx, sy), (sx + ew, sy + eh)], false);
+                                            GdipFillRectangle(g, sb, sx, sy, ew, eh);
                                         }
-                                        GdipDeletePen(spen);
+                                    }
+                                    ShapeKind::Circle | ShapeKind::Ellipse => {
+                                        GdipFillEllipse(g, sb, sx, sy, ew, eh);
+                                    }
+                                    ShapeKind::Triangle => {
+                                        let pts = [
+                                            (sx + ew * 0.5_f32, sy),
+                                            (sx + ew, sy + eh),
+                                            (sx, sy + eh),
+                                        ];
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::RightTriangle => {
+                                        let pts = [(sx, sy), (sx + ew, sy + eh), (sx, sy + eh)];
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Diamond => {
+                                        let pts = [
+                                            (sx + ew * 0.5_f32, sy),
+                                            (sx + ew, sy + eh * 0.5_f32),
+                                            (sx + ew * 0.5_f32, sy + eh),
+                                            (sx, sy + eh * 0.5_f32),
+                                        ];
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Octagon => {
+                                        let k = 0.29289_f32;
+                                        let pts = [
+                                            (sx + ew * k, sy),
+                                            (sx + ew * (1.0 - k), sy),
+                                            (sx + ew, sy + eh * k),
+                                            (sx + ew, sy + eh * (1.0 - k)),
+                                            (sx + ew * (1.0 - k), sy + eh),
+                                            (sx + ew * k, sy + eh),
+                                            (sx, sy + eh * (1.0 - k)),
+                                            (sx, sy + eh * k),
+                                        ];
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Hexagon => {
+                                        let (cx, cy, rx, ry) = (
+                                            sx + ew * 0.5_f32,
+                                            sy + eh * 0.5_f32,
+                                            ew * 0.5_f32,
+                                            eh * 0.5_f32,
+                                        );
+                                        let pts: Vec<(f32, f32)> = (0..6)
+                                            .map(|i| {
+                                                let a = std::f32::consts::PI / 3.0_f32 * i as f32;
+                                                (cx + a.cos() * rx, cy + a.sin() * ry)
+                                            })
+                                            .collect();
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Star4 | ShapeKind::Star5 | ShapeKind::Star6 => {
+                                        let points = match kind {
+                                            ShapeKind::Star4 => 4,
+                                            ShapeKind::Star5 => 5,
+                                            _ => 6,
+                                        };
+                                        let inner = match points {
+                                            4 => 0.38_f32,
+                                            5 => 0.381966_f32,
+                                            _ => 0.55_f32,
+                                        };
+                                        let (cx, cy, rx, ry) = (
+                                            sx + ew * 0.5_f32,
+                                            sy + eh * 0.5_f32,
+                                            ew * 0.5_f32,
+                                            eh * 0.5_f32,
+                                        );
+                                        let total = points * 2;
+                                        let pts: Vec<(f32, f32)> = (0..total)
+                                            .map(|i| {
+                                                let a = (i as f32)
+                                                    * (std::f32::consts::TAU / total as f32)
+                                                    - std::f32::consts::FRAC_PI_2;
+                                                let m = if i % 2 == 0 { 1.0_f32 } else { inner };
+                                                (cx + a.cos() * rx * m, cy + a.sin() * ry * m)
+                                            })
+                                            .collect();
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Callout => {
+                                        let by = sy + eh * 0.78_f32;
+                                        let cr = (8.0_f32 * scale).min(eh * 0.15_f32);
+                                        let pts = [
+                                            (sx + cr, sy),
+                                            (sx + ew - cr, sy),
+                                            (sx + ew, sy + cr),
+                                            (sx + ew, by - cr),
+                                            (sx + ew - cr, by),
+                                            (sx + ew * 0.45_f32, by),
+                                            (sx + ew * 0.18_f32, sy + eh),
+                                            (sx + ew * 0.28_f32, by),
+                                            (sx + cr, by),
+                                            (sx, by - cr),
+                                            (sx, sy + cr),
+                                        ];
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Cross => {
+                                        let (w3, h3) = (ew / 3.0_f32, eh / 3.0_f32);
+                                        let pts = [
+                                            (sx + w3, sy),
+                                            (sx + 2.0 * w3, sy),
+                                            (sx + 2.0 * w3, sy + h3),
+                                            (sx + ew, sy + h3),
+                                            (sx + ew, sy + 2.0 * h3),
+                                            (sx + 2.0 * w3, sy + 2.0 * h3),
+                                            (sx + 2.0 * w3, sy + eh),
+                                            (sx + w3, sy + eh),
+                                            (sx + w3, sy + 2.0 * h3),
+                                            (sx, sy + 2.0 * h3),
+                                            (sx, sy + h3),
+                                            (sx + w3, sy + h3),
+                                        ];
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Heart => {
+                                        let pts: Vec<(f32, f32)> = (0..36)
+                                            .map(|i| {
+                                                let t =
+                                                    (i as f32) * (std::f32::consts::TAU / 36.0_f32);
+                                                let rx = 16.0_f32 * t.sin().powi(3);
+                                                let ry = -(13.0_f32 * t.cos()
+                                                    - 5.0_f32 * (2.0_f32 * t).cos()
+                                                    - 2.0_f32 * (3.0_f32 * t).cos()
+                                                    - (4.0_f32 * t).cos());
+                                                (
+                                                    sx + ((rx + 16.0_f32) / 32.0_f32) * ew,
+                                                    sy + ((ry + 17.0_f32) / 29.0_f32) * eh,
+                                                )
+                                            })
+                                            .collect();
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Trapezoid => {
+                                        let pts = [
+                                            (sx + ew * 0.2_f32, sy),
+                                            (sx + ew * 0.8_f32, sy),
+                                            (sx + ew, sy + eh),
+                                            (sx, sy + eh),
+                                        ];
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Parallelogram => {
+                                        let pts = [
+                                            (sx + ew * 0.25_f32, sy),
+                                            (sx + ew, sy),
+                                            (sx + ew * 0.75_f32, sy + eh),
+                                            (sx, sy + eh),
+                                        ];
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::RibbonBanner => {
+                                        let pts = [
+                                            (sx, sy),
+                                            (sx + ew, sy),
+                                            (sx + ew * 0.92_f32, sy + eh * 0.5_f32),
+                                            (sx + ew, sy + eh),
+                                            (sx, sy + eh),
+                                            (sx + ew * 0.08_f32, sy + eh * 0.5_f32),
+                                        ];
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Cylinder => {
+                                        let rx = ew * 0.5_f32;
+                                        let ry = (eh * 0.18_f32).min(ew * 0.35_f32).max(2.0_f32);
+                                        let (cx, cy_top, cy_bot) = (sx + rx, sy + ry, sy + eh - ry);
+                                        let mut pts = Vec::with_capacity(36);
+                                        pts.push((sx, cy_top));
+                                        pts.push((sx, cy_bot));
+                                        for i in 1..=15 {
+                                            let a = (i as f32) * (std::f32::consts::PI / 16.0_f32);
+                                            pts.push((cx - a.cos() * rx, cy_bot + a.sin() * ry));
+                                        }
+                                        pts.push((sx + ew, cy_bot));
+                                        pts.push((sx + ew, cy_top));
+                                        for i in 1..=15 {
+                                            let a = (i as f32) * (std::f32::consts::PI / 16.0_f32);
+                                            pts.push((cx + a.cos() * rx, cy_top - a.sin() * ry));
+                                        }
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Cloud => {
+                                        let beziers: &[PdfBezier] = &[
+                                            (
+                                                (0.18, 0.82),
+                                                (0.35, 0.88),
+                                                (0.65, 0.88),
+                                                (0.82, 0.82),
+                                            ),
+                                            (
+                                                (0.82, 0.82),
+                                                (1.00, 0.82),
+                                                (1.00, 0.52),
+                                                (0.86, 0.44),
+                                            ),
+                                            (
+                                                (0.86, 0.44),
+                                                (0.92, 0.22),
+                                                (0.70, 0.16),
+                                                (0.60, 0.24),
+                                            ),
+                                            (
+                                                (0.60, 0.24),
+                                                (0.58, 0.04),
+                                                (0.32, 0.04),
+                                                (0.30, 0.25),
+                                            ),
+                                            (
+                                                (0.30, 0.25),
+                                                (0.18, 0.16),
+                                                (0.06, 0.32),
+                                                (0.12, 0.48),
+                                            ),
+                                            (
+                                                (0.12, 0.48),
+                                                (-0.02, 0.54),
+                                                (-0.02, 0.78),
+                                                (0.18, 0.82),
+                                            ),
+                                        ];
+                                        let mut pts = Vec::with_capacity(36);
+                                        for &(p0, p1, p2, p3) in beziers {
+                                            for s in 0..6 {
+                                                let t = s as f32 / 6.0_f32;
+                                                let omt = 1.0_f32 - t;
+                                                let bx = omt * omt * omt * p0.0
+                                                    + 3.0 * omt * omt * t * p1.0
+                                                    + 3.0 * omt * t * t * p2.0
+                                                    + t * t * t * p3.0;
+                                                let by = omt * omt * omt * p0.1
+                                                    + 3.0 * omt * omt * t * p1.1
+                                                    + 3.0 * omt * t * t * p2.1
+                                                    + t * t * t * p3.1;
+                                                pts.push((sx + bx * ew, sy + by * eh));
+                                            }
+                                        }
+                                        Self::gdip_render_poly(g, Some(sb), None, &pts, true);
+                                    }
+                                    ShapeKind::Line
+                                    | ShapeKind::Arrow
+                                    | ShapeKind::ArrowLeft
+                                    | ShapeKind::DoubleArrow
+                                    | ShapeKind::DimensionLine
+                                    | ShapeKind::OrthogonalConnector => {
+                                        if let Some(spen) = Self::create_pen(
+                                            Self::to_argb(with_op(shadow.color)),
+                                            (stroke.width * scale).max(1.0_f32),
+                                        ) {
+                                            if matches!(kind, ShapeKind::OrthogonalConnector) {
+                                                let mid_x = sx + ew * 0.5_f32;
+                                                Self::gdip_render_poly(
+                                                    g,
+                                                    None,
+                                                    Some(spen),
+                                                    &[
+                                                        (sx, sy),
+                                                        (mid_x, sy),
+                                                        (mid_x, sy + eh),
+                                                        (sx + ew, sy + eh),
+                                                    ],
+                                                    false,
+                                                );
+                                            } else if matches!(kind, ShapeKind::DimensionLine) {
+                                                let mid_y = sy + eh * 0.5_f32;
+                                                Self::gdip_render_poly(
+                                                    g,
+                                                    None,
+                                                    Some(spen),
+                                                    &[(sx, mid_y), (sx + ew, mid_y)],
+                                                    false,
+                                                );
+                                            } else {
+                                                Self::gdip_render_poly(
+                                                    g,
+                                                    None,
+                                                    Some(spen),
+                                                    &[(sx, sy), (sx + ew, sy + eh)],
+                                                    false,
+                                                );
+                                            }
+                                            GdipDeletePen(spen);
+                                        }
                                     }
                                 }
-                            }
-                            GdipDeleteBrush(sb);
+                                GdipDeleteBrush(sb);
                             }
                         }
                         let has_fill = match fill {
-                            FillStyle::Solid(fc) => Self::create_solid_brush(Self::to_argb(with_op(*fc))),
-                            FillStyle::LinearGradient { start_color, end_color, angle_deg } => {
+                            FillStyle::Solid(fc) => {
+                                Self::create_solid_brush(Self::to_argb(with_op(*fc)))
+                            }
+                            FillStyle::LinearGradient {
+                                start_color,
+                                end_color,
+                                angle_deg,
+                            } => {
                                 let mut brush = std::ptr::null_mut();
-                                let r_f = GDIRectF { x: ex, y: ey, width: ew, height: eh };
-                                if GdipCreateLineBrushFromRectWithAngle(&r_f, Self::to_argb(with_op(*start_color)), Self::to_argb(with_op(*end_color)), *angle_deg, 1, 0, &mut brush) == 0 && !brush.is_null() {
+                                let r_f = GDIRectF {
+                                    x: ex,
+                                    y: ey,
+                                    width: ew,
+                                    height: eh,
+                                };
+                                if GdipCreateLineBrushFromRectWithAngle(
+                                    &r_f,
+                                    Self::to_argb(with_op(*start_color)),
+                                    Self::to_argb(with_op(*end_color)),
+                                    *angle_deg,
+                                    1,
+                                    0,
+                                    &mut brush,
+                                ) == 0
+                                    && !brush.is_null()
+                                {
                                     Some(brush)
                                 } else {
                                     Self::create_solid_brush(Self::to_argb(with_op(*start_color)))
@@ -654,7 +1619,9 @@ impl NativePageRasterizer {
                         };
                         let stroke_argb = Self::to_argb(with_op(stroke.color));
                         let pen = if stroke.width > 0.0_f32 {
-                            if let Some(p) = Self::create_pen(stroke_argb, (stroke.width * scale).max(1.0_f32)) {
+                            if let Some(p) =
+                                Self::create_pen(stroke_argb, (stroke.width * scale).max(1.0_f32))
+                            {
                                 GdipSetPenLineJoin(p, 2);
                                 Self::apply_gdip_dash(p, stroke);
                                 Some(p)
@@ -666,31 +1633,69 @@ impl NativePageRasterizer {
                         };
 
                         match kind {
-                            ShapeKind::Rectangle { corner_radius } | ShapeKind::RoundedRect { corner_radius } => {
+                            ShapeKind::Rectangle { corner_radius }
+                            | ShapeKind::RoundedRect { corner_radius } => {
                                 let r = (corner_radius * scale).min(ew * 0.5_f32).min(eh * 0.5_f32);
                                 if r <= 1.0_f32 {
-                                    if let Some(b) = has_fill { GdipFillRectangle(g, b, ex, ey, ew, eh); }
-                                    if let Some(p) = pen { GdipDrawRectangle(g, p, ex, ey, ew, eh); }
+                                    if let Some(b) = has_fill {
+                                        GdipFillRectangle(g, b, ex, ey, ew, eh);
+                                    }
+                                    if let Some(p) = pen {
+                                        GdipDrawRectangle(g, p, ex, ey, ew, eh);
+                                    }
                                 } else {
                                     if let Some(path) = Self::create_path() {
                                         let d = r * 2.0_f32;
                                         GdipAddPathArc(path, ex, ey, d, d, 180.0_f32, 90.0_f32);
-                                        GdipAddPathArc(path, ex + ew - d, ey, d, d, 270.0_f32, 90.0_f32);
-                                        GdipAddPathArc(path, ex + ew - d, ey + eh - d, d, d, 0.0_f32, 90.0_f32);
-                                        GdipAddPathArc(path, ex, ey + eh - d, d, d, 90.0_f32, 90.0_f32);
+                                        GdipAddPathArc(
+                                            path,
+                                            ex + ew - d,
+                                            ey,
+                                            d,
+                                            d,
+                                            270.0_f32,
+                                            90.0_f32,
+                                        );
+                                        GdipAddPathArc(
+                                            path,
+                                            ex + ew - d,
+                                            ey + eh - d,
+                                            d,
+                                            d,
+                                            0.0_f32,
+                                            90.0_f32,
+                                        );
+                                        GdipAddPathArc(
+                                            path,
+                                            ex,
+                                            ey + eh - d,
+                                            d,
+                                            d,
+                                            90.0_f32,
+                                            90.0_f32,
+                                        );
                                         GdipClosePathFigure(path);
-                                        if let Some(b) = has_fill { GdipFillPath(g, b, path); }
-                                        if let Some(p) = pen { GdipDrawPath(g, p, path); }
+                                        if let Some(b) = has_fill {
+                                            GdipFillPath(g, b, path);
+                                        }
+                                        if let Some(p) = pen {
+                                            GdipDrawPath(g, p, path);
+                                        }
                                         GdipDeletePath(path);
                                     }
                                 }
                             }
                             ShapeKind::Circle | ShapeKind::Ellipse => {
-                                if let Some(b) = has_fill { GdipFillEllipse(g, b, ex, ey, ew, eh); }
-                                if let Some(p) = pen { GdipDrawEllipse(g, p, ex, ey, ew, eh); }
+                                if let Some(b) = has_fill {
+                                    GdipFillEllipse(g, b, ex, ey, ew, eh);
+                                }
+                                if let Some(p) = pen {
+                                    GdipDrawEllipse(g, p, ex, ey, ew, eh);
+                                }
                             }
                             ShapeKind::Triangle => {
-                                let pts = [(ex + ew * 0.5_f32, ey), (ex + ew, ey + eh), (ex, ey + eh)];
+                                let pts =
+                                    [(ex + ew * 0.5_f32, ey), (ex + ew, ey + eh), (ex, ey + eh)];
                                 Self::gdip_render_poly(g, has_fill, pen, &pts, true);
                             }
                             ShapeKind::RightTriangle => {
@@ -739,7 +1744,8 @@ impl NativePageRasterizer {
                                 let ry_in = ry_out * inner_ratio;
                                 let mut pts = Vec::with_capacity(10);
                                 for i in 0..10 {
-                                    let angle = (i as f32) * (std::f32::consts::TAU / 10.0_f32) - std::f32::consts::FRAC_PI_2;
+                                    let angle = (i as f32) * (std::f32::consts::TAU / 10.0_f32)
+                                        - std::f32::consts::FRAC_PI_2;
                                     let rx = if i % 2 == 0 { rx_out } else { rx_in };
                                     let ry = if i % 2 == 0 { ry_out } else { ry_in };
                                     pts.push((cx + angle.cos() * rx, cy + angle.sin() * ry));
@@ -765,7 +1771,11 @@ impl NativePageRasterizer {
                                 Self::gdip_render_poly(g, has_fill, pen, &pts, true);
                             }
                             ShapeKind::Star4 | ShapeKind::Star6 => {
-                                let points = if matches!(kind, ShapeKind::Star4) { 4 } else { 6 };
+                                let points = if matches!(kind, ShapeKind::Star4) {
+                                    4
+                                } else {
+                                    6
+                                };
                                 let cx = ex + ew * 0.5_f32;
                                 let cy = ey + eh * 0.5_f32;
                                 let rx_out = ew * 0.5_f32;
@@ -774,9 +1784,13 @@ impl NativePageRasterizer {
                                 let total = points * 2;
                                 let mut pts = Vec::with_capacity(total);
                                 for i in 0..total {
-                                    let angle = (i as f32) * (std::f32::consts::TAU / total as f32) - std::f32::consts::FRAC_PI_2;
+                                    let angle = (i as f32) * (std::f32::consts::TAU / total as f32)
+                                        - std::f32::consts::FRAC_PI_2;
                                     let m = if i % 2 == 0 { 1.0_f32 } else { inner_ratio };
-                                    pts.push((cx + angle.cos() * rx_out * m, cy + angle.sin() * ry_out * m));
+                                    pts.push((
+                                        cx + angle.cos() * rx_out * m,
+                                        cy + angle.sin() * ry_out * m,
+                                    ));
                                 }
                                 Self::gdip_render_poly(g, has_fill, pen, &pts, true);
                             }
@@ -784,10 +1798,18 @@ impl NativePageRasterizer {
                                 let w3 = ew / 3.0_f32;
                                 let h3 = eh / 3.0_f32;
                                 let pts = [
-                                    (ex + w3, ey), (ex + 2.0 * w3, ey), (ex + 2.0 * w3, ey + h3),
-                                    (ex + ew, ey + h3), (ex + ew, ey + 2.0 * h3), (ex + 2.0 * w3, ey + 2.0 * h3),
-                                    (ex + 2.0 * w3, ey + eh), (ex + w3, ey + eh), (ex + w3, ey + 2.0 * h3),
-                                    (ex, ey + 2.0 * h3), (ex, ey + h3), (ex + w3, ey + h3),
+                                    (ex + w3, ey),
+                                    (ex + 2.0 * w3, ey),
+                                    (ex + 2.0 * w3, ey + h3),
+                                    (ex + ew, ey + h3),
+                                    (ex + ew, ey + 2.0 * h3),
+                                    (ex + 2.0 * w3, ey + 2.0 * h3),
+                                    (ex + 2.0 * w3, ey + eh),
+                                    (ex + w3, ey + eh),
+                                    (ex + w3, ey + 2.0 * h3),
+                                    (ex, ey + 2.0 * h3),
+                                    (ex, ey + h3),
+                                    (ex + w3, ey + h3),
                                 ];
                                 Self::gdip_render_poly(g, has_fill, pen, &pts, true);
                             }
@@ -796,23 +1818,43 @@ impl NativePageRasterizer {
                                 for i in 0..36 {
                                     let t = (i as f32) * (std::f32::consts::TAU / 36.0_f32);
                                     let raw_x = 16.0_f32 * t.sin().powi(3);
-                                    let raw_y = -(13.0_f32 * t.cos() - 5.0_f32 * (2.0_f32 * t).cos() - 2.0_f32 * (3.0_f32 * t).cos() - (4.0_f32 * t).cos());
-                                    pts.push((ex + ((raw_x + 16.0_f32) / 32.0_f32) * ew, ey + ((raw_y + 17.0_f32) / 29.0_f32) * eh));
+                                    let raw_y = -(13.0_f32 * t.cos()
+                                        - 5.0_f32 * (2.0_f32 * t).cos()
+                                        - 2.0_f32 * (3.0_f32 * t).cos()
+                                        - (4.0_f32 * t).cos());
+                                    pts.push((
+                                        ex + ((raw_x + 16.0_f32) / 32.0_f32) * ew,
+                                        ey + ((raw_y + 17.0_f32) / 29.0_f32) * eh,
+                                    ));
                                 }
                                 Self::gdip_render_poly(g, has_fill, pen, &pts, true);
                             }
                             ShapeKind::Trapezoid => {
-                                let pts = [(ex + ew * 0.2_f32, ey), (ex + ew * 0.8_f32, ey), (ex + ew, ey + eh), (ex, ey + eh)];
+                                let pts = [
+                                    (ex + ew * 0.2_f32, ey),
+                                    (ex + ew * 0.8_f32, ey),
+                                    (ex + ew, ey + eh),
+                                    (ex, ey + eh),
+                                ];
                                 Self::gdip_render_poly(g, has_fill, pen, &pts, true);
                             }
                             ShapeKind::Parallelogram => {
-                                let pts = [(ex + ew * 0.25_f32, ey), (ex + ew, ey), (ex + ew * 0.75_f32, ey + eh), (ex, ey + eh)];
+                                let pts = [
+                                    (ex + ew * 0.25_f32, ey),
+                                    (ex + ew, ey),
+                                    (ex + ew * 0.75_f32, ey + eh),
+                                    (ex, ey + eh),
+                                ];
                                 Self::gdip_render_poly(g, has_fill, pen, &pts, true);
                             }
                             ShapeKind::RibbonBanner => {
                                 let pts = [
-                                    (ex, ey), (ex + ew, ey), (ex + ew * 0.92_f32, ey + eh * 0.5_f32),
-                                    (ex + ew, ey + eh), (ex, ey + eh), (ex + ew * 0.08_f32, ey + eh * 0.5_f32),
+                                    (ex, ey),
+                                    (ex + ew, ey),
+                                    (ex + ew * 0.92_f32, ey + eh * 0.5_f32),
+                                    (ex + ew, ey + eh),
+                                    (ex, ey + eh),
+                                    (ex + ew * 0.08_f32, ey + eh * 0.5_f32),
                                 ];
                                 Self::gdip_render_poly(g, has_fill, pen, &pts, true);
                             }
@@ -857,8 +1899,14 @@ impl NativePageRasterizer {
                                     for s in 0..6 {
                                         let t = s as f32 / 6.0_f32;
                                         let omt = 1.0_f32 - t;
-                                        let bx = omt*omt*omt * p0.0 + 3.0*omt*omt*t * p1.0 + 3.0*omt*t*t * p2.0 + t*t*t * p3.0;
-                                        let by = omt*omt*omt * p0.1 + 3.0*omt*omt*t * p1.1 + 3.0*omt*t*t * p2.1 + t*t*t * p3.1;
+                                        let bx = omt * omt * omt * p0.0
+                                            + 3.0 * omt * omt * t * p1.0
+                                            + 3.0 * omt * t * t * p2.0
+                                            + t * t * t * p3.0;
+                                        let by = omt * omt * omt * p0.1
+                                            + 3.0 * omt * omt * t * p1.1
+                                            + 3.0 * omt * t * t * p2.1
+                                            + t * t * t * p3.1;
                                         pts.push((ex + bx * ew, ey + by * eh));
                                     }
                                 }
@@ -871,17 +1919,52 @@ impl NativePageRasterizer {
                             ShapeKind::DimensionLine => {
                                 let mid_y = ey + eh * 0.5_f32;
                                 let tick = (5.0_f32 * scale).min(eh * 0.45_f32);
-                                Self::gdip_render_poly(g, None, pen, &[(ex, mid_y), (ex + ew, mid_y)], false);
-                                Self::gdip_render_poly(g, None, pen, &[(ex, mid_y - tick), (ex, mid_y + tick)], false);
-                                Self::gdip_render_poly(g, None, pen, &[(ex + ew, mid_y - tick), (ex + ew, mid_y + tick)], false);
+                                Self::gdip_render_poly(
+                                    g,
+                                    None,
+                                    pen,
+                                    &[(ex, mid_y), (ex + ew, mid_y)],
+                                    false,
+                                );
+                                Self::gdip_render_poly(
+                                    g,
+                                    None,
+                                    pen,
+                                    &[(ex, mid_y - tick), (ex, mid_y + tick)],
+                                    false,
+                                );
+                                Self::gdip_render_poly(
+                                    g,
+                                    None,
+                                    pen,
+                                    &[(ex + ew, mid_y - tick), (ex + ew, mid_y + tick)],
+                                    false,
+                                );
                                 let readout = doc.unit_system.format(elem.width);
                                 let wide: Vec<u16> = readout.encode_utf16().collect();
                                 if let Some(fam) = Self::create_font_family("Consolas") {
                                     if let Some(fmt) = Self::create_string_format(0x00004000, 0) {
                                         GdipSetStringFormatAlign(fmt, 1);
-                                        let rect = GDIRectF { x: ex, y: mid_y - 14.0_f32 * scale, width: ew, height: 14.0_f32 * scale };
-                                        if let (Some(path), Some(brush)) = (Self::create_path(), Self::create_solid_brush(stroke_argb)) {
-                                            GdipAddPathString(path, wide.as_ptr(), wide.len() as i32, fam, 0, 10.0_f32 * scale, &rect, fmt);
+                                        let rect = GDIRectF {
+                                            x: ex,
+                                            y: mid_y - 14.0_f32 * scale,
+                                            width: ew,
+                                            height: 14.0_f32 * scale,
+                                        };
+                                        if let (Some(path), Some(brush)) = (
+                                            Self::create_path(),
+                                            Self::create_solid_brush(stroke_argb),
+                                        ) {
+                                            GdipAddPathString(
+                                                path,
+                                                wide.as_ptr(),
+                                                wide.len() as i32,
+                                                fam,
+                                                0,
+                                                10.0_f32 * scale,
+                                                &rect,
+                                                fmt,
+                                            );
                                             GdipFillPath(g, brush, path);
                                             GdipDeletePath(path);
                                             GdipDeleteBrush(brush);
@@ -912,165 +1995,186 @@ impl NativePageRasterizer {
                             }
                             ShapeKind::OrthogonalConnector => {
                                 let mid_x = ex + ew * 0.5_f32;
-                                let pts = [(ex, ey), (mid_x, ey), (mid_x, ey + eh), (ex + ew, ey + eh)];
+                                let pts =
+                                    [(ex, ey), (mid_x, ey), (mid_x, ey + eh), (ex + ew, ey + eh)];
                                 Self::gdip_render_poly(g, None, pen, &pts, false);
                             }
-                            
                         }
 
-                        if let Some(b) = has_fill { GdipDeleteBrush(b); }
-                        if let Some(p) = pen { GdipDeletePen(p); }
+                        if let Some(b) = has_fill {
+                            GdipDeleteBrush(b);
+                        }
+                        if let Some(p) = pen {
+                            GdipDeletePen(p);
+                        }
                     }
-                    ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, .. } => {
+                    ElementPayload::TextFrame {
+                        text,
+                        style,
+                        columns,
+                        column_gutter_pt,
+                        vertical_align,
+                        padding_pt,
+                        ..
+                    } => {
                         let display_text = doc.format_text_for_page(text, item_idx);
                         if !display_text.trim().is_empty() {
                             let op = elem.opacity.clamp(0.0_f32, 1.0_f32);
-                            let with_op = |c: [u8; 4]| -> [u8; 4] {
-                                [c[0], c[1], c[2], ((c[3] as f32) * op).round() as u8]
+                            let fam_name = if style.font_family.is_empty() {
+                                "Segoe UI"
+                            } else {
+                                &style.font_family
                             };
-                            let fam_name = if style.font_family.is_empty() { "Segoe UI" } else { &style.font_family };
-                            let family = Self::create_font_family(fam_name).unwrap_or(std::ptr::null_mut());
+                            let family =
+                                Self::create_font_family(fam_name).unwrap_or(std::ptr::null_mut());
                             let mut gdi_style = 0;
-                            if style.bold { gdi_style |= 1; }
-                            if style.italic { gdi_style |= 2; }
-                            if style.underline { gdi_style |= 4; }
-                            if style.strikethrough { gdi_style |= 8; }
-
-                            let pad_l = padding_pt[3] * scale;
-                            let pad_t = padding_pt[0] * scale;
-                            let pad_r = padding_pt[1] * scale;
-                            let pad_b = padding_pt[2] * scale;
-                            let usable_w = (ew - pad_l - pad_r).max(10.0_f32);
-                            let usable_h = (eh - pad_t - pad_b).max(10.0_f32);
-
-                            let col_count = (*columns).clamp(1, 6);
-                            let col_gutter = if col_count > 1 { (*column_gutter_pt * scale).max(0.0_f32) } else { 0.0_f32 };
-                            let total_gutter = if col_count > 1 { col_gutter * (col_count as f32 - 1.0_f32) } else { 0.0_f32 };
-                            let col_w = if col_count > 1 && usable_w > total_gutter + 10.0_f32 {
-                                ((usable_w - total_gutter) / col_count as f32).max(10.0_f32)
-                            } else {
-                                usable_w
-                            };
-
-                            let fitted_font_size = if style.auto_shrink_to_fit && !display_text.trim().is_empty() {
-                                let mut low = 5.0_f32;
-                                let mut high = style.font_size;
-                                let mut best = style.font_size;
-                                let char_count = display_text.chars().count() as f32;
-                                for _ in 0..6 {
-                                    let mid = (low + high) * 0.5_f32;
-                                    let est_lines = (char_count * mid * 0.55_f32 / (usable_w / scale)).ceil().max(1.0);
-                                    let est_h = est_lines * (mid * style.line_height_factor.clamp(0.8, 3.0));
-                                    if est_h <= (usable_h / scale) * (col_count as f32) {
-                                        best = mid;
-                                        low = mid;
-                                    } else {
-                                        high = mid;
-                                    }
-                                }
-                                best
-                            } else {
-                                style.font_size
-                            };
-                            let font_size_px = fitted_font_size * scale;
-
-                            let col_chunks: Vec<String> = if col_count == 1 {
-                                vec![display_text]
-                            } else {
-                                let tokens = split_text_into_tokens(&display_text);
-                                let per_col = tokens.len().div_ceil(col_count);
-                                (0..col_count)
-                                    .map(|c| {
-                                        let s = c * per_col;
-                                        if s >= tokens.len() {
-                                            String::new()
-                                        } else {
-                                            let e = ((c + 1) * per_col).min(tokens.len());
-                                            tokens[s..e].concat()
-                                        }
-                                    })
-                                    .collect()
-                            };
-
-                            let fmt = Self::create_string_format(0x00004000 /* StringFormatFlagsNoClip */, 0).unwrap_or(std::ptr::null_mut());
-                            if !fmt.is_null() {
-                                GdipSetStringFormatAlign(fmt, match style.align {
-                                    HorizontalAlign::Center => 1,
-                                    HorizontalAlign::Right => 2,
-                                    _ => 0,
-                                });
-                                GdipSetStringFormatLineAlign(fmt, match *vertical_align {
-                                    VerticalAlign::Center => 1,
-                                    VerticalAlign::Bottom => 2,
-                                    _ => 0,
-                                });
+                            if style.bold {
+                                gdi_style |= 1;
+                            }
+                            if style.italic {
+                                gdi_style |= 2;
+                            }
+                            if style.underline {
+                                gdi_style |= 4;
+                            }
+                            if style.strikethrough {
+                                gdi_style |= 8;
                             }
 
-                            for (c_idx, chunk) in col_chunks.iter().enumerate() {
-                                if chunk.trim().is_empty() { continue; }
-                                if family.is_null() || fmt.is_null() { continue; }
-                                let text_wide: Vec<u16> = chunk.encode_utf16().collect();
-                                let layout_rect = GDIRectF {
-                                    x: ex + pad_l + (c_idx as f32) * (col_w + col_gutter),
-                                    y: ey + pad_t,
-                                    width: col_w,
-                                    height: usable_h,
+                            // NoWrap | NoClip: the shared layout core does all wrapping
+                            // and line positioning; GDI+ draws one pre-wrapped run.
+                            let fmt = if let Some(fmt) = Self::create_string_format(0x00005000, 0) {
+                                GdipSetStringFormatAlign(fmt, 0);
+                                GdipSetStringFormatLineAlign(fmt, 0);
+                                fmt
+                            } else {
+                                std::ptr::null_mut()
+                            };
+
+                            // Same resolved family/style as drawing; bold/italic only
+                            // affect advances (underline/strike are effects).
+                            let gdip_measurer = if family.is_null() {
+                                None
+                            } else {
+                                GdipTextMeasurer::new(family, gdi_style & 3)
+                            };
+                            let approx_measurer = ApproxTextMeasurer::default();
+                            let measurer: &dyn TextMeasurer = match gdip_measurer.as_ref() {
+                                Some(m) => m,
+                                None => &approx_measurer,
+                            };
+
+                            let layout_input = text_frame_layout_input(
+                                &display_text,
+                                elem,
+                                style,
+                                *columns,
+                                *column_gutter_pt,
+                                *padding_pt,
+                            );
+                            let (layout, meta) = layout_text_with_meta(&layout_input, measurer);
+                            let pad = layout_input.padding();
+                            let col_count = layout_input.resolved_columns();
+                            let col_w = layout_input.column_width();
+                            let content_h = layout_input.content_height();
+
+                            if !family.is_null()
+                                && !fmt.is_null()
+                                && col_w > 0.0_f32
+                                && content_h > 0.0_f32
+                            {
+                                let col_heights =
+                                    text_column_heights(&layout.lines, col_count, pad[0]);
+                                let justify_flags = if style.align == HorizontalAlign::Justified {
+                                    justified_line_flags(&layout.lines, &meta, col_count, col_w)
+                                } else {
+                                    Vec::new()
                                 };
+                                let font_size_px = layout.font_size * scale;
 
-                                // Clip to the column's frame so overset text cannot spill
-                                // outside the text frame (StringFormatFlagsNoClip is used
-                                // so auto-fit/wrapping matches the editor).
-                                let mut clip_state = 0u32;
-                                let mut clip_saved = false;
-                                if GdipSaveGraphics(g, &mut clip_state) == 0 {
-                                    clip_saved = true;
-                                    GdipSetClipRect(g, layout_rect.x, layout_rect.y, layout_rect.width, layout_rect.height, 1);
-                                }
+                                for (c, &used_height) in col_heights.iter().enumerate() {
+                                    let has_lines = layout
+                                        .lines
+                                        .iter()
+                                        .any(|line| line.column == c && !line.text.is_empty());
+                                    if !has_lines {
+                                        continue;
+                                    }
+                                    let v_shift = text_vertical_shift(
+                                        *vertical_align,
+                                        content_h,
+                                        used_height,
+                                    );
+                                    // Clip to this column's content rect so overset lines
+                                    // cannot spill outside the text frame (or into a neighbor).
+                                    let clip_x = ex + layout_input.column_x(c) * scale;
+                                    let clip_y = ey + pad[0] * scale;
+                                    let clip_w = col_w * scale;
+                                    let clip_h = content_h * scale;
+                                    let mut clip_state = 0u32;
+                                    if GdipSaveGraphics(g, &mut clip_state) != 0 {
+                                        continue;
+                                    }
+                                    if GdipSetClipRect(g, clip_x, clip_y, clip_w, clip_h, 1) != 0 {
+                                        GdipRestoreGraphics(g, clip_state);
+                                        continue;
+                                    }
 
-                                if let Some(path) = Self::create_path() {
-                                    GdipAddPathString(path, text_wide.as_ptr(), text_wide.len() as i32, family, gdi_style, font_size_px, &layout_rect, fmt);
-
-                                    // 1. Text Drop Shadow
-                                    if style.shadow.enabled {
-                                        if let Some(s_brush) = Self::create_solid_brush(Self::to_argb(with_op(style.shadow.color))) {
-                                            if let Some(s_path) = Self::create_path() {
-                                                let s_rect = GDIRectF {
-                                                    x: layout_rect.x + style.shadow.offset_x * scale,
-                                                    y: layout_rect.y + style.shadow.offset_y * scale,
-                                                    width: layout_rect.width,
-                                                    height: layout_rect.height,
-                                                };
-                                                GdipAddPathString(s_path, text_wide.as_ptr(), text_wide.len() as i32, family, gdi_style, font_size_px, &s_rect, fmt);
-                                                GdipFillPath(g, s_brush, s_path);
-                                                GdipDeletePath(s_path);
+                                    for (line_idx, line) in layout.lines.iter().enumerate() {
+                                        if line.column != c || line.text.is_empty() {
+                                            continue;
+                                        }
+                                        let align_off =
+                                            text_align_offset(style.align, col_w, line.width);
+                                        let line_x = ex + (line.x + align_off) * scale;
+                                        let line_top = ey + (line.y + v_shift) * scale;
+                                        let justified =
+                                            justify_flags.get(line_idx).copied().unwrap_or(false);
+                                        if justified {
+                                            if let Some(placements) =
+                                                justify_line_words(&line.text, col_w, |t| {
+                                                    measurer.measure_width(t, layout.font_size)
+                                                })
+                                            {
+                                                for (word, offset) in &placements {
+                                                    Self::draw_text_run(
+                                                        g,
+                                                        family,
+                                                        fmt,
+                                                        gdi_style,
+                                                        font_size_px,
+                                                        word,
+                                                        line_x + offset * scale,
+                                                        line_top,
+                                                        style,
+                                                        scale,
+                                                        op,
+                                                    );
+                                                }
+                                                continue;
                                             }
-                                            GdipDeleteBrush(s_brush);
                                         }
+                                        Self::draw_text_run(
+                                            g,
+                                            family,
+                                            fmt,
+                                            gdi_style,
+                                            font_size_px,
+                                            &line.text,
+                                            line_x,
+                                            line_top,
+                                            style,
+                                            scale,
+                                            op,
+                                        );
                                     }
-
-                                    // 2. Text Outline (Drawn BEHIND fill with rounded joints)
-                                    if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
-                                        let pen_w = style.outline_width * scale * 2.0_f32;
-                                        if let Some(pen) = Self::create_pen(Self::to_argb(with_op(style.outline_color)), pen_w) {
-                                            GdipSetPenLineJoin(pen, 2);
-                                            GdipDrawPath(g, pen, path);
-                                            GdipDeletePen(pen);
-                                        }
-                                    }
-
-                                    // 3. Text Fill (Drawn ON TOP of outline)
-                                    if let Some(brush) = Self::create_solid_brush(Self::to_argb(with_op(style.color))) {
-                                        GdipFillPath(g, brush, path);
-                                        GdipDeleteBrush(brush);
-                                    }
-
-                                    GdipDeletePath(path);
-                                }
-                                if clip_saved {
                                     GdipRestoreGraphics(g, clip_state);
                                 }
                             }
 
+                            // The measurer holds GDI+ font objects created from `family`;
+                            // release it before deleting the borrowed family handle.
+                            drop(gdip_measurer);
                             if !fmt.is_null() {
                                 GdipDeleteStringFormat(fmt);
                             }
@@ -1079,23 +2183,61 @@ impl NativePageRasterizer {
                             }
                         }
                     }
-                    ElementPayload::PictureFrame { image_path, fill, stroke, corner_radius, shadow, crop, color_mode, flip_h, flip_v, .. } => {
+                    ElementPayload::PictureFrame {
+                        image_path,
+                        fill,
+                        stroke,
+                        corner_radius,
+                        shadow,
+                        crop,
+                        color_mode,
+                        flip_h,
+                        flip_v,
+                        ..
+                    } => {
                         let op = elem.opacity.clamp(0.0_f32, 1.0_f32);
                         let with_op = |c: [u8; 4]| -> [u8; 4] {
                             [c[0], c[1], c[2], ((c[3] as f32) * op).round() as u8]
                         };
                         if shadow.enabled {
-                            if let Some(s_brush) = Self::create_solid_brush(Self::to_argb(with_op(shadow.color))) {
+                            if let Some(s_brush) =
+                                Self::create_solid_brush(Self::to_argb(with_op(shadow.color)))
+                            {
                                 let sx = ex + shadow.offset_x * scale;
                                 let sy = ey + shadow.offset_y * scale;
-                                let r = (*corner_radius * scale).min(ew * 0.5_f32).min(eh * 0.5_f32);
+                                let r =
+                                    (*corner_radius * scale).min(ew * 0.5_f32).min(eh * 0.5_f32);
                                 if r > 1.0_f32 {
                                     if let Some(path) = Self::create_path() {
                                         let d = r * 2.0_f32;
                                         GdipAddPathArc(path, sx, sy, d, d, 180.0_f32, 90.0_f32);
-                                        GdipAddPathArc(path, sx + ew - d, sy, d, d, 270.0_f32, 90.0_f32);
-                                        GdipAddPathArc(path, sx + ew - d, sy + eh - d, d, d, 0.0_f32, 90.0_f32);
-                                        GdipAddPathArc(path, sx, sy + eh - d, d, d, 90.0_f32, 90.0_f32);
+                                        GdipAddPathArc(
+                                            path,
+                                            sx + ew - d,
+                                            sy,
+                                            d,
+                                            d,
+                                            270.0_f32,
+                                            90.0_f32,
+                                        );
+                                        GdipAddPathArc(
+                                            path,
+                                            sx + ew - d,
+                                            sy + eh - d,
+                                            d,
+                                            d,
+                                            0.0_f32,
+                                            90.0_f32,
+                                        );
+                                        GdipAddPathArc(
+                                            path,
+                                            sx,
+                                            sy + eh - d,
+                                            d,
+                                            d,
+                                            90.0_f32,
+                                            90.0_f32,
+                                        );
                                         GdipClosePathFigure(path);
                                         GdipFillPath(g, s_brush, path);
                                         GdipDeletePath(path);
@@ -1116,15 +2258,41 @@ impl NativePageRasterizer {
                                 clip_path = path;
                                 let d = clip_r * 2.0_f32;
                                 GdipAddPathArc(clip_path, ex, ey, d, d, 180.0_f32, 90.0_f32);
-                                GdipAddPathArc(clip_path, ex + ew - d, ey, d, d, 270.0_f32, 90.0_f32);
-                                GdipAddPathArc(clip_path, ex + ew - d, ey + eh - d, d, d, 0.0_f32, 90.0_f32);
-                                GdipAddPathArc(clip_path, ex, ey + eh - d, d, d, 90.0_f32, 90.0_f32);
+                                GdipAddPathArc(
+                                    clip_path,
+                                    ex + ew - d,
+                                    ey,
+                                    d,
+                                    d,
+                                    270.0_f32,
+                                    90.0_f32,
+                                );
+                                GdipAddPathArc(
+                                    clip_path,
+                                    ex + ew - d,
+                                    ey + eh - d,
+                                    d,
+                                    d,
+                                    0.0_f32,
+                                    90.0_f32,
+                                );
+                                GdipAddPathArc(
+                                    clip_path,
+                                    ex,
+                                    ey + eh - d,
+                                    d,
+                                    d,
+                                    90.0_f32,
+                                    90.0_f32,
+                                );
                                 GdipClosePathFigure(clip_path);
                                 GdipSetClipPath(g, clip_path, 1); // CombineModeIntersect preserves parent tile clip
                             }
                         }
                         if let FillStyle::Solid(fc) = fill {
-                            if let Some(brush) = Self::create_solid_brush(Self::to_argb(with_op(*fc))) {
+                            if let Some(brush) =
+                                Self::create_solid_brush(Self::to_argb(with_op(*fc)))
+                            {
                                 GdipFillRectangle(g, brush, ex, ey, ew, eh);
                                 GdipDeleteBrush(brush);
                             }
@@ -1135,7 +2303,10 @@ impl NativePageRasterizer {
                             let cache_key = (path.clone(), *color_mode);
                             if !img_cache.contains_key(&cache_key) {
                                 if let Some((w, h, mut pixels)) = load_image_bytes(path) {
-                                    if w > 0 && h > 0 && pixels.len() >= w.saturating_mul(h).saturating_mul(4) {
+                                    if w > 0
+                                        && h > 0
+                                        && pixels.len() >= w.saturating_mul(h).saturating_mul(4)
+                                    {
                                         apply_color_mode_to_pixels(&mut pixels, *color_mode);
                                         img_cache.insert(cache_key.clone(), (w, h, pixels));
                                     }
@@ -1143,10 +2314,14 @@ impl NativePageRasterizer {
                             }
                             if let Some((orig_w, orig_h, pixels)) = img_cache.get(&cache_key) {
                                 let (orig_w, orig_h) = (*orig_w, *orig_h);
-                                let left_px = (crop.left.clamp(0.0, 0.9) * orig_w as f32).round() as usize;
-                                let right_px = (crop.right.clamp(0.0, 0.9) * orig_w as f32).round() as usize;
-                                let top_px = (crop.top.clamp(0.0, 0.9) * orig_h as f32).round() as usize;
-                                let bottom_px = (crop.bottom.clamp(0.0, 0.9) * orig_h as f32).round() as usize;
+                                let left_px =
+                                    (crop.left.clamp(0.0, 0.9) * orig_w as f32).round() as usize;
+                                let right_px =
+                                    (crop.right.clamp(0.0, 0.9) * orig_w as f32).round() as usize;
+                                let top_px =
+                                    (crop.top.clamp(0.0, 0.9) * orig_h as f32).round() as usize;
+                                let bottom_px =
+                                    (crop.bottom.clamp(0.0, 0.9) * orig_h as f32).round() as usize;
 
                                 let x0 = left_px.min(orig_w.saturating_sub(1));
                                 let x1 = orig_w.saturating_sub(right_px).max(x0 + 1).min(orig_w);
@@ -1156,7 +2331,8 @@ impl NativePageRasterizer {
                                 let cw = x1 - x0;
                                 let ch = y1 - y0;
                                 let op = elem.opacity.clamp(0.0_f32, 1.0_f32);
-                                let mut bgra = Vec::with_capacity(cw.saturating_mul(ch).saturating_mul(4));
+                                let mut bgra =
+                                    Vec::with_capacity(cw.saturating_mul(ch).saturating_mul(4));
                                 for cy in 0..ch {
                                     let sy = if *flip_v { y1 - 1 - cy } else { y0 + cy };
                                     for cx in 0..cw {
@@ -1173,7 +2349,18 @@ impl NativePageRasterizer {
                                     }
                                 }
                                 let mut img = std::ptr::null_mut();
-                                if cw > 0 && ch > 0 && GdipCreateBitmapFromScan0(cw as i32, ch as i32, (cw * 4) as i32, 0x26200A, bgra.as_mut_ptr(), &mut img) == 0 && !img.is_null() {
+                                if cw > 0
+                                    && ch > 0
+                                    && GdipCreateBitmapFromScan0(
+                                        cw as i32,
+                                        ch as i32,
+                                        (cw * 4) as i32,
+                                        0x26200A,
+                                        bgra.as_mut_ptr(),
+                                        &mut img,
+                                    ) == 0
+                                    && !img.is_null()
+                                {
                                     GdipDrawImageRect(g, img, ex, ey, ew, eh);
                                     GdipDisposeImage(img);
                                 }
@@ -1186,16 +2373,44 @@ impl NativePageRasterizer {
                             }
                         }
                         if stroke.width > 0.0_f32 {
-                            if let Some(p) = Self::create_pen(Self::to_argb(with_op(stroke.color)), (stroke.width * scale).max(1.0_f32)) {
+                            if let Some(p) = Self::create_pen(
+                                Self::to_argb(with_op(stroke.color)),
+                                (stroke.width * scale).max(1.0_f32),
+                            ) {
                                 Self::apply_gdip_dash(p, stroke);
-                                let r = (*corner_radius * scale).min(ew * 0.5_f32).min(eh * 0.5_f32);
+                                let r =
+                                    (*corner_radius * scale).min(ew * 0.5_f32).min(eh * 0.5_f32);
                                 if r > 1.0_f32 {
                                     if let Some(path) = Self::create_path() {
                                         let d = r * 2.0_f32;
                                         GdipAddPathArc(path, ex, ey, d, d, 180.0_f32, 90.0_f32);
-                                        GdipAddPathArc(path, ex + ew - d, ey, d, d, 270.0_f32, 90.0_f32);
-                                        GdipAddPathArc(path, ex + ew - d, ey + eh - d, d, d, 0.0_f32, 90.0_f32);
-                                        GdipAddPathArc(path, ex, ey + eh - d, d, d, 90.0_f32, 90.0_f32);
+                                        GdipAddPathArc(
+                                            path,
+                                            ex + ew - d,
+                                            ey,
+                                            d,
+                                            d,
+                                            270.0_f32,
+                                            90.0_f32,
+                                        );
+                                        GdipAddPathArc(
+                                            path,
+                                            ex + ew - d,
+                                            ey + eh - d,
+                                            d,
+                                            d,
+                                            0.0_f32,
+                                            90.0_f32,
+                                        );
+                                        GdipAddPathArc(
+                                            path,
+                                            ex,
+                                            ey + eh - d,
+                                            d,
+                                            d,
+                                            90.0_f32,
+                                            90.0_f32,
+                                        );
                                         GdipClosePathFigure(path);
                                         GdipDrawPath(g, p, path);
                                         GdipDeletePath(path);
@@ -1207,20 +2422,42 @@ impl NativePageRasterizer {
                             }
                         }
                     }
-                    ElementPayload::Table { rows, cols, cells, col_widths, row_heights, cell_padding_pt, border_color, border_width, header_fill, alt_row_fill } => {
+                    ElementPayload::Table {
+                        rows,
+                        cols,
+                        cells,
+                        col_widths,
+                        row_heights,
+                        cell_padding_pt,
+                        border_color,
+                        border_width,
+                        header_fill,
+                        alt_row_fill,
+                    } => {
                         let op = elem.opacity.clamp(0.0_f32, 1.0_f32);
                         let with_op = |c: [u8; 4]| -> [u8; 4] {
                             [c[0], c[1], c[2], ((c[3] as f32) * op).round() as u8]
                         };
                         let eff_cols = (*cols).clamp(1, 512);
                         let eff_rows = (*rows).clamp(1, 512);
-                        let eff_cw: Vec<f32> = if col_widths.len() == eff_cols { col_widths.clone() } else { vec![elem.width / eff_cols as f32; eff_cols] };
-                        let eff_rh: Vec<f32> = if row_heights.len() == eff_rows { row_heights.clone() } else { vec![elem.height / eff_rows as f32; eff_rows] };
+                        let eff_cw: Vec<f32> = if col_widths.len() == eff_cols {
+                            col_widths.clone()
+                        } else {
+                            vec![elem.width / eff_cols as f32; eff_cols]
+                        };
+                        let eff_rh: Vec<f32> = if row_heights.len() == eff_rows {
+                            row_heights.clone()
+                        } else {
+                            vec![elem.height / eff_rows as f32; eff_rows]
+                        };
                         let sw = ew / eff_cw.iter().sum::<f32>().max(1.0_f32);
                         let sh = eh / eff_rh.iter().sum::<f32>().max(1.0_f32);
 
                         let pen = if *border_width > 0.0_f32 {
-                            Self::create_pen(Self::to_argb(with_op(*border_color)), (*border_width * scale).max(1.0_f32))
+                            Self::create_pen(
+                                Self::to_argb(with_op(*border_color)),
+                                (*border_width * scale).max(1.0_f32),
+                            )
                         } else {
                             None
                         };
@@ -1229,7 +2466,8 @@ impl NativePageRasterizer {
                         if let Some(fmt) = fmt {
                             GdipSetStringFormatLineAlign(fmt, 1);
                         }
-                        let text_brush = Self::create_solid_brush(Self::to_argb(with_op([30, 35, 45, 255])));
+                        let text_brush =
+                            Self::create_solid_brush(Self::to_argb(with_op([30, 35, 45, 255])));
 
                         let mut cy = ey;
                         for (r, rh_raw) in eff_rh.iter().enumerate() {
@@ -1237,9 +2475,17 @@ impl NativePageRasterizer {
                             let mut cx = ex;
                             for (c, cw_raw) in eff_cw.iter().enumerate() {
                                 let cw = *cw_raw * sw;
-                                let fill_opt = if r == 0 { *header_fill } else if r % 2 == 1 { *alt_row_fill } else { None };
+                                let fill_opt = if r == 0 {
+                                    *header_fill
+                                } else if r % 2 == 1 {
+                                    *alt_row_fill
+                                } else {
+                                    None
+                                };
                                 if let Some(fc) = fill_opt {
-                                    if let Some(b) = Self::create_solid_brush(Self::to_argb(with_op(fc))) {
+                                    if let Some(b) =
+                                        Self::create_solid_brush(Self::to_argb(with_op(fc)))
+                                    {
                                         GdipFillRectangle(g, b, cx, cy, cw, rh);
                                         GdipDeleteBrush(b);
                                     }
@@ -1249,7 +2495,9 @@ impl NativePageRasterizer {
                                 }
                                 if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
                                     if !txt.trim().is_empty() {
-                                        if let (Some(family), Some(fmt), Some(text_brush)) = (family, fmt, text_brush) {
+                                        if let (Some(family), Some(fmt), Some(text_brush)) =
+                                            (family, fmt, text_brush)
+                                        {
                                             let pad = cell_padding_pt * scale;
                                             let wide: Vec<u16> = txt.encode_utf16().collect();
                                             let rect = GDIRectF {
@@ -1259,7 +2507,16 @@ impl NativePageRasterizer {
                                                 height: (rh - pad).max(4.0_f32),
                                             };
                                             if let Some(path) = Self::create_path() {
-                                                GdipAddPathString(path, wide.as_ptr(), wide.len() as i32, family, if r == 0 { 1 } else { 0 }, 10.0_f32 * scale, &rect, fmt);
+                                                GdipAddPathString(
+                                                    path,
+                                                    wide.as_ptr(),
+                                                    wide.len() as i32,
+                                                    family,
+                                                    if r == 0 { 1 } else { 0 },
+                                                    10.0_f32 * scale,
+                                                    &rect,
+                                                    fmt,
+                                                );
                                                 GdipFillPath(g, text_brush, path);
                                                 GdipDeletePath(path);
                                             }
@@ -1271,10 +2528,18 @@ impl NativePageRasterizer {
                             cy += rh;
                         }
 
-                        if let Some(brush) = text_brush { GdipDeleteBrush(brush); }
-                        if let Some(fmt) = fmt { GdipDeleteStringFormat(fmt); }
-                        if let Some(family) = family { GdipDeleteFontFamily(family); }
-                        if let Some(pen) = pen { GdipDeletePen(pen); }
+                        if let Some(brush) = text_brush {
+                            GdipDeleteBrush(brush);
+                        }
+                        if let Some(fmt) = fmt {
+                            GdipDeleteStringFormat(fmt);
+                        }
+                        if let Some(family) = family {
+                            GdipDeleteFontFamily(family);
+                        }
+                        if let Some(pen) = pen {
+                            GdipDeletePen(pen);
+                        }
                     }
                 }
 
@@ -1306,18 +2571,32 @@ impl NativePageRasterizer {
         // invalid index cannot leak a bitmap/graphics context.
         let page = doc.pages.get(page_idx)?;
         let page_dim = doc.format.dimensions_pt();
-        if !page_dim.x.is_finite() || !page_dim.y.is_finite() || page_dim.x <= 0.0_f32 || page_dim.y <= 0.0_f32 {
+        if !page_dim.x.is_finite()
+            || !page_dim.y.is_finite()
+            || page_dim.x <= 0.0_f32
+            || page_dim.y <= 0.0_f32
+        {
             return None;
         }
         // The rasterizer is also used for 16–96 DPI thumbnails/previews; PDF
         // builders clamp their own output DPI to 150–600. Only reject clearly
         // invalid values here so previews keep their requested resolution.
-        let dpi = if dpi.is_finite() && dpi > 0.0_f32 { dpi.clamp(16.0_f32, 600.0_f32) } else { 300.0_f32 };
+        let dpi = if dpi.is_finite() && dpi > 0.0_f32 {
+            dpi.clamp(16.0_f32, 600.0_f32)
+        } else {
+            300.0_f32
+        };
         let bleed = bleed_for_crop_marks(doc, include_crop_marks);
         let scale = dpi / POINTS_PER_INCH;
         let w_f = ((page_dim.x + bleed * 2.0_f32) * scale).round();
         let h_f = ((page_dim.y + bleed * 2.0_f32) * scale).round();
-        if !w_f.is_finite() || !h_f.is_finite() || w_f <= 0.0_f32 || h_f <= 0.0_f32 || w_f > i32::MAX as f32 || h_f > i32::MAX as f32 {
+        if !w_f.is_finite()
+            || !h_f.is_finite()
+            || w_f <= 0.0_f32
+            || h_f <= 0.0_f32
+            || w_f > i32::MAX as f32
+            || h_f > i32::MAX as f32
+        {
             return None;
         }
         let w_px = w_f as u32;
@@ -1329,7 +2608,16 @@ impl NativePageRasterizer {
 
         unsafe {
             let mut gdi_bmp: *mut std::ffi::c_void = std::ptr::null_mut();
-            if GdipCreateBitmapFromScan0(w_px as i32, h_px as i32, 0, 0x26200A, std::ptr::null_mut(), &mut gdi_bmp) != 0 || gdi_bmp.is_null() {
+            if GdipCreateBitmapFromScan0(
+                w_px as i32,
+                h_px as i32,
+                0,
+                0x26200A,
+                std::ptr::null_mut(),
+                &mut gdi_bmp,
+            ) != 0
+                || gdi_bmp.is_null()
+            {
                 return None;
             }
             let mut g: *mut std::ffi::c_void = std::ptr::null_mut();
@@ -1345,8 +2633,12 @@ impl NativePageRasterizer {
             // The master page is always part of the printed page; the UI's
             // "show master" toggle is view-only.
             let mut elems = Vec::new();
-            for el in doc.master_page.elements.values() { elems.push(el); }
-            for el in page.elements.values() { elems.push(el); }
+            for el in doc.master_page.elements.values() {
+                elems.push(el);
+            }
+            for el in page.elements.values() {
+                elems.push(el);
+            }
 
             let mut page_state = 0u32;
             let mut page_saved = false;
@@ -1359,7 +2651,8 @@ impl NativePageRasterizer {
                 page_saved = true;
                 GdipTranslateWorldTransform(g, bleed * scale, bleed * scale, 0);
             }
-            let mut img_cache: HashMap<(String, ImageColorMode), (usize, usize, Vec<u8>)> = HashMap::new();
+            let mut img_cache: HashMap<(String, ImageColorMode), (usize, usize, Vec<u8>)> =
+                HashMap::new();
             Self::render_elements_to_graphics(doc, &elems, page_idx, scale, g, &mut img_cache);
             if page_saved {
                 GdipRestoreGraphics(g, page_state);
@@ -1375,10 +2668,14 @@ impl NativePageRasterizer {
                     let y0 = bleed * scale;
                     let y1 = (bleed + page_dim.y) * scale;
                     let marks = [
-                        ((x0 - gap - tl, y0), (x0 - gap, y0)), ((x0, y0 - gap - tl), (x0, y0 - gap)),
-                        ((x1 + gap, y0), (x1 + gap + tl, y0)), ((x1, y0 - gap - tl), (x1, y0 - gap)),
-                        ((x0 - gap - tl, y1), (x0 - gap, y1)), ((x0, y1 + gap), (x0, y1 + gap + tl)),
-                        ((x1 + gap, y1), (x1 + gap + tl, y1)), ((x1, y1 + gap), (x1, y1 + gap + tl)),
+                        ((x0 - gap - tl, y0), (x0 - gap, y0)),
+                        ((x0, y0 - gap - tl), (x0, y0 - gap)),
+                        ((x1 + gap, y0), (x1 + gap + tl, y0)),
+                        ((x1, y0 - gap - tl), (x1, y0 - gap)),
+                        ((x0 - gap - tl, y1), (x0 - gap, y1)),
+                        ((x0, y1 + gap), (x0, y1 + gap + tl)),
+                        ((x1 + gap, y1), (x1 + gap + tl, y1)),
+                        ((x1, y1 + gap), (x1, y1 + gap + tl)),
                     ];
                     for (a, b) in marks {
                         Self::gdip_render_poly(g, None, Some(pen), &[a, b], false);
@@ -1387,7 +2684,12 @@ impl NativePageRasterizer {
                 }
             }
 
-            let rect = GDIRect { x: 0, y: 0, width: w_px as i32, height: h_px as i32 };
+            let rect = GDIRect {
+                x: 0,
+                y: 0,
+                width: w_px as i32,
+                height: h_px as i32,
+            };
             let mut bdata: BitmapData = std::mem::zeroed();
             let lock_res = GdipBitmapLockBits(gdi_bmp, &rect, 1, 0x26200A, &mut bdata);
             if lock_res != 0 || bdata.scan0.is_null() || bdata.stride <= 0 {
@@ -1431,17 +2733,31 @@ impl NativePageRasterizer {
         }
         let grid = settings.calculate_grid(doc);
         let sheet_dim = grid.sheet_dim;
-        if !sheet_dim.x.is_finite() || !sheet_dim.y.is_finite() || sheet_dim.x <= 0.0_f32 || sheet_dim.y <= 0.0_f32 {
+        if !sheet_dim.x.is_finite()
+            || !sheet_dim.y.is_finite()
+            || sheet_dim.x <= 0.0_f32
+            || sheet_dim.y <= 0.0_f32
+        {
             return None;
         }
         // The rasterizer is also used for 16–96 DPI thumbnails/previews; PDF
         // builders clamp their own output DPI to 150–600. Only reject clearly
         // invalid values here so previews keep their requested resolution.
-        let dpi = if dpi.is_finite() && dpi > 0.0_f32 { dpi.clamp(16.0_f32, 600.0_f32) } else { 300.0_f32 };
+        let dpi = if dpi.is_finite() && dpi > 0.0_f32 {
+            dpi.clamp(16.0_f32, 600.0_f32)
+        } else {
+            300.0_f32
+        };
         let scale = dpi / POINTS_PER_INCH;
         let w_f = (sheet_dim.x * scale).round();
         let h_f = (sheet_dim.y * scale).round();
-        if !w_f.is_finite() || !h_f.is_finite() || w_f <= 0.0_f32 || h_f <= 0.0_f32 || w_f > i32::MAX as f32 || h_f > i32::MAX as f32 {
+        if !w_f.is_finite()
+            || !h_f.is_finite()
+            || w_f <= 0.0_f32
+            || h_f <= 0.0_f32
+            || w_f > i32::MAX as f32
+            || h_f > i32::MAX as f32
+        {
             return None;
         }
         let w_px = w_f as u32;
@@ -1453,7 +2769,16 @@ impl NativePageRasterizer {
 
         unsafe {
             let mut gdi_bmp: *mut std::ffi::c_void = std::ptr::null_mut();
-            if GdipCreateBitmapFromScan0(w_px as i32, h_px as i32, 0, 0x26200A, std::ptr::null_mut(), &mut gdi_bmp) != 0 || gdi_bmp.is_null() {
+            if GdipCreateBitmapFromScan0(
+                w_px as i32,
+                h_px as i32,
+                0,
+                0x26200A,
+                std::ptr::null_mut(),
+                &mut gdi_bmp,
+            ) != 0
+                || gdi_bmp.is_null()
+            {
                 return None;
             }
             let mut g: *mut std::ffi::c_void = std::ptr::null_mut();
@@ -1466,106 +2791,155 @@ impl NativePageRasterizer {
             GdipSetInterpolationMode(g, 7);
             GdipGraphicsClear(g, 0xFFFFFFFF);
 
-            let total_p = doc.pages.len().max(1);
             let cols = grid.cols.max(1);
             let rows = grid.rows.max(1);
             let tiles_per_sheet = grid.tiles_per_sheet.max(1);
-            let start_slot = (settings.start_row.clamp(1, rows) - 1) * cols + (settings.start_col.clamp(1, cols) - 1);
-            let mut img_cache: HashMap<(String, ImageColorMode), (usize, usize, Vec<u8>)> = HashMap::new();
+            let start_slot = (settings.start_row.clamp(1, rows) - 1) * cols
+                + (settings.start_col.clamp(1, cols) - 1);
+            let is_booklet = settings.layout_mode == PrintLayoutMode::Booklet;
+            let sides = if is_booklet {
+                crate::imposition::booklet_sides(doc.pages.len())
+            } else {
+                Vec::new()
+            };
+            let mut img_cache: HashMap<(String, ImageColorMode), (usize, usize, Vec<u8>)> =
+                HashMap::new();
 
             for row in 0..rows {
                 for col in 0..cols {
-                    let slot_idx = row * cols + col;
-                    let global_slot = sheet_idx.saturating_mul(tiles_per_sheet).saturating_add(slot_idx);
-                    if global_slot < start_slot {
+                    let Some(plan) = nup_slot_plan(
+                        doc,
+                        settings,
+                        &grid,
+                        &sides,
+                        sheet_idx,
+                        row,
+                        col,
+                        cols,
+                        tiles_per_sheet,
+                        start_slot,
+                    ) else {
                         continue;
-                    }
-                    let item_idx = global_slot - start_slot;
-
-                    let p_idx: Option<usize> = match settings.layout_mode {
-                        PrintLayoutMode::OnePagePerSheet => {
-                            if sheet_idx < total_p { Some(sheet_idx) } else { None }
-                        }
-                        PrintLayoutMode::MultipleCopiesPerSheet => {
-                            if item_idx < settings.copies_count.max(1) {
-                                Some(settings.source_page_idx.min(total_p.saturating_sub(1)))
-                            } else {
-                                None
-                            }
-                        }
-                        PrintLayoutMode::MultiplePagesPerSheet => {
-                            if item_idx < total_p { Some(item_idx) } else { None }
-                        }
                     };
+                    let page = plan.page.and_then(|p| doc.pages.get(p));
 
-                    if let Some(target_p_idx) = p_idx {
-                        if let Some(page) = doc.pages.get(target_p_idx) {
-                            let tile_x = grid.start_x + (col as f32) * grid.step_x;
-                            let tile_y = grid.start_y + (row as f32) * grid.step_y;
+                    if let Some(page) = page {
+                        let mut tile_state = 0u32;
+                        if GdipSaveGraphics(g, &mut tile_state) == 0 {
+                            GdipTranslateWorldTransform(
+                                g,
+                                plan.tile_x * scale,
+                                plan.tile_y * scale,
+                                0,
+                            );
+                            GdipSetClipRect(
+                                g,
+                                0.0_f32,
+                                0.0_f32,
+                                grid.page_dim.x * scale,
+                                grid.page_dim.y * scale,
+                                0,
+                            );
 
-                            let mut tile_state = 0u32;
-                            if GdipSaveGraphics(g, &mut tile_state) == 0 {
-                                GdipTranslateWorldTransform(g, tile_x * scale, tile_y * scale, 0);
-                                GdipSetClipRect(g, 0.0_f32, 0.0_f32, grid.page_dim.x * scale, grid.page_dim.y * scale, 0);
-
-                                let mut elems = Vec::new();
-                                for el in doc.master_page.elements.values() { elems.push(el); }
-                                for el in page.elements.values() { elems.push(el); }
-
-                                Self::render_elements_to_graphics(doc, &elems, item_idx, scale, g, &mut img_cache);
-
-                                GdipRestoreGraphics(g, tile_state);
+                            let mut elems = Vec::new();
+                            for el in doc.master_page.elements.values() {
+                                elems.push(el);
+                            }
+                            for el in page.elements.values() {
+                                elems.push(el);
                             }
 
-                            if settings.draw_cut_guides && settings.layout_mode != PrintLayoutMode::OnePagePerSheet {
-                                if let Some(pen) = Self::create_pen(0xFFB4B9C8, 1.0_f32) {
-                                    GdipDrawRectangle(g, pen, tile_x * scale, tile_y * scale, grid.page_dim.x * scale, grid.page_dim.y * scale);
-                                    GdipDeletePen(pen);
-                                }
-                            }
+                            Self::render_elements_to_graphics(
+                                doc,
+                                &elems,
+                                plan.text_idx,
+                                scale,
+                                g,
+                                &mut img_cache,
+                            );
 
-                            if settings.draw_crop_marks {
-                                // Mark reach is limited per edge by the sheet margin
-                                // (outer edges) or half the gutter (interior edges), so
-                                // marks never overprint neighbouring tile content.
-                                let (left, right, top, bottom) = tile_crop_mark_reach(
-                                    tile_x, tile_y, grid.page_dim.x, grid.page_dim.y,
-                                    grid.sheet_dim.x, grid.sheet_dim.y,
-                                    col, row, cols, rows,
-                                    settings.tile_gap_h, settings.tile_gap_v,
+                            GdipRestoreGraphics(g, tile_state);
+                        }
+                    }
+
+                    // Booklet blank halves still occupy a slot on the side, so
+                    // guides/marks are drawn for them too; other modes skip
+                    // empty overflow tiles (existing behavior).
+                    if plan.page.is_some() || is_booklet {
+                        if settings.draw_cut_guides
+                            && settings.layout_mode != PrintLayoutMode::OnePagePerSheet
+                        {
+                            if let Some(pen) = Self::create_pen(0xFFB4B9C8, 1.0_f32) {
+                                GdipDrawRectangle(
+                                    g,
+                                    pen,
+                                    plan.tile_x * scale,
+                                    plan.tile_y * scale,
+                                    grid.page_dim.x * scale,
+                                    grid.page_dim.y * scale,
                                 );
-                                if left > 0.0_f32 || right > 0.0_f32 || top > 0.0_f32 || bottom > 0.0_f32 {
-                                    if let Some(pen) = Self::create_pen(0xFF000000, (0.5_f32 * scale).max(1.0_f32)) {
-                                        let x0 = tile_x * scale;
-                                        let x1 = (tile_x + grid.page_dim.x) * scale;
-                                        let y0 = tile_y * scale;
-                                        let y1 = (tile_y + grid.page_dim.y) * scale;
-                                        let mut marks: Vec<((f32, f32), (f32, f32))> = Vec::with_capacity(8);
-                                        if left > 0.0_f32 {
-                                            let l = left * scale;
-                                            marks.push(((x0 - l, y0), (x0, y0)));
-                                            marks.push(((x0 - l, y1), (x0, y1)));
-                                        }
-                                        if right > 0.0_f32 {
-                                            let r = right * scale;
-                                            marks.push(((x1, y0), (x1 + r, y0)));
-                                            marks.push(((x1, y1), (x1 + r, y1)));
-                                        }
-                                        if top > 0.0_f32 {
-                                            let t = top * scale;
-                                            marks.push(((x0, y0 - t), (x0, y0)));
-                                            marks.push(((x1, y0 - t), (x1, y0)));
-                                        }
-                                        if bottom > 0.0_f32 {
-                                            let b = bottom * scale;
-                                            marks.push(((x0, y1), (x0, y1 + b)));
-                                            marks.push(((x1, y1), (x1, y1 + b)));
-                                        }
-                                        for (a, b) in marks {
-                                            Self::gdip_render_poly(g, None, Some(pen), &[a, b], false);
-                                        }
-                                        GdipDeletePen(pen);
+                                GdipDeletePen(pen);
+                            }
+                        }
+
+                        if settings.draw_crop_marks {
+                            // Mark reach is limited per edge by the sheet margin
+                            // (outer edges) or half the gutter (interior edges), so
+                            // marks never overprint neighbouring tile content.
+                            // Booklet passes its creep-adjusted gutter so marks
+                            // stay out of the spine/neighbor page.
+                            let (left, right, top, bottom) = tile_crop_mark_reach(
+                                plan.tile_x,
+                                plan.tile_y,
+                                grid.page_dim.x,
+                                grid.page_dim.y,
+                                grid.sheet_dim.x,
+                                grid.sheet_dim.y,
+                                col,
+                                row,
+                                cols,
+                                rows,
+                                plan.gap_h,
+                                settings.tile_gap_v,
+                            );
+                            if left > 0.0_f32
+                                || right > 0.0_f32
+                                || top > 0.0_f32
+                                || bottom > 0.0_f32
+                            {
+                                if let Some(pen) =
+                                    Self::create_pen(0xFF000000, (0.5_f32 * scale).max(1.0_f32))
+                                {
+                                    let x0 = plan.tile_x * scale;
+                                    let x1 = (plan.tile_x + grid.page_dim.x) * scale;
+                                    let y0 = plan.tile_y * scale;
+                                    let y1 = (plan.tile_y + grid.page_dim.y) * scale;
+                                    let mut marks: Vec<((f32, f32), (f32, f32))> =
+                                        Vec::with_capacity(8);
+                                    if left > 0.0_f32 {
+                                        let l = left * scale;
+                                        marks.push(((x0 - l, y0), (x0, y0)));
+                                        marks.push(((x0 - l, y1), (x0, y1)));
                                     }
+                                    if right > 0.0_f32 {
+                                        let r = right * scale;
+                                        marks.push(((x1, y0), (x1 + r, y0)));
+                                        marks.push(((x1, y1), (x1 + r, y1)));
+                                    }
+                                    if top > 0.0_f32 {
+                                        let t = top * scale;
+                                        marks.push(((x0, y0 - t), (x0, y0)));
+                                        marks.push(((x1, y0 - t), (x1, y0)));
+                                    }
+                                    if bottom > 0.0_f32 {
+                                        let b = bottom * scale;
+                                        marks.push(((x0, y1), (x0, y1 + b)));
+                                        marks.push(((x1, y1), (x1, y1 + b)));
+                                    }
+                                    for (a, b) in marks {
+                                        Self::gdip_render_poly(g, None, Some(pen), &[a, b], false);
+                                    }
+                                    GdipDeletePen(pen);
                                 }
                             }
                         }
@@ -1573,7 +2947,12 @@ impl NativePageRasterizer {
                 }
             }
 
-            let rect = GDIRect { x: 0, y: 0, width: w_px as i32, height: h_px as i32 };
+            let rect = GDIRect {
+                x: 0,
+                y: 0,
+                width: w_px as i32,
+                height: h_px as i32,
+            };
             let mut bdata: BitmapData = std::mem::zeroed();
             let lock_res = GdipBitmapLockBits(gdi_bmp, &rect, 1, 0x26200A, &mut bdata);
             if lock_res != 0 || bdata.scan0.is_null() || bdata.stride <= 0 {
@@ -1628,6 +3007,182 @@ pub struct RasterPagePdfData {
     pub jpeg_bytes: Vec<u8>,
 }
 
+/// Options for PDF export (v1.3). Existing public wrappers use the default
+/// options (auto JPEG quality, raster on Windows, all pages, no metadata).
+#[derive(Clone, Debug, Default)]
+pub struct PdfExportOptions {
+    /// `None` = existing DPI-based auto quality (96 up to 300 DPI, 100 above).
+    /// `Some(q)` must be 1..=100 and overrides the auto quality.
+    pub jpeg_quality: Option<u8>,
+    /// Request the vector builder even on Windows (experimental; base-14 fonts,
+    /// uncompressed images and reduced shape fidelity — see docs/NEXT_RELEASE.md).
+    pub vector: bool,
+    /// Single-page only: selected document page indices (0-based). `None` = all
+    /// pages. Empty or out-of-range selections are rejected. The order supplied
+    /// is preserved (duplicates are removed); page numbering/CSV token expansion
+    /// always uses the original document page index.
+    pub page_indices: Option<Vec<usize>>,
+    pub metadata_title: Option<String>,
+    pub metadata_author: Option<String>,
+    pub metadata_creator: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PdfMetadata {
+    title: Option<String>,
+    author: Option<String>,
+    creator: Option<String>,
+}
+
+impl PdfMetadata {
+    fn from_options(opts: &PdfExportOptions) -> Self {
+        Self {
+            title: opts.metadata_title.clone(),
+            author: opts.metadata_author.clone(),
+            creator: opts.metadata_creator.clone(),
+        }
+    }
+
+    fn is_present(&self) -> bool {
+        self.title.is_some() || self.author.is_some() || self.creator.is_some()
+    }
+
+    /// Info strings stay literal PDFDocEncoding/WinAnsi text for ASCII metadata
+    /// (so tests and simple viewer searches see `(Title)`); non-ASCII values are
+    /// emitted as UTF-16BE with a BOM (`<FEFF...>`) so Unicode metadata is not
+    /// flattened to `?`.
+    fn pdf_string(value: &str) -> String {
+        if value.is_ascii() {
+            format!("({})", escape_pdf_string(value))
+        } else {
+            let mut out = String::from("<FEFF");
+            for unit in value.encode_utf16() {
+                out.push_str(&format!("{:04X}", unit));
+            }
+            out.push('>');
+            out
+        }
+    }
+
+    fn info_dict(&self) -> String {
+        let mut fields: Vec<String> = Vec::new();
+        if let Some(title) = &self.title {
+            fields.push(format!("/Title {}", Self::pdf_string(title)));
+        }
+        if let Some(author) = &self.author {
+            fields.push(format!("/Author {}", Self::pdf_string(author)));
+        }
+        if let Some(creator) = &self.creator {
+            fields.push(format!("/Creator {}", Self::pdf_string(creator)));
+        }
+        format!("<< {} >>", fields.join(" "))
+    }
+
+    /// Appends the `/Info` object (if any metadata is present) and returns its
+    /// object id so the caller can add `/Info {id} 0 R` to the trailer.
+    fn append_info_object(&self, out: &mut Vec<u8>, obj_offsets: &mut Vec<usize>) -> Option<usize> {
+        if !self.is_present() {
+            return None;
+        }
+        let obj_id = obj_offsets.len() + 1;
+        obj_offsets.push(out.len());
+        out.extend_from_slice(
+            format!("{} 0 obj\n{}\nendobj\n", obj_id, self.info_dict()).as_bytes(),
+        );
+        Some(obj_id)
+    }
+}
+
+fn trailer_info_field(info_id: Option<usize>) -> String {
+    match info_id {
+        Some(id) => format!(" /Info {} 0 R", id),
+        None => String::new(),
+    }
+}
+
+/// Appends the optional `/Info` object, xref table and trailer. Used by both
+/// raster and vector builders so object numbering/metadata stay consistent.
+fn finalize_pdf(mut out: Vec<u8>, mut obj_offsets: Vec<usize>, metadata: &PdfMetadata) -> Vec<u8> {
+    let info_id = metadata.append_info_object(&mut out, &mut obj_offsets);
+    let info_field = trailer_info_field(info_id);
+    let xref_start = out.len();
+    let total_objs = obj_offsets.len() + 1;
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", total_objs).as_bytes());
+    for off in obj_offsets {
+        out.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R{} >>\nstartxref\n{}\n%%EOF\n",
+            total_objs, info_field, xref_start
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn is_cancelled(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Relaxed)
+}
+
+fn cancelled_error() -> String {
+    "Cancelled".to_string()
+}
+
+fn validate_export_options(opts: &PdfExportOptions) -> Result<(), String> {
+    if let Some(q) = opts.jpeg_quality {
+        if !(1..=100).contains(&q) {
+            return Err(format!(
+                "JPEG quality must be between 1 and 100 (got {})",
+                q
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_jpeg_quality(opts: &PdfExportOptions, dpi: f32) -> Result<u8, String> {
+    validate_export_options(opts)?;
+    Ok(opts
+        .jpeg_quality
+        .unwrap_or_else(|| jpeg_quality_for_dpi(dpi)))
+}
+
+/// Resolves and validates the single-page selection. `None` selects every page.
+/// Returns page indices in the supplied order with duplicates removed. Empty or
+/// out-of-range selections are rejected.
+fn resolve_page_selection(
+    doc: &PublisherDocument,
+    page_indices: Option<&[usize]>,
+) -> Result<Vec<usize>, String> {
+    if doc.pages.is_empty() {
+        return Err("No pages to export".to_string());
+    }
+    match page_indices {
+        None => Ok((0..doc.pages.len()).collect()),
+        Some(indices) => {
+            if indices.is_empty() {
+                return Err("Page selection is empty; select at least one page".to_string());
+            }
+            let mut seen = BTreeSet::new();
+            let mut selected = Vec::with_capacity(indices.len());
+            for &idx in indices {
+                if idx >= doc.pages.len() {
+                    return Err(format!(
+                        "Selected page {} is out of range (document has {} page(s))",
+                        idx + 1,
+                        doc.pages.len()
+                    ));
+                }
+                if seen.insert(idx) {
+                    selected.push(idx);
+                }
+            }
+            Ok(selected)
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct VectorImageKey {
     path: String,
@@ -1646,14 +3201,29 @@ fn sanitize_print_dpi(dpi: f32) -> f32 {
 }
 
 fn jpeg_quality_for_dpi(dpi: f32) -> u8 {
-    if sanitize_print_dpi(dpi) > 300.0_f32 { 100 } else { 96 }
+    if sanitize_print_dpi(dpi) > 300.0_f32 {
+        100
+    } else {
+        96
+    }
 }
 
-/// Encodes a top-down RGB buffer as JPEG, validating dimensions and length
-/// instead of silently ignoring encoder failures.
-fn encode_rgb_jpeg(rgb: &[u8], width_px: u32, height_px: u32, dpi: f32) -> Result<Vec<u8>, String> {
+/// Encodes a top-down RGB buffer as JPEG, validating dimensions, length and
+/// quality instead of silently ignoring encoder failures.
+fn encode_rgb_jpeg(
+    rgb: &[u8],
+    width_px: u32,
+    height_px: u32,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
     if width_px == 0 || height_px == 0 {
         return Err("Raster image has zero width or height".to_string());
+    }
+    if !(1..=100).contains(&quality) {
+        return Err(format!(
+            "JPEG quality must be between 1 and 100 (got {})",
+            quality
+        ));
     }
     let expected = (width_px as usize)
         .checked_mul(height_px as usize)
@@ -1662,11 +3232,14 @@ fn encode_rgb_jpeg(rgb: &[u8], width_px: u32, height_px: u32, dpi: f32) -> Resul
     if rgb.len() != expected {
         return Err(format!(
             "RGB buffer size mismatch: got {} bytes, expected {} ({}x{}x3)",
-            rgb.len(), expected, width_px, height_px
+            rgb.len(),
+            expected,
+            width_px,
+            height_px
         ));
     }
     let mut jpeg_bytes = Vec::new();
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_bytes, jpeg_quality_for_dpi(dpi));
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_bytes, quality);
     encoder
         .encode(rgb, width_px, height_px, image::ExtendedColorType::Rgb8)
         .map_err(|e| format!("JPEG encoding failed: {}", e))?;
@@ -1697,9 +3270,13 @@ fn load_cropped_rgb_image(
     let bottom_px = (crop.bottom.clamp(0.0, 0.9) * orig_h as f32).round() as usize;
 
     let x_start = left_px.min(orig_w.saturating_sub(1));
-    let x_end = (orig_w.saturating_sub(right_px)).max(x_start + 1).min(orig_w);
+    let x_end = (orig_w.saturating_sub(right_px))
+        .max(x_start + 1)
+        .min(orig_w);
     let y_start = top_px.min(orig_h.saturating_sub(1));
-    let y_end = (orig_h.saturating_sub(bottom_px)).max(y_start + 1).min(orig_h);
+    let y_end = (orig_h.saturating_sub(bottom_px))
+        .max(y_start + 1)
+        .min(orig_h);
     let crop_w = x_end - x_start;
     let crop_h = y_end - y_start;
 
@@ -1759,7 +3336,12 @@ fn collect_vector_images<'a, I>(
             let key = VectorImageKey {
                 path: path.clone(),
                 color_mode,
-                crop_bits: [crop.left.to_bits(), crop.right.to_bits(), crop.top.to_bits(), crop.bottom.to_bits()],
+                crop_bits: [
+                    crop.left.to_bits(),
+                    crop.right.to_bits(),
+                    crop.top.to_bits(),
+                    crop.bottom.to_bits(),
+                ],
                 flip_h,
                 flip_v,
             };
@@ -1767,15 +3349,121 @@ fn collect_vector_images<'a, I>(
                 by_elem.insert(elem.id, obj_id);
                 continue;
             }
-            if let Some((w, h, rgb_bytes)) = load_cropped_rgb_image(path, color_mode, crop, flip_h, flip_v) {
+            if let Some((w, h, rgb_bytes)) =
+                load_cropped_rgb_image(path, color_mode, crop, flip_h, flip_v)
+            {
                 let obj_id = *next_obj_id;
                 *next_obj_id += 1;
-                images.push(PageImageInfo { obj_id, width_px: w, height_px: h, rgb_bytes });
+                images.push(PageImageInfo {
+                    obj_id,
+                    width_px: w,
+                    height_px: h,
+                    rgb_bytes,
+                });
                 key_to_obj.insert(key, obj_id);
                 by_elem.insert(elem.id, obj_id);
             }
         }
     }
+}
+
+/// One N-up/booklet tile slot. Shared by raster rendering, vector rendering
+/// and image page collection so all three agree on page mapping, positions,
+/// creep and the effective gutter used for crop marks.
+#[derive(Clone, Copy, Debug)]
+struct NupSlotPlan {
+    /// Document page shown in this slot; `None` = blank half/slot.
+    page: Option<usize>,
+    /// Index passed to `{#page}`/CSV token expansion. For Booklet this is the
+    /// actual document page index; for MultipleCopies it is the running tile
+    /// serial (existing behavior); other modes match the page index.
+    text_idx: usize,
+    tile_x: f32,
+    tile_y: f32,
+    /// Effective horizontal gutter between the two Booklet halves (can be
+    /// negative when creep overlaps them); normal modes use `tile_gap_h`.
+    gap_h: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn nup_slot_plan(
+    doc: &PublisherDocument,
+    settings: &PrintSetupSettings,
+    grid: &CalculatedTiledGrid,
+    sides: &[BookletSide],
+    sheet_idx: usize,
+    row: usize,
+    col: usize,
+    cols: usize,
+    tiles_per_sheet: usize,
+    start_slot: usize,
+) -> Option<NupSlotPlan> {
+    if settings.layout_mode == PrintLayoutMode::Booklet {
+        let side = sides.get(sheet_idx)?;
+        let page = match col {
+            0 => side.left,
+            1 => side.right,
+            _ => None,
+        };
+        let (creep_left, creep_right) = crate::imposition::booklet_creep_for_side(
+            sheet_idx,
+            sides.len(),
+            settings.booklet_creep_pt,
+        );
+        let creep_x = if col == 0 { creep_left } else { creep_right };
+        return Some(NupSlotPlan {
+            page,
+            text_idx: page.unwrap_or(0),
+            tile_x: grid.start_x + (col as f32) * grid.step_x + creep_x,
+            tile_y: grid.start_y + (row as f32) * grid.step_y,
+            gap_h: creep_right - creep_left,
+        });
+    }
+
+    let total_p = doc.pages.len();
+    if total_p == 0 {
+        return None;
+    }
+    let slot_idx = row * cols + col;
+    let global_slot = sheet_idx
+        .saturating_mul(tiles_per_sheet)
+        .saturating_add(slot_idx);
+    if global_slot < start_slot {
+        return None;
+    }
+    let item_idx = global_slot - start_slot;
+    let page: Option<usize> = match settings.layout_mode {
+        PrintLayoutMode::OnePagePerSheet => {
+            if sheet_idx < total_p {
+                Some(sheet_idx)
+            } else {
+                None
+            }
+        }
+        PrintLayoutMode::MultipleCopiesPerSheet => {
+            if item_idx < settings.copies_count.max(1) {
+                Some(settings.source_page_idx.min(total_p.saturating_sub(1)))
+            } else {
+                None
+            }
+        }
+        PrintLayoutMode::MultiplePagesPerSheet => {
+            if item_idx < total_p {
+                Some(item_idx)
+            } else {
+                None
+            }
+        }
+        // Booklet handled by the early return above.
+        PrintLayoutMode::Booklet => None,
+    };
+    Some(NupSlotPlan {
+        page,
+        text_idx: item_idx,
+        tile_x: grid.start_x + (col as f32) * grid.step_x,
+        tile_y: grid.start_y + (row as f32) * grid.step_y,
+        gap_h: settings.tile_gap_h,
+    })
 }
 
 /// Page indices that will actually appear on the selected N-up sheets.
@@ -1793,34 +3481,32 @@ fn selected_nup_page_indices(
     let cols = grid.cols.max(1);
     let rows = grid.rows.max(1);
     let tiles_per_sheet = grid.tiles_per_sheet.max(1);
-    let start_slot = (settings.start_row.clamp(1, rows) - 1) * cols
-        + (settings.start_col.clamp(1, cols) - 1);
+    let start_slot =
+        (settings.start_row.clamp(1, rows) - 1) * cols + (settings.start_col.clamp(1, cols) - 1);
+    let sides = if settings.layout_mode == PrintLayoutMode::Booklet {
+        crate::imposition::booklet_sides(total_p)
+    } else {
+        Vec::new()
+    };
     let mut pages = BTreeSet::new();
     for &sheet in target_sheets {
         for row in 0..rows {
             for col in 0..cols {
-                let slot_idx = row * cols + col;
-                let global_slot = sheet.saturating_mul(tiles_per_sheet).saturating_add(slot_idx);
-                if global_slot < start_slot {
+                let Some(plan) = nup_slot_plan(
+                    doc,
+                    settings,
+                    grid,
+                    &sides,
+                    sheet,
+                    row,
+                    col,
+                    cols,
+                    tiles_per_sheet,
+                    start_slot,
+                ) else {
                     continue;
-                }
-                let item_idx = global_slot - start_slot;
-                let p_idx: Option<usize> = match settings.layout_mode {
-                    PrintLayoutMode::OnePagePerSheet => {
-                        if sheet < total_p { Some(sheet) } else { None }
-                    }
-                    PrintLayoutMode::MultipleCopiesPerSheet => {
-                        if item_idx < settings.copies_count.max(1) {
-                            Some(settings.source_page_idx.min(total_p.saturating_sub(1)))
-                        } else {
-                            None
-                        }
-                    }
-                    PrintLayoutMode::MultiplePagesPerSheet => {
-                        if item_idx < total_p { Some(item_idx) } else { None }
-                    }
                 };
-                if let Some(p) = p_idx {
+                if let Some(p) = plan.page {
                     if p < total_p {
                         pages.insert(p);
                     }
@@ -1834,11 +3520,15 @@ fn selected_nup_page_indices(
 pub struct NativePdfExport;
 
 impl NativePdfExport {
-    /// Builds a raster PDF from JPEG page data. `boxes` supplies the media and
-    /// trim rectangles; N-up sheets pass a full-sheet box (trim == media) while
-    /// single pages with crop marks pass a bleed-inclusive media box and a
-    /// trim inset of `bleed`.
-    fn make_multi_image_pdf(pages_data: &[RasterPagePdfData], boxes: PdfPageBoxes) -> Result<Vec<u8>, String> {
+    /// Builds a raster PDF from JPEG page data with optional `/Info` metadata.
+    /// `boxes` supplies the media and trim rectangles; N-up sheets pass a
+    /// full-sheet box (trim == media) while single pages with crop marks pass a
+    /// bleed-inclusive media box and a trim inset of `bleed`.
+    fn make_multi_image_pdf_with_info(
+        pages_data: &[RasterPagePdfData],
+        boxes: PdfPageBoxes,
+        metadata: &PdfMetadata,
+    ) -> Result<Vec<u8>, String> {
         if pages_data.is_empty() {
             return Err("Cannot build a PDF with zero pages".to_string());
         }
@@ -1873,10 +3563,13 @@ impl NativePdfExport {
             kids_refs.push_str(&format!("{} 0 R ", 3 + i));
         }
         obj_offsets.push(out.len());
-        out.extend_from_slice(format!(
-            "2 0 obj\n<< /Type /Pages /Kids [ {}] /Count {} >>\nendobj\n",
-            kids_refs, num_pages
-        ).as_bytes());
+        out.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Pages /Kids [ {}] /Count {} >>\nendobj\n",
+                kids_refs, num_pages
+            )
+            .as_bytes(),
+        );
 
         // Page objects: 3 .. (2 + num_pages)
         for i in 0..num_pages {
@@ -1907,31 +3600,43 @@ impl NativePdfExport {
 
             let stream_ops = format!("q\n{media_w:.2} 0 0 {media_h:.2} 0 0 cm\n/Im1 Do\nQ\n");
             obj_offsets.push(out.len());
-            out.extend_from_slice(format!(
-                "{} 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
-                content_obj_id, stream_ops.len(), stream_ops
-            ).as_bytes());
+            out.extend_from_slice(
+                format!(
+                    "{} 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                    content_obj_id,
+                    stream_ops.len(),
+                    stream_ops
+                )
+                .as_bytes(),
+            );
         }
 
-        let xref_start = out.len();
-        let total_objs = obj_offsets.len() + 1;
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", total_objs).as_bytes());
-        for off in obj_offsets {
-            out.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
-        }
-        out.extend_from_slice(format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
-            total_objs, xref_start
-        ).as_bytes());
+        Ok(finalize_pdf(out, obj_offsets, metadata))
+    }
 
-        Ok(out)
+    /// Backwards-compatible helper without `/Info` metadata.
+    fn make_multi_image_pdf(
+        pages_data: &[RasterPagePdfData],
+        boxes: PdfPageBoxes,
+    ) -> Result<Vec<u8>, String> {
+        Self::make_multi_image_pdf_with_info(pages_data, boxes, &PdfMetadata::default())
     }
 
     #[allow(dead_code)]
-    fn make_single_image_pdf(w_px: u32, h_px: u32, rgb_bytes: &[u8], page_w: f32, page_h: f32) -> Result<Vec<u8>, String> {
-        let jpeg_bytes = encode_rgb_jpeg(rgb_bytes, w_px, h_px, 300.0_f32)?;
+    fn make_single_image_pdf(
+        w_px: u32,
+        h_px: u32,
+        rgb_bytes: &[u8],
+        page_w: f32,
+        page_h: f32,
+    ) -> Result<Vec<u8>, String> {
+        let jpeg_bytes = encode_rgb_jpeg(rgb_bytes, w_px, h_px, 100)?;
         Self::make_multi_image_pdf(
-            &[RasterPagePdfData { width_px: w_px, height_px: h_px, jpeg_bytes }],
+            &[RasterPagePdfData {
+                width_px: w_px,
+                height_px: h_px,
+                jpeg_bytes,
+            }],
             PdfPageBoxes::full(page_w, page_h),
         )
     }
@@ -1942,49 +3647,59 @@ impl NativePdfExport {
     /// page must rasterize and encode successfully, otherwise an error is
     /// returned. It never silently drops a page and never switches to the
     /// vector fallback. Non-Windows builds use the vector builder.
-    pub fn build_pdf_stream(doc: &PublisherDocument, include_crop_marks: bool, dpi: f32) -> Result<Vec<u8>, String> {
-        if doc.pages.is_empty() {
-            return Err("No pages to export".to_string());
-        }
-        let page_dim = doc.format.dimensions_pt();
-        if !page_dim.x.is_finite() || !page_dim.y.is_finite() || page_dim.x <= 0.0_f32 || page_dim.y <= 0.0_f32 {
-            return Err("Page dimensions are invalid (must be finite and positive)".to_string());
-        }
-        let bleed = bleed_for_crop_marks(doc, include_crop_marks);
-        let boxes = PdfPageBoxes::with_bleed(page_dim.x, page_dim.y, bleed);
-        boxes.validate()?;
+    pub fn build_pdf_stream(
+        doc: &PublisherDocument,
+        include_crop_marks: bool,
+        dpi: f32,
+    ) -> Result<Vec<u8>, String> {
+        let cancel = AtomicBool::new(false);
+        let opts = PdfExportOptions::default();
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        build_pdf_stream_with_options(doc, include_crop_marks, dpi, &opts, &cancel, &mut noop)
+    }
 
-        #[cfg(target_os = "windows")]
-        {
-            let dpi = sanitize_print_dpi(dpi);
-            let mut raster_pages = Vec::with_capacity(doc.pages.len());
-            for p_idx in 0..doc.pages.len() {
-                let (w, h, rgb) = NativePageRasterizer::render_page_layout_to_rgb_with_bleed(doc, p_idx, dpi, include_crop_marks)
-                    .ok_or_else(|| format!(
-                        "Failed to rasterize page {} of {} at {:.0} DPI. Reduce page size or DPI and retry.",
-                        p_idx + 1, doc.pages.len(), dpi
-                    ))?;
-                let jpeg_bytes = encode_rgb_jpeg(&rgb, w, h, dpi)
-                    .map_err(|e| format!("Page {}: {}", p_idx + 1, e))?;
-                raster_pages.push(RasterPagePdfData { width_px: w, height_px: h, jpeg_bytes });
-            }
-            Self::make_multi_image_pdf(&raster_pages, boxes)
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            Self::build_vector_pdf_stream(doc, include_crop_marks, boxes)
-        }
+    /// Backwards-compatible vector helper used by tests; all pages, no
+    /// metadata, no progress/cancel.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    fn build_vector_pdf_stream(
+        doc: &PublisherDocument,
+        include_crop_marks: bool,
+        boxes: PdfPageBoxes,
+    ) -> Result<Vec<u8>, String> {
+        let selection = (0..doc.pages.len()).collect::<Vec<_>>();
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        Self::build_vector_pdf_stream_selected(
+            doc,
+            include_crop_marks,
+            boxes,
+            &selection,
+            &PdfMetadata::default(),
+            &cancel,
+            &mut noop,
+        )
     }
 
     #[cfg_attr(target_os = "windows", allow(dead_code))]
-    fn build_vector_pdf_stream(doc: &PublisherDocument, include_crop_marks: bool, boxes: PdfPageBoxes) -> Result<Vec<u8>, String> {
+    fn build_vector_pdf_stream_selected(
+        doc: &PublisherDocument,
+        include_crop_marks: bool,
+        boxes: PdfPageBoxes,
+        page_indices: &[usize],
+        metadata: &PdfMetadata,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(usize, usize, &str),
+    ) -> Result<Vec<u8>, String> {
         boxes.validate()?;
         if doc.pages.is_empty() {
             return Err("No pages to export".to_string());
         }
         let page_dim = doc.format.dimensions_pt();
-        if !page_dim.x.is_finite() || !page_dim.y.is_finite() || page_dim.x <= 0.0_f32 || page_dim.y <= 0.0_f32 {
+        if !page_dim.x.is_finite()
+            || !page_dim.y.is_finite()
+            || page_dim.x <= 0.0_f32
+            || page_dim.y <= 0.0_f32
+        {
             return Err("Page dimensions are invalid (must be finite and positive)".to_string());
         }
         let bleed = boxes.trim_x0;
@@ -1994,6 +3709,24 @@ impl NativePdfExport {
         let trim_y0 = boxes.trim_y0;
         let trim_x1 = boxes.trim_x1;
         let trim_y1 = boxes.trim_y1;
+        if page_indices.is_empty() {
+            return Err("No pages selected to export".to_string());
+        }
+        for &p_idx in page_indices {
+            if p_idx >= doc.pages.len() {
+                return Err(format!(
+                    "Selected page {} is out of range (document has {} page(s))",
+                    p_idx + 1,
+                    doc.pages.len()
+                ));
+            }
+        }
+        let page_count = page_indices.len();
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
+        }
+        progress(0, page_count, "Preparing PDF");
+
         let mut out = Vec::new();
         out.extend_from_slice(b"%PDF-1.7\n");
         out.extend_from_slice(&[b'%', 0xE2, 0xE3, 0xCF, 0xD3, b'\n']);
@@ -2003,18 +3736,23 @@ impl NativePdfExport {
         obj_offsets.push(out.len());
         out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
 
-        let page_count = doc.pages.len();
         let mut next_obj_id = 3 + page_count;
 
         // The master page is always part of the printed output. Images are
         // deduplicated by (path, colour mode, crop, flip) so repeated frames
         // share one XObject and the content stream maps ElementId -> obj_id.
+        // Only images from the selected pages (plus master) are embedded.
         let mut images: Vec<PageImageInfo> = Vec::new();
         let mut image_by_elem: HashMap<ElementId, usize> = HashMap::new();
         let mut key_to_obj: HashMap<VectorImageKey, usize> = HashMap::new();
         collect_vector_images(
             doc,
-            doc.master_page.elements.values().chain(doc.pages.iter().flat_map(|p| p.elements.values())),
+            doc.master_page.elements.values().chain(
+                page_indices
+                    .iter()
+                    .filter_map(|&p| doc.pages.get(p))
+                    .flat_map(|p| p.elements.values()),
+            ),
             &mut images,
             &mut image_by_elem,
             &mut key_to_obj,
@@ -2043,10 +3781,13 @@ impl NativePdfExport {
             kids_refs.push_str(&format!("{} 0 R ", 3 + p));
         }
         obj_offsets.push(out.len());
-        out.extend_from_slice(format!(
-            "2 0 obj\n<< /Type /Pages /Kids [ {}] /Count {} >>\nendobj\n",
-            kids_refs, page_count
-        ).as_bytes());
+        out.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Pages /Kids [ {}] /Count {} >>\nendobj\n",
+                kids_refs, page_count
+            )
+            .as_bytes(),
+        );
 
         // Emit Page objects (3 .. 3 + page_count)
         for (idx, content_obj_id) in page_content_obj_ids.iter().enumerate() {
@@ -2086,8 +3827,15 @@ impl NativePdfExport {
         }
 
         // Emit Page Content Streams
-        for (idx, page) in doc.pages.iter().enumerate() {
-            let content_obj_id = page_content_obj_ids[idx];
+        for (out_idx, &p_idx) in page_indices.iter().enumerate() {
+            if is_cancelled(cancel) {
+                return Err(cancelled_error());
+            }
+            let page = doc
+                .pages
+                .get(p_idx)
+                .ok_or_else(|| format!("Selected page {} is out of range", p_idx + 1))?;
+            let content_obj_id = page_content_obj_ids[out_idx];
 
             let mut stream_ops = String::new();
             stream_ops.push_str("q\n");
@@ -2119,29 +3867,36 @@ impl NativePdfExport {
                 }
             }
 
-            Self::render_page_elements_to_pdf(doc, page, idx, page_dim, &image_by_elem, &mut stream_ops);
+            // Keep the original document page index for {#page}/{#total}/CSV
+            // token expansion even when only a subset/order is exported.
+            Self::render_page_elements_to_pdf(
+                doc,
+                page,
+                p_idx,
+                page_dim,
+                &image_by_elem,
+                &mut stream_ops,
+            );
             stream_ops.push_str("Q\n");
 
             obj_offsets.push(out.len());
-            out.extend_from_slice(format!(
-                "{} 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
-                content_obj_id, stream_ops.len(), stream_ops
-            ).as_bytes());
+            out.extend_from_slice(
+                format!(
+                    "{} 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                    content_obj_id,
+                    stream_ops.len(),
+                    stream_ops
+                )
+                .as_bytes(),
+            );
+            progress(out_idx + 1, page_count, "Rendering pages");
         }
-
-        let xref_start = out.len();
-        let total_objs = obj_offsets.len() + 1;
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", total_objs).as_bytes());
-        for off in obj_offsets {
-            out.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
         }
+        progress(page_count, page_count, "Finalizing PDF");
 
-        out.extend_from_slice(format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
-            total_objs, xref_start
-        ).as_bytes());
-
-        Ok(out)
+        Ok(finalize_pdf(out, obj_offsets, metadata))
     }
     fn render_page_elements_to_pdf(
         doc: &PublisherDocument,
@@ -2153,11 +3908,21 @@ impl NativePdfExport {
     ) {
         // The master page is always part of the printed output; the UI's
         // "show master" toggle is view-only.
-        for elem in doc.master_page.elements.values().chain(page.elements.values()) {
+        for elem in doc
+            .master_page
+            .elements
+            .values()
+            .chain(page.elements.values())
+        {
             if !elem.visible {
                 continue;
             }
-            let layer_ok = doc.layers.iter().find(|l| l.id == elem.layer_id).map(|l| l.visible && l.printable).unwrap_or(true);
+            let layer_ok = doc
+                .layers
+                .iter()
+                .find(|l| l.id == elem.layer_id)
+                .map(|l| l.visible && l.printable)
+                .unwrap_or(true);
             if !layer_ok {
                 continue;
             }
@@ -2175,14 +3940,22 @@ impl NativePdfExport {
                 stream_ops.push_str("q\n");
                 stream_ops.push_str(&format!(
                     "{:.6} {:.6} {:.6} {:.6} {:.2} {:.2} cm\n",
-                    cos, sin, -sin, cos,
+                    cos,
+                    sin,
+                    -sin,
+                    cos,
                     cx - (cos * cx - sin * cy),
                     cy - (sin * cx + cos * cy)
                 ));
             }
 
             match &elem.payload {
-                ElementPayload::Shape { kind, fill, stroke, shadow } => {
+                ElementPayload::Shape {
+                    kind,
+                    fill,
+                    stroke,
+                    shadow,
+                } => {
                     // Shape Drop Shadow in PDF
                     if shadow.enabled {
                         let sx = elem.x + shadow.offset_x;
@@ -2192,22 +3965,70 @@ impl NativePdfExport {
                         let sb = shadow.color[2] as f32 / 255.0_f32;
                         stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", sr, sg, sb));
                         match kind {
-                            ShapeKind::Rectangle { corner_radius } | ShapeKind::RoundedRect { corner_radius } => {
+                            ShapeKind::Rectangle { corner_radius }
+                            | ShapeKind::RoundedRect { corner_radius } => {
                                 let max_r = (elem.width * 0.5_f32).min(elem.height * 0.5_f32);
                                 let r = (*corner_radius).min(max_r).max(0.0_f32);
                                 if r <= 0.5_f32 {
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re f\n", sx, sy, elem.width, elem.height));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} {:.2} {:.2} re f\n",
+                                        sx, sy, elem.width, elem.height
+                                    ));
                                 } else {
                                     let k = 0.552_284_8_f32 * r;
                                     stream_ops.push_str(&format!("{:.2} {:.2} m ", sx + r, sy));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} l ", sx + elem.width - r, sy));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ", sx + elem.width - r + k, sy, sx + elem.width, sy + r - k, sx + elem.width, sy + r));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} l ", sx + elem.width, sy + elem.height - r));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ", sx + elem.width, sy + elem.height - r + k, sx + elem.width - r + k, sy + elem.height, sx + elem.width - r, sy + elem.height));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} l ", sx + r, sy + elem.height));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ", sx + r - k, sy + elem.height, sx, sy + elem.height - r + k, sx, sy + elem.height - r));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} l ",
+                                        sx + elem.width - r,
+                                        sy
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ",
+                                        sx + elem.width - r + k,
+                                        sy,
+                                        sx + elem.width,
+                                        sy + r - k,
+                                        sx + elem.width,
+                                        sy + r
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} l ",
+                                        sx + elem.width,
+                                        sy + elem.height - r
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ",
+                                        sx + elem.width,
+                                        sy + elem.height - r + k,
+                                        sx + elem.width - r + k,
+                                        sy + elem.height,
+                                        sx + elem.width - r,
+                                        sy + elem.height
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} l ",
+                                        sx + r,
+                                        sy + elem.height
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ",
+                                        sx + r - k,
+                                        sy + elem.height,
+                                        sx,
+                                        sy + elem.height - r + k,
+                                        sx,
+                                        sy + elem.height - r
+                                    ));
                                     stream_ops.push_str(&format!("{:.2} {:.2} l ", sx, sy + r));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c h f\n", sx, sy + r - k, sx + r - k, sy, sx + r, sy));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c h f\n",
+                                        sx,
+                                        sy + r - k,
+                                        sx + r - k,
+                                        sy,
+                                        sx + r,
+                                        sy
+                                    ));
                                 }
                             }
                             _ => {}
@@ -2243,66 +4064,148 @@ impl NativePdfExport {
                     };
 
                     match kind {
-                            ShapeKind::Rectangle { corner_radius } | ShapeKind::RoundedRect { corner_radius } => {
-                                let max_r = (elem.width * 0.5_f32).min(elem.height * 0.5_f32);
-                                let r = (*corner_radius).min(max_r).max(0.0_f32);
-                                if r <= 0.5_f32 {
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re ", elem.x, pdf_y, elem.width, elem.height));
-                                } else {
-                                    let x = elem.x;
-                                    let y = pdf_y;
-                                    let w = elem.width;
-                                    let h = elem.height;
-                                    let k = 0.552_284_8_f32 * r;
-                                    stream_ops.push_str(&format!("{:.2} {:.2} m ", x + r, y));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} l ", x + w - r, y));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ", x + w - r + k, y, x + w, y + r - k, x + w, y + r));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} l ", x + w, y + h - r));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ", x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} l ", x + r, y + h));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ", x + r - k, y + h, x, y + h - r + k, x, y + h - r));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} l ", x, y + r));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c h ", x, y + r - k, x + r - k, y, x + r, y));
-                                }
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
-                            }
-                            ShapeKind::Ellipse | ShapeKind::Circle => {
-                                let rx = elem.width * 0.5_f32;
-                                let ry = elem.height * 0.5_f32;
-                                let cx = elem.x + rx;
-                                let cy = pdf_y + ry;
-                                let k = 0.552_284_8_f32;
+                        ShapeKind::Rectangle { corner_radius }
+                        | ShapeKind::RoundedRect { corner_radius } => {
+                            let max_r = (elem.width * 0.5_f32).min(elem.height * 0.5_f32);
+                            let r = (*corner_radius).min(max_r).max(0.0_f32);
+                            if r <= 0.5_f32 {
                                 stream_ops.push_str(&format!(
+                                    "{:.2} {:.2} {:.2} {:.2} re ",
+                                    elem.x, pdf_y, elem.width, elem.height
+                                ));
+                            } else {
+                                let x = elem.x;
+                                let y = pdf_y;
+                                let w = elem.width;
+                                let h = elem.height;
+                                let k = 0.552_284_8_f32 * r;
+                                stream_ops.push_str(&format!("{:.2} {:.2} m ", x + r, y));
+                                stream_ops.push_str(&format!("{:.2} {:.2} l ", x + w - r, y));
+                                stream_ops.push_str(&format!(
+                                    "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ",
+                                    x + w - r + k,
+                                    y,
+                                    x + w,
+                                    y + r - k,
+                                    x + w,
+                                    y + r
+                                ));
+                                stream_ops.push_str(&format!("{:.2} {:.2} l ", x + w, y + h - r));
+                                stream_ops.push_str(&format!(
+                                    "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ",
+                                    x + w,
+                                    y + h - r + k,
+                                    x + w - r + k,
+                                    y + h,
+                                    x + w - r,
+                                    y + h
+                                ));
+                                stream_ops.push_str(&format!("{:.2} {:.2} l ", x + r, y + h));
+                                stream_ops.push_str(&format!(
+                                    "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ",
+                                    x + r - k,
+                                    y + h,
+                                    x,
+                                    y + h - r + k,
+                                    x,
+                                    y + h - r
+                                ));
+                                stream_ops.push_str(&format!("{:.2} {:.2} l ", x, y + r));
+                                stream_ops.push_str(&format!(
+                                    "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c h ",
+                                    x,
+                                    y + r - k,
+                                    x + r - k,
+                                    y,
+                                    x + r,
+                                    y
+                                ));
+                            }
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
+                            }
+                        }
+                        ShapeKind::Ellipse | ShapeKind::Circle => {
+                            let rx = elem.width * 0.5_f32;
+                            let ry = elem.height * 0.5_f32;
+                            let cx = elem.x + rx;
+                            let cy = pdf_y + ry;
+                            let k = 0.552_284_8_f32;
+                            stream_ops.push_str(&format!(
                                     "{:.2} {:.2} m {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c h ",
                                     cx + rx, cy, cx + rx, cy + ry * k, cx + rx * k, cy + ry, cx, cy + ry,
                                     cx - rx * k, cy + ry, cx - rx, cy + ry * k, cx - rx, cy,
                                     cx - rx, cy - ry * k, cx - rx * k, cy - ry, cx, cy - ry,
                                     cx + rx * k, cy - ry, cx + rx, cy - ry * k, cx + rx, cy
                                 ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Triangle => {
-                                stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l h ", elem.x + elem.width * 0.5_f32, pdf_y + elem.height, elem.x, pdf_y, elem.x + elem.width, pdf_y));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                        }
+                        ShapeKind::Triangle => {
+                            stream_ops.push_str(&format!(
+                                "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l h ",
+                                elem.x + elem.width * 0.5_f32,
+                                pdf_y + elem.height,
+                                elem.x,
+                                pdf_y,
+                                elem.x + elem.width,
+                                pdf_y
+                            ));
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::RightTriangle => {
-                                stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l h ", elem.x, pdf_y + elem.height, elem.x + elem.width, pdf_y, elem.x, pdf_y));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                        }
+                        ShapeKind::RightTriangle => {
+                            stream_ops.push_str(&format!(
+                                "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l h ",
+                                elem.x,
+                                pdf_y + elem.height,
+                                elem.x + elem.width,
+                                pdf_y,
+                                elem.x,
+                                pdf_y
+                            ));
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Diamond => {
-                                let cx = elem.x + elem.width * 0.5_f32;
-                                let cy = pdf_y + elem.height * 0.5_f32;
-                                stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ", cx, pdf_y + elem.height, elem.x + elem.width, cy, cx, pdf_y, elem.x, cy));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                        }
+                        ShapeKind::Diamond => {
+                            let cx = elem.x + elem.width * 0.5_f32;
+                            let cy = pdf_y + elem.height * 0.5_f32;
+                            stream_ops.push_str(&format!(
+                                "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ",
+                                cx,
+                                pdf_y + elem.height,
+                                elem.x + elem.width,
+                                cy,
+                                cx,
+                                pdf_y,
+                                elem.x,
+                                cy
+                            ));
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Callout => {
-                                let x = elem.x;
-                                let y = pdf_y;
-                                let w = elem.width;
-                                let h = elem.height;
-                                let by = y + h * 0.22_f32;
-                                let cr = 8.0_f32.min(h * 0.15_f32).min(w * 0.15_f32);
-                                stream_ops.push_str(&format!(
+                        }
+                        ShapeKind::Callout => {
+                            let x = elem.x;
+                            let y = pdf_y;
+                            let w = elem.width;
+                            let h = elem.height;
+                            let by = y + h * 0.22_f32;
+                            let cr = 8.0_f32.min(h * 0.15_f32).min(w * 0.15_f32);
+                            stream_ops.push_str(&format!(
                                     "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ",
                                     x + cr, y + h,
                                     x + w - cr, y + h,
@@ -2316,103 +4219,150 @@ impl NativePdfExport {
                                     x, by + cr,
                                     x, y + h - cr
                                 ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Heart => {
-                                let cx = elem.x + elem.width * 0.5_f32;
-                                let top = pdf_y + elem.height;
-                                let bot = pdf_y;
-                                let left = elem.x;
-                                let right = elem.x + elem.width;
-                                stream_ops.push_str(&format!(
+                        }
+                        ShapeKind::Heart => {
+                            let cx = elem.x + elem.width * 0.5_f32;
+                            let top = pdf_y + elem.height;
+                            let bot = pdf_y;
+                            let left = elem.x;
+                            let right = elem.x + elem.width;
+                            stream_ops.push_str(&format!(
                                     "{:.2} {:.2} m {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c h ",
                                     cx, bot,
                                     left, bot + elem.height * 0.4_f32, left, top, cx, top - elem.height * 0.22_f32,
                                     right, top, right, bot + elem.height * 0.4_f32, cx, bot
                                 ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Octagon => {
-                                let k = 0.29289_f32;
-                                let x = elem.x;
-                                let y = pdf_y;
-                                let w = elem.width;
-                                let h = elem.height;
-                                stream_ops.push_str(&format!(
+                        }
+                        ShapeKind::Octagon => {
+                            let k = 0.29289_f32;
+                            let x = elem.x;
+                            let y = pdf_y;
+                            let w = elem.width;
+                            let h = elem.height;
+                            stream_ops.push_str(&format!(
                                     "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ",
                                     x + w*k, y + h, x + w*(1.0-k), y + h,
                                     x + w, y + h*(1.0-k), x + w, y + h*k,
                                     x + w*(1.0-k), y, x + w*k, y,
                                     x, y + h*k, x, y + h*(1.0-k)
                                 ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Trapezoid => {
-                                stream_ops.push_str(&format!(
-                                    "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ",
-                                    elem.x + elem.width * 0.2, pdf_y + elem.height,
-                                    elem.x + elem.width * 0.8, pdf_y + elem.height,
-                                    elem.x + elem.width, pdf_y,
-                                    elem.x, pdf_y
-                                ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                        }
+                        ShapeKind::Trapezoid => {
+                            stream_ops.push_str(&format!(
+                                "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ",
+                                elem.x + elem.width * 0.2,
+                                pdf_y + elem.height,
+                                elem.x + elem.width * 0.8,
+                                pdf_y + elem.height,
+                                elem.x + elem.width,
+                                pdf_y,
+                                elem.x,
+                                pdf_y
+                            ));
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Parallelogram => {
-                                stream_ops.push_str(&format!(
-                                    "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ",
-                                    elem.x + elem.width * 0.25, pdf_y + elem.height,
-                                    elem.x + elem.width, pdf_y + elem.height,
-                                    elem.x + elem.width * 0.75, pdf_y,
-                                    elem.x, pdf_y
-                                ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                        }
+                        ShapeKind::Parallelogram => {
+                            stream_ops.push_str(&format!(
+                                "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ",
+                                elem.x + elem.width * 0.25,
+                                pdf_y + elem.height,
+                                elem.x + elem.width,
+                                pdf_y + elem.height,
+                                elem.x + elem.width * 0.75,
+                                pdf_y,
+                                elem.x,
+                                pdf_y
+                            ));
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Star4 | ShapeKind::Star5 | ShapeKind::Star6 => {
-                                let points = match kind { ShapeKind::Star4 => 4, ShapeKind::Star5 => 5, _ => 6 };
-                                let rx = elem.width * 0.5;
-                                let ry = elem.height * 0.5;
-                                let cx = elem.x + rx;
-                                let cy = pdf_y + ry;
-                                let inner_ratio = if points == 4 { 0.38 } else if points == 5 { 0.382 } else { 0.55 };
-                                let total = points * 2;
-                                for i in 0..total {
-                                    let ang = (i as f32) * (std::f32::consts::TAU / total as f32) - std::f32::consts::FRAC_PI_2;
-                                    let r_mult = if i % 2 == 0 { 1.0 } else { inner_ratio };
-                                    let px = cx + ang.cos() * rx * r_mult;
-                                    let py = cy + ang.sin() * ry * r_mult;
-                                    let op = if i == 0 { "m" } else { "l" };
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {} ", px, py, op));
-                                }
-                                stream_ops.push_str("h ");
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                        }
+                        ShapeKind::Star4 | ShapeKind::Star5 | ShapeKind::Star6 => {
+                            let points = match kind {
+                                ShapeKind::Star4 => 4,
+                                ShapeKind::Star5 => 5,
+                                _ => 6,
+                            };
+                            let rx = elem.width * 0.5;
+                            let ry = elem.height * 0.5;
+                            let cx = elem.x + rx;
+                            let cy = pdf_y + ry;
+                            let inner_ratio = if points == 4 {
+                                0.38
+                            } else if points == 5 {
+                                0.382
+                            } else {
+                                0.55
+                            };
+                            let total = points * 2;
+                            for i in 0..total {
+                                let ang = (i as f32) * (std::f32::consts::TAU / total as f32)
+                                    - std::f32::consts::FRAC_PI_2;
+                                let r_mult = if i % 2 == 0 { 1.0 } else { inner_ratio };
+                                let px = cx + ang.cos() * rx * r_mult;
+                                let py = cy + ang.sin() * ry * r_mult;
+                                let op = if i == 0 { "m" } else { "l" };
+                                stream_ops.push_str(&format!("{:.2} {:.2} {} ", px, py, op));
                             }
-                            ShapeKind::RibbonBanner => {
-                                let x = elem.x;
-                                let y = pdf_y;
-                                let w = elem.width;
-                                let h = elem.height;
-                                stream_ops.push_str(&format!(
+                            stream_ops.push_str("h ");
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
+                            }
+                        }
+                        ShapeKind::RibbonBanner => {
+                            let x = elem.x;
+                            let y = pdf_y;
+                            let w = elem.width;
+                            let h = elem.height;
+                            stream_ops.push_str(&format!(
                                     "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ",
                                     x, y + h, x + w, y + h, x + w * 0.9, y + h * 0.5,
                                     x + w, y, x, y, x + w * 0.1, y + h * 0.5
                                 ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Cylinder => {
-                                let x = elem.x;
-                                let y = pdf_y;
-                                let w = elem.width;
-                                let h = elem.height;
-                                let rx = w * 0.5_f32;
-                                let ry = (h * 0.18_f32).min(w * 0.35_f32).max(2.0_f32);
-                                let cx = x + rx;
-                                let cy_bot = y + ry;
-                                let cy_top = y + h - ry;
-                                let kx = 0.552_284_8_f32 * rx;
-                                let ky = 0.552_284_8_f32 * ry;
+                        }
+                        ShapeKind::Cylinder => {
+                            let x = elem.x;
+                            let y = pdf_y;
+                            let w = elem.width;
+                            let h = elem.height;
+                            let rx = w * 0.5_f32;
+                            let ry = (h * 0.18_f32).min(w * 0.35_f32).max(2.0_f32);
+                            let cx = x + rx;
+                            let cy_bot = y + ry;
+                            let cy_top = y + h - ry;
+                            let kx = 0.552_284_8_f32 * rx;
+                            let ky = 0.552_284_8_f32 * ry;
 
-                                // Cylinder body and bottom curved cap
-                                stream_ops.push_str(&format!(
+                            // Cylinder body and bottom curved cap
+                            stream_ops.push_str(&format!(
                                     "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} l h ",
                                     x, cy_top,
                                     x, cy_bot,
@@ -2420,10 +4370,14 @@ impl NativePdfExport {
                                     cx + kx, cy_bot - ry, x + w, cy_bot - ky, x + w, cy_bot,
                                     x + w, cy_top
                                 ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
+                            }
 
-                                // Top cap ellipse
-                                stream_ops.push_str(&format!(
+                            // Top cap ellipse
+                            stream_ops.push_str(&format!(
                                     "{:.2} {:.2} m {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c h ",
                                     cx + rx, cy_top,
                                     cx + rx, cy_top + ky, cx + kx, cy_top + ry, cx, cy_top + ry,
@@ -2431,358 +4385,368 @@ impl NativePdfExport {
                                     cx - rx, cy_top - ky, cx - kx, cy_top - ry, cx, cy_top - ry,
                                     cx + kx, cy_top - ry, cx + rx, cy_top - ky, cx + rx, cy_top
                                 ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
-                            ShapeKind::Cloud => {
-                                let x = elem.x;
-                                let y = pdf_y;
-                                let w = elem.width;
-                                let h = elem.height;
-                                let beziers: &[PdfBezier] = &[
-                                    ((0.18, 0.82), (0.35, 0.88), (0.65, 0.88), (0.82, 0.82)),
-                                    ((0.82, 0.82), (1.00, 0.82), (1.00, 0.52), (0.86, 0.44)),
-                                    ((0.86, 0.44), (0.92, 0.22), (0.70, 0.16), (0.60, 0.24)),
-                                    ((0.60, 0.24), (0.58, 0.04), (0.32, 0.04), (0.30, 0.25)),
-                                    ((0.30, 0.25), (0.18, 0.16), (0.06, 0.32), (0.12, 0.48)),
-                                    ((0.12, 0.48), (-0.02, 0.54), (-0.02, 0.78), (0.18, 0.82)),
-                                ];
-                                let start_p = (x + beziers[0].0.0 * w, y + (1.0 - beziers[0].0.1) * h);
-                                stream_ops.push_str(&format!("{:.2} {:.2} m ", start_p.0, start_p.1));
-                                for &(_, p1, p2, p3) in beziers {
-                                    let cp1 = (x + p1.0 * w, y + (1.0 - p1.1) * h);
-                                    let cp2 = (x + p2.0 * w, y + (1.0 - p2.1) * h);
-                                    let ep = (x + p3.0 * w, y + (1.0 - p3.1) * h);
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ", cp1.0, cp1.1, cp2.0, cp2.1, ep.0, ep.1));
-                                }
-                                stream_ops.push_str("h ");
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
-                            }
-                            ShapeKind::Hexagon => {
-                                let rx = elem.width * 0.5_f32;
-                                let ry = elem.height * 0.5_f32;
-                                let cx = elem.x + rx;
-                                let cy = pdf_y + ry;
-                                for i in 0..6 {
-                                    let ang = (i as f32) * (std::f32::consts::PI / 3.0_f32);
-                                    let px = cx + ang.cos() * rx;
-                                    let py = cy + ang.sin() * ry;
-                                    let op = if i == 0 { "m" } else { "l" };
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {} ", px, py, op));
-                                }
-                                stream_ops.push_str("h ");
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
-                            }
-                            ShapeKind::Cross => {
-                                let x = elem.x;
-                                let y = pdf_y;
-                                let w = elem.width;
-                                let h = elem.height;
-                                let w3 = w / 3.0_f32;
-                                let h3 = h / 3.0_f32;
+                        }
+                        ShapeKind::Cloud => {
+                            let x = elem.x;
+                            let y = pdf_y;
+                            let w = elem.width;
+                            let h = elem.height;
+                            let beziers: &[PdfBezier] = &[
+                                ((0.18, 0.82), (0.35, 0.88), (0.65, 0.88), (0.82, 0.82)),
+                                ((0.82, 0.82), (1.00, 0.82), (1.00, 0.52), (0.86, 0.44)),
+                                ((0.86, 0.44), (0.92, 0.22), (0.70, 0.16), (0.60, 0.24)),
+                                ((0.60, 0.24), (0.58, 0.04), (0.32, 0.04), (0.30, 0.25)),
+                                ((0.30, 0.25), (0.18, 0.16), (0.06, 0.32), (0.12, 0.48)),
+                                ((0.12, 0.48), (-0.02, 0.54), (-0.02, 0.78), (0.18, 0.82)),
+                            ];
+                            let start_p =
+                                (x + beziers[0].0 .0 * w, y + (1.0 - beziers[0].0 .1) * h);
+                            stream_ops.push_str(&format!("{:.2} {:.2} m ", start_p.0, start_p.1));
+                            for &(_, p1, p2, p3) in beziers {
+                                let cp1 = (x + p1.0 * w, y + (1.0 - p1.1) * h);
+                                let cp2 = (x + p2.0 * w, y + (1.0 - p2.1) * h);
+                                let ep = (x + p3.0 * w, y + (1.0 - p3.1) * h);
                                 stream_ops.push_str(&format!(
+                                    "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c ",
+                                    cp1.0, cp1.1, cp2.0, cp2.1, ep.0, ep.1
+                                ));
+                            }
+                            stream_ops.push_str("h ");
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
+                            }
+                        }
+                        ShapeKind::Hexagon => {
+                            let rx = elem.width * 0.5_f32;
+                            let ry = elem.height * 0.5_f32;
+                            let cx = elem.x + rx;
+                            let cy = pdf_y + ry;
+                            for i in 0..6 {
+                                let ang = (i as f32) * (std::f32::consts::PI / 3.0_f32);
+                                let px = cx + ang.cos() * rx;
+                                let py = cy + ang.sin() * ry;
+                                let op = if i == 0 { "m" } else { "l" };
+                                stream_ops.push_str(&format!("{:.2} {:.2} {} ", px, py, op));
+                            }
+                            stream_ops.push_str("h ");
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
+                            }
+                        }
+                        ShapeKind::Cross => {
+                            let x = elem.x;
+                            let y = pdf_y;
+                            let w = elem.width;
+                            let h = elem.height;
+                            let w3 = w / 3.0_f32;
+                            let h3 = h / 3.0_f32;
+                            stream_ops.push_str(&format!(
                                     "{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h ",
                                     x + w3, y + h, x + 2.0 * w3, y + h, x + 2.0 * w3, y + 2.0 * h3,
                                     x + w, y + 2.0 * h3, x + w, y + h3, x + 2.0 * w3, y + h3,
                                     x + 2.0 * w3, y, x + w3, y, x + w3, y + h3,
                                     x, y + h3, x, y + 2.0 * h3, x + w3, y + 2.0 * h3
                                 ));
-                                if has_fill { stream_ops.push_str("B\n"); } else { stream_ops.push_str("S\n"); }
-                            }
-                            ShapeKind::Line | ShapeKind::Arrow | ShapeKind::ArrowLeft | ShapeKind::DoubleArrow | ShapeKind::DimensionLine | ShapeKind::OrthogonalConnector => {
-                                stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", elem.x, pdf_y, elem.x + elem.width, pdf_y + elem.height));
+                            if has_fill {
+                                stream_ops.push_str("B\n");
+                            } else {
+                                stream_ops.push_str("S\n");
                             }
                         }
+                        ShapeKind::Line
+                        | ShapeKind::Arrow
+                        | ShapeKind::ArrowLeft
+                        | ShapeKind::DoubleArrow
+                        | ShapeKind::DimensionLine
+                        | ShapeKind::OrthogonalConnector => {
+                            stream_ops.push_str(&format!(
+                                "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                elem.x,
+                                pdf_y,
+                                elem.x + elem.width,
+                                pdf_y + elem.height
+                            ));
+                        }
+                    }
                     if !pdf_dash.is_empty() {
                         stream_ops.push_str("[] 0 d\n");
                     }
-                    }
-                ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, .. } => {
+                }
+                ElementPayload::TextFrame {
+                    text,
+                    style,
+                    columns,
+                    column_gutter_pt,
+                    vertical_align,
+                    padding_pt,
+                    ..
+                } => {
                     let display_text = doc.format_text_for_page(text, idx);
                     if !display_text.trim().is_empty() {
                         // Clip text to the frame so overset text cannot spill
                         // outside the frame in the vector fallback either.
-                        stream_ops.push_str(&format!("q\n{:.2} {:.2} {:.2} {:.2} re W n\n", elem.x, pdf_y, elem.width, elem.height));
+                        stream_ops.push_str(&format!(
+                            "q\n{:.2} {:.2} {:.2} {:.2} re W n\n",
+                            elem.x, pdf_y, elem.width, elem.height
+                        ));
                         let tr = style.color[0] as f32 / 255.0_f32;
                         let tg = style.color[1] as f32 / 255.0_f32;
                         let tb = style.color[2] as f32 / 255.0_f32;
 
-                        let is_serif = style.font_family.contains("Times") || style.font_family.contains("Georgia") || style.font_family.contains("Serif");
-                        let is_mono = style.font_family.contains("Consolas") || style.font_family.contains("Courier") || style.font_family.contains("Mono");
-                        let font_tag = match (is_serif, is_mono, style.bold, style.italic) {
-                            (true, _, false, false) => "/F5", // Times-Roman
-                            (true, _, true, false) => "/F6",  // Times-Bold
-                            (true, _, false, true) => "/F7",  // Times-Italic
-                            (true, _, true, true) => "/F8",   // Times-BoldItalic
-                            (_, true, false, false) => "/F9", // Courier
-                            (_, true, true, false) => "/F10", // Courier-Bold
-                            (_, true, false, true) => "/F11", // Courier-Oblique
-                            (_, true, true, true) => "/F12",  // Courier-BoldOblique
-                            (_, _, false, false) => "/F1",    // Helvetica
-                            (_, _, true, false) => "/F2",     // Helvetica-Bold
-                            (_, _, false, true) => "/F3",     // Helvetica-Oblique
-                            (_, _, true, true) => "/F4",      // Helvetica-BoldOblique
+                        let family = vector_font_family(&style.font_family);
+                        let font_tag = vector_font_tag(family, style.bold, style.italic);
+                        let measurer = Base14TextMeasurer::from_style(style);
+                        let layout_input = text_frame_layout_input(
+                            &display_text,
+                            elem,
+                            style,
+                            *columns,
+                            *column_gutter_pt,
+                            *padding_pt,
+                        );
+                        let (layout, meta) = layout_text_with_meta(&layout_input, &measurer);
+                        let pad = layout_input.padding();
+                        let col_count = layout_input.resolved_columns();
+                        let col_w = layout_input.column_width();
+                        let content_h = layout_input.content_height();
+                        let font_size = layout.font_size;
+                        let col_heights = text_column_heights(&layout.lines, col_count, pad[0]);
+                        let justify_flags = if style.align == HorizontalAlign::Justified {
+                            justified_line_flags(&layout.lines, &meta, col_count, col_w)
+                        } else {
+                            Vec::new()
                         };
 
-                        let pad_t = padding_pt[0];
-                        let pad_r = padding_pt[1];
-                        let pad_b = padding_pt[2];
-                        let pad_l = padding_pt[3];
-
-                        let usable_w = (elem.width - pad_l - pad_r).max(10.0_f32);
-                        let usable_h = (elem.height - pad_t - pad_b).max(10.0_f32);
-
-                        let col_count = (*columns).clamp(1, 6);
-                        let font_size = if style.auto_shrink_to_fit && !display_text.trim().is_empty() {
-                            let mut low = 5.0_f32;
-                            let mut high = style.font_size;
-                            let mut best = style.font_size;
-                            for _ in 0..6 {
-                                let mid = (low + high) * 0.5_f32;
-                                let est_w = estimate_pdf_text_width(&display_text, mid, style.bold);
-                                let est_lines = (est_w / usable_w).ceil().max(1.0);
-                                let est_h = est_lines * (mid * style.line_height_factor.clamp(0.8, 3.0));
-                                if est_h <= usable_h * (col_count as f32) {
-                                    best = mid;
-                                    low = mid;
-                                } else {
-                                    high = mid;
-                                }
+                        for (c, &used_height) in col_heights.iter().enumerate() {
+                            let has_lines = layout
+                                .lines
+                                .iter()
+                                .any(|line| line.column == c && !line.text.is_empty());
+                            if !has_lines {
+                                continue;
                             }
-                            best
-                        } else {
-                            style.font_size
-                        };
-                        let line_height = font_size * style.line_height_factor.clamp(0.8_f32, 3.0_f32);
-
-                        let col_gutter = if col_count > 1 { (*column_gutter_pt).max(0.0_f32) } else { 0.0_f32 };
-                        let total_gutter = if col_count > 1 { col_gutter * (col_count as f32 - 1.0_f32) } else { 0.0_f32 };
-                        let col_w = if col_count > 1 && usable_w > total_gutter + 20.0_f32 {
-                            ((usable_w - total_gutter) / col_count as f32).max(10.0_f32)
-                        } else {
-                            usable_w
-                        };
-
-                        // Split tokens across columns the same way the raster path
-                        // does, then wrap each column's text to the column width.
-                        let col_chunks: Vec<String> = if col_count == 1 {
-                            vec![display_text.clone()]
-                        } else {
-                            let tokens = split_text_into_tokens(&display_text);
-                            let per_col = tokens.len().div_ceil(col_count);
-                            (0..col_count)
-                                .map(|c| {
-                                    let s = c * per_col;
-                                    if s >= tokens.len() {
-                                        String::new()
-                                    } else {
-                                        let e = ((c + 1) * per_col).min(tokens.len());
-                                        tokens[s..e].concat()
-                                    }
-                                })
-                                .collect()
-                        };
-
-                        for (c, chunk) in col_chunks.iter().enumerate() {
-                            if chunk.trim().is_empty() { continue; }
-                            let mut col_lines: Vec<String> = Vec::new();
-                            for raw_para in chunk.split('\n') {
-                                let para = raw_para.trim_end_matches('\r');
-                                if para.is_empty() {
-                                    col_lines.push(String::new());
+                            let v_shift =
+                                text_vertical_shift(*vertical_align, content_h, used_height);
+                            for (line_idx, line) in layout.lines.iter().enumerate() {
+                                if line.column != c || line.text.is_empty() {
                                     continue;
                                 }
-                                let words: Vec<&str> = para.split_whitespace().collect();
-                                if words.is_empty() {
-                                    col_lines.push(String::new());
-                                    continue;
-                                }
-                                let mut cur_line = String::new();
-                                for word in words {
-                                    let candidate = if cur_line.is_empty() {
-                                        word.to_string()
-                                    } else {
-                                        format!("{} {}", cur_line, word)
-                                    };
-                                    let cand_w = estimate_pdf_text_width(&candidate, font_size, style.bold);
-                                    if cand_w > col_w && !cur_line.is_empty() {
-                                        col_lines.push(cur_line);
-                                        cur_line = word.to_string();
-                                    } else {
-                                        cur_line = candidate;
+                                let pos_x = elem.x
+                                    + line.x
+                                    + text_align_offset(style.align, col_w, line.width);
+                                let line_top = line.y + v_shift;
+                                let baseline_y =
+                                    pdf_y + elem.height - line_top - font_size * 0.78_f32;
+                                let justified =
+                                    justify_flags.get(line_idx).copied().unwrap_or(false);
+                                if justified {
+                                    if let Some(placements) =
+                                        justify_line_words(&line.text, col_w, |t| {
+                                            measurer.measure_width(t, font_size)
+                                        })
+                                    {
+                                        for (word, offset) in &placements {
+                                            append_vector_text_run(
+                                                stream_ops,
+                                                word,
+                                                pos_x + offset,
+                                                baseline_y,
+                                                font_tag,
+                                                font_size,
+                                                style,
+                                                tr,
+                                                tg,
+                                                tb,
+                                            );
+                                        }
+                                        // Canvas bridges justified underlines/strikes
+                                        // across the stretched gaps, so span the column.
+                                        append_vector_text_decorations(
+                                            stream_ops, pos_x, col_w, baseline_y, font_size, style,
+                                            tr, tg, tb,
+                                        );
+                                        continue;
                                     }
                                 }
-                                if !cur_line.is_empty() {
-                                    col_lines.push(cur_line);
-                                }
-                            }
-                            let col_text_h = (col_lines.len() as f32) * line_height;
-
-                            let v_start = match *vertical_align {
-                                VerticalAlign::Top => pad_t,
-                                VerticalAlign::Center => pad_t + (usable_h - col_text_h).max(0.0_f32) * 0.5_f32,
-                                VerticalAlign::Bottom => elem.height - pad_b - col_text_h,
-                            };
-
-                            let col_left = elem.x + pad_l + (c as f32) * (col_w + col_gutter);
-
-                            for (l_idx, line) in col_lines.iter().enumerate() {
-                                if line.is_empty() { continue; }
-                                let line_w = estimate_pdf_text_width(line, font_size, style.bold);
-                                let pos_x = match style.align {
-                                    HorizontalAlign::Left | HorizontalAlign::Justified => col_left,
-                                    HorizontalAlign::Center => col_left + (col_w - line_w).max(0.0_f32) * 0.5_f32,
-                                    HorizontalAlign::Right => col_left + col_w - line_w,
-                                };
-
-                                let line_top = v_start + (l_idx as f32) * line_height;
-                                let baseline_y = pdf_y + elem.height - line_top - font_size * 0.78_f32;
-
-                                let clean_line = escape_pdf_string(line);
-
-                                // 1. Text Drop Shadow in PDF
-                                if style.shadow.enabled {
-                                    let sr = style.shadow.color[0] as f32 / 255.0_f32;
-                                    let sg = style.shadow.color[1] as f32 / 255.0_f32;
-                                    let sb = style.shadow.color[2] as f32 / 255.0_f32;
-                                    stream_ops.push_str("q\n0 Tr ");
-                                    stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", sr, sg, sb));
-                                    stream_ops.push_str("BT\n");
-                                    stream_ops.push_str(&format!("{} {:.2} Tf\n", font_tag, font_size));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} Td\n", pos_x + style.shadow.offset_x, baseline_y - style.shadow.offset_y));
-                                    stream_ops.push_str(&format!("({}) Tj\n", clean_line));
-                                    stream_ops.push_str("ET\nQ\n");
-                                }
-
-                                // 2. Text Outline & Fill (LibreOffice Draw / PostScript Standard: 2 Tr)
-                                if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
-                                    let or = style.outline_color[0] as f32 / 255.0_f32;
-                                    let og = style.outline_color[1] as f32 / 255.0_f32;
-                                    let ob = style.outline_color[2] as f32 / 255.0_f32;
-                                    let sw = (style.outline_width * 1.5_f32).max(0.75_f32);
-                                    stream_ops.push_str("q\n");
-                                    stream_ops.push_str(&format!("{:.2} w 1 J 1 j {:.3} {:.3} {:.3} RG {:.3} {:.3} {:.3} rg\n", sw, or, og, ob, tr, tg, tb));
-                                    stream_ops.push_str("BT\n");
-                                    stream_ops.push_str(&format!("{} {:.2} Tf\n", font_tag, font_size));
-                                    stream_ops.push_str("2 Tr\n");
-                                    stream_ops.push_str(&format!("{:.2} {:.2} Td\n", pos_x, baseline_y));
-                                    stream_ops.push_str(&format!("({}) Tj\n", clean_line));
-                                    stream_ops.push_str("ET\nQ\n");
-                                } else {
-                                    stream_ops.push_str("q\n0 Tr ");
-                                    stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", tr, tg, tb));
-                                    stream_ops.push_str("BT\n");
-                                    stream_ops.push_str(&format!("{} {:.2} Tf\n", font_tag, font_size));
-                                    stream_ops.push_str(&format!("{:.2} {:.2} Td\n", pos_x, baseline_y));
-                                    stream_ops.push_str(&format!("({}) Tj\n", clean_line));
-                                    stream_ops.push_str("ET\nQ\n");
-                                }
-
-                                // Underline
-                                if style.underline {
-                                    let u_y = baseline_y - font_size * 0.14_f32;
-                                    stream_ops.push_str(&format!("{:.3} {:.3} {:.3} RG 1.2 w {:.2} {:.2} m {:.2} {:.2} l S\n", tr, tg, tb, pos_x, u_y, pos_x + line_w, u_y));
-                                }
-                                // Strikethrough
-                                if style.strikethrough {
-                                    let s_y = baseline_y + font_size * 0.30_f32;
-                                    stream_ops.push_str(&format!("{:.3} {:.3} {:.3} RG 1.2 w {:.2} {:.2} m {:.2} {:.2} l S\n", tr, tg, tb, pos_x, s_y, pos_x + line_w, s_y));
-                                }
+                                append_vector_text_run(
+                                    stream_ops, &line.text, pos_x, baseline_y, font_tag, font_size,
+                                    style, tr, tg, tb,
+                                );
+                                append_vector_text_decorations(
+                                    stream_ops, pos_x, line.width, baseline_y, font_size, style,
+                                    tr, tg, tb,
+                                );
                             }
                         }
                         stream_ops.push_str("Q\n");
                     }
                 }
-                ElementPayload::Table { rows, cols, cells, col_widths, row_heights, cell_padding_pt, border_color, border_width, header_fill, alt_row_fill, .. } => {
-                        let sw = border_width.max(0.5_f32);
-                        let sr = border_color[0] as f32 / 255.0_f32;
-                        let sg = border_color[1] as f32 / 255.0_f32;
-                        let sb = border_color[2] as f32 / 255.0_f32;
-                        stream_ops.push_str(&format!("{:.2} w {:.3} {:.3} {:.3} RG\n", sw, sr, sg, sb));
-                        stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re S\n", elem.x, pdf_y, elem.width, elem.height));
+                ElementPayload::Table {
+                    rows,
+                    cols,
+                    cells,
+                    col_widths,
+                    row_heights,
+                    cell_padding_pt,
+                    border_color,
+                    border_width,
+                    header_fill,
+                    alt_row_fill,
+                    ..
+                } => {
+                    let sw = border_width.max(0.5_f32);
+                    let sr = border_color[0] as f32 / 255.0_f32;
+                    let sg = border_color[1] as f32 / 255.0_f32;
+                    let sb = border_color[2] as f32 / 255.0_f32;
+                    stream_ops.push_str(&format!("{:.2} w {:.3} {:.3} {:.3} RG\n", sw, sr, sg, sb));
+                    stream_ops.push_str(&format!(
+                        "{:.2} {:.2} {:.2} {:.2} re S\n",
+                        elem.x, pdf_y, elem.width, elem.height
+                    ));
 
-                        let eff_cols = (*cols).clamp(1, 512);
-                        let eff_rows = (*rows).clamp(1, 512);
-                        let eff_col_w: Vec<f32> = if col_widths.len() == eff_cols { col_widths.clone() } else { vec![elem.width / (eff_cols as f32).max(1.0); eff_cols] };
-                        let eff_row_h: Vec<f32> = if row_heights.len() == eff_rows { row_heights.clone() } else { vec![elem.height / (eff_rows as f32).max(1.0); eff_rows] };
+                    let eff_cols = (*cols).clamp(1, 512);
+                    let eff_rows = (*rows).clamp(1, 512);
+                    let eff_col_w: Vec<f32> = if col_widths.len() == eff_cols {
+                        col_widths.clone()
+                    } else {
+                        vec![elem.width / (eff_cols as f32).max(1.0); eff_cols]
+                    };
+                    let eff_row_h: Vec<f32> = if row_heights.len() == eff_rows {
+                        row_heights.clone()
+                    } else {
+                        vec![elem.height / (eff_rows as f32).max(1.0); eff_rows]
+                    };
 
-                        let mut cur_y = pdf_y + elem.height;
-                        for r in 0..eff_rows {
-                            let cur_h = eff_row_h.get(r).copied().unwrap_or(24.0);
-                            cur_y -= cur_h;
-                            let mut cur_x = elem.x;
-                            for c in 0..eff_cols {
-                                let cur_w = eff_col_w.get(c).copied().unwrap_or(80.0);
-                                if r == 0 {
-                                    if let Some(hf) = header_fill {
-                                        stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", hf[0] as f32 / 255.0, hf[1] as f32 / 255.0, hf[2] as f32 / 255.0));
-                                        stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re B\n", cur_x, cur_y, cur_w, cur_h));
-                                    } else {
-                                        stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re S\n", cur_x, cur_y, cur_w, cur_h));
-                                    }
-                                } else if r % 2 == 1 {
-                                    if let Some(af) = alt_row_fill {
-                                        stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", af[0] as f32 / 255.0, af[1] as f32 / 255.0, af[2] as f32 / 255.0));
-                                        stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re B\n", cur_x, cur_y, cur_w, cur_h));
-                                    } else {
-                                        stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re S\n", cur_x, cur_y, cur_w, cur_h));
-                                    }
+                    let mut cur_y = pdf_y + elem.height;
+                    for r in 0..eff_rows {
+                        let cur_h = eff_row_h.get(r).copied().unwrap_or(24.0);
+                        cur_y -= cur_h;
+                        let mut cur_x = elem.x;
+                        for c in 0..eff_cols {
+                            let cur_w = eff_col_w.get(c).copied().unwrap_or(80.0);
+                            if r == 0 {
+                                if let Some(hf) = header_fill {
+                                    stream_ops.push_str(&format!(
+                                        "{:.3} {:.3} {:.3} rg\n",
+                                        hf[0] as f32 / 255.0,
+                                        hf[1] as f32 / 255.0,
+                                        hf[2] as f32 / 255.0
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} {:.2} {:.2} re B\n",
+                                        cur_x, cur_y, cur_w, cur_h
+                                    ));
                                 } else {
-                                    stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re S\n", cur_x, cur_y, cur_w, cur_h));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} {:.2} {:.2} re S\n",
+                                        cur_x, cur_y, cur_w, cur_h
+                                    ));
                                 }
+                            } else if r % 2 == 1 {
+                                if let Some(af) = alt_row_fill {
+                                    stream_ops.push_str(&format!(
+                                        "{:.3} {:.3} {:.3} rg\n",
+                                        af[0] as f32 / 255.0,
+                                        af[1] as f32 / 255.0,
+                                        af[2] as f32 / 255.0
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} {:.2} {:.2} re B\n",
+                                        cur_x, cur_y, cur_w, cur_h
+                                    ));
+                                } else {
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} {:.2} {:.2} re S\n",
+                                        cur_x, cur_y, cur_w, cur_h
+                                    ));
+                                }
+                            } else {
+                                stream_ops.push_str(&format!(
+                                    "{:.2} {:.2} {:.2} {:.2} re S\n",
+                                    cur_x, cur_y, cur_w, cur_h
+                                ));
+                            }
 
-                                if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
-                                    if !txt.trim().is_empty() {
-                                        let s_txt = escape_pdf_string(txt);
-                                        let pad = (*cell_padding_pt).max(0.0_f32);
-                                        let font_size = 10.0_f32;
-                                        let font_tag = if r == 0 { "/F2" } else { "/F1" };
-                                        // Match the raster table: cell padding, 10 pt text,
-                                        // bold header row, and clipping to the cell.
-                                        let text_x = cur_x + pad;
-                                        let baseline_y = cur_y + (cur_h * 0.5_f32 - font_size * 0.35_f32).max(2.0_f32);
-                                        stream_ops.push_str(&format!("q\n{:.2} {:.2} {:.2} {:.2} re W n\n", cur_x, cur_y, cur_w, cur_h));
-                                        stream_ops.push_str(&format!(
+                            if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
+                                if !txt.trim().is_empty() {
+                                    let s_txt = escape_pdf_string(txt);
+                                    let pad = (*cell_padding_pt).max(0.0_f32);
+                                    let font_size = 10.0_f32;
+                                    let font_tag = if r == 0 { "/F2" } else { "/F1" };
+                                    // Match the raster table: cell padding, 10 pt text,
+                                    // bold header row, and clipping to the cell.
+                                    let text_x = cur_x + pad;
+                                    let baseline_y = cur_y
+                                        + (cur_h * 0.5_f32 - font_size * 0.35_f32).max(2.0_f32);
+                                    stream_ops.push_str(&format!(
+                                        "q\n{:.2} {:.2} {:.2} {:.2} re W n\n",
+                                        cur_x, cur_y, cur_w, cur_h
+                                    ));
+                                    stream_ops.push_str(&format!(
                                             "BT {} {:.2} Tf 0.118 0.137 0.176 rg {:.2} {:.2} Td ({}) Tj ET\nQ\n",
                                             font_tag, font_size, text_x, baseline_y, s_txt
                                         ));
-                                    }
                                 }
-                                cur_x += cur_w;
                             }
-                        }
-                    }
-                    ElementPayload::PictureFrame { stroke, fill, .. } => {
-                        // Background fill if any (fill only; the border is drawn
-                        // later so `re B` cannot inherit a stale pen from a
-                        // previous element).
-                        if let FillStyle::Solid(fc) = fill {
-                            let fr = fc[0] as f32 / 255.0_f32;
-                            let fg = fc[1] as f32 / 255.0_f32;
-                            let fb = fc[2] as f32 / 255.0_f32;
-                            stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", fr, fg, fb));
-                            stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re f\n", elem.x, pdf_y, elem.width, elem.height));
-                        }
-
-                        // Draw the embedded image if one was collected for this
-                        // element; otherwise draw nothing (matching the raster
-                        // path) instead of an X placeholder that leaked ink.
-                        if let Some(&obj_id) = images_by_elem.get(&elem.id) {
-                            stream_ops.push_str(&format!("q\n{:.2} 0 0 {:.2} {:.2} {:.2} cm\n/Im{} Do\nQ\n", elem.width, elem.height, elem.x, pdf_y, obj_id));
-                        }
-
-                        if stroke.width > 0.0_f32 {
-                            let sw = stroke.width;
-                            let sr = stroke.color[0] as f32 / 255.0_f32;
-                            let sg = stroke.color[1] as f32 / 255.0_f32;
-                            let sb = stroke.color[2] as f32 / 255.0_f32;
-                            let pdf_dash = stroke.effective_dash_pattern().pdf_dash_op(sw);
-                            stream_ops.push_str(&format!("{:.2} w {:.3} {:.3} {:.3} RG\n", sw, sr, sg, sb));
-                            if !pdf_dash.is_empty() { stream_ops.push_str(&pdf_dash); }
-                            stream_ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re S\n", elem.x, pdf_y, elem.width, elem.height));
-                            if !pdf_dash.is_empty() { stream_ops.push_str("[] 0 d\n"); }
+                            cur_x += cur_w;
                         }
                     }
                 }
+                ElementPayload::PictureFrame { stroke, fill, .. } => {
+                    // Background fill if any (fill only; the border is drawn
+                    // later so `re B` cannot inherit a stale pen from a
+                    // previous element).
+                    if let FillStyle::Solid(fc) = fill {
+                        let fr = fc[0] as f32 / 255.0_f32;
+                        let fg = fc[1] as f32 / 255.0_f32;
+                        let fb = fc[2] as f32 / 255.0_f32;
+                        stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", fr, fg, fb));
+                        stream_ops.push_str(&format!(
+                            "{:.2} {:.2} {:.2} {:.2} re f\n",
+                            elem.x, pdf_y, elem.width, elem.height
+                        ));
+                    }
+
+                    // Draw the embedded image if one was collected for this
+                    // element; otherwise draw nothing (matching the raster
+                    // path) instead of an X placeholder that leaked ink.
+                    if let Some(&obj_id) = images_by_elem.get(&elem.id) {
+                        stream_ops.push_str(&format!(
+                            "q\n{:.2} 0 0 {:.2} {:.2} {:.2} cm\n/Im{} Do\nQ\n",
+                            elem.width, elem.height, elem.x, pdf_y, obj_id
+                        ));
+                    }
+
+                    if stroke.width > 0.0_f32 {
+                        let sw = stroke.width;
+                        let sr = stroke.color[0] as f32 / 255.0_f32;
+                        let sg = stroke.color[1] as f32 / 255.0_f32;
+                        let sb = stroke.color[2] as f32 / 255.0_f32;
+                        let pdf_dash = stroke.effective_dash_pattern().pdf_dash_op(sw);
+                        stream_ops
+                            .push_str(&format!("{:.2} w {:.3} {:.3} {:.3} RG\n", sw, sr, sg, sb));
+                        if !pdf_dash.is_empty() {
+                            stream_ops.push_str(&pdf_dash);
+                        }
+                        stream_ops.push_str(&format!(
+                            "{:.2} {:.2} {:.2} {:.2} re S\n",
+                            elem.x, pdf_y, elem.width, elem.height
+                        ));
+                        if !pdf_dash.is_empty() {
+                            stream_ops.push_str("[] 0 d\n");
+                        }
+                    }
+                }
+            }
             if is_rotated {
                 stream_ops.push_str("Q\n");
             }
@@ -2795,44 +4759,18 @@ impl NativePdfExport {
     /// DPI and encoded as JPEG. Any rasterization/encode failure returns an
     /// error; sheets are never silently dropped and the vector fallback is not
     /// used on Windows.
-    pub fn build_nup_pdf_stream(doc: &PublisherDocument, settings: &PrintSetupSettings) -> Result<Vec<u8>, String> {
-        if doc.pages.is_empty() {
-            return Err("No pages to print".to_string());
-        }
-        let grid = settings.calculate_grid(doc);
-        let target_sheets = settings.parse_range_indices(grid.total_sheets);
-        if target_sheets.is_empty() {
-            return Err("No sheets selected to print".to_string());
-        }
-        if !grid.sheet_dim.x.is_finite() || !grid.sheet_dim.y.is_finite() || grid.sheet_dim.x <= 0.0_f32 || grid.sheet_dim.y <= 0.0_f32 {
-            return Err("Sheet dimensions are invalid (must be finite and positive)".to_string());
-        }
-        let boxes = PdfPageBoxes::full(grid.sheet_dim.x, grid.sheet_dim.y);
-        boxes.validate()?;
-
-        #[cfg(target_os = "windows")]
-        {
-            let dpi = sanitize_print_dpi(settings.print_dpi);
-            let mut raster_sheets = Vec::with_capacity(target_sheets.len());
-            for &s_idx in &target_sheets {
-                let (w, h, rgb) = NativePageRasterizer::render_sheet_layout_to_rgb(doc, settings, s_idx, dpi)
-                    .ok_or_else(|| format!(
-                        "Failed to rasterize sheet {} of {} at {:.0} DPI. Reduce DPI, page size, or layout complexity and retry.",
-                        s_idx + 1, grid.total_sheets, dpi
-                    ))?;
-                let jpeg_bytes = encode_rgb_jpeg(&rgb, w, h, dpi)
-                    .map_err(|e| format!("Sheet {}: {}", s_idx + 1, e))?;
-                raster_sheets.push(RasterPagePdfData { width_px: w, height_px: h, jpeg_bytes });
-            }
-            Self::make_multi_image_pdf(&raster_sheets, boxes)
-        }
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            Self::build_vector_nup_pdf_stream(doc, settings, grid, target_sheets, boxes)
-        }
+    pub fn build_nup_pdf_stream(
+        doc: &PublisherDocument,
+        settings: &PrintSetupSettings,
+    ) -> Result<Vec<u8>, String> {
+        let cancel = AtomicBool::new(false);
+        let opts = PdfExportOptions::default();
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        build_nup_pdf_stream_with_options(doc, settings, &opts, &cancel, &mut noop)
     }
 
+    /// Backwards-compatible vector N-up helper used by tests; no metadata,
+    /// no progress/cancel.
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     fn build_vector_nup_pdf_stream(
         doc: &PublisherDocument,
@@ -2841,10 +4779,40 @@ impl NativePdfExport {
         target_sheets: Vec<usize>,
         boxes: PdfPageBoxes,
     ) -> Result<Vec<u8>, String> {
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        Self::build_vector_nup_pdf_stream_inner(
+            doc,
+            settings,
+            grid,
+            target_sheets,
+            boxes,
+            &PdfMetadata::default(),
+            &cancel,
+            &mut noop,
+        )
+    }
+
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    fn build_vector_nup_pdf_stream_inner(
+        doc: &PublisherDocument,
+        settings: &PrintSetupSettings,
+        grid: CalculatedTiledGrid,
+        target_sheets: Vec<usize>,
+        boxes: PdfPageBoxes,
+        metadata: &PdfMetadata,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(usize, usize, &str),
+    ) -> Result<Vec<u8>, String> {
         boxes.validate()?;
         if target_sheets.is_empty() {
             return Err("No sheets selected to print".to_string());
         }
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
+        }
+        progress(0, target_sheets.len(), "Preparing PDF");
         let mut out = Vec::new();
         let sheet_w = boxes.media_w;
         let sheet_h = boxes.media_h;
@@ -2892,10 +4860,13 @@ impl NativePdfExport {
             kids_refs.push_str(&format!("{} 0 R ", 3 + s));
         }
         obj_offsets.push(out.len());
-        out.extend_from_slice(format!(
-            "2 0 obj\n<< /Type /Pages /Kids [ {}] /Count {} >>\nendobj\n",
-            kids_refs, sheet_count
-        ).as_bytes());
+        out.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Pages /Kids [ {}] /Count {} >>\nendobj\n",
+                kids_refs, sheet_count
+            )
+            .as_bytes(),
+        );
 
         let mut xobject_dict = String::new();
         if !all_images.is_empty() {
@@ -2943,14 +4914,24 @@ impl NativePdfExport {
             out.extend_from_slice(b"\nendstream\nendobj\n");
         }
 
-        let total_p = doc.pages.len().max(1);
         let cols = grid.cols.max(1);
         let rows = grid.rows.max(1);
         let tiles_per_sheet = grid.tiles_per_sheet.max(1);
-        let start_slot = (settings.start_row.clamp(1, rows) - 1) * cols + (settings.start_col.clamp(1, cols) - 1);
+        let start_slot = (settings.start_row.clamp(1, rows) - 1) * cols
+            + (settings.start_col.clamp(1, cols) - 1);
+        let is_booklet = settings.layout_mode == PrintLayoutMode::Booklet;
+        let sides = if is_booklet {
+            crate::imposition::booklet_sides(doc.pages.len())
+        } else {
+            Vec::new()
+        };
 
         // Emit Sheet Content Streams
+        let sheet_total = target_sheets.len();
         for (out_idx, &s) in target_sheets.iter().enumerate() {
+            if is_cancelled(cancel) {
+                return Err(cancelled_error());
+            }
             let content_obj_id = sheet_content_obj_ids[out_idx];
             let mut stream_ops = String::new();
 
@@ -2962,84 +4943,152 @@ impl NativePdfExport {
 
             for row in 0..rows {
                 for col in 0..cols {
-                    let slot_idx = row * cols + col;
-                    let global_slot = s.saturating_mul(tiles_per_sheet).saturating_add(slot_idx);
-                    if global_slot < start_slot {
+                    let Some(plan) = nup_slot_plan(
+                        doc,
+                        settings,
+                        &grid,
+                        &sides,
+                        s,
+                        row,
+                        col,
+                        cols,
+                        tiles_per_sheet,
+                        start_slot,
+                    ) else {
                         continue;
+                    };
+                    let target_page = plan.page.and_then(|p| doc.pages.get(p));
+                    let tile_x = plan.tile_x;
+                    let tile_y = plan.tile_y;
+                    let pdf_tile_bottom = sheet_h - tile_y - grid.page_dim.y;
+
+                    if let Some(target_page) = target_page {
+                        stream_ops.push_str("q\n");
+                        stream_ops.push_str(&format!(
+                            "1 0 0 1 {:.2} {:.2} cm\n",
+                            tile_x, pdf_tile_bottom
+                        ));
+                        stream_ops.push_str(&format!(
+                            "0 0 {:.2} {:.2} re W n\n",
+                            grid.page_dim.x, grid.page_dim.y
+                        ));
+                        // Booklet uses the actual document page index; other modes
+                        // keep the running tile index for serial numbering.
+                        Self::render_page_elements_to_pdf(
+                            doc,
+                            target_page,
+                            plan.text_idx,
+                            grid.page_dim,
+                            &image_by_elem,
+                            &mut stream_ops,
+                        );
+                        stream_ops.push_str("Q\n");
                     }
 
-                    let item_idx = global_slot - start_slot;
-
-                    // Microsoft Publisher & LibreOffice Draw Imposition:
-                    // If publication has 1 page, duplicate across all tiles on the sheet.
-                    // If publication has multiple pages, assign sequential pages across tiles.
-                    let page_to_render: Option<usize> = match settings.layout_mode {
-                        PrintLayoutMode::OnePagePerSheet => {
-                            if s < total_p { Some(s) } else { None }
+                    // Booklet blank halves still occupy a slot on the side, so
+                    // guides/marks are drawn for them too; other modes skip
+                    // empty overflow tiles (existing behavior).
+                    if plan.page.is_some() || is_booklet {
+                        if settings.draw_cut_guides
+                            && settings.layout_mode != PrintLayoutMode::OnePagePerSheet
+                        {
+                            stream_ops.push_str(&format!(
+                                "0.5 w [2 2] 0 d 0.75 0.75 0.75 RG {:.2} {:.2} {:.2} {:.2} re S [] 0 d\n",
+                                tile_x, pdf_tile_bottom, grid.page_dim.x, grid.page_dim.y
+                            ));
                         }
-                        PrintLayoutMode::MultipleCopiesPerSheet => {
-                            if item_idx < settings.copies_count.max(1) {
-                                Some(settings.source_page_idx.min(total_p.saturating_sub(1)))
-                            } else {
-                                None
-                            }
-                        }
-                        PrintLayoutMode::MultiplePagesPerSheet => {
-                            if item_idx < total_p { Some(item_idx) } else { None }
-                        }
-                    };
 
-                    if let Some(p_idx) = page_to_render {
-                        if let Some(target_page) = doc.pages.get(p_idx) {
-                            let tile_x = grid.start_x + (col as f32) * grid.step_x;
-                            let tile_y = grid.start_y + (row as f32) * grid.step_y;
-                            let pdf_tile_bottom = sheet_h - tile_y - grid.page_dim.y;
-
-                            stream_ops.push_str("q\n");
-                            stream_ops.push_str(&format!("1 0 0 1 {:.2} {:.2} cm\n", tile_x, pdf_tile_bottom));
-                            stream_ops.push_str(&format!("0 0 {:.2} {:.2} re W n\n", grid.page_dim.x, grid.page_dim.y));
-                            // Pass item_idx as idx so dynamic page numbers/serials increment per tile (#00841, #00842, #00843...)
-                            Self::render_page_elements_to_pdf(doc, target_page, item_idx, grid.page_dim, &image_by_elem, &mut stream_ops);
-                            stream_ops.push_str("Q\n");
-
-                            if settings.draw_cut_guides && settings.layout_mode != PrintLayoutMode::OnePagePerSheet {
-                                stream_ops.push_str(&format!(
-                                    "0.5 w [2 2] 0 d 0.75 0.75 0.75 RG {:.2} {:.2} {:.2} {:.2} re S [] 0 d\n",
-                                    tile_x, pdf_tile_bottom, grid.page_dim.x, grid.page_dim.y
-                                ));
-                            }
-
-                            if settings.draw_crop_marks {
-                                // Per-edge mark reach: interior edges use half the
-                                // gutter; outer edges use the sheet margin. This
-                                // prevents marks from overprinting neighbour tiles.
-                                let (left, right, top, bottom) = tile_crop_mark_reach(
-                                    tile_x, tile_y, grid.page_dim.x, grid.page_dim.y,
-                                    sheet_w, sheet_h, col, row, cols, rows,
-                                    settings.tile_gap_h, settings.tile_gap_v,
-                                );
-                                if left > 0.0_f32 || right > 0.0_f32 || top > 0.0_f32 || bottom > 0.0_f32 {
-                                    let x0 = tile_x;
-                                    let x1 = tile_x + grid.page_dim.x;
-                                    let y0 = pdf_tile_bottom;
-                                    let y1 = pdf_tile_bottom + grid.page_dim.y;
-                                    stream_ops.push_str("0.5 w 0 0 0 RG\n");
-                                    if left > 0.0_f32 {
-                                        stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", x0 - left, y0, x0, y0));
-                                        stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", x0 - left, y1, x0, y1));
-                                    }
-                                    if right > 0.0_f32 {
-                                        stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", x1, y0, x1 + right, y0));
-                                        stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", x1, y1, x1 + right, y1));
-                                    }
-                                    if top > 0.0_f32 {
-                                        stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", x0, y1, x0, y1 + top));
-                                        stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", x1, y1, x1, y1 + top));
-                                    }
-                                    if bottom > 0.0_f32 {
-                                        stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", x0, y0 - bottom, x0, y0));
-                                        stream_ops.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l S\n", x1, y0 - bottom, x1, y0));
-                                    }
+                        if settings.draw_crop_marks {
+                            // Per-edge mark reach: interior edges use half the
+                            // gutter; outer edges use the sheet margin. Booklet
+                            // passes its creep-adjusted gutter.
+                            let (left, right, top, bottom) = tile_crop_mark_reach(
+                                tile_x,
+                                tile_y,
+                                grid.page_dim.x,
+                                grid.page_dim.y,
+                                sheet_w,
+                                sheet_h,
+                                col,
+                                row,
+                                cols,
+                                rows,
+                                plan.gap_h,
+                                settings.tile_gap_v,
+                            );
+                            if left > 0.0_f32
+                                || right > 0.0_f32
+                                || top > 0.0_f32
+                                || bottom > 0.0_f32
+                            {
+                                let x0 = tile_x;
+                                let x1 = tile_x + grid.page_dim.x;
+                                let y0 = pdf_tile_bottom;
+                                let y1 = pdf_tile_bottom + grid.page_dim.y;
+                                stream_ops.push_str("0.5 w 0 0 0 RG\n");
+                                if left > 0.0_f32 {
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                        x0 - left,
+                                        y0,
+                                        x0,
+                                        y0
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                        x0 - left,
+                                        y1,
+                                        x0,
+                                        y1
+                                    ));
+                                }
+                                if right > 0.0_f32 {
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                        x1,
+                                        y0,
+                                        x1 + right,
+                                        y0
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                        x1,
+                                        y1,
+                                        x1 + right,
+                                        y1
+                                    ));
+                                }
+                                if top > 0.0_f32 {
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                        x0,
+                                        y1,
+                                        x0,
+                                        y1 + top
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                        x1,
+                                        y1,
+                                        x1,
+                                        y1 + top
+                                    ));
+                                }
+                                if bottom > 0.0_f32 {
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                        x0,
+                                        y0 - bottom,
+                                        x0,
+                                        y0
+                                    ));
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                        x1,
+                                        y0 - bottom,
+                                        x1,
+                                        y0
+                                    ));
                                 }
                             }
                         }
@@ -3052,25 +5101,247 @@ impl NativePdfExport {
             }
 
             obj_offsets.push(out.len());
-            out.extend_from_slice(format!(
-                "{} 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
-                content_obj_id, stream_ops.len(), stream_ops
-            ).as_bytes());
+            out.extend_from_slice(
+                format!(
+                    "{} 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                    content_obj_id,
+                    stream_ops.len(),
+                    stream_ops
+                )
+                .as_bytes(),
+            );
+            progress(out_idx + 1, sheet_total, "Rendering sheets");
         }
-
-        let xref_start = out.len();
-        let total_objs = obj_offsets.len() + 1;
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", total_objs).as_bytes());
-        for off in obj_offsets {
-            out.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
         }
+        progress(sheet_total, sheet_total, "Finalizing PDF");
 
-        out.extend_from_slice(format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
-            total_objs, xref_start
-        ).as_bytes());
+        Ok(finalize_pdf(out, obj_offsets, metadata))
+    }
 
-        Ok(out)
+    /// Associated convenience wrapper for the free function of the same name.
+    pub fn build_pdf_stream_with_options(
+        doc: &PublisherDocument,
+        include_crop_marks: bool,
+        dpi: f32,
+        opts: &PdfExportOptions,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(usize, usize, &str),
+    ) -> Result<Vec<u8>, String> {
+        crate::pdf_export::build_pdf_stream_with_options(
+            doc,
+            include_crop_marks,
+            dpi,
+            opts,
+            cancel,
+            progress,
+        )
+    }
+
+    /// Associated convenience wrapper for the free function of the same name.
+    pub fn build_nup_pdf_stream_with_options(
+        doc: &PublisherDocument,
+        settings: &PrintSetupSettings,
+        opts: &PdfExportOptions,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(usize, usize, &str),
+    ) -> Result<Vec<u8>, String> {
+        crate::pdf_export::build_nup_pdf_stream_with_options(doc, settings, opts, cancel, progress)
+    }
+}
+
+/// Exports selected document pages as a PDF (single-page mode).
+///
+/// On Windows the default is deterministic raster output; set `opts.vector` to
+/// force the experimental vector builder. Progress is reported at start, after
+/// each page and at the end; cancellation is checked before each page and
+/// returns `Err("Cancelled")`.
+pub fn build_pdf_stream_with_options(
+    doc: &PublisherDocument,
+    include_crop_marks: bool,
+    dpi: f32,
+    opts: &PdfExportOptions,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &mut dyn FnMut(usize, usize, &str),
+) -> Result<Vec<u8>, String> {
+    validate_export_options(opts)?;
+    if doc.pages.is_empty() {
+        return Err("No pages to export".to_string());
+    }
+    let page_dim = doc.format.dimensions_pt();
+    if !page_dim.x.is_finite()
+        || !page_dim.y.is_finite()
+        || page_dim.x <= 0.0_f32
+        || page_dim.y <= 0.0_f32
+    {
+        return Err("Page dimensions are invalid (must be finite and positive)".to_string());
+    }
+    let selection = resolve_page_selection(doc, opts.page_indices.as_deref())?;
+    let bleed = bleed_for_crop_marks(doc, include_crop_marks);
+    let boxes = PdfPageBoxes::with_bleed(page_dim.x, page_dim.y, bleed);
+    boxes.validate()?;
+    let metadata = PdfMetadata::from_options(opts);
+
+    #[cfg(target_os = "windows")]
+    {
+        if opts.vector {
+            return NativePdfExport::build_vector_pdf_stream_selected(
+                doc,
+                include_crop_marks,
+                boxes,
+                &selection,
+                &metadata,
+                cancel,
+                progress,
+            );
+        }
+        let dpi = sanitize_print_dpi(dpi);
+        let quality = resolve_jpeg_quality(opts, dpi)?;
+        let total = selection.len();
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
+        }
+        progress(0, total, "Preparing PDF");
+        let mut raster_pages = Vec::with_capacity(total);
+        for (out_idx, &p_idx) in selection.iter().enumerate() {
+            if is_cancelled(cancel) {
+                return Err(cancelled_error());
+            }
+            let (w, h, rgb) = NativePageRasterizer::render_page_layout_to_rgb_with_bleed(doc, p_idx, dpi, include_crop_marks)
+                .ok_or_else(|| format!(
+                    "Failed to rasterize page {} of {} at {:.0} DPI. Reduce page size or DPI and retry.",
+                    p_idx + 1,
+                    doc.pages.len(),
+                    dpi
+                ))?;
+            let jpeg_bytes = encode_rgb_jpeg(&rgb, w, h, quality)
+                .map_err(|e| format!("Page {}: {}", p_idx + 1, e))?;
+            raster_pages.push(RasterPagePdfData {
+                width_px: w,
+                height_px: h,
+                jpeg_bytes,
+            });
+            progress(out_idx + 1, total, "Rendering pages");
+        }
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
+        }
+        let pdf = NativePdfExport::make_multi_image_pdf_with_info(&raster_pages, boxes, &metadata)?;
+        progress(total, total, "Finalizing PDF");
+        Ok(pdf)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        NativePdfExport::build_vector_pdf_stream_selected(
+            doc,
+            include_crop_marks,
+            boxes,
+            &selection,
+            &metadata,
+            cancel,
+            progress,
+        )
+    }
+}
+
+/// Exports the current imposition layout (N-up / copies / booklet) as a PDF.
+///
+/// `opts.page_indices` is single-page-only and ignored here; sheet selection
+/// comes from `settings` (`print_all_pages` / `page_range_text`). JPEG quality,
+/// metadata and the experimental vector switch are honoured. Progress is
+/// reported per sheet and cancellation returns `Err("Cancelled")`.
+pub fn build_nup_pdf_stream_with_options(
+    doc: &PublisherDocument,
+    settings: &PrintSetupSettings,
+    opts: &PdfExportOptions,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &mut dyn FnMut(usize, usize, &str),
+) -> Result<Vec<u8>, String> {
+    validate_export_options(opts)?;
+    if doc.pages.is_empty() {
+        return Err("No pages to print".to_string());
+    }
+    let grid = settings.calculate_grid(doc);
+    let target_sheets = settings.parse_range_indices(grid.total_sheets);
+    if target_sheets.is_empty() {
+        return Err("No sheets selected to print".to_string());
+    }
+    if !grid.sheet_dim.x.is_finite()
+        || !grid.sheet_dim.y.is_finite()
+        || grid.sheet_dim.x <= 0.0_f32
+        || grid.sheet_dim.y <= 0.0_f32
+    {
+        return Err("Sheet dimensions are invalid (must be finite and positive)".to_string());
+    }
+    let boxes = PdfPageBoxes::full(grid.sheet_dim.x, grid.sheet_dim.y);
+    boxes.validate()?;
+    let metadata = PdfMetadata::from_options(opts);
+
+    #[cfg(target_os = "windows")]
+    {
+        if opts.vector {
+            return NativePdfExport::build_vector_nup_pdf_stream_inner(
+                doc,
+                settings,
+                grid,
+                target_sheets,
+                boxes,
+                &metadata,
+                cancel,
+                progress,
+            );
+        }
+        let dpi = sanitize_print_dpi(settings.print_dpi);
+        let quality = resolve_jpeg_quality(opts, dpi)?;
+        let total = target_sheets.len();
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
+        }
+        progress(0, total, "Preparing PDF");
+        let mut raster_sheets = Vec::with_capacity(total);
+        for (out_idx, &s_idx) in target_sheets.iter().enumerate() {
+            if is_cancelled(cancel) {
+                return Err(cancelled_error());
+            }
+            let (w, h, rgb) = NativePageRasterizer::render_sheet_layout_to_rgb(doc, settings, s_idx, dpi)
+                .ok_or_else(|| format!(
+                    "Failed to rasterize sheet {} of {} at {:.0} DPI. Reduce DPI, page size, or layout complexity and retry.",
+                    s_idx + 1,
+                    grid.total_sheets,
+                    dpi
+                ))?;
+            let jpeg_bytes = encode_rgb_jpeg(&rgb, w, h, quality)
+                .map_err(|e| format!("Sheet {}: {}", s_idx + 1, e))?;
+            raster_sheets.push(RasterPagePdfData {
+                width_px: w,
+                height_px: h,
+                jpeg_bytes,
+            });
+            progress(out_idx + 1, total, "Rendering sheets");
+        }
+        if is_cancelled(cancel) {
+            return Err(cancelled_error());
+        }
+        let pdf =
+            NativePdfExport::make_multi_image_pdf_with_info(&raster_sheets, boxes, &metadata)?;
+        progress(total, total, "Finalizing PDF");
+        Ok(pdf)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        NativePdfExport::build_vector_nup_pdf_stream_inner(
+            doc,
+            settings,
+            grid,
+            target_sheets,
+            boxes,
+            &metadata,
+            cancel,
+            progress,
+        )
     }
 }
 
@@ -3100,21 +5371,42 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-1.7\n"), "missing PDF header");
         let startxref_pos = rfind_subslice(pdf, b"startxref\n").expect("missing startxref");
         let after = &pdf[startxref_pos + b"startxref\n".len()..];
-        let line_end = after.iter().position(|&b| b == b'\n').expect("startxref line end");
+        let line_end = after
+            .iter()
+            .position(|&b| b == b'\n')
+            .expect("startxref line end");
         let xref_offset: usize = std::str::from_utf8(&after[..line_end])
             .expect("startxref ascii")
             .trim()
             .parse()
             .expect("startxref number");
-        assert!(pdf[xref_offset..].starts_with(b"xref\n"), "startxref does not point at xref");
+        assert!(
+            pdf[xref_offset..].starts_with(b"xref\n"),
+            "startxref does not point at xref"
+        );
         let xref_rest = &pdf[xref_offset + b"xref\n".len()..];
-        let header_end = xref_rest.iter().position(|&b| b == b'\n').expect("xref header newline");
+        let header_end = xref_rest
+            .iter()
+            .position(|&b| b == b'\n')
+            .expect("xref header newline");
         let header = std::str::from_utf8(&xref_rest[..header_end]).expect("xref header ascii");
         let fields: Vec<&str> = header.split_whitespace().collect();
-        assert_eq!(fields.first().copied(), Some("0"), "xref must start at object 0");
-        let count: usize = fields.get(1).expect("xref count").parse().expect("xref count number");
+        assert_eq!(
+            fields.first().copied(),
+            Some("0"),
+            "xref must start at object 0"
+        );
+        let count: usize = fields
+            .get(1)
+            .expect("xref count")
+            .parse()
+            .expect("xref count number");
         let mut pos = xref_offset + b"xref\n".len() + header_end + 1;
-        assert_eq!(&pdf[pos..pos + 20], b"0000000000 65535 f \n", "bad free xref entry");
+        assert_eq!(
+            &pdf[pos..pos + 20],
+            b"0000000000 65535 f \n",
+            "bad free xref entry"
+        );
         pos += 20;
         for obj_id in 1..count {
             let entry = &pdf[pos..pos + 20];
@@ -3124,17 +5416,28 @@ mod tests {
                 .expect("xref offset number");
             let expected = format!("{} 0 obj", obj_id);
             assert!(
-                pdf.get(offset..).map(|s| s.starts_with(expected.as_bytes())).unwrap_or(false),
+                pdf.get(offset..)
+                    .map(|s| s.starts_with(expected.as_bytes()))
+                    .unwrap_or(false),
                 "xref entry {} points to wrong bytes at offset {}",
                 obj_id,
                 offset
             );
             pos += 20;
         }
-        let trailer_pos = find_subslice(&pdf[pos..], b"trailer").map(|i| pos + i).expect("missing trailer");
+        let trailer_pos = find_subslice(&pdf[pos..], b"trailer")
+            .map(|i| pos + i)
+            .expect("missing trailer");
         let trailer = String::from_utf8_lossy(&pdf[trailer_pos..]);
-        assert!(trailer.contains(&format!("/Size {}", count)), "trailer /Size mismatch: {}", trailer);
-        assert!(trailer.contains("/Root 1 0 R"), "trailer missing /Root 1 0 R");
+        assert!(
+            trailer.contains(&format!("/Size {}", count)),
+            "trailer /Size mismatch: {}",
+            trailer
+        );
+        assert!(
+            trailer.contains("/Root 1 0 R"),
+            "trailer missing /Root 1 0 R"
+        );
     }
 
     fn master_text_doc(format: PageFormat, text: &str) -> PublisherDocument {
@@ -3171,7 +5474,10 @@ mod tests {
         assert_eq!(escape_pdf_string("A(B)\\C"), "A\\(B\\)\\\\C");
         // WinAnsi 0x80–0x9F equivalents.
         assert_eq!(escape_pdf_string("€…™"), "\\200\\205\\231");
-        assert_eq!(escape_pdf_string("—–“”‘’•"), "\\227\\226\\223\\224\\221\\222\\225");
+        assert_eq!(
+            escape_pdf_string("—–“”‘’•"),
+            "\\227\\226\\223\\224\\221\\222\\225"
+        );
         assert_eq!(escape_pdf_string("ŠœŽŸ"), "\\212\\234\\216\\237");
         // Latin-1 high bytes are octal in WinAnsi.
         assert_eq!(escape_pdf_string("é"), "\\351");
@@ -3188,11 +5494,22 @@ mod tests {
     #[test]
     fn page_boxes_media_trim_bleed() {
         let doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
-        assert_eq!(bleed_for_crop_marks(&doc, true), 18.0, "crop marks reserve at least 18 pt bleed");
-        assert_eq!(bleed_for_crop_marks(&doc, false), 0.0, "no marks -> no bleed");
+        assert_eq!(
+            bleed_for_crop_marks(&doc, true),
+            18.0,
+            "crop marks reserve at least 18 pt bleed"
+        );
+        assert_eq!(
+            bleed_for_crop_marks(&doc, false),
+            0.0,
+            "no marks -> no bleed"
+        );
         let tl = single_page_crop_mark_len(18.0);
         assert_eq!(tl, 14.0);
-        assert!(tl + SHEET_CROP_MARK_GAP_PT <= 18.0, "single-page marks must fit inside bleed");
+        assert!(
+            tl + SHEET_CROP_MARK_GAP_PT <= 18.0,
+            "single-page marks must fit inside bleed"
+        );
 
         let with_bleed = PdfPageBoxes::with_bleed(612.0, 792.0, 18.0);
         assert_eq!(with_bleed.media_w, 648.0);
@@ -3202,7 +5519,10 @@ mod tests {
         assert!(with_bleed.validate().is_ok());
 
         let full = PdfPageBoxes::full(612.0, 792.0);
-        assert_eq!((full.trim_x0, full.trim_y0, full.trim_x1, full.trim_y1), (0.0, 0.0, 612.0, 792.0));
+        assert_eq!(
+            (full.trim_x0, full.trim_y0, full.trim_x1, full.trim_y1),
+            (0.0, 0.0, 612.0, 792.0)
+        );
         assert!(full.validate().is_ok());
 
         let bad = PdfPageBoxes::with_bleed(f32::NAN, 792.0, 18.0);
@@ -3221,9 +5541,8 @@ mod tests {
     #[test]
     fn tile_crop_mark_reach_respects_margins_and_gutters() {
         // Top-left tile, zero gutters: only the sheet-margin edges get marks.
-        let (left, right, top, bottom) = tile_crop_mark_reach(
-            20.0, 20.0, 100.0, 100.0, 595.0, 842.0, 0, 0, 2, 2, 0.0, 0.0,
-        );
+        let (left, right, top, bottom) =
+            tile_crop_mark_reach(20.0, 20.0, 100.0, 100.0, 595.0, 842.0, 0, 0, 2, 2, 0.0, 0.0);
         assert_eq!((left, right, top, bottom), (9.0, 0.0, 9.0, 0.0));
 
         // Interior tile, 10 pt horizontal / 20 pt vertical gutters -> half gutter,
@@ -3255,31 +5574,73 @@ mod tests {
     #[test]
     fn raster_pdf_builder_sets_boxes_xref_and_rejects_empty() {
         let pages = vec![
-            RasterPagePdfData { width_px: 2, height_px: 2, jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9] },
-            RasterPagePdfData { width_px: 2, height_px: 2, jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9] },
+            RasterPagePdfData {
+                width_px: 2,
+                height_px: 2,
+                jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+            },
+            RasterPagePdfData {
+                width_px: 2,
+                height_px: 2,
+                jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+            },
         ];
         let boxes = PdfPageBoxes::with_bleed(612.0, 792.0, 18.0);
         let pdf = NativePdfExport::make_multi_image_pdf(&pages, boxes).expect("raster pdf");
         assert_valid_pdf(&pdf);
         let text = String::from_utf8_lossy(&pdf);
-        assert!(text.contains("/MediaBox [0 0 648.00 828.00]"), "media box: {}", text);
-        assert!(text.contains("/TrimBox [18.00 18.00 630.00 810.00]"), "trim box: {}", text);
-        assert!(text.contains("/BleedBox [0 0 648.00 828.00]"), "bleed box: {}", text);
-        assert!(text.contains("/CropBox [0 0 648.00 828.00]"), "crop box: {}", text);
+        assert!(
+            text.contains("/MediaBox [0 0 648.00 828.00]"),
+            "media box: {}",
+            text
+        );
+        assert!(
+            text.contains("/TrimBox [18.00 18.00 630.00 810.00]"),
+            "trim box: {}",
+            text
+        );
+        assert!(
+            text.contains("/BleedBox [0 0 648.00 828.00]"),
+            "bleed box: {}",
+            text
+        );
+        assert!(
+            text.contains("/CropBox [0 0 648.00 828.00]"),
+            "crop box: {}",
+            text
+        );
         assert_eq!(text.matches("/Type /Page ").count(), 2, "page object count");
         assert!(text.contains("/Filter /DCTDecode"));
         assert!(text.contains("/Length 4"));
 
-        let full = NativePdfExport::make_multi_image_pdf(&pages, PdfPageBoxes::full(612.0, 792.0)).expect("full boxes");
+        let full = NativePdfExport::make_multi_image_pdf(&pages, PdfPageBoxes::full(612.0, 792.0))
+            .expect("full boxes");
         assert_valid_pdf(&full);
         let full_text = String::from_utf8_lossy(&full);
         assert!(full_text.contains("/TrimBox [0.00 0.00 612.00 792.00]"));
 
-        assert!(NativePdfExport::make_multi_image_pdf(&[], boxes).is_err(), "empty pages must be rejected");
-        let empty_jpeg = vec![RasterPagePdfData { width_px: 2, height_px: 2, jpeg_bytes: Vec::new() }];
-        assert!(NativePdfExport::make_multi_image_pdf(&empty_jpeg, boxes).is_err(), "empty JPEG must be rejected");
-        let zero_dims = vec![RasterPagePdfData { width_px: 0, height_px: 2, jpeg_bytes: vec![1] }];
-        assert!(NativePdfExport::make_multi_image_pdf(&zero_dims, boxes).is_err(), "zero raster size must be rejected");
+        assert!(
+            NativePdfExport::make_multi_image_pdf(&[], boxes).is_err(),
+            "empty pages must be rejected"
+        );
+        let empty_jpeg = vec![RasterPagePdfData {
+            width_px: 2,
+            height_px: 2,
+            jpeg_bytes: Vec::new(),
+        }];
+        assert!(
+            NativePdfExport::make_multi_image_pdf(&empty_jpeg, boxes).is_err(),
+            "empty JPEG must be rejected"
+        );
+        let zero_dims = vec![RasterPagePdfData {
+            width_px: 0,
+            height_px: 2,
+            jpeg_bytes: vec![1],
+        }];
+        assert!(
+            NativePdfExport::make_multi_image_pdf(&zero_dims, boxes).is_err(),
+            "zero raster size must be rejected"
+        );
     }
 
     #[test]
@@ -3289,10 +5650,18 @@ mod tests {
         let pdf = NativePdfExport::build_vector_pdf_stream(&doc, true, boxes).expect("vector pdf");
         assert_valid_pdf(&pdf);
         let text = String::from_utf8_lossy(&pdf);
-        assert!(text.contains("(MASTER) Tj"), "master text not rendered:\n{}", text);
+        assert!(
+            text.contains("(MASTER) Tj"),
+            "master text not rendered:\n{}",
+            text
+        );
         assert!(text.contains("re W n"), "vector text frame clip missing");
         // bleed 18 -> 14 pt marks at a 4 pt gap (outer = 18 pt, inside the bleed).
-        assert!(text.contains("-18.00 0 m -4.00 0 l s"), "single-page crop mark geometry missing:\n{}", text);
+        assert!(
+            text.contains("-18.00 0 m -4.00 0 l s"),
+            "single-page crop mark geometry missing:\n{}",
+            text
+        );
         assert!(text.contains("/MediaBox [0 0 648.00 828.00]"));
         assert!(text.contains("/TrimBox [18.00 18.00 630.00 810.00]"));
         assert!(text.contains("/BleedBox [0 0 648.00 828.00]"));
@@ -3323,13 +5692,29 @@ mod tests {
         };
         let grid = settings.calculate_grid(&doc);
         let boxes = PdfPageBoxes::full(grid.sheet_dim.x, grid.sheet_dim.y);
-        let pdf = NativePdfExport::build_vector_nup_pdf_stream(&doc, &settings, grid, vec![0], boxes).expect("nup vector pdf");
+        let pdf =
+            NativePdfExport::build_vector_nup_pdf_stream(&doc, &settings, grid, vec![0], boxes)
+                .expect("nup vector pdf");
         assert_valid_pdf(&pdf);
         let text = String::from_utf8_lossy(&pdf);
-        assert!(text.contains("/MediaBox [0 0 595.28 841.89]"), "A4 media box expected:\n{}", text);
-        assert!(text.contains("/TrimBox [0 0 595.28 841.89]"), "N-up trim must equal media");
-        assert!(text.contains("-1 0 0 1 595.28 0 cm"), "mirror transform missing:\n{}", text);
-        assert!(text.contains("(NUP MASTER) Tj"), "master text missing in N-up vector");
+        assert!(
+            text.contains("/MediaBox [0 0 595.28 841.89]"),
+            "A4 media box expected:\n{}",
+            text
+        );
+        assert!(
+            text.contains("/TrimBox [0 0 595.28 841.89]"),
+            "N-up trim must equal media"
+        );
+        assert!(
+            text.contains("-1 0 0 1 595.28 0 cm"),
+            "mirror transform missing:\n{}",
+            text
+        );
+        assert!(
+            text.contains("(NUP MASTER) Tj"),
+            "master text missing in N-up vector"
+        );
     }
 
     #[test]
@@ -3344,8 +5729,14 @@ mod tests {
     fn public_builders_reject_empty_documents_and_invalid_sheet_selection() {
         let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
         doc.pages.clear();
-        assert!(NativePdfExport::build_pdf_stream(&doc, false, 300.0).is_err(), "empty document must not build a PDF");
-        assert!(NativePdfExport::build_nup_pdf_stream(&doc, &PrintSetupSettings::default()).is_err(), "empty document must not build an N-up PDF");
+        assert!(
+            NativePdfExport::build_pdf_stream(&doc, false, 300.0).is_err(),
+            "empty document must not build a PDF"
+        );
+        assert!(
+            NativePdfExport::build_nup_pdf_stream(&doc, &PrintSetupSettings::default()).is_err(),
+            "empty document must not build an N-up PDF"
+        );
 
         let doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
         let settings = PrintSetupSettings {
@@ -3353,16 +5744,23 @@ mod tests {
             page_range_text: String::new(),
             ..PrintSetupSettings::default()
         };
-        assert!(NativePdfExport::build_nup_pdf_stream(&doc, &settings).is_err(), "empty custom range must be rejected, not treated as all pages");
+        assert!(
+            NativePdfExport::build_nup_pdf_stream(&doc, &settings).is_err(),
+            "empty custom range must be rejected, not treated as all pages"
+        );
     }
 
     #[test]
     fn nup_image_page_selection_matches_rendered_pages() {
         // Small pages on A4 give a multi-tile grid; only pages that will be
         // rendered on the selected sheet(s) should be considered for images.
-        let mut doc = PublisherDocument::create_blank_document(PageFormat::Custom { width_pt: 100.0, height_pt: 100.0 });
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::Custom {
+            width_pt: 100.0,
+            height_pt: 100.0,
+        });
         for id in 2..=4_u64 {
-            doc.pages.push(DocumentPage::new(id, format!("Page {}", id)));
+            doc.pages
+                .push(DocumentPage::new(id, format!("Page {}", id)));
         }
         let mut settings = PrintSetupSettings {
             target_paper: PageFormat::A4Portrait,
@@ -3375,9 +5773,17 @@ mod tests {
             ..PrintSetupSettings::default()
         };
         let grid = settings.calculate_grid(&doc);
-        assert!(grid.tiles_per_sheet > 4, "expected a multi-tile grid, got {}", grid.tiles_per_sheet);
+        assert!(
+            grid.tiles_per_sheet > 4,
+            "expected a multi-tile grid, got {}",
+            grid.tiles_per_sheet
+        );
         let selected = selected_nup_page_indices(&doc, &settings, &grid, &[0]);
-        assert_eq!(selected, vec![0, 1, 2, 3], "all four pages should be reachable on the first sheet");
+        assert_eq!(
+            selected,
+            vec![0, 1, 2, 3],
+            "all four pages should be reachable on the first sheet"
+        );
 
         settings.layout_mode = PrintLayoutMode::MultipleCopiesPerSheet;
         settings.source_page_idx = 2;
@@ -3386,5 +5792,1554 @@ mod tests {
         let selected = selected_nup_page_indices(&doc, &settings, &grid, &[0]);
         assert_eq!(selected, vec![2], "copies mode only needs the source page");
     }
-}
 
+    // ---------------------------------------------------------------------
+    // v1.3: options, quality, page selection, metadata, progress/cancel,
+    // vector switch, booklet sides/blanks/creep.
+    // ---------------------------------------------------------------------
+
+    /// N pages, each with a text frame containing `template` (usually
+    /// "PAGE {#page}"), with decimal page numbering so tokens expand to "1",
+    /// "2", ... rather than the default zero-padded five-digit format.
+    fn text_page_doc(format: PageFormat, pages: usize, template: &str) -> PublisherDocument {
+        let mut doc = PublisherDocument::create_blank_document(format);
+        doc.page_numbering.format = PageNumberFormat::Decimal;
+        doc.page_numbering.start_number = 1;
+        doc.page_numbering.show_on_first_page = true;
+        for i in 0..pages {
+            if i >= doc.pages.len() {
+                doc.pages
+                    .push(DocumentPage::new((i + 1) as u64, format!("Page {}", i + 1)));
+            }
+            let elem = LayoutElement {
+                id: 1000 + i as u64,
+                name: format!("Page number {}", i + 1),
+                x: 24.0,
+                y: 24.0,
+                width: 300.0,
+                height: 48.0,
+                rotation_deg: 0.0,
+                opacity: 1.0,
+                locked: false,
+                visible: true,
+                layer_id: 1,
+                payload: ElementPayload::TextFrame {
+                    text: template.to_string(),
+                    style: TextStyle::default(),
+                    columns: 1,
+                    column_gutter_pt: 0.0,
+                    padding_pt: [2.0; 4],
+                    vertical_align: VerticalAlign::Top,
+                    is_overset: false,
+                },
+            };
+            doc.pages[i].elements.insert(elem.id, elem);
+        }
+        doc
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_frame_element(
+        id: u64,
+        text: &str,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        style: TextStyle,
+        columns: usize,
+        column_gutter_pt: f32,
+        vertical_align: VerticalAlign,
+        padding_pt: [f32; 4],
+    ) -> LayoutElement {
+        LayoutElement {
+            id,
+            name: "Text frame".to_string(),
+            x,
+            y,
+            width,
+            height,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            payload: ElementPayload::TextFrame {
+                text: text.to_string(),
+                style,
+                columns,
+                column_gutter_pt,
+                padding_pt,
+                vertical_align,
+                is_overset: false,
+            },
+        }
+    }
+
+    fn single_text_frame_doc(
+        format: PageFormat,
+        text: &str,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        style: TextStyle,
+    ) -> PublisherDocument {
+        let mut doc = PublisherDocument::create_blank_document(format);
+        let elem = text_frame_element(
+            1,
+            text,
+            x,
+            y,
+            width,
+            height,
+            style,
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        doc.pages[0].elements.insert(elem.id, elem);
+        doc
+    }
+
+    /// Checks the `/Info` object exists and contains the expected rendered
+    /// field values (e.g. `("Title", "(Smoke \\(Test\\) & Co)")`).
+    fn assert_pdf_metadata(pdf: &[u8], fields: &[(&str, &str)]) {
+        let text = String::from_utf8_lossy(pdf);
+        let trailer_pos = text.rfind("trailer").expect("missing trailer");
+        let trailer = &text[trailer_pos..];
+        let info_idx = trailer
+            .find("/Info ")
+            .unwrap_or_else(|| panic!("trailer missing /Info: {}", trailer));
+        let after_info = &trailer[info_idx + "/Info ".len()..];
+        let info_id: usize = after_info
+            .split_whitespace()
+            .next()
+            .expect("missing /Info object id")
+            .parse()
+            .expect("/Info object id");
+        assert!(
+            trailer.contains(&format!("/Info {} 0 R", info_id)),
+            "trailer /Info reference malformed: {}",
+            trailer
+        );
+        let marker = format!("{} 0 obj\n", info_id);
+        let obj_start = text
+            .find(&marker)
+            .unwrap_or_else(|| panic!("Info object {} missing", info_id));
+        let obj_end = text[obj_start..]
+            .find("endobj")
+            .map(|p| obj_start + p)
+            .expect("Info endobj");
+        let obj = &text[obj_start..obj_end];
+        for (key, value) in fields {
+            assert!(
+                obj.contains(&format!("/{} {}", key, value)),
+                "Info missing /{} {}: {}",
+                key,
+                value,
+                obj
+            );
+        }
+    }
+
+    fn booklet_settings(creep_pt: f32) -> PrintSetupSettings {
+        PrintSetupSettings {
+            target_paper: PageFormat::LetterLandscape,
+            layout_mode: PrintLayoutMode::Booklet,
+            booklet_creep_pt: creep_pt,
+            draw_crop_marks: false,
+            draw_cut_guides: false,
+            print_dpi: 300.0,
+            ..PrintSetupSettings::default()
+        }
+    }
+
+    fn booklet_doc(pages: usize) -> PublisherDocument {
+        // 5.5 x 8.5 in pages fit two-up on Letter landscape (11 x 8.5 in).
+        text_page_doc(
+            PageFormat::Custom {
+                width_pt: 396.0,
+                height_pt: 612.0,
+            },
+            pages,
+            "PAGE {#page}",
+        )
+    }
+
+    #[cfg(target_os = "windows")]
+    fn count_non_white_rect(
+        rgb: &[u8],
+        width_px: u32,
+        height_px: u32,
+        x0: u32,
+        x1: u32,
+        y0: u32,
+        y1: u32,
+    ) -> usize {
+        let w = width_px as usize;
+        let h = height_px as usize;
+        let mut count = 0usize;
+        for y in y0 as usize..(y1 as usize).min(h) {
+            for x in x0 as usize..(x1 as usize).min(w) {
+                let idx = (y * w + x) * 3;
+                if rgb[idx] < 240 || rgb[idx + 1] < 240 || rgb[idx + 2] < 240 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    #[cfg(target_os = "windows")]
+    fn count_non_white(rgb: &[u8], width_px: u32, height_px: u32, x0: u32, x1: u32) -> usize {
+        count_non_white_rect(rgb, width_px, height_px, x0, x1, 0, height_px)
+    }
+
+    #[test]
+    fn pdf_export_options_default_quality_and_jpeg_bytes() {
+        let opts = PdfExportOptions::default();
+        assert_eq!(opts.jpeg_quality, None);
+        assert!(!opts.vector);
+        assert!(opts.page_indices.is_none());
+        assert!(opts.metadata_title.is_none());
+        assert!(opts.metadata_author.is_none());
+        assert!(opts.metadata_creator.is_none());
+
+        // Auto quality retains the existing 96/100 DPI split; explicit quality
+        // overrides it and values outside 1..=100 are rejected.
+        assert_eq!(resolve_jpeg_quality(&opts, 150.0).unwrap(), 96);
+        assert_eq!(resolve_jpeg_quality(&opts, 300.0).unwrap(), 96);
+        assert_eq!(resolve_jpeg_quality(&opts, 301.0).unwrap(), 100);
+        assert_eq!(resolve_jpeg_quality(&opts, 600.0).unwrap(), 100);
+        let high = PdfExportOptions {
+            jpeg_quality: Some(92),
+            ..Default::default()
+        };
+        assert_eq!(resolve_jpeg_quality(&high, 150.0).unwrap(), 92);
+        for bad_quality in [0_u8, 101, 255] {
+            let bad = PdfExportOptions {
+                jpeg_quality: Some(bad_quality),
+                ..Default::default()
+            };
+            assert!(
+                resolve_jpeg_quality(&bad, 300.0).is_err(),
+                "quality {} must be rejected",
+                bad_quality
+            );
+            assert!(validate_export_options(&bad).is_err());
+        }
+
+        // A real JPEG encode at quality 10 vs 100 must produce different bytes
+        // (and valid JPEG SOI markers). This is pure image-crate code, no GDI+.
+        let (w, h) = (64_u32, 64_u32);
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgb.push((x * 4) as u8);
+                rgb.push((y * 4) as u8);
+                rgb.push(((x * 7 + y * 13) % 256) as u8);
+            }
+        }
+        let low = encode_rgb_jpeg(&rgb, w, h, 10).unwrap();
+        let high = encode_rgb_jpeg(&rgb, w, h, 100).unwrap();
+        assert_eq!(&low[..2], &[0xFF, 0xD8], "quality-10 output is not a JPEG");
+        assert_eq!(
+            &high[..2],
+            &[0xFF, 0xD8],
+            "quality-100 output is not a JPEG"
+        );
+        assert_ne!(low, high, "JPEG quality option must change encoded bytes");
+        assert!(
+            high.len() > low.len(),
+            "quality 100 should be larger than quality 10"
+        );
+        assert!(encode_rgb_jpeg(&rgb, w, h, 0).is_err());
+        assert!(encode_rgb_jpeg(&rgb, w, h, 101).is_err());
+        assert!(
+            encode_rgb_jpeg(&rgb[..rgb.len() - 1], w, h, 80).is_err(),
+            "size mismatch must fail"
+        );
+
+        // The export entry point rejects invalid quality before touching GDI+.
+        let doc = text_page_doc(PageFormat::LetterPortrait, 1, "PAGE {#page}");
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let bad = PdfExportOptions {
+            jpeg_quality: Some(0),
+            ..Default::default()
+        };
+        let err = build_pdf_stream_with_options(&doc, false, 150.0, &bad, &cancel, &mut noop)
+            .unwrap_err();
+        assert!(
+            err.contains("JPEG quality"),
+            "unexpected invalid-quality error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn single_page_progress_counts_and_cancel_before_second_page() {
+        let doc = text_page_doc(PageFormat::LetterPortrait, 3, "PAGE {#page}");
+        let opts = PdfExportOptions {
+            vector: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut calls: Vec<(usize, usize, String)> = Vec::new();
+        let pdf = build_pdf_stream_with_options(
+            &doc,
+            false,
+            300.0,
+            &opts,
+            &cancel,
+            &mut |cur, total, stage| {
+                calls.push((cur, total, stage.to_string()));
+            },
+        )
+        .expect("vector PDF");
+        assert_valid_pdf(&pdf);
+        assert_eq!(
+            calls,
+            vec![
+                (0, 3, "Preparing PDF".to_string()),
+                (1, 3, "Rendering pages".to_string()),
+                (2, 3, "Rendering pages".to_string()),
+                (3, 3, "Rendering pages".to_string()),
+                (3, 3, "Finalizing PDF".to_string()),
+            ]
+        );
+
+        // Cancel after page 1 completes: page 2 must never be rendered and the
+        // export returns the exact "Cancelled" error.
+        let cancel = AtomicBool::new(false);
+        let mut calls: Vec<(usize, usize, String)> = Vec::new();
+        let result = build_pdf_stream_with_options(
+            &doc,
+            false,
+            300.0,
+            &opts,
+            &cancel,
+            &mut |cur, total, stage| {
+                calls.push((cur, total, stage.to_string()));
+                if cur == 1 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+        );
+        assert_eq!(result.unwrap_err(), "Cancelled");
+        assert_eq!(
+            calls,
+            vec![
+                (0, 3, "Preparing PDF".to_string()),
+                (1, 3, "Rendering pages".to_string()),
+            ],
+            "cancel must stop before page 2"
+        );
+
+        // Already-cancelled before the job starts: no progress, no output.
+        let cancel = AtomicBool::new(true);
+        let mut calls: Vec<(usize, usize, String)> = Vec::new();
+        let result = build_pdf_stream_with_options(
+            &doc,
+            false,
+            300.0,
+            &opts,
+            &cancel,
+            &mut |cur, total, stage| {
+                calls.push((cur, total, stage.to_string()));
+            },
+        );
+        assert_eq!(result.unwrap_err(), "Cancelled");
+        assert!(
+            calls.is_empty(),
+            "cancelled-before-start must not report progress"
+        );
+    }
+
+    #[test]
+    fn page_selection_preserves_numbering_and_metadata() {
+        let mut doc = text_page_doc(PageFormat::LetterPortrait, 3, "PAGE {#page} {#Name}");
+        doc.csv_headers = vec!["Name".to_string()];
+        doc.csv_rows = vec![
+            vec!["Alpha".to_string()],
+            vec!["Beta".to_string()],
+            vec!["Gamma".to_string()],
+        ];
+        let opts = PdfExportOptions {
+            vector: true,
+            page_indices: Some(vec![2, 0]),
+            metadata_title: Some("Smoke (Test) & Co".to_string()),
+            metadata_author: Some("Oxide QA".to_string()),
+            metadata_creator: Some("Oxide Studio Publisher".to_string()),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_pdf_stream_with_options(&doc, false, 300.0, &opts, &cancel, &mut noop)
+            .expect("selected vector PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(
+            text.matches("/Type /Page ").count(),
+            2,
+            "selected page count"
+        );
+        assert!(
+            text.contains("(PAGE 3 Gamma) Tj"),
+            "original page 3 numbering/CSV missing:\n{}",
+            text
+        );
+        assert!(
+            text.contains("(PAGE 1 Alpha) Tj"),
+            "original page 1 numbering/CSV missing:\n{}",
+            text
+        );
+        assert!(
+            !text.contains("(PAGE 2 Beta) Tj"),
+            "unselected page 2 must not be rendered"
+        );
+        assert!(
+            text.find("(PAGE 3 Gamma) Tj").unwrap() < text.find("(PAGE 1 Alpha) Tj").unwrap(),
+            "selection order should be preserved"
+        );
+        // 2 pages, no images: objects 1..7 (catalog, pages, 2 page objects,
+        // 2 content streams, Info); xref/trailer /Size 8.
+        assert!(
+            text.contains("trailer\n<< /Size 8 /Root 1 0 R /Info 7 0 R >>"),
+            "trailer:\n{}",
+            text
+        );
+        assert_pdf_metadata(
+            &pdf,
+            &[
+                ("Title", "(Smoke \\(Test\\) & Co)"),
+                ("Author", "(Oxide QA)"),
+                ("Creator", "(Oxide Studio Publisher)"),
+            ],
+        );
+
+        // Empty and out-of-range selections are rejected.
+        let empty = PdfExportOptions {
+            vector: true,
+            page_indices: Some(Vec::new()),
+            ..Default::default()
+        };
+        let err = build_pdf_stream_with_options(&doc, false, 300.0, &empty, &cancel, &mut noop)
+            .unwrap_err();
+        assert!(
+            err.contains("empty"),
+            "unexpected empty-selection error: {}",
+            err
+        );
+        let out_of_range = PdfExportOptions {
+            vector: true,
+            page_indices: Some(vec![3]),
+            ..Default::default()
+        };
+        let err =
+            build_pdf_stream_with_options(&doc, false, 300.0, &out_of_range, &cancel, &mut noop)
+                .unwrap_err();
+        assert!(
+            err.contains("out of range"),
+            "unexpected out-of-range error: {}",
+            err
+        );
+
+        // Duplicate indices are de-duplicated while preserving first-seen order.
+        let duplicate = PdfExportOptions {
+            vector: true,
+            page_indices: Some(vec![1, 1]),
+            ..Default::default()
+        };
+        let dup_pdf =
+            build_pdf_stream_with_options(&doc, false, 300.0, &duplicate, &cancel, &mut noop)
+                .expect("dedup PDF");
+        let dup_text = String::from_utf8_lossy(&dup_pdf);
+        assert_eq!(dup_text.matches("/Type /Page ").count(), 1);
+        assert!(dup_text.contains("(PAGE 2 Beta) Tj"));
+
+        // Default (None) selects all pages.
+        let all = PdfExportOptions {
+            vector: true,
+            ..Default::default()
+        };
+        let all_pdf = build_pdf_stream_with_options(&doc, false, 300.0, &all, &cancel, &mut noop)
+            .expect("all pages PDF");
+        let all_text = String::from_utf8_lossy(&all_pdf);
+        assert_eq!(all_text.matches("/Type /Page ").count(), 3);
+        assert!(
+            all_text.contains("(PAGE 1 Alpha) Tj")
+                && all_text.contains("(PAGE 2 Beta) Tj")
+                && all_text.contains("(PAGE 3 Gamma) Tj")
+        );
+    }
+
+    #[test]
+    fn raster_pdf_metadata_is_emitted_and_absent_when_unset() {
+        let pages = vec![RasterPagePdfData {
+            width_px: 2,
+            height_px: 2,
+            jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+        }];
+        let boxes = PdfPageBoxes::full(612.0, 792.0);
+        let plain = NativePdfExport::make_multi_image_pdf(&pages, boxes).expect("plain raster PDF");
+        assert_valid_pdf(&plain);
+        assert!(
+            !String::from_utf8_lossy(&plain).contains("/Info "),
+            "no metadata -> no /Info"
+        );
+
+        let metadata = PdfMetadata {
+            title: Some("Smoke (Test) & Co".to_string()),
+            author: Some("Oxide QA".to_string()),
+            creator: Some("Oxide Studio Publisher".to_string()),
+        };
+        let pdf = NativePdfExport::make_multi_image_pdf_with_info(&pages, boxes, &metadata)
+            .expect("metadata raster PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        // 1 page: catalog, pages, page, image, content, Info -> /Size 7.
+        assert!(
+            text.contains("trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>"),
+            "trailer:\n{}",
+            text
+        );
+        assert_pdf_metadata(
+            &pdf,
+            &[
+                ("Title", "(Smoke \\(Test\\) & Co)"),
+                ("Author", "(Oxide QA)"),
+                ("Creator", "(Oxide Studio Publisher)"),
+            ],
+        );
+
+        // Non-ASCII metadata is UTF-16BE with BOM so it is not flattened to '?'.
+        let unicode = PdfMetadata {
+            title: Some("Café".to_string()),
+            author: None,
+            creator: None,
+        };
+        let unicode_pdf = NativePdfExport::make_multi_image_pdf_with_info(&pages, boxes, &unicode)
+            .expect("unicode metadata PDF");
+        assert_valid_pdf(&unicode_pdf);
+        assert_pdf_metadata(&unicode_pdf, &[("Title", "<FEFF00430061006600E9>")]);
+    }
+
+    #[test]
+    fn nup_progress_cancel_before_second_sheet() {
+        let doc = text_page_doc(PageFormat::LetterPortrait, 3, "PAGE {#page}");
+        let settings = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::OnePagePerSheet,
+            draw_crop_marks: false,
+            ..PrintSetupSettings::default()
+        };
+        let opts = PdfExportOptions {
+            vector: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut calls: Vec<(usize, usize, String)> = Vec::new();
+        let result = build_nup_pdf_stream_with_options(
+            &doc,
+            &settings,
+            &opts,
+            &cancel,
+            &mut |cur, total, stage| {
+                calls.push((cur, total, stage.to_string()));
+                if cur == 1 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+        );
+        assert_eq!(result.unwrap_err(), "Cancelled");
+        assert_eq!(
+            calls,
+            vec![
+                (0, 3, "Preparing PDF".to_string()),
+                (1, 3, "Rendering sheets".to_string()),
+            ],
+            "cancel must stop before sheet 2"
+        );
+
+        let cancel = AtomicBool::new(false);
+        let mut calls: Vec<(usize, usize, String)> = Vec::new();
+        let pdf = build_nup_pdf_stream_with_options(
+            &doc,
+            &settings,
+            &opts,
+            &cancel,
+            &mut |cur, total, stage| {
+                calls.push((cur, total, stage.to_string()));
+            },
+        )
+        .expect("N-up vector PDF");
+        assert_valid_pdf(&pdf);
+        assert_eq!(
+            calls,
+            vec![
+                (0, 3, "Preparing PDF".to_string()),
+                (1, 3, "Rendering sheets".to_string()),
+                (2, 3, "Rendering sheets".to_string()),
+                (3, 3, "Rendering sheets".to_string()),
+                (3, 3, "Finalizing PDF".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn booklet_slot_plan_mapping_blanks_and_creep() {
+        let doc = booklet_doc(8);
+        let settings = booklet_settings(12.0);
+        let grid = settings.calculate_grid(&doc);
+        assert_eq!((grid.total_sheets, grid.cols, grid.rows), (4, 2, 1));
+        assert_eq!((grid.start_x, grid.start_y), (0.0, 0.0));
+        assert_eq!((grid.step_x, grid.step_y), (396.0, 612.0));
+        let sides = crate::imposition::booklet_sides(8);
+        assert_eq!(sides.len(), 4);
+
+        // Physical sheet 0 (outermost, no creep): 8|1 then 2|7.
+        let plan = nup_slot_plan(&doc, &settings, &grid, &sides, 0, 0, 0, 2, 2, 0).unwrap();
+        assert_eq!((plan.page, plan.text_idx, plan.tile_x), (Some(7), 7, 0.0));
+        assert_eq!(plan.gap_h, 0.0);
+        let plan = nup_slot_plan(&doc, &settings, &grid, &sides, 0, 0, 1, 2, 2, 0).unwrap();
+        assert_eq!((plan.page, plan.text_idx, plan.tile_x), (Some(0), 0, 396.0));
+        assert_eq!(plan.gap_h, 0.0);
+
+        // Physical sheet 1 (innermost, creep ±12): 6|3 then 4|5. Left page
+        // shifts right by 12, right page shifts left by 12, so the effective
+        // gutter for crop-mark reach is -24 (no interior marks).
+        let plan = nup_slot_plan(&doc, &settings, &grid, &sides, 2, 0, 0, 2, 2, 0).unwrap();
+        assert_eq!((plan.page, plan.text_idx, plan.tile_x), (Some(5), 5, 12.0));
+        assert_eq!(plan.gap_h, -24.0);
+        let plan = nup_slot_plan(&doc, &settings, &grid, &sides, 2, 0, 1, 2, 2, 0).unwrap();
+        assert_eq!((plan.page, plan.text_idx, plan.tile_x), (Some(2), 2, 384.0));
+        assert_eq!(plan.gap_h, -24.0);
+
+        // Creep makes the halves overlap, so interior crop marks must be
+        // suppressed while the outer sheet-margin marks stay inside the sheet.
+        let (left, right, top, bottom) = tile_crop_mark_reach(
+            12.0, 0.0, 396.0, 612.0, 792.0, 612.0, 0, 0, 2, 1, -24.0, 0.0,
+        );
+        assert_eq!((left, right, top, bottom), (9.0, 0.0, 0.0, 0.0));
+        let (left, right, top, bottom) = tile_crop_mark_reach(
+            384.0, 0.0, 396.0, 612.0, 792.0, 612.0, 1, 0, 2, 1, -24.0, 0.0,
+        );
+        assert_eq!((left, right, top, bottom), (0.0, 9.0, 0.0, 0.0));
+
+        // 5 pages pads to 8: blanks on the outer-left front, inner-right back
+        // and inner-left front, while every real page remains reachable once.
+        let short = booklet_doc(5);
+        let short_grid = settings.calculate_grid(&short);
+        assert_eq!(short_grid.total_sheets, 4);
+        let sides = crate::imposition::booklet_sides(5);
+        type SideExpect = ((Option<usize>, Option<usize>), (f32, f32));
+        let expected: [SideExpect; 4] = [
+            ((None, Some(0)), (0.0, 396.0)),
+            ((Some(1), None), (0.0, 396.0)),
+            ((None, Some(2)), (12.0, 384.0)),
+            ((Some(3), Some(4)), (12.0, 384.0)),
+        ];
+        for (side_idx, ((left, right), (x_left, x_right))) in expected.into_iter().enumerate() {
+            let left_plan = nup_slot_plan(
+                &short,
+                &settings,
+                &short_grid,
+                &sides,
+                side_idx,
+                0,
+                0,
+                2,
+                2,
+                0,
+            )
+            .unwrap();
+            let right_plan = nup_slot_plan(
+                &short,
+                &settings,
+                &short_grid,
+                &sides,
+                side_idx,
+                0,
+                1,
+                2,
+                2,
+                0,
+            )
+            .unwrap();
+            assert_eq!(
+                (left_plan.page, left_plan.tile_x),
+                (left, x_left),
+                "side {} left",
+                side_idx
+            );
+            assert_eq!(
+                (right_plan.page, right_plan.tile_x),
+                (right, x_right),
+                "side {} right",
+                side_idx
+            );
+        }
+        assert_eq!(
+            selected_nup_page_indices(&short, &settings, &short_grid, &[0]),
+            vec![0]
+        );
+        assert_eq!(
+            selected_nup_page_indices(&short, &settings, &short_grid, &[1]),
+            vec![1]
+        );
+        assert_eq!(
+            selected_nup_page_indices(&short, &settings, &short_grid, &[2]),
+            vec![2]
+        );
+        assert_eq!(
+            selected_nup_page_indices(&short, &settings, &short_grid, &[3]),
+            vec![3, 4]
+        );
+        assert_eq!(
+            selected_nup_page_indices(&short, &settings, &short_grid, &[0, 1, 2, 3]),
+            vec![0, 1, 2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn vector_booklet_renders_sides_blanks_creep_and_progress() {
+        let doc = booklet_doc(5);
+        let settings = booklet_settings(12.0);
+        let opts = PdfExportOptions {
+            vector: true,
+            metadata_title: Some("Booklet QA".to_string()),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut calls: Vec<(usize, usize, String)> = Vec::new();
+        let pdf = build_nup_pdf_stream_with_options(
+            &doc,
+            &settings,
+            &opts,
+            &cancel,
+            &mut |cur, total, stage| {
+                calls.push((cur, total, stage.to_string()));
+            },
+        )
+        .expect("booklet vector PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(
+            text.matches("/Type /Page ").count(),
+            4,
+            "5 pages -> 4 booklet sides"
+        );
+        for n in 1..=5 {
+            assert_eq!(
+                text.matches(&format!("(PAGE {n}) Tj")).count(),
+                1,
+                "page {} must appear exactly once",
+                n
+            );
+        }
+        assert!(
+            !text.contains("(PAGE 6) Tj"),
+            "blank padding pages must not render content"
+        );
+
+        // Positions prove both left/right mapping and creep: side 0 right=396,
+        // side 1 left=0, side 2 right=384 (no blank left content), side 3
+        // left=12 and right=384. Blank halves emit no tile transform at all.
+        assert_eq!(text.matches("1 0 0 1 396.00 0.00 cm").count(), 1);
+        assert_eq!(text.matches("1 0 0 1 0.00 0.00 cm").count(), 1);
+        assert_eq!(text.matches("1 0 0 1 12.00 0.00 cm").count(), 1);
+        assert_eq!(text.matches("1 0 0 1 384.00 0.00 cm").count(), 2);
+        assert_eq!(
+            calls,
+            vec![
+                (0, 4, "Preparing PDF".to_string()),
+                (1, 4, "Rendering sheets".to_string()),
+                (2, 4, "Rendering sheets".to_string()),
+                (3, 4, "Rendering sheets".to_string()),
+                (4, 4, "Rendering sheets".to_string()),
+                (4, 4, "Finalizing PDF".to_string()),
+            ]
+        );
+        assert_pdf_metadata(&pdf, &[("Title", "(Booklet QA)")]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_default_is_raster_and_vector_option_forces_vector() {
+        let doc = text_page_doc(PageFormat::LetterPortrait, 2, "PAGE {#page}");
+        let cancel = AtomicBool::new(false);
+        let mut calls: Vec<(usize, usize, String)> = Vec::new();
+        let raster = build_pdf_stream_with_options(
+            &doc,
+            false,
+            150.0,
+            &PdfExportOptions::default(),
+            &cancel,
+            &mut |cur, total, stage| {
+                calls.push((cur, total, stage.to_string()));
+            },
+        )
+        .expect("default Windows raster PDF");
+        assert_valid_pdf(&raster);
+        let raster_text = String::from_utf8_lossy(&raster);
+        assert!(
+            raster_text.contains("/Filter /DCTDecode"),
+            "default Windows export must be raster"
+        );
+        assert!(
+            !raster_text.contains("/Font"),
+            "raster pages must not contain vector fonts"
+        );
+        assert_eq!(raster_text.matches("/Type /Page ").count(), 2);
+        assert_eq!(calls.len(), 4, "start + 2 pages + finalize");
+
+        // Raster selection: only the selected page is rasterized and emitted.
+        let selected_opts = PdfExportOptions {
+            page_indices: Some(vec![1]),
+            ..Default::default()
+        };
+        let selected = build_pdf_stream_with_options(
+            &doc,
+            false,
+            150.0,
+            &selected_opts,
+            &cancel,
+            &mut |_, _, _| {},
+        )
+        .expect("selected raster PDF");
+        assert_valid_pdf(&selected);
+        assert_eq!(
+            String::from_utf8_lossy(&selected)
+                .matches("/Type /Page ")
+                .count(),
+            1
+        );
+
+        // opts.vector forces the vector builder even on Windows.
+        let vector_opts = PdfExportOptions {
+            vector: true,
+            ..Default::default()
+        };
+        let vector = build_pdf_stream_with_options(
+            &doc,
+            false,
+            150.0,
+            &vector_opts,
+            &cancel,
+            &mut |_, _, _| {},
+        )
+        .expect("forced vector PDF on Windows");
+        assert_valid_pdf(&vector);
+        let vector_text = String::from_utf8_lossy(&vector);
+        assert!(
+            vector_text.contains("/Font"),
+            "forced vector export must contain fonts"
+        );
+        assert!(
+            !vector_text.contains("/Filter /DCTDecode"),
+            "forced vector export must not be raster"
+        );
+        assert_eq!(vector_text.matches("/Type /Page ").count(), 2);
+        assert!(vector_text.contains("(PAGE 1) Tj") && vector_text.contains("(PAGE 2) Tj"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_raster_export_cancels_between_pages() {
+        let doc = text_page_doc(PageFormat::LetterPortrait, 3, "PAGE {#page}");
+        let cancel = AtomicBool::new(false);
+        let mut calls: Vec<(usize, usize, String)> = Vec::new();
+        let result = build_pdf_stream_with_options(
+            &doc,
+            false,
+            150.0,
+            &PdfExportOptions::default(),
+            &cancel,
+            &mut |cur, total, stage| {
+                calls.push((cur, total, stage.to_string()));
+                if cur == 1 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+        );
+        assert_eq!(result.unwrap_err(), "Cancelled");
+        assert_eq!(
+            calls,
+            vec![
+                (0, 3, "Preparing PDF".to_string()),
+                (1, 3, "Rendering pages".to_string()),
+            ],
+            "raster cancel must stop before page 2"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_booklet_raster_uses_side_mapping_blanks_and_creep() {
+        let doc = booklet_doc(5);
+        let settings = booklet_settings(12.0);
+        // 72 DPI: sheet = 792x612 pixels, page = 396x612 pixels.
+        let (w, h, side0) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 0, 72.0)
+                .expect("render booklet side 0");
+        assert_eq!((w, h), (792, 612));
+        // Side 0: only page 1 on the right half (x=396).
+        assert_eq!(
+            count_non_white(&side0, w, h, 0, 380),
+            0,
+            "side 0 left half must be blank"
+        );
+        assert!(
+            count_non_white(&side0, w, h, 400, 790) > 0,
+            "side 0 right half must contain page 1"
+        );
+
+        // Side 2: only page 3 on the right half; creep shifts it to x=384.
+        let (_, _, side2) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 2, 72.0)
+                .expect("render booklet side 2");
+        assert_eq!(
+            count_non_white(&side2, w, h, 0, 380),
+            0,
+            "side 2 left half must be blank (blank page)"
+        );
+        assert!(
+            count_non_white(&side2, w, h, 400, 790) > 0,
+            "side 2 right half must contain page 3"
+        );
+
+        // Side 3: pages 4 (left, creep-shifted to x=12) and 5 (right, x=384).
+        let (_, _, side3) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 3, 72.0)
+                .expect("render booklet side 3");
+        assert!(
+            count_non_white(&side3, w, h, 0, 380) > 0,
+            "side 3 creep-shifted left page missing"
+        );
+        assert!(
+            count_non_white(&side3, w, h, 400, 790) > 0,
+            "side 3 right page missing"
+        );
+
+        // End-to-end default (raster) N-up export in Booklet mode: four sides,
+        // sheet-sized boxes and valid xref; progress is reported per side.
+        let mut export_settings = settings;
+        export_settings.print_dpi = 150.0;
+        let cancel = AtomicBool::new(false);
+        let mut calls: Vec<(usize, usize, String)> = Vec::new();
+        let pdf = build_nup_pdf_stream_with_options(
+            &doc,
+            &export_settings,
+            &PdfExportOptions::default(),
+            &cancel,
+            &mut |cur, total, stage| calls.push((cur, total, stage.to_string())),
+        )
+        .expect("raster booklet PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(
+            text.matches("/Type /Page ").count(),
+            4,
+            "booklet must export one page per side"
+        );
+        assert!(
+            text.contains("/MediaBox [0 0 792.00 612.00]"),
+            "booklet sheet box missing"
+        );
+        assert!(
+            text.contains("/TrimBox [0.00 0.00 792.00 612.00]"),
+            "booklet trim must equal sheet"
+        );
+        assert!(
+            text.contains("/Filter /DCTDecode"),
+            "default Windows booklet export must be raster"
+        );
+        assert_eq!(calls.len(), 6, "start + 4 sides + finalize");
+        assert_eq!(calls[0], (0, 4, "Preparing PDF".to_string()));
+        assert_eq!(calls[1], (1, 4, "Rendering sheets".to_string()));
+        assert_eq!(calls[5], (4, 4, "Finalizing PDF".to_string()));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_jpeg_quality_option_changes_pdf_bytes() {
+        let doc = text_page_doc(
+            PageFormat::Custom {
+                width_pt: 200.0,
+                height_pt: 200.0,
+            },
+            1,
+            "PAGE {#page}",
+        );
+        let cancel = AtomicBool::new(false);
+        let low_opts = PdfExportOptions {
+            jpeg_quality: Some(10),
+            ..Default::default()
+        };
+        let high_opts = PdfExportOptions {
+            jpeg_quality: Some(100),
+            ..Default::default()
+        };
+        let low = build_pdf_stream_with_options(
+            &doc,
+            false,
+            150.0,
+            &low_opts,
+            &cancel,
+            &mut |_, _, _| {},
+        )
+        .expect("low-quality raster PDF");
+        let high = build_pdf_stream_with_options(
+            &doc,
+            false,
+            150.0,
+            &high_opts,
+            &cancel,
+            &mut |_, _, _| {},
+        )
+        .expect("high-quality raster PDF");
+        assert_valid_pdf(&low);
+        assert_valid_pdf(&high);
+        assert_ne!(
+            low, high,
+            "JPEG quality option must change the generated PDF bytes"
+        );
+        assert!(
+            high.len() > low.len(),
+            "quality 100 PDF ({} bytes) should exceed quality 10 ({} bytes)",
+            high.len(),
+            low.len()
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // v1.3 follow-up: shared text layout in raster/vector export.
+    // ---------------------------------------------------------------------
+
+    fn build_vector_pdf(doc: &PublisherDocument) -> Vec<u8> {
+        let opts = PdfExportOptions {
+            vector: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        build_pdf_stream_with_options(doc, false, 300.0, &opts, &cancel, &mut noop)
+            .expect("vector PDF")
+    }
+
+    #[test]
+    fn shared_text_layout_helpers_and_base14_measurer_follow_core() {
+        // Base-14 estimate tables and key widths.
+        assert_eq!(PDF_TIMES_R.len(), 95);
+        assert_eq!(PDF_TIMES_B.len(), 95);
+        let sans = Base14TextMeasurer {
+            family: VectorFontFamily::Sans,
+            bold: false,
+        };
+        let sans_bold = Base14TextMeasurer {
+            family: VectorFontFamily::Sans,
+            bold: true,
+        };
+        let serif = Base14TextMeasurer {
+            family: VectorFontFamily::Serif,
+            bold: false,
+        };
+        let serif_bold = Base14TextMeasurer {
+            family: VectorFontFamily::Serif,
+            bold: true,
+        };
+        let mono = Base14TextMeasurer {
+            family: VectorFontFamily::Mono,
+            bold: false,
+        };
+        assert!(
+            (sans.measure_width("M", 10.0) - 8.33).abs() < 1e-3,
+            "Helvetica M"
+        );
+        assert!(
+            (sans.measure_width(" ", 10.0) - 2.78).abs() < 1e-3,
+            "Helvetica space"
+        );
+        assert!(
+            (sans_bold.measure_width("M", 10.0) - 8.33).abs() < 1e-3,
+            "Helvetica-Bold M"
+        );
+        assert!(
+            (serif.measure_width("M", 10.0) - 8.89).abs() < 1e-3,
+            "Times-Roman M"
+        );
+        assert!(
+            (serif_bold.measure_width("M", 10.0) - 9.44).abs() < 1e-3,
+            "Times-Bold M"
+        );
+        assert!(
+            (mono.measure_width("abcd", 10.0) - 24.0).abs() < 1e-3,
+            "Courier 600/1000"
+        );
+        assert_eq!(sans.measure_width("", 10.0), 0.0);
+        assert_eq!(sans.measure_width("M", f32::NAN), 0.0);
+        assert_eq!(sans.measure_width("M", 0.0), 0.0);
+        assert_eq!(
+            vector_font_family("Times New Roman"),
+            VectorFontFamily::Serif
+        );
+        assert_eq!(vector_font_family("Consolas"), VectorFontFamily::Mono);
+        assert_eq!(vector_font_family("Segoe UI"), VectorFontFamily::Sans);
+        assert_eq!(
+            vector_font_family("Times New Roman Mono"),
+            VectorFontFamily::Serif
+        );
+        assert_eq!(vector_font_tag(VectorFontFamily::Sans, false, false), "/F1");
+        assert_eq!(vector_font_tag(VectorFontFamily::Serif, true, true), "/F8");
+        assert_eq!(vector_font_tag(VectorFontFamily::Mono, true, true), "/F12");
+
+        // Known frame: 100x40, padding [2,3,4,5] -> content 92x34; 2 columns,
+        // gutter 10 -> column width 41; 10pt/1.0 line height -> 3 lines/column.
+        let measurer = Base14TextMeasurer {
+            family: VectorFontFamily::Sans,
+            bold: false,
+        };
+        let input = TextLayoutInput {
+            text: "aa\nbb\ncc\ndd\nee\nff\ngg",
+            frame_width: 100.0,
+            frame_height: 40.0,
+            padding_pt: [2.0, 3.0, 4.0, 5.0],
+            columns: 2,
+            column_gutter_pt: 10.0,
+            font_size: 10.0,
+            line_height_factor: 1.0,
+            auto_shrink: false,
+        };
+        let (result, meta) = layout_text_with_meta(&input, &measurer);
+        let texts: Vec<&str> = result.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, vec!["aa", "bb", "cc", "dd", "ee", "ff", "gg"]);
+        assert_eq!(result.total_lines, 7);
+        assert_eq!(result.max_lines, 6);
+        assert!(
+            result.overflow,
+            "7 lines in a 6-line frame must report overflow"
+        );
+        assert_eq!(meta.len(), 7);
+        let expected: [(usize, f32, f32); 7] = [
+            (0, 5.0, 2.0),
+            (0, 5.0, 12.0),
+            (0, 5.0, 22.0),
+            (1, 56.0, 2.0),
+            (1, 56.0, 12.0),
+            (1, 56.0, 22.0),
+            (1, 56.0, 32.0),
+        ];
+        for (line, &(col, x, y)) in result.lines.iter().zip(expected.iter()) {
+            assert_eq!(line.column, col, "column for {:?}", line.text);
+            assert!(
+                (line.x - x).abs() < 1e-3,
+                "x for {:?}: {}",
+                line.text,
+                line.x
+            );
+            assert!(
+                (line.y - y).abs() < 1e-3,
+                "y for {:?}: {}",
+                line.text,
+                line.y
+            );
+            assert!((line.line_height - 10.0).abs() < 1e-3);
+        }
+        let heights = text_column_heights(&result.lines, 2, 2.0);
+        assert!((heights[0] - 30.0).abs() < 1e-3);
+        assert!((heights[1] - 40.0).abs() < 1e-3);
+        assert_eq!(text_vertical_shift(VerticalAlign::Top, 34.0, 30.0), 0.0);
+        assert_eq!(text_vertical_shift(VerticalAlign::Center, 34.0, 30.0), 2.0);
+        assert_eq!(text_vertical_shift(VerticalAlign::Bottom, 34.0, 20.0), 14.0);
+        assert_eq!(
+            text_vertical_shift(VerticalAlign::Center, 34.0, 40.0),
+            0.0,
+            "overflow pins to top"
+        );
+        assert_eq!(text_align_offset(HorizontalAlign::Left, 60.0, 22.24), 0.0);
+        assert_eq!(
+            text_align_offset(HorizontalAlign::Justified, 60.0, 22.24),
+            0.0
+        );
+        assert!((text_align_offset(HorizontalAlign::Center, 60.0, 22.24) - 18.88).abs() < 1e-3);
+        assert!((text_align_offset(HorizontalAlign::Right, 60.0, 22.24) - 37.76).abs() < 1e-3);
+        // Line wider than its column follows canvas semantics (negative offset, no clamp).
+        assert!((text_align_offset(HorizontalAlign::Right, 40.0, 100.0) + 60.0).abs() < 1e-3);
+
+        // Auto-shrink: "hello world" is 4.946 em wide in Helvetica. Frame width
+        // 90 => fitted size ~18.2pt, one line; at 20pt it wraps and overflows
+        // the 20pt-tall frame. This exercises the shared min-size/binary search.
+        let auto_input = TextLayoutInput {
+            text: "hello world",
+            frame_width: 90.0,
+            frame_height: 20.0,
+            padding_pt: [0.0; 4],
+            columns: 1,
+            column_gutter_pt: 0.0,
+            font_size: 20.0,
+            line_height_factor: 1.0,
+            auto_shrink: true,
+        };
+        let (auto, auto_meta) = layout_text_with_meta(&auto_input, &measurer);
+        assert!(!auto.overflow);
+        assert_eq!(auto.total_lines, 1);
+        assert!(
+            auto.font_size > 18.0 && auto.font_size < 18.3,
+            "fitted size {}",
+            auto.font_size
+        );
+        assert!(auto.lines[0].width <= 90.0 + 0.01);
+        assert_eq!(auto_meta.len(), 1);
+        assert!(auto_meta[0].is_last_in_paragraph);
+
+        // Justified consumer helpers mirror the canvas rules.
+        let measure = |t: &str| t.chars().count() as f32 * 5.0;
+        assert_eq!(
+            justify_line_words("aa bb cc", 61.0, measure).unwrap(),
+            vec![
+                ("aa".to_string(), 0.0),
+                ("bb".to_string(), 25.5),
+                ("cc".to_string(), 51.0)
+            ]
+        );
+        assert_eq!(
+            justify_line_words("  aa bb", 40.0, measure).unwrap(),
+            vec![("aa".to_string(), 10.0), ("bb".to_string(), 30.0)]
+        );
+        assert!(justify_line_words("word", 100.0, measure).is_none());
+        assert!(justify_line_words("aa bb", 25.0, measure).is_none());
+        assert!(justify_line_words("", 100.0, measure).is_none());
+
+        let line = |text: &str, column: usize, y: f32, width: f32| TextLayoutLine {
+            text: text.to_string(),
+            column,
+            x: 0.0,
+            y,
+            width,
+            line_height: 10.0,
+        };
+        let flags_lines = vec![
+            line("aa bb", 0, 0.0, 40.0),
+            line("cc", 0, 10.0, 20.0),
+            line("dd ee", 1, 0.0, 40.0),
+            line("ff", 1, 10.0, 10.0),
+        ];
+        let flags_meta = vec![
+            LineMeta {
+                paragraph: 0,
+                is_last_in_paragraph: false,
+            },
+            LineMeta {
+                paragraph: 0,
+                is_last_in_paragraph: true,
+            },
+            LineMeta {
+                paragraph: 1,
+                is_last_in_paragraph: false,
+            },
+            LineMeta {
+                paragraph: 1,
+                is_last_in_paragraph: true,
+            },
+        ];
+        assert_eq!(
+            justified_line_flags(&flags_lines, &flags_meta, 2, 50.0),
+            vec![true, false, true, false]
+        );
+        // Full-width lines and single-word lines are never stretched.
+        let full_lines = vec![line("aa bb", 0, 0.0, 50.0), line("cc", 0, 10.0, 20.0)];
+        assert_eq!(
+            justified_line_flags(&full_lines, &flags_meta[..2], 1, 50.0),
+            vec![false, false]
+        );
+    }
+
+    #[test]
+    fn vector_text_uses_shared_layout_alignment_justification_and_auto_shrink() {
+        // Justified: Helvetica 20pt "aa bb" is 50.04pt wide in a 60pt column,
+        // so the line stretches "bb" to x=37.76 (frame x=100 -> 137.76); "cc"
+        // wraps to the second line. Frame is at y=100, h=60 on 792pt Letter, so
+        // baseline 0 is 676.40 and baseline 1 is 656.40.
+        let style = TextStyle {
+            font_size: 20.0,
+            line_height_factor: 1.0,
+            align: HorizontalAlign::Justified,
+            ..TextStyle::default()
+        };
+        let doc = single_text_frame_doc(
+            PageFormat::LetterPortrait,
+            "aa bb cc",
+            100.0,
+            100.0,
+            60.0,
+            60.0,
+            style,
+        );
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(
+            text.contains("(aa) Tj") && text.contains("(bb) Tj") && text.contains("(cc) Tj"),
+            "word runs:\n{}",
+            text
+        );
+        assert!(
+            !text.contains("(aa bb) Tj"),
+            "justified line should be drawn word-by-word"
+        );
+        assert!(
+            text.contains("100.00 676.40 Td"),
+            "first word expected at frame left:\n{}",
+            text
+        );
+        assert!(
+            text.contains("137.76 676.40 Td"),
+            "stretched second word expected at 137.76:\n{}",
+            text
+        );
+        assert!(
+            text.contains("100.00 656.40 Td"),
+            "wrapped second line expected on row 1:\n{}",
+            text
+        );
+
+        // Center alignment: slack (60 - 22.24)/2 = 18.88 -> x=118.88.
+        let center_style = TextStyle {
+            font_size: 20.0,
+            line_height_factor: 1.0,
+            align: HorizontalAlign::Center,
+            ..TextStyle::default()
+        };
+        let center = single_text_frame_doc(
+            PageFormat::LetterPortrait,
+            "aa",
+            100.0,
+            100.0,
+            60.0,
+            60.0,
+            center_style,
+        );
+        let center_text = String::from_utf8_lossy(&build_vector_pdf(&center)).into_owned();
+        assert!(
+            center_text.contains("118.88 676.40 Td"),
+            "center alignment:\n{}",
+            center_text
+        );
+
+        // Right alignment: slack 37.76 -> x=137.76.
+        let right_style = TextStyle {
+            font_size: 20.0,
+            line_height_factor: 1.0,
+            align: HorizontalAlign::Right,
+            ..TextStyle::default()
+        };
+        let right = single_text_frame_doc(
+            PageFormat::LetterPortrait,
+            "aa",
+            100.0,
+            100.0,
+            60.0,
+            60.0,
+            right_style,
+        );
+        let right_text = String::from_utf8_lossy(&build_vector_pdf(&right)).into_owned();
+        assert!(
+            right_text.contains("137.76 676.40 Td"),
+            "right alignment:\n{}",
+            right_text
+        );
+
+        // Vertical center: two 20pt rows use 40 of 60pt content -> 10pt shift,
+        // so the first baseline is 666.40 (and the second 646.40).
+        let mut vertical = single_text_frame_doc(
+            PageFormat::LetterPortrait,
+            "aa\nbb",
+            100.0,
+            100.0,
+            60.0,
+            60.0,
+            TextStyle {
+                font_size: 20.0,
+                line_height_factor: 1.0,
+                ..TextStyle::default()
+            },
+        );
+        if let Some(elem) = vertical.pages[0].elements.get_mut(&1) {
+            if let ElementPayload::TextFrame { vertical_align, .. } = &mut elem.payload {
+                *vertical_align = VerticalAlign::Center;
+            }
+        }
+        let vertical_text = String::from_utf8_lossy(&build_vector_pdf(&vertical)).into_owned();
+        assert!(
+            vertical_text.contains("100.00 666.40 Td"),
+            "vertical center:\n{}",
+            vertical_text
+        );
+        assert!(
+            vertical_text.contains("100.00 646.40 Td"),
+            "vertical center second row:\n{}",
+            vertical_text
+        );
+
+        // Auto-shrink: "hello world" at 20pt needs 98.92pt; in a 90x20 frame
+        // the shared core fits it on one line at ~18.2pt.
+        let shrink_style = TextStyle {
+            font_size: 20.0,
+            line_height_factor: 1.0,
+            auto_shrink_to_fit: true,
+            ..TextStyle::default()
+        };
+        let shrink = single_text_frame_doc(
+            PageFormat::LetterPortrait,
+            "hello world",
+            100.0,
+            100.0,
+            90.0,
+            20.0,
+            shrink_style,
+        );
+        let shrink_pdf = build_vector_pdf(&shrink);
+        assert_valid_pdf(&shrink_pdf);
+        let shrink_text = String::from_utf8_lossy(&shrink_pdf);
+        assert!(
+            shrink_text.contains("(hello world) Tj"),
+            "shared auto-shrink should keep one line:\n{}",
+            shrink_text
+        );
+        assert!(
+            !shrink_text.contains("(hello) Tj"),
+            "auto-shrink must not leave two lines"
+        );
+        assert!(
+            !shrink_text.contains("/F1 20.00 Tf"),
+            "auto-shrink must reduce font size:\n{}",
+            shrink_text
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn gdi_text_measurer_measures_with_selected_font_and_falls_back() {
+        assert!(
+            ensure_gdiplus_started(),
+            "GDI+ must start for raster text measurement"
+        );
+        unsafe {
+            assert!(
+                GdipTextMeasurer::new(std::ptr::null_mut(), 0).is_none(),
+                "missing family must report no measurer"
+            );
+            // Missing names resolve through create_font_family's Segoe UI/Arial fallback.
+            let family = NativePageRasterizer::create_font_family("No Such Export Font 123")
+                .expect("font family fallback (Segoe UI/Arial) should resolve");
+            let measurer =
+                GdipTextMeasurer::new(family, 0).expect("GDI+ measurer should construct");
+            assert_eq!(measurer.measure_width("", 20.0), 0.0);
+            let narrow = measurer.measure_width("iiii", 20.0);
+            let wide = measurer.measure_width("WWWW", 20.0);
+            assert!(
+                narrow > 0.0 && wide > narrow * 1.5,
+                "GDI+ widths narrow={} wide={}",
+                narrow,
+                wide
+            );
+            let at10 = measurer.measure_width("Hello", 10.0);
+            let at20 = measurer.measure_width("Hello", 20.0);
+            assert!(at10 > 0.0);
+            assert!(
+                at20 > at10 * 1.7 && at20 < at10 * 2.3,
+                "GDI+ width should scale with font size: 10pt={} 20pt={}",
+                at10,
+                at20
+            );
+            assert_eq!(measurer.measure_width("Hello", f32::NAN), 0.0);
+
+            // The same adapter drives the shared core for raster auto-shrink:
+            // 20pt "Hello world" is wider than 90pt, so the fitted size must
+            // drop and still fit on one line in a 20pt-tall frame.
+            let input = TextLayoutInput {
+                text: "Hello world",
+                frame_width: 90.0,
+                frame_height: 20.0,
+                padding_pt: [0.0; 4],
+                columns: 1,
+                column_gutter_pt: 0.0,
+                font_size: 20.0,
+                line_height_factor: 1.0,
+                auto_shrink: true,
+            };
+            let layout = layout_text_with_meta(&input, &measurer).0;
+            assert!(
+                !layout.overflow,
+                "GDI+ auto-shrink should fit Hello world in 90x20"
+            );
+            assert_eq!(layout.total_lines, 1);
+            assert!(
+                layout.font_size < 20.0 && layout.font_size >= 5.0,
+                "fitted {}",
+                layout.font_size
+            );
+            assert!(layout.lines[0].width <= 90.0 + 0.5);
+            drop(measurer);
+            GdipDeleteFontFamily(family);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_raster_text_clips_to_frame_with_shared_layout() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::Custom {
+            width_pt: 300.0,
+            height_pt: 200.0,
+        });
+        let style = TextStyle {
+            font_size: 20.0,
+            line_height_factor: 1.0,
+            ..TextStyle::default()
+        };
+        let elem = text_frame_element(
+            1,
+            "AAAA BBBB CCCC DDDD EEEE FFFF GGGG",
+            80.0,
+            60.0,
+            80.0,
+            30.0,
+            style,
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [2.0; 4],
+        );
+        doc.pages[0].elements.insert(elem.id, elem);
+        let (w, h, rgb) = NativePageRasterizer::render_page_layout_to_rgb(&doc, 0, 72.0)
+            .expect("raster text page");
+        assert_eq!((w, h), (300, 200));
+        // Content clip is x=82..158, y=62..88; text must stay inside it.
+        assert!(
+            count_non_white_rect(&rgb, w, h, 82, 158, 62, 88) > 0,
+            "shared-layout text should be visible inside the frame content rect"
+        );
+        assert_eq!(
+            count_non_white_rect(&rgb, w, h, 0, 300, 0, 60),
+            0,
+            "no text may spill above the frame"
+        );
+        assert_eq!(
+            count_non_white_rect(&rgb, w, h, 0, 80, 0, 200),
+            0,
+            "no text may spill left of the frame"
+        );
+        assert_eq!(
+            count_non_white_rect(&rgb, w, h, 160, 300, 0, 200),
+            0,
+            "no text may spill right of the frame"
+        );
+        assert_eq!(
+            count_non_white_rect(&rgb, w, h, 0, 300, 90, 200),
+            0,
+            "overflow lines must be clipped below the frame"
+        );
+    }
+}

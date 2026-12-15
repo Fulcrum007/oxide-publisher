@@ -66,6 +66,10 @@ const MAX_TILE_GAP_PT: f32 = 1_000.0;
 const MIN_PRINT_DPI: f32 = 150.0;
 const MAX_PRINT_DPI: f32 = 600.0;
 const MAX_START_ROW_COL: usize = 64;
+/// Maximum booklet creep compensation accepted from a file/UI (1 inch).
+const MAX_BOOKLET_CREEP_PT: f32 = 72.0;
+/// Maximum number of elements accepted from a single external clipboard payload.
+pub const MAX_PASTED_ELEMENTS: usize = 1_000;
 
 // ---------------------------------------------------------------------------
 // Small clamping / default helpers shared by repair, validation and layout.
@@ -80,23 +84,55 @@ fn clamp_num(value: f32, min: f32, max: f32) -> f32 {
 }
 
 fn finite_or(value: f32, fallback: f32) -> f32 {
-    if value.is_finite() { value } else { fallback }
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
 }
 
-fn default_true() -> bool { true }
-fn default_bleed_pt() -> f32 { DEFAULT_BLEED_PT }
-fn default_page_width_pt() -> f32 { 612.0 }
-fn default_page_height_pt() -> f32 { 792.0 }
-fn default_schema_version() -> u32 { CURRENT_SCHEMA_VERSION }
-fn default_element_opacity() -> f32 { 1.0 }
-fn default_element_layer_id() -> u8 { 1 }
-fn default_text_columns() -> usize { 1 }
-fn default_padding_pt() -> [f32; 4] { [0.0; 4] }
-fn default_table_dim() -> usize { 1 }
-fn default_table_padding_pt() -> f32 { 4.0 }
-fn default_table_border_width() -> f32 { 1.0 }
-fn default_table_border_color() -> [u8; 4] { [60, 60, 60, 255] }
-fn default_effective_dpi() -> u32 { 300 }
+fn default_true() -> bool {
+    true
+}
+fn default_bleed_pt() -> f32 {
+    DEFAULT_BLEED_PT
+}
+fn default_page_width_pt() -> f32 {
+    612.0
+}
+fn default_page_height_pt() -> f32 {
+    792.0
+}
+fn default_schema_version() -> u32 {
+    CURRENT_SCHEMA_VERSION
+}
+fn default_element_opacity() -> f32 {
+    1.0
+}
+fn default_element_layer_id() -> u8 {
+    1
+}
+fn default_text_columns() -> usize {
+    1
+}
+fn default_padding_pt() -> [f32; 4] {
+    [0.0; 4]
+}
+fn default_table_dim() -> usize {
+    1
+}
+fn default_table_padding_pt() -> f32 {
+    4.0
+}
+fn default_table_border_width() -> f32 {
+    1.0
+}
+fn default_table_border_color() -> [u8; 4] {
+    [60, 60, 60, 255]
+}
+fn default_effective_dpi() -> u32 {
+    300
+}
 
 fn sanitize_page_range_text(raw: &str) -> String {
     let trimmed = raw.trim_end_matches('\0');
@@ -109,7 +145,10 @@ fn sanitize_page_range_text(raw: &str) -> String {
 /// Clamp a document/sheet paper format. `Custom` dimensions are coerced to a printable range.
 fn clamp_page_format(format: PageFormat) -> PageFormat {
     match format {
-        PageFormat::Custom { width_pt, height_pt } => PageFormat::Custom {
+        PageFormat::Custom {
+            width_pt,
+            height_pt,
+        } => PageFormat::Custom {
             width_pt: clamp_num(width_pt, MIN_PAGE_DIM_PT, MAX_PAGE_DIM_PT),
             height_pt: clamp_num(height_pt, MIN_PAGE_DIM_PT, MAX_PAGE_DIM_PT),
         },
@@ -168,12 +207,19 @@ impl PageFormat {
             Self::Tabloid => egui::vec2(792.0_f32, 1224.0_f32),
             Self::BusinessCardUS => egui::vec2(252.0_f32, 144.0_f32),
             Self::VehicleDecal => egui::vec2(324.0_f32, 288.0_f32), // 4.5 × 4.0 in
-            Self::Custom { width_pt, height_pt } => egui::vec2(width_pt, height_pt),
+            Self::Custom {
+                width_pt,
+                height_pt,
+            } => egui::vec2(width_pt, height_pt),
         }
     }
 
     pub fn normalize_standard(self) -> Self {
-        let Self::Custom { width_pt, height_pt } = self else {
+        let Self::Custom {
+            width_pt,
+            height_pt,
+        } = self
+        else {
             return self;
         };
         let candidates = [
@@ -213,7 +259,10 @@ impl PageFormat {
             Self::Tabloid => "Tabloid (11 × 17 in)".to_string(),
             Self::BusinessCardUS => "US Calling Card (3.5 × 2.0 in)".to_string(),
             Self::VehicleDecal => "Delivery Vehicle Decal (4.5 × 4.0 in)".to_string(),
-            Self::Custom { width_pt, height_pt } => {
+            Self::Custom {
+                width_pt,
+                height_pt,
+            } => {
                 let w_in = width_pt / POINTS_PER_INCH;
                 let h_in = height_pt / POINTS_PER_INCH;
                 if (w_in - 8.5).abs() < 0.05 && (h_in - 13.0).abs() < 0.05 {
@@ -478,7 +527,11 @@ impl StrokeStyle {
         self.dash_pattern = pat;
         self.dashed = matches!(
             pat,
-            DashPattern::Dash | DashPattern::DashDot | DashPattern::LongDash | DashPattern::LongDashDot | DashPattern::LongDashDotDot
+            DashPattern::Dash
+                | DashPattern::DashDot
+                | DashPattern::LongDash
+                | DashPattern::LongDashDot
+                | DashPattern::LongDashDotDot
         );
         self.dotted = matches!(pat, DashPattern::RoundDot | DashPattern::SquareDot);
     }
@@ -496,13 +549,37 @@ impl Default for StrokeStyle {
     }
 }
 
-pub fn rounded_rect_points(r: egui::Rect, radius: f32, rot_pt: &impl Fn(egui::Pos2) -> egui::Pos2) -> Vec<egui::Pos2> {
+pub fn rounded_rect_points(
+    r: egui::Rect,
+    radius: f32,
+    rot_pt: &impl Fn(egui::Pos2) -> egui::Pos2,
+) -> Vec<egui::Pos2> {
     let mut pts = Vec::with_capacity(36);
     let corners = [
-        (r.right() - radius, r.top() + radius, -std::f32::consts::FRAC_PI_2, 0.0_f32),
-        (r.right() - radius, r.bottom() - radius, 0.0_f32, std::f32::consts::FRAC_PI_2),
-        (r.left() + radius, r.bottom() - radius, std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
-        (r.left() + radius, r.top() + radius, std::f32::consts::PI, 3.0_f32 * std::f32::consts::FRAC_PI_2),
+        (
+            r.right() - radius,
+            r.top() + radius,
+            -std::f32::consts::FRAC_PI_2,
+            0.0_f32,
+        ),
+        (
+            r.right() - radius,
+            r.bottom() - radius,
+            0.0_f32,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            r.left() + radius,
+            r.bottom() - radius,
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+        (
+            r.left() + radius,
+            r.top() + radius,
+            std::f32::consts::PI,
+            3.0_f32 * std::f32::consts::FRAC_PI_2,
+        ),
     ];
     for (cx, cy, a_start, a_end) in corners {
         for s in 0..=8 {
@@ -561,7 +638,11 @@ pub fn paint_styled_polyline(
                 let a = p0 + dir * dist;
                 let b = p0 + dir * (dist + step);
                 if is_round_dot {
-                    painter.circle_filled((a.to_vec2() + b.to_vec2()).to_pos2() * 0.5_f32, stroke.width * 0.55_f32, stroke.color);
+                    painter.circle_filled(
+                        (a.to_vec2() + b.to_vec2()).to_pos2() * 0.5_f32,
+                        stroke.width * 0.55_f32,
+                        stroke.color,
+                    );
                 } else {
                     painter.line_segment([a, b], stroke);
                 }
@@ -587,7 +668,11 @@ pub fn paint_styled_polygon(
         painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
     } else {
         if fill != egui::Color32::TRANSPARENT {
-            painter.add(egui::Shape::convex_polygon(pts.clone(), fill, egui::Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(
+                pts.clone(),
+                fill,
+                egui::Stroke::NONE,
+            ));
         }
         paint_styled_polyline(painter, &pts, true, stroke, pattern);
     }
@@ -621,16 +706,29 @@ pub fn paint_gradient_polygon(
         let nx = lx * inv_w;
         let ny = ly * inv_h;
         let u = ((nx * dx + ny * dy) + 0.5_f32).clamp(0.0_f32, 1.0_f32);
-        let r = (start_color[0] as f32 + (end_color[0] as f32 - start_color[0] as f32) * u).round() as u8;
-        let g = (start_color[1] as f32 + (end_color[1] as f32 - start_color[1] as f32) * u).round() as u8;
-        let b = (start_color[2] as f32 + (end_color[2] as f32 - start_color[2] as f32) * u).round() as u8;
-        let a = ((start_color[3] as f32 + (end_color[3] as f32 - start_color[3] as f32) * u) * opacity).round() as u8;
+        let r = (start_color[0] as f32 + (end_color[0] as f32 - start_color[0] as f32) * u).round()
+            as u8;
+        let g = (start_color[1] as f32 + (end_color[1] as f32 - start_color[1] as f32) * u).round()
+            as u8;
+        let b = (start_color[2] as f32 + (end_color[2] as f32 - start_color[2] as f32) * u).round()
+            as u8;
+        let a = ((start_color[3] as f32 + (end_color[3] as f32 - start_color[3] as f32) * u)
+            * opacity)
+            .round() as u8;
         egui::Color32::from_rgba_unmultiplied(r, g, b, a)
     };
     let mut mesh = egui::Mesh::default();
-    mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: egui::epaint::WHITE_UV, color: color_at(center) });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: egui::epaint::WHITE_UV,
+        color: color_at(center),
+    });
     for &p in pts {
-        mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: egui::epaint::WHITE_UV, color: color_at(p) });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: p,
+            uv: egui::epaint::WHITE_UV,
+            color: color_at(p),
+        });
     }
     let n = pts.len() as u32;
     for i in 0..n {
@@ -648,19 +746,26 @@ pub fn draw_dash_pattern_picker(ui: &mut egui::Ui, _id_salt: &str, stroke: &mut 
         ui.separator();
         for pat in DashPattern::ALL {
             let is_sel = cur == pat;
-            let (row_rect, resp) = ui.allocate_exact_size(egui::vec2(205.0_f32, 22.0_f32), egui::Sense::click());
+            let (row_rect, resp) =
+                ui.allocate_exact_size(egui::vec2(205.0_f32, 22.0_f32), egui::Sense::click());
             if is_sel {
-                ui.painter().rect_filled(row_rect, 3.0_f32, ui.visuals().selection.bg_fill);
-                ui.painter().rect_stroke(row_rect, 3.0_f32, ui.visuals().selection.stroke);
+                ui.painter()
+                    .rect_filled(row_rect, 3.0_f32, ui.visuals().selection.bg_fill);
+                ui.painter()
+                    .rect_stroke(row_rect, 3.0_f32, ui.visuals().selection.stroke);
             } else if resp.hovered() {
-                ui.painter().rect_filled(row_rect, 3.0_f32, ui.visuals().widgets.hovered.bg_fill);
+                ui.painter()
+                    .rect_filled(row_rect, 3.0_f32, ui.visuals().widgets.hovered.bg_fill);
             }
             let y_mid = row_rect.center().y;
             let line_col = ui.visuals().text_color();
             let preview_stroke = egui::Stroke::new(2.0_f32, line_col);
             paint_styled_polyline(
                 ui.painter(),
-                &[egui::pos2(row_rect.left() + 8.0_f32, y_mid), egui::pos2(row_rect.left() + 100.0_f32, y_mid)],
+                &[
+                    egui::pos2(row_rect.left() + 8.0_f32, y_mid),
+                    egui::pos2(row_rect.left() + 100.0_f32, y_mid),
+                ],
                 false,
                 preview_stroke,
                 pat,
@@ -842,7 +947,12 @@ pub struct ImageCrop {
 
 impl Default for ImageCrop {
     fn default() -> Self {
-        Self { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 }
+        Self {
+            left: 0.0,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        }
     }
 }
 
@@ -926,21 +1036,20 @@ pub enum ElementPayload {
     },
 }
 
-
 // ============================================================================
 // 3B. DYNAMIC AUTOMATIC PAGE & SERIAL NUMBERING ENGINE (Publisher # Page Tool)
 // ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageNumberFormat {
-    Decimal,       // 1, 2, 3...
-    ZeroPadded2,   // 01, 02, 03...
-    ZeroPadded3,   // 001, 002, 003...
-    ZeroPadded4,   // 0001, 0002, 0003...
-    ZeroPadded5,   // 00001, 00002... (Matches dv-stickers 00720!)
-    RomanLower,    // i, ii, iii...
-    RomanUpper,    // I, II, III...
-    AlphaUpper,    // A, B, C...
+    Decimal,     // 1, 2, 3...
+    ZeroPadded2, // 01, 02, 03...
+    ZeroPadded3, // 001, 002, 003...
+    ZeroPadded4, // 0001, 0002, 0003...
+    ZeroPadded5, // 00001, 00002... (Matches dv-stickers 00720!)
+    RomanLower,  // i, ii, iii...
+    RomanUpper,  // I, II, III...
+    AlphaUpper,  // A, B, C...
 }
 
 impl PageNumberFormat {
@@ -972,7 +1081,9 @@ impl PageNumberFormat {
 }
 
 pub fn to_roman_upper(mut n: u32) -> String {
-    if n == 0 { return "0".into(); }
+    if n == 0 {
+        return "0".into();
+    }
     // Guard against huge values: the greedy algorithm would otherwise emit roughly n/1000 'M'
     // characters (a u32::MAX value would try to build a ~4 GB string). Above the largest
     // "practical" Roman numeral we fall back to a plain decimal representation.
@@ -980,9 +1091,19 @@ pub fn to_roman_upper(mut n: u32) -> String {
         return n.to_string();
     }
     let val_sym = [
-        (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
-        (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
-        (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
     ];
     let mut s = String::new();
     for &(v, sym) in &val_sym {
@@ -999,13 +1120,17 @@ pub fn to_roman_lower(n: u32) -> String {
 }
 
 pub fn to_alpha_upper(n: u32) -> String {
-    if n == 0 { return "A".into(); }
+    if n == 0 {
+        return "A".into();
+    }
     let mut num = n - 1;
     let mut s = String::new();
     loop {
         let rem = num % 26;
         s.insert(0, (b'A' + rem as u8) as char);
-        if num < 26 { break; }
+        if num < 26 {
+            break;
+        }
         num = (num / 26) - 1;
     }
     s
@@ -1058,7 +1183,10 @@ pub struct LayoutElement {
 
 impl LayoutElement {
     pub fn rect(&self) -> egui::Rect {
-        egui::Rect::from_min_size(egui::pos2(self.x, self.y), egui::vec2(self.width, self.height))
+        egui::Rect::from_min_size(
+            egui::pos2(self.x, self.y),
+            egui::vec2(self.width, self.height),
+        )
     }
 
     pub fn rotated_aabb(&self) -> egui::Rect {
@@ -1074,7 +1202,12 @@ impl LayoutElement {
             let dy = p.y - c.y;
             egui::pos2(c.x + dx * cos - dy * sin, c.y + dx * sin + dy * cos)
         };
-        let corners = [rot(r.left_top()), rot(r.right_top()), rot(r.right_bottom()), rot(r.left_bottom())];
+        let corners = [
+            rot(r.left_top()),
+            rot(r.right_top()),
+            rot(r.right_bottom()),
+            rot(r.left_bottom()),
+        ];
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
@@ -1150,7 +1283,10 @@ pub struct UserGuideLine {
 
 impl Default for UserGuideLine {
     fn default() -> Self {
-        Self { orientation: GuideOrientation::Horizontal, position_pt: 0.0 }
+        Self {
+            orientation: GuideOrientation::Horizontal,
+            position_pt: 0.0,
+        }
     }
 }
 
@@ -1192,25 +1328,15 @@ pub struct PreflightIssue {
     pub is_master: bool,
 }
 
-/// Estimate wrapped line count for a text frame using the same rough metrics as the preflight
-/// engine (55% average glyph advance, clamped line height). Saturating math, single pass.
-fn estimate_wrapped_lines(text: &str, chars_per_line: usize) -> usize {
-    let cpl = chars_per_line.max(1);
-    text.split('\n')
-        .map(|line| {
-            let len = line.chars().count();
-            if len == 0 {
-                1
-            } else {
-                len.saturating_add(cpl - 1) / cpl
-            }
-        })
-        .fold(0usize, |acc, lines| acc.saturating_add(lines))
-}
-
 /// Effective print resolution of an image placed in a frame, mirroring `calculate_effective_dpi`
 /// in win32_media.rs (cropped pixel dimensions divided by physical frame size in inches).
-fn effective_image_dpi(orig_w: usize, orig_h: usize, frame_w: f32, frame_h: f32, crop: &ImageCrop) -> u32 {
+fn effective_image_dpi(
+    orig_w: usize,
+    orig_h: usize,
+    frame_w: f32,
+    frame_h: f32,
+    crop: &ImageCrop,
+) -> u32 {
     let crop_l = finite_or(crop.left, 0.0).clamp(0.0, 0.90);
     let crop_r = finite_or(crop.right, 0.0).clamp(0.0, 0.90);
     let crop_t = finite_or(crop.top, 0.0).clamp(0.0, 0.90);
@@ -1232,22 +1358,66 @@ impl PreflightEngine {
     pub fn audit(doc: &PublisherDocument) -> Vec<PreflightIssue> {
         let mut issues = Vec::new();
         let page_dim = safe_format_dimensions(doc.format);
+        let page_count = doc.pages.len();
         for (p_idx, page) in doc.pages.iter().enumerate() {
-            Self::audit_page(doc, page, p_idx, false, page_dim, &mut issues);
+            // Page elements: all checks.
+            Self::audit_elements(doc, page, p_idx, false, page_dim, &mut issues, true, true);
+            // Master text is laid out for every page so {#page}/{#serial}/CSV tokens are measured
+            // with the values that page will actually print (a master footer can be overset on
+            // page 10 but fit on page 1). Reported with `is_master = true` and the real page index.
+            Self::audit_elements(
+                doc,
+                &doc.master_page,
+                p_idx,
+                true,
+                page_dim,
+                &mut issues,
+                true,
+                false,
+            );
         }
-        // Master-page elements are always printed/previewed along with every page, so they must be
-        // audited too. Master issues are reported against page index 0 with `is_master = true`.
-        Self::audit_page(doc, &doc.master_page, 0, true, page_dim, &mut issues);
+        if page_count == 0 {
+            // No pages to expand tokens against: audit master text once so overset is still
+            // reported for an un-repaired empty document.
+            Self::audit_elements(
+                doc,
+                &doc.master_page,
+                0,
+                true,
+                page_dim,
+                &mut issues,
+                true,
+                false,
+            );
+        }
+        // Non-text master issues (missing/low-DPI images, hairlines, bleed) do not depend on the
+        // page, so report them once against page 0.
+        Self::audit_elements(
+            doc,
+            &doc.master_page,
+            0,
+            true,
+            page_dim,
+            &mut issues,
+            false,
+            true,
+        );
         issues
     }
 
-    fn audit_page(
+    /// Audit one page (or the master page) with the requested check groups. `check_text` runs the
+    /// shared-layout overset check on text frames; `check_non_text` runs image/hairline/bleed
+    /// checks (bleed applies to text frames too, so it belongs to the non-text group).
+    #[allow(clippy::too_many_arguments)]
+    fn audit_elements(
         doc: &PublisherDocument,
         page: &DocumentPage,
         page_index: usize,
         is_master: bool,
         page_dim: egui::Vec2,
         issues: &mut Vec<PreflightIssue>,
+        check_text: bool,
+        check_non_text: bool,
     ) {
         for (&elem_id, elem) in &page.elements {
             if !elem.visible {
@@ -1263,41 +1433,76 @@ impl PreflightEngine {
                 continue;
             }
 
-            if let ElementPayload::TextFrame { text, style, columns, column_gutter_pt, padding_pt, is_overset, .. } = &elem.payload {
-                // Measure the *expanded* text (page/serial/CSV tokens resolved): a literal
-                // "{#serial}" must not be counted as 8 characters on every page.
-                let expanded_text = doc.format_text_for_page(text, page_index);
-                let usable_w = finite_or(elem.width - padding_pt[1] - padding_pt[3], 8.0_f32).max(8.0_f32);
-                let usable_h = finite_or(elem.height - padding_pt[0] - padding_pt[2], 8.0_f32).max(8.0_f32);
-                let cols = (*columns).clamp(1, 6);
-                let gutter = finite_or(*column_gutter_pt, 0.0_f32).max(0.0_f32);
-                let col_w = finite_or((usable_w - (gutter * (cols.saturating_sub(1) as f32))) / cols as f32, 8.0_f32).max(8.0_f32);
-                let font_size = finite_or(style.font_size, 14.0_f32).clamp(1.0_f32, 2_000.0_f32);
-                let char_w = (font_size * 0.55_f32).max(1.0_f32);
-                let line_height_factor = finite_or(style.line_height_factor, 1.25_f32).clamp(0.8_f32, 3.0_f32);
-                let line_h = (font_size * line_height_factor).max(1.0_f32);
-                let chars_per_line = (col_w / char_w).floor().max(1.0_f32) as usize;
-                let max_lines = ((usable_h / line_h).floor().max(1.0_f32) as usize).saturating_mul(cols);
-                let est_lines = estimate_wrapped_lines(&expanded_text, chars_per_line);
-                if !style.auto_shrink_to_fit && (*is_overset || (!expanded_text.is_empty() && est_lines > max_lines)) {
-                    issues.push(PreflightIssue {
-                        severity: PreflightSeverity::Error,
-                        page_index,
-                        element_id: Some(elem_id),
-                        title: "Overset Text Frame".to_string(),
-                        detail: format!("Text frame '{}' overflows bounding area.", elem.name),
-                        is_master,
-                    });
+            let is_text_frame = matches!(elem.payload, ElementPayload::TextFrame { .. });
+            if check_text && is_text_frame {
+                if let ElementPayload::TextFrame {
+                    text,
+                    style,
+                    columns,
+                    column_gutter_pt,
+                    padding_pt,
+                    is_overset,
+                    ..
+                } = &elem.payload
+                {
+                    // Measure the *expanded* text (page/serial/CSV tokens resolved) with the shared
+                    // layout core so preflight, canvas and exporters agree on what overflows.
+                    let expanded_text = doc.format_text_for_page(text, page_index);
+                    let layout_input = crate::text_layout::TextLayoutInput {
+                        text: &expanded_text,
+                        frame_width: elem.width,
+                        frame_height: elem.height,
+                        padding_pt: *padding_pt,
+                        columns: *columns,
+                        column_gutter_pt: *column_gutter_pt,
+                        font_size: style.font_size,
+                        line_height_factor: style.line_height_factor,
+                        auto_shrink: style.auto_shrink_to_fit,
+                    };
+                    let layout = crate::text_layout::layout_text(
+                        &layout_input,
+                        &crate::text_layout::ApproxTextMeasurer::default(),
+                    );
+                    // auto_shrink is handled by the layout core: overflow is only reported when the
+                    // text cannot fit even at the minimum auto-fit size.
+                    if *is_overset || (!expanded_text.trim().is_empty() && layout.overflow) {
+                        issues.push(PreflightIssue {
+                            severity: PreflightSeverity::Error,
+                            page_index,
+                            element_id: Some(elem_id),
+                            title: "Overset Text Frame".to_string(),
+                            detail: format!("Text frame '{}' overflows bounding area.", elem.name),
+                            is_master,
+                        });
+                    }
                 }
             }
 
-            if let ElementPayload::PictureFrame { asset_name, image_path, crop, .. } = &elem.payload {
-                let display_name = if asset_name.trim().is_empty() { "Image" } else { asset_name.as_str() };
-                let path = image_path.as_deref().map(str::trim).filter(|p| !p.is_empty());
+            if !check_non_text {
+                continue;
+            }
+
+            if let ElementPayload::PictureFrame {
+                asset_name,
+                image_path,
+                crop,
+                ..
+            } = &elem.payload
+            {
+                let display_name = if asset_name.trim().is_empty() {
+                    "Image"
+                } else {
+                    asset_name.as_str()
+                };
+                let path = image_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty());
                 match path {
                     Some(path) => match crate::probe_image_dimensions(path) {
                         Some((orig_w, orig_h)) => {
-                            let dpi = effective_image_dpi(orig_w, orig_h, elem.width, elem.height, crop);
+                            let dpi =
+                                effective_image_dpi(orig_w, orig_h, elem.width, elem.height, crop);
                             if dpi < 200 {
                                 issues.push(PreflightIssue {
                                     severity: PreflightSeverity::Error,
@@ -1313,7 +1518,10 @@ impl PreflightEngine {
                                     page_index,
                                     element_id: Some(elem_id),
                                     title: "Medium Image DPI (< 300)".to_string(),
-                                    detail: format!("Image '{}' is rendered at {} DPI.", display_name, dpi),
+                                    detail: format!(
+                                        "Image '{}' is rendered at {} DPI.",
+                                        display_name, dpi
+                                    ),
                                     is_master,
                                 });
                             }
@@ -1359,19 +1567,21 @@ impl PreflightEngine {
             // line even when its unrotated rect sits fully inside the trim.
             let r = elem.rotated_aabb();
             let b = finite_or(doc.margins.bleed, 0.0_f32).max(0.0_f32);
-            let bad_bleed = b > 0.0_f32 && (
-                (r.min.x < 0.0_f32 && r.min.x > -b)
-                || (r.max.x > page_dim.x && r.max.x < page_dim.x + b)
-                || (r.min.y < 0.0_f32 && r.min.y > -b)
-                || (r.max.y > page_dim.y && r.max.y < page_dim.y + b)
-            );
+            let bad_bleed = b > 0.0_f32
+                && ((r.min.x < 0.0_f32 && r.min.x > -b)
+                    || (r.max.x > page_dim.x && r.max.x < page_dim.x + b)
+                    || (r.min.y < 0.0_f32 && r.min.y > -b)
+                    || (r.max.y > page_dim.y && r.max.y < page_dim.y + b));
             if bad_bleed {
                 issues.push(PreflightIssue {
                     severity: PreflightSeverity::Warning,
                     page_index,
                     element_id: Some(elem_id),
                     title: "Bleed Boundary Alert".to_string(),
-                    detail: format!("Element '{}' crosses cut line but does not reach 0.125-inch bleed.", elem.name),
+                    detail: format!(
+                        "Element '{}' crosses cut line but does not reach 0.125-inch bleed.",
+                        elem.name
+                    ),
                     is_master,
                 });
             }
@@ -1391,6 +1601,45 @@ pub enum PrintLayoutMode {
     OnePagePerSheet,
     MultipleCopiesPerSheet, // Step-and-repeat single page (labels, decals, cards)
     MultiplePagesPerSheet,  // Sequential N-up (pages 1..N across sheets)
+    /// Saddle-stitch booklet: two pages per output side (front/back alternate per physical sheet).
+    /// Each output side is counted as one "sheet" in `CalculatedTiledGrid::total_sheets` and in
+    /// page-range selection; duplex handling is left to the printer/user.
+    Booklet,
+}
+
+/// JPEG quality preset for PDF export (`PrintSetupSettings::pdf_jpeg_quality`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PdfJpegQuality {
+    /// Existing DPI-based auto quality (96 at <= 300 DPI, 100 above).
+    #[default]
+    Auto,
+    /// Smaller files (JPEG quality 80).
+    Compact,
+    /// Press-friendly default (JPEG quality 92).
+    High,
+    /// Maximum quality (JPEG quality 100).
+    Maximum,
+}
+
+impl PdfJpegQuality {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (DPI-based)",
+            Self::Compact => "Compact (quality 80)",
+            Self::High => "High (quality 92)",
+            Self::Maximum => "Maximum (quality 100)",
+        }
+    }
+
+    /// JPEG quality to pass to the encoder, or `None` for the DPI-based automatic choice.
+    pub fn jpeg_quality(self) -> Option<u8> {
+        match self {
+            Self::Auto => None,
+            Self::Compact => Some(80),
+            Self::High => Some(92),
+            Self::Maximum => Some(100),
+        }
+    }
 }
 
 /// Serde support for [`PrintSetupSettings::page_range_text`].
@@ -1433,7 +1682,9 @@ mod page_range_serde {
                 let mut bytes: Vec<u8> = Vec::new();
                 while let Some(byte) = seq.next_element::<u8>()? {
                     if bytes.len() >= MAX_LEGACY_BYTES {
-                        return Err(de::Error::custom("legacy page range byte array is too long"));
+                        return Err(de::Error::custom(
+                            "legacy page range byte array is too long",
+                        ));
                     }
                     bytes.push(byte);
                 }
@@ -1481,7 +1732,11 @@ pub struct PrintSetupSettings {
     pub draw_crop_marks: bool,
     pub center_on_sheet: bool,
     pub print_all_pages: bool,
-    #[serde(default, deserialize_with = "page_range_serde::deserialize", serialize_with = "page_range_serde::serialize")]
+    #[serde(
+        default,
+        deserialize_with = "page_range_serde::deserialize",
+        serialize_with = "page_range_serde::serialize"
+    )]
     pub page_range_text: String,
     pub start_row: usize, // 1-based (Publisher standard: First sheet start row)
     pub start_col: usize, // 1-based (Publisher standard: First sheet start column)
@@ -1489,6 +1744,16 @@ pub struct PrintSetupSettings {
     pub print_dpi: f32,
     #[serde(default)]
     pub mirror_image: bool,
+    /// PDF JPEG quality preset (Auto = existing DPI-based behavior).
+    #[serde(default)]
+    pub pdf_jpeg_quality: PdfJpegQuality,
+    /// Experimental: force the vector PDF builder even on Windows.
+    #[serde(default)]
+    pub pdf_vector: bool,
+    /// Saddle-stitch creep compensation in points (only used by `PrintLayoutMode::Booklet`);
+    /// maximum shift at the innermost physical sheet, linear from 0 at the outermost sheet.
+    #[serde(default)]
+    pub booklet_creep_pt: f32,
 }
 
 fn default_print_dpi() -> f32 {
@@ -1503,9 +1768,9 @@ impl Default for PrintSetupSettings {
             auto_calculate_grid: true,
             manual_cols: 2,
             manual_rows: 3,
-            sheet_margin_top: 18.0_f32,    // 0.25 in
+            sheet_margin_top: 18.0_f32, // 0.25 in
             sheet_margin_bottom: 18.0_f32,
-            sheet_margin_left: 21.6_f32,   // 0.3 in (Publisher standard)
+            sheet_margin_left: 21.6_f32, // 0.3 in (Publisher standard)
             sheet_margin_right: 21.6_f32,
             tile_gap_h: 0.0_f32,
             tile_gap_v: 0.0_f32,
@@ -1521,6 +1786,9 @@ impl Default for PrintSetupSettings {
             start_col: 1,
             print_dpi: 300.0_f32,
             mirror_image: false,
+            pdf_jpeg_quality: PdfJpegQuality::Auto,
+            pdf_vector: false,
+            booklet_creep_pt: 0.0_f32,
         }
     }
 }
@@ -1547,6 +1815,28 @@ impl PrintSetupSettings {
         let sheet_dim = safe_format_dimensions(self.target_paper);
         let page_dim = safe_format_dimensions(doc.format);
 
+        // Saddle-stitch booklet: two pages side by side (left/right halves at the spine), centered
+        // on the target sheet. `start_row`/`start_col`, margins, auto/manual grid and copy counts
+        // are ignored; `total_sheets` is the number of output sides = padded_pages / 2.
+        if self.layout_mode == PrintLayoutMode::Booklet {
+            let total_sheets = imposition::booklet_side_count(doc.pages.len());
+            let spread_w = page_dim.x * 2.0_f32;
+            let start_x = finite_or(((sheet_dim.x - spread_w) * 0.5_f32).max(0.0_f32), 0.0);
+            let start_y = finite_or(((sheet_dim.y - page_dim.y) * 0.5_f32).max(0.0_f32), 0.0);
+            return CalculatedTiledGrid {
+                sheet_dim,
+                page_dim,
+                cols: 2,
+                rows: 1,
+                tiles_per_sheet: 2,
+                start_x,
+                start_y,
+                step_x: page_dim.x,
+                step_y: page_dim.y,
+                total_sheets,
+            };
+        }
+
         let margin_left = clamp_num(self.sheet_margin_left, 0.0, MAX_SHEET_MARGIN_PT);
         let margin_right = clamp_num(self.sheet_margin_right, 0.0, MAX_SHEET_MARGIN_PT);
         let margin_top = clamp_num(self.sheet_margin_top, 0.0, MAX_SHEET_MARGIN_PT);
@@ -1562,15 +1852,27 @@ impl PrintSetupSettings {
         } else if self.auto_calculate_grid {
             let raw_cols = ((avail_w + gap_h) / (page_dim.x + gap_h)).floor();
             let raw_rows = ((avail_h + gap_v) / (page_dim.y + gap_v)).floor();
-            (grid_count(raw_cols, MAX_AUTO_GRID_COLS), grid_count(raw_rows, MAX_AUTO_GRID_ROWS))
+            (
+                grid_count(raw_cols, MAX_AUTO_GRID_COLS),
+                grid_count(raw_rows, MAX_AUTO_GRID_ROWS),
+            )
         } else {
-            (self.manual_cols.clamp(1, MAX_MANUAL_GRID), self.manual_rows.clamp(1, MAX_MANUAL_GRID))
+            (
+                self.manual_cols.clamp(1, MAX_MANUAL_GRID),
+                self.manual_rows.clamp(1, MAX_MANUAL_GRID),
+            )
         };
 
         let tiles_per_sheet = cols.saturating_mul(rows).max(1);
 
-        let total_grid_w = finite_or((cols as f32) * page_dim.x + (cols.saturating_sub(1) as f32) * gap_h, sheet_dim.x);
-        let total_grid_h = finite_or((rows as f32) * page_dim.y + (rows.saturating_sub(1) as f32) * gap_v, sheet_dim.y);
+        let total_grid_w = finite_or(
+            (cols as f32) * page_dim.x + (cols.saturating_sub(1) as f32) * gap_h,
+            sheet_dim.x,
+        );
+        let total_grid_h = finite_or(
+            (rows as f32) * page_dim.y + (rows.saturating_sub(1) as f32) * gap_v,
+            sheet_dim.y,
+        );
 
         let (start_x, start_y) = if self.layout_mode == PrintLayoutMode::OnePagePerSheet {
             (
@@ -1618,6 +1920,8 @@ impl PrintSetupSettings {
                     .saturating_add(tiles_per_sheet.saturating_sub(1))
                     / tiles_per_sheet
             }
+            // Handled by the early Booklet return above.
+            PrintLayoutMode::Booklet => imposition::booklet_side_count(doc.pages.len()),
         };
 
         CalculatedTiledGrid {
@@ -1636,7 +1940,10 @@ impl PrintSetupSettings {
 
     /// Automated Imposition Yield Optimizer: tests sheet orientation permutations
     /// and finds the setup that maximizes tiles per sheet and minimizes paper waste.
-    pub fn find_optimal_yield(&self, doc: &PublisherDocument) -> (PageFormat, usize, usize, f32, String) {
+    pub fn find_optimal_yield(
+        &self,
+        doc: &PublisherDocument,
+    ) -> (PageFormat, usize, usize, f32, String) {
         let cur_format = self.target_paper;
         let alt_format = match cur_format {
             PageFormat::A4Portrait => PageFormat::A4Landscape,
@@ -1650,7 +1957,13 @@ impl PrintSetupSettings {
             PageFormat::A3Portrait => PageFormat::A3Landscape,
             PageFormat::A3Landscape => PageFormat::A3Portrait,
             PageFormat::Tabloid => PageFormat::Tabloid,
-            PageFormat::Custom { width_pt, height_pt } => PageFormat::Custom { width_pt: height_pt, height_pt: width_pt },
+            PageFormat::Custom {
+                width_pt,
+                height_pt,
+            } => PageFormat::Custom {
+                width_pt: height_pt,
+                height_pt: width_pt,
+            },
             _ => cur_format,
         };
 
@@ -1673,17 +1986,48 @@ impl PrintSetupSettings {
         let area_alt = (grid_alt.sheet_dim.x * grid_alt.sheet_dim.y).max(1.0_f32);
         let cov_alt = (grid_alt.tiles_per_sheet as f32 * page_area) / area_alt;
 
-        if alt_format != cur_format && (grid_alt.tiles_per_sheet > grid_cur.tiles_per_sheet || (grid_alt.tiles_per_sheet == grid_cur.tiles_per_sheet && cov_alt > cov_cur + 0.08_f32)) {
+        if alt_format != cur_format
+            && (grid_alt.tiles_per_sheet > grid_cur.tiles_per_sheet
+                || (grid_alt.tiles_per_sheet == grid_cur.tiles_per_sheet
+                    && cov_alt > cov_cur + 0.08_f32))
+        {
             let sheets_saved = grid_cur.total_sheets.saturating_sub(grid_alt.total_sheets);
             let advice = if sheets_saved > 0 {
-                format!("Switch to {} ({} tiles/sheet, saves {} sheet(s))", alt_format.label(), grid_alt.tiles_per_sheet, sheets_saved)
+                format!(
+                    "Switch to {} ({} tiles/sheet, saves {} sheet(s))",
+                    alt_format.label(),
+                    grid_alt.tiles_per_sheet,
+                    sheets_saved
+                )
             } else {
-                format!("Switch to {} ({} tiles/sheet, {:.0}% coverage)", alt_format.label(), grid_alt.tiles_per_sheet, cov_alt * 100.0)
+                format!(
+                    "Switch to {} ({} tiles/sheet, {:.0}% coverage)",
+                    alt_format.label(),
+                    grid_alt.tiles_per_sheet,
+                    cov_alt * 100.0
+                )
             };
-            (alt_format, grid_alt.tiles_per_sheet, grid_alt.total_sheets, cov_alt, advice)
+            (
+                alt_format,
+                grid_alt.tiles_per_sheet,
+                grid_alt.total_sheets,
+                cov_alt,
+                advice,
+            )
         } else {
-            let advice = format!("Current {} is optimal: {} tiles/sheet ({:.0}% coverage)", cur_format.label(), grid_cur.tiles_per_sheet, cov_cur * 100.0);
-            (cur_format, grid_cur.tiles_per_sheet, grid_cur.total_sheets, cov_cur, advice)
+            let advice = format!(
+                "Current {} is optimal: {} tiles/sheet ({:.0}% coverage)",
+                cur_format.label(),
+                grid_cur.tiles_per_sheet,
+                cov_cur * 100.0
+            );
+            (
+                cur_format,
+                grid_cur.tiles_per_sheet,
+                grid_cur.total_sheets,
+                cov_cur,
+                advice,
+            )
         }
     }
 
@@ -1699,9 +2043,14 @@ impl PrintSetupSettings {
         if self.print_all_pages {
             return Ok((0..total_count).collect());
         }
-        let raw = self.page_range_text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+        let raw = self
+            .page_range_text
+            .trim_matches(|c: char| c.is_whitespace() || c == '\0');
         if raw.is_empty() {
-            return Err("Page range is empty. Enter pages/sheets such as 1-3, 5 or choose \"Print All\".".to_string());
+            return Err(
+                "Page range is empty. Enter pages/sheets such as 1-3, 5 or choose \"Print All\"."
+                    .to_string(),
+            );
         }
 
         let mut selected: BTreeSet<usize> = BTreeSet::new();
@@ -1717,24 +2066,49 @@ impl PrintSetupSettings {
                 None => (part, part),
             };
             if start_s.is_empty() || end_s.is_empty() {
-                return Err(format!("Malformed page range \"{}\": use numbers like 1-3 or 5.", part));
+                return Err(format!(
+                    "Malformed page range \"{}\": use numbers like 1-3 or 5.",
+                    part
+                ));
             }
-            let start: usize = start_s.parse().map_err(|_| format!("Malformed page range \"{}\": \"{}\" is not a whole number.", part, start_s))?;
-            let end: usize = end_s.parse().map_err(|_| format!("Malformed page range \"{}\": \"{}\" is not a whole number.", part, end_s))?;
+            let start: usize = start_s.parse().map_err(|_| {
+                format!(
+                    "Malformed page range \"{}\": \"{}\" is not a whole number.",
+                    part, start_s
+                )
+            })?;
+            let end: usize = end_s.parse().map_err(|_| {
+                format!(
+                    "Malformed page range \"{}\": \"{}\" is not a whole number.",
+                    part, end_s
+                )
+            })?;
             if start == 0 || end == 0 {
-                return Err(format!("Page range \"{}\" is invalid: page numbers start at 1.", part));
+                return Err(format!(
+                    "Page range \"{}\" is invalid: page numbers start at 1.",
+                    part
+                ));
             }
             if start > end {
-                return Err(format!("Page range \"{}\" is reversed: start ({}) is greater than end ({}).", part, start, end));
+                return Err(format!(
+                    "Page range \"{}\" is reversed: start ({}) is greater than end ({}).",
+                    part, start, end
+                ));
             }
             if end > total_count {
-                return Err(format!("Page range \"{}\" is out of range: only {} page(s)/sheet(s) are available.", part, total_count));
+                return Err(format!(
+                    "Page range \"{}\" is out of range: only {} page(s)/sheet(s) are available.",
+                    part, total_count
+                ));
             }
             selected.extend((start - 1)..end);
         }
 
         if selected.is_empty() {
-            return Err("Page range is empty. Enter pages/sheets such as 1-3, 5 or choose \"Print All\".".to_string());
+            return Err(
+                "Page range is empty. Enter pages/sheets such as 1-3, 5 or choose \"Print All\"."
+                    .to_string(),
+            );
         }
         Ok(selected.into_iter().collect())
     }
@@ -1843,10 +2217,38 @@ impl PublisherDocument {
     pub fn create_blank_document(fmt: PageFormat) -> Self {
         let first_page = DocumentPage::new(1, "Page 1".to_string());
         let default_layers = vec![
-            DocumentLayer { id: 0, name: "Master Layer".into(), visible: true, locked: false, printable: true, color_tag: [120, 120, 120, 255] },
-            DocumentLayer { id: 1, name: "Layout & Artwork".into(), visible: true, locked: false, printable: true, color_tag: [0, 120, 215, 255] },
-            DocumentLayer { id: 2, name: "Annotations & Specs".into(), visible: true, locked: false, printable: true, color_tag: [0, 160, 90, 255] },
-            DocumentLayer { id: 3, name: "Guides & Slugs".into(), visible: true, locked: false, printable: false, color_tag: [220, 90, 40, 255] },
+            DocumentLayer {
+                id: 0,
+                name: "Master Layer".into(),
+                visible: true,
+                locked: false,
+                printable: true,
+                color_tag: [120, 120, 120, 255],
+            },
+            DocumentLayer {
+                id: 1,
+                name: "Layout & Artwork".into(),
+                visible: true,
+                locked: false,
+                printable: true,
+                color_tag: [0, 120, 215, 255],
+            },
+            DocumentLayer {
+                id: 2,
+                name: "Annotations & Specs".into(),
+                visible: true,
+                locked: false,
+                printable: true,
+                color_tag: [0, 160, 90, 255],
+            },
+            DocumentLayer {
+                id: 3,
+                name: "Guides & Slugs".into(),
+                visible: true,
+                locked: false,
+                printable: false,
+                color_tag: [220, 90, 40, 255],
+            },
         ];
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
@@ -1936,7 +2338,11 @@ impl PublisherDocument {
     /// location. This is called before repair and before saving: `serde_json` would otherwise
     /// serialize NaN/Infinity as `null`, producing a project file that can never be opened again.
     fn check_finite_values(&self) -> Result<(), String> {
-        if let PageFormat::Custom { width_pt, height_pt } = self.format {
+        if let PageFormat::Custom {
+            width_pt,
+            height_pt,
+        } = self.format
+        {
             require_finite(width_pt, "Document page format", "Custom.width_pt")?;
             require_finite(height_pt, "Document page format", "Custom.height_pt")?;
         }
@@ -1945,24 +2351,49 @@ impl PublisherDocument {
         require_finite(self.margins.inside_left, "Page margins", "inside_left")?;
         require_finite(self.margins.outside_right, "Page margins", "outside_right")?;
         require_finite(self.margins.bleed, "Page margins", "bleed")?;
-        require_finite(self.guides.column_gutter_pt, "Layout guides", "column_gutter_pt")?;
-        require_finite(self.guides.baseline_spacing_pt, "Layout guides", "baseline_spacing_pt")?;
+        require_finite(
+            self.guides.column_gutter_pt,
+            "Layout guides",
+            "column_gutter_pt",
+        )?;
+        require_finite(
+            self.guides.baseline_spacing_pt,
+            "Layout guides",
+            "baseline_spacing_pt",
+        )?;
         require_finite(self.guides.row_gutter_pt, "Layout guides", "row_gutter_pt")?;
         for (idx, guide) in self.user_guides.iter().enumerate() {
-            require_finite(guide.position_pt, &format!("User guide #{}", idx + 1), "position_pt")?;
+            require_finite(
+                guide.position_pt,
+                &format!("User guide #{}", idx + 1),
+                "position_pt",
+            )?;
         }
         if let Some(setup) = &self.print_setup {
-            if let PageFormat::Custom { width_pt, height_pt } = setup.target_paper {
+            if let PageFormat::Custom {
+                width_pt,
+                height_pt,
+            } = setup.target_paper
+            {
                 require_finite(width_pt, "Print setup target paper", "Custom.width_pt")?;
                 require_finite(height_pt, "Print setup target paper", "Custom.height_pt")?;
             }
             require_finite(setup.sheet_margin_top, "Print setup", "sheet_margin_top")?;
-            require_finite(setup.sheet_margin_bottom, "Print setup", "sheet_margin_bottom")?;
+            require_finite(
+                setup.sheet_margin_bottom,
+                "Print setup",
+                "sheet_margin_bottom",
+            )?;
             require_finite(setup.sheet_margin_left, "Print setup", "sheet_margin_left")?;
-            require_finite(setup.sheet_margin_right, "Print setup", "sheet_margin_right")?;
+            require_finite(
+                setup.sheet_margin_right,
+                "Print setup",
+                "sheet_margin_right",
+            )?;
             require_finite(setup.tile_gap_h, "Print setup", "tile_gap_h")?;
             require_finite(setup.tile_gap_v, "Print setup", "tile_gap_v")?;
             require_finite(setup.print_dpi, "Print setup", "print_dpi")?;
+            require_finite(setup.booklet_creep_pt, "Print setup", "booklet_creep_pt")?;
         }
         for (idx, page) in self.pages.iter().enumerate() {
             for (id, elem) in &page.elements {
@@ -2015,13 +2446,21 @@ impl PublisherDocument {
         let valid: BTreeSet<u8> = self.layers.iter().map(|l| l.id).collect();
         if valid.is_empty() {
             return !self.master_page.elements.is_empty()
-                || self.pages.iter().take(MAX_DOCUMENT_PAGES).any(|page| !page.elements.is_empty());
+                || self
+                    .pages
+                    .iter()
+                    .take(MAX_DOCUMENT_PAGES)
+                    .any(|page| !page.elements.is_empty());
         }
         self.pages
             .iter()
             .take(MAX_DOCUMENT_PAGES)
             .chain(std::iter::once(&self.master_page))
-            .any(|page| page.elements.values().any(|elem| !valid.contains(&elem.layer_id)))
+            .any(|page| {
+                page.elements
+                    .values()
+                    .any(|elem| !valid.contains(&elem.layer_id))
+            })
     }
 
     /// Make sure the layer list is non-empty, has unique IDs and that unknown element layer
@@ -2121,14 +2560,19 @@ impl PublisherDocument {
     /// Repair page IDs, element IDs, element values, layer references and group membership.
     /// `first_new_element_id` is the first ID available for reassigning duplicate elements.
     /// Returns the next unused element ID (which equals the pre-validated `next_element_id`).
-    fn repair_pages_and_elements(&mut self, first_new_element_id: ElementId, page_high_water: u64) -> ElementId {
+    fn repair_pages_and_elements(
+        &mut self,
+        first_new_element_id: ElementId,
+        page_high_water: u64,
+    ) -> ElementId {
         // Pages: never empty, bounded count.
         if self.pages.len() > MAX_DOCUMENT_PAGES {
             self.pages.truncate(MAX_DOCUMENT_PAGES);
         }
         if self.pages.is_empty() {
             let page_id = page_high_water.saturating_add(1);
-            self.pages.push(DocumentPage::new(page_id, "Page 1".to_string()));
+            self.pages
+                .push(DocumentPage::new(page_id, "Page 1".to_string()));
         }
 
         // Page IDs must be unique; reassign later duplicates from max+1.
@@ -2228,25 +2672,35 @@ impl PublisherDocument {
         //    Duplicate element IDs are reassigned from `max existing + 1`; the new next_element_id
         //    is `max(existing IDs after reassignment, stored next) + 1`.
         let (max_existing_element_id, duplicate_elements) = self.element_id_stats();
-        let first_new_element_id = max_existing_element_id
-            .checked_add(1)
-            .ok_or_else(|| "Cannot repair document: element ID space is exhausted (u64 overflow).".to_string())?;
+        let first_new_element_id = max_existing_element_id.checked_add(1).ok_or_else(|| {
+            "Cannot repair document: element ID space is exhausted (u64 overflow).".to_string()
+        })?;
         let max_element_id_after = max_existing_element_id
             .checked_add(duplicate_elements as u64)
-            .ok_or_else(|| "Cannot repair document: element ID space is exhausted (u64 overflow).".to_string())?;
+            .ok_or_else(|| {
+                "Cannot repair document: element ID space is exhausted (u64 overflow).".to_string()
+            })?;
         let next_element_id_after = max_element_id_after
             .max(self.next_element_id)
             .checked_add(1)
-            .ok_or_else(|| "Cannot repair document: element ID space is exhausted (u64 overflow).".to_string())?;
+            .ok_or_else(|| {
+                "Cannot repair document: element ID space is exhausted (u64 overflow).".to_string()
+            })?;
 
         let (page_high_water, duplicate_pages) = self.page_id_stats();
         // Reserve room for reassigned duplicate page IDs plus at least one future page ID (the app
         // allocates new pages with `max(page ids) + 1`; a page ID at/near u64::MAX would make that
         // overflow, so treat it as ID-space exhaustion here).
-        let page_ids_to_reserve = if self.pages.is_empty() { 1 } else { duplicate_pages.saturating_add(1) };
+        let page_ids_to_reserve = if self.pages.is_empty() {
+            1
+        } else {
+            duplicate_pages.saturating_add(1)
+        };
         page_high_water
             .checked_add(page_ids_to_reserve as u64)
-            .ok_or_else(|| "Cannot repair document: page ID space is exhausted (u64 overflow).".to_string())?;
+            .ok_or_else(|| {
+                "Cannot repair document: page ID space is exhausted (u64 overflow).".to_string()
+            })?;
 
         // 3. Document-level settings.
         if self.schema_version < CURRENT_SCHEMA_VERSION {
@@ -2258,22 +2712,35 @@ impl PublisherDocument {
         self.margins.inside_left = clamp_num(self.margins.inside_left, 0.0, MAX_PAGE_MARGIN_PT);
         self.margins.outside_right = clamp_num(self.margins.outside_right, 0.0, MAX_PAGE_MARGIN_PT);
         self.margins.bleed = clamp_num(self.margins.bleed, 0.0, MAX_BLEED_PT);
-        self.page_numbering.start_number = self.page_numbering.start_number.clamp(1, MAX_PAGE_START_NUMBER);
+        self.page_numbering.start_number = self
+            .page_numbering
+            .start_number
+            .clamp(1, MAX_PAGE_START_NUMBER);
         self.guides.columns_count = self.guides.columns_count.clamp(1, MAX_GUIDE_COUNT);
         self.guides.row_guides_count = self.guides.row_guides_count.clamp(1, MAX_GUIDE_COUNT);
-        self.guides.column_gutter_pt = clamp_num(self.guides.column_gutter_pt, 0.0, MAX_GUIDE_GUTTER_PT);
+        self.guides.column_gutter_pt =
+            clamp_num(self.guides.column_gutter_pt, 0.0, MAX_GUIDE_GUTTER_PT);
         self.guides.row_gutter_pt = clamp_num(self.guides.row_gutter_pt, 0.0, MAX_GUIDE_GUTTER_PT);
-        self.guides.baseline_spacing_pt = clamp_num(self.guides.baseline_spacing_pt, MIN_BASELINE_SPACING_PT, MAX_BASELINE_SPACING_PT);
+        self.guides.baseline_spacing_pt = clamp_num(
+            self.guides.baseline_spacing_pt,
+            MIN_BASELINE_SPACING_PT,
+            MAX_BASELINE_SPACING_PT,
+        );
         if self.user_guides.len() > MAX_USER_GUIDES {
             self.user_guides.truncate(MAX_USER_GUIDES);
         }
         for guide in &mut self.user_guides {
-            guide.position_pt = clamp_num(guide.position_pt, -MAX_ELEMENT_COORD_PT, MAX_ELEMENT_COORD_PT);
+            guide.position_pt = clamp_num(
+                guide.position_pt,
+                -MAX_ELEMENT_COORD_PT,
+                MAX_ELEMENT_COORD_PT,
+            );
         }
 
         // 4. Layers, pages, elements, groups and ID spaces.
         self.repair_layers();
-        let repaired_next_element_id = self.repair_pages_and_elements(first_new_element_id, page_high_water);
+        let repaired_next_element_id =
+            self.repair_pages_and_elements(first_new_element_id, page_high_water);
         debug_assert_eq!(repaired_next_element_id, max_element_id_after + 1);
         self.next_element_id = next_element_id_after;
         let max_page_idx = self.pages.len().saturating_sub(1);
@@ -2285,9 +2752,11 @@ impl PublisherDocument {
             setup.manual_cols = setup.manual_cols.clamp(1, MAX_MANUAL_GRID);
             setup.manual_rows = setup.manual_rows.clamp(1, MAX_MANUAL_GRID);
             setup.sheet_margin_top = clamp_num(setup.sheet_margin_top, 0.0, MAX_SHEET_MARGIN_PT);
-            setup.sheet_margin_bottom = clamp_num(setup.sheet_margin_bottom, 0.0, MAX_SHEET_MARGIN_PT);
+            setup.sheet_margin_bottom =
+                clamp_num(setup.sheet_margin_bottom, 0.0, MAX_SHEET_MARGIN_PT);
             setup.sheet_margin_left = clamp_num(setup.sheet_margin_left, 0.0, MAX_SHEET_MARGIN_PT);
-            setup.sheet_margin_right = clamp_num(setup.sheet_margin_right, 0.0, MAX_SHEET_MARGIN_PT);
+            setup.sheet_margin_right =
+                clamp_num(setup.sheet_margin_right, 0.0, MAX_SHEET_MARGIN_PT);
             setup.tile_gap_h = clamp_num(setup.tile_gap_h, 0.0, MAX_TILE_GAP_PT);
             setup.tile_gap_v = clamp_num(setup.tile_gap_v, 0.0, MAX_TILE_GAP_PT);
             setup.print_job_copies = setup.print_job_copies.clamp(1, MAX_PRINT_JOB_COPIES);
@@ -2296,6 +2765,7 @@ impl PublisherDocument {
             setup.start_row = setup.start_row.clamp(1, MAX_START_ROW_COL);
             setup.start_col = setup.start_col.clamp(1, MAX_START_ROW_COL);
             setup.print_dpi = clamp_num(setup.print_dpi, MIN_PRINT_DPI, MAX_PRINT_DPI);
+            setup.booklet_creep_pt = clamp_num(setup.booklet_creep_pt, 0.0, MAX_BOOKLET_CREEP_PT);
             setup.page_range_text = sanitize_page_range_text(&setup.page_range_text);
         }
 
@@ -2322,16 +2792,20 @@ impl PublisherDocument {
         if self.pages.len() > MAX_DOCUMENT_PAGES {
             return Err(format!(
                 "Document has {} pages; the maximum supported is {}.",
-                self.pages.len(), MAX_DOCUMENT_PAGES
+                self.pages.len(),
+                MAX_DOCUMENT_PAGES
             ));
         }
         if self.active_page_idx >= self.pages.len() {
             return Err(format!(
                 "active_page_idx {} is out of range for {} page(s).",
-                self.active_page_idx, self.pages.len()
+                self.active_page_idx,
+                self.pages.len()
             ));
         }
-        if self.page_numbering.start_number == 0 || self.page_numbering.start_number > MAX_PAGE_START_NUMBER {
+        if self.page_numbering.start_number == 0
+            || self.page_numbering.start_number > MAX_PAGE_START_NUMBER
+        {
             return Err(format!(
                 "Page numbering start_number {} is outside the supported range 1..={}.",
                 self.page_numbering.start_number, MAX_PAGE_START_NUMBER
@@ -2355,7 +2829,10 @@ impl PublisherDocument {
             }
         }
         if !layer_ids.contains(&self.active_layer_id) {
-            return Err(format!("active_layer_id {} does not exist in the layer list.", self.active_layer_id));
+            return Err(format!(
+                "active_layer_id {} does not exist in the layer list.",
+                self.active_layer_id
+            ));
         }
 
         let mut element_ids: HashSet<ElementId> = HashSet::new();
@@ -2364,7 +2841,12 @@ impl PublisherDocument {
             let label = format!("Page {}", idx + 1);
             Self::validate_page_elements(page, &label, &mut element_ids, &mut max_element_id)?;
         }
-        Self::validate_page_elements(&self.master_page, "Master page", &mut element_ids, &mut max_element_id)?;
+        Self::validate_page_elements(
+            &self.master_page,
+            "Master page",
+            &mut element_ids,
+            &mut max_element_id,
+        )?;
         if self.next_element_id <= max_element_id {
             return Err(format!(
                 "next_element_id {} must be greater than the largest element ID ({}).",
@@ -2374,10 +2856,16 @@ impl PublisherDocument {
 
         for (&eid, &gid) in &self.element_groups {
             if !element_ids.contains(&eid) {
-                return Err(format!("element_groups references missing element ID {}.", eid));
+                return Err(format!(
+                    "element_groups references missing element ID {}.",
+                    eid
+                ));
             }
             if gid == u64::MAX {
-                return Err(format!("element_groups has reserved group ID u64::MAX for element {}.", eid));
+                return Err(format!(
+                    "element_groups has reserved group ID u64::MAX for element {}.",
+                    eid
+                ));
             }
         }
 
@@ -2393,57 +2881,19 @@ impl PublisherDocument {
         for (&key, elem) in &page.elements {
             let context = format!("{} element #{} ('{}')", label, key, elem.name);
             if key != elem.id {
-                return Err(format!("{}: map key does not match element.id ({}).", context, elem.id));
+                return Err(format!(
+                    "{}: map key does not match element.id ({}).",
+                    context, elem.id
+                ));
             }
             if !element_ids.insert(key) {
-                return Err(format!("{}: duplicate element ID {} across pages/master.", context, key));
+                return Err(format!(
+                    "{}: duplicate element ID {} across pages/master.",
+                    context, key
+                ));
             }
             *max_element_id = (*max_element_id).max(key);
-            match &elem.payload {
-                ElementPayload::TextFrame { columns, .. } => {
-                    if *columns == 0 || *columns > MAX_TEXT_COLUMNS {
-                        return Err(format!("{}: text columns {} outside 1..={}.", context, columns, MAX_TEXT_COLUMNS));
-                    }
-                }
-                ElementPayload::Table { rows, cols, cells, col_widths, row_heights, .. } => {
-                    if *rows == 0 || *rows > MAX_TABLE_ROWS {
-                        return Err(format!("{}: table has {} rows; supported range is 1..={}.", context, rows, MAX_TABLE_ROWS));
-                    }
-                    if *cols == 0 || *cols > MAX_TABLE_COLS {
-                        return Err(format!("{}: table has {} columns; supported range is 1..={}.", context, cols, MAX_TABLE_COLS));
-                    }
-                    if cells.len() != *rows {
-                        return Err(format!("{}: table has {} cell rows but declares {} rows.", context, cells.len(), rows));
-                    }
-                    for (ri, row) in cells.iter().enumerate() {
-                        if row.len() != *cols {
-                            return Err(format!("{}: table row {} has {} cells but declares {} columns.", context, ri + 1, row.len(), cols));
-                        }
-                    }
-                    if col_widths.len() != *cols {
-                        return Err(format!("{}: table has {} column widths for {} columns.", context, col_widths.len(), cols));
-                    }
-                    if row_heights.len() != *rows {
-                        return Err(format!("{}: table has {} row heights for {} rows.", context, row_heights.len(), rows));
-                    }
-                    if col_widths.iter().any(|w| !w.is_finite() || *w < 0.0) {
-                        return Err(format!("{}: table has a negative or invalid column width.", context));
-                    }
-                    if row_heights.iter().any(|h| !h.is_finite() || *h < 0.0) {
-                        return Err(format!("{}: table has a negative or invalid row height.", context));
-                    }
-                }
-                ElementPayload::PictureFrame { crop, .. } => {
-                    let valid_crop = |v: f32| v.is_finite() && (0.0..=0.9001_f32).contains(&v);
-                    if !valid_crop(crop.left) || !valid_crop(crop.right) || !valid_crop(crop.top) || !valid_crop(crop.bottom) {
-                        return Err(format!("{}: image crop values must be within 0.0..=0.9.", context));
-                    }
-                    if crop.left + crop.right > 0.9501_f32 || crop.top + crop.bottom > 0.9501_f32 {
-                        return Err(format!("{}: image crop removes more than 95% of the image.", context));
-                    }
-                }
-                _ => {}
-            }
+            validate_element_payload(elem, &context)?;
         }
         Ok(())
     }
@@ -2457,7 +2907,10 @@ fn require_finite(value: f32, context: &str, field: &str) -> Result<(), String> 
     if value.is_finite() {
         Ok(())
     } else {
-        Err(format!("{}: {} is not a finite number (NaN or Infinity).", context, field))
+        Err(format!(
+            "{}: {} is not a finite number (NaN or Infinity).",
+            context, field
+        ))
     }
 }
 
@@ -2483,7 +2936,12 @@ fn check_element_finite(elem: &LayoutElement, context: &str) -> Result<(), Strin
     require_finite(elem.rotation_deg, context, "rotation_deg")?;
     require_finite(elem.opacity, context, "opacity")?;
     match &elem.payload {
-        ElementPayload::TextFrame { style, column_gutter_pt, padding_pt, .. } => {
+        ElementPayload::TextFrame {
+            style,
+            column_gutter_pt,
+            padding_pt,
+            ..
+        } => {
             require_finite(style.font_size, context, "text font_size")?;
             require_finite(style.line_height_factor, context, "text line_height_factor")?;
             require_finite(style.outline_width, context, "text outline_width")?;
@@ -2493,15 +2951,28 @@ fn check_element_finite(elem: &LayoutElement, context: &str) -> Result<(), Strin
                 require_finite(*pad, context, &format!("padding_pt[{}]", idx))?;
             }
         }
-        ElementPayload::Shape { kind, fill, stroke, shadow } => {
-            if let ShapeKind::Rectangle { corner_radius } | ShapeKind::RoundedRect { corner_radius } = kind {
+        ElementPayload::Shape {
+            kind,
+            fill,
+            stroke,
+            shadow,
+        } => {
+            if let ShapeKind::Rectangle { corner_radius }
+            | ShapeKind::RoundedRect { corner_radius } = kind
+            {
                 require_finite(*corner_radius, context, "corner_radius")?;
             }
             check_fill_finite(fill, context)?;
             require_finite(stroke.width, context, "stroke width")?;
             check_shadow_finite(shadow, context, "shadow ")?;
         }
-        ElementPayload::Table { col_widths, row_heights, cell_padding_pt, border_width, .. } => {
+        ElementPayload::Table {
+            col_widths,
+            row_heights,
+            cell_padding_pt,
+            border_width,
+            ..
+        } => {
             for (idx, width) in col_widths.iter().enumerate() {
                 require_finite(*width, context, &format!("col_widths[{}]", idx))?;
             }
@@ -2511,7 +2982,14 @@ fn check_element_finite(elem: &LayoutElement, context: &str) -> Result<(), Strin
             require_finite(*cell_padding_pt, context, "cell_padding_pt")?;
             require_finite(*border_width, context, "border_width")?;
         }
-        ElementPayload::PictureFrame { fill, stroke, corner_radius, shadow, crop, .. } => {
+        ElementPayload::PictureFrame {
+            fill,
+            stroke,
+            corner_radius,
+            shadow,
+            crop,
+            ..
+        } => {
             check_fill_finite(fill, context)?;
             require_finite(stroke.width, context, "stroke width")?;
             require_finite(*corner_radius, context, "corner_radius")?;
@@ -2543,7 +3021,11 @@ fn clamp_stroke(stroke: &mut StrokeStyle) {
 
 fn clamp_text_style(style: &mut TextStyle) {
     style.font_size = clamp_num(style.font_size, MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
-    style.line_height_factor = clamp_num(style.line_height_factor, MIN_LINE_HEIGHT_FACTOR, MAX_LINE_HEIGHT_FACTOR);
+    style.line_height_factor = clamp_num(
+        style.line_height_factor,
+        MIN_LINE_HEIGHT_FACTOR,
+        MAX_LINE_HEIGHT_FACTOR,
+    );
     style.outline_width = clamp_num(style.outline_width, 0.0, MAX_OUTLINE_WIDTH_PT);
     clamp_shadow(&mut style.shadow);
     if style.font_family.trim().is_empty() {
@@ -2568,7 +3050,12 @@ fn clamp_table_payload(
     let declared_rows = (*rows).clamp(1, MAX_TABLE_ROWS);
     let declared_cols = (*cols).clamp(1, MAX_TABLE_COLS);
     let cells_row_count = cells.len().min(MAX_TABLE_ROWS);
-    let max_row_len = cells.iter().map(|row| row.len()).max().unwrap_or(0).min(MAX_TABLE_COLS);
+    let max_row_len = cells
+        .iter()
+        .map(|row| row.len())
+        .max()
+        .unwrap_or(0)
+        .min(MAX_TABLE_COLS);
     let rows_n = declared_rows.max(cells_row_count);
     let cols_n = declared_cols.max(max_row_len);
     *rows = rows_n;
@@ -2581,7 +3068,11 @@ fn clamp_table_payload(
         row.resize(cols_n, String::new());
     }
 
-    let default_col_w = clamp_num(finite_or(elem_width, 0.0) / cols_n as f32, 0.0, MAX_TABLE_TRACK_PT);
+    let default_col_w = clamp_num(
+        finite_or(elem_width, 0.0) / cols_n as f32,
+        0.0,
+        MAX_TABLE_TRACK_PT,
+    );
     if col_widths.len() == cols_n {
         for width in col_widths.iter_mut() {
             *width = clamp_num(*width, 0.0, MAX_TABLE_TRACK_PT);
@@ -2593,7 +3084,11 @@ fn clamp_table_payload(
         *col_widths = vec![default_col_w; cols_n];
     }
 
-    let default_row_h = clamp_num(finite_or(elem_height, 0.0) / rows_n as f32, 0.0, MAX_TABLE_TRACK_PT);
+    let default_row_h = clamp_num(
+        finite_or(elem_height, 0.0) / rows_n as f32,
+        0.0,
+        MAX_TABLE_TRACK_PT,
+    );
     if row_heights.len() == rows_n {
         for height in row_heights.iter_mut() {
             *height = clamp_num(*height, 0.0, MAX_TABLE_TRACK_PT);
@@ -2619,7 +3114,13 @@ fn clamp_element(elem: &mut LayoutElement) {
     let elem_width = elem.width;
     let elem_height = elem.height;
     match &mut elem.payload {
-        ElementPayload::TextFrame { style, columns, column_gutter_pt, padding_pt, .. } => {
+        ElementPayload::TextFrame {
+            style,
+            columns,
+            column_gutter_pt,
+            padding_pt,
+            ..
+        } => {
             *columns = (*columns).clamp(1, MAX_TEXT_COLUMNS);
             *column_gutter_pt = clamp_num(*column_gutter_pt, 0.0, MAX_TEXT_COLUMN_GUTTER_PT);
             for pad in padding_pt.iter_mut() {
@@ -2627,18 +3128,52 @@ fn clamp_element(elem: &mut LayoutElement) {
             }
             clamp_text_style(style);
         }
-        ElementPayload::Shape { kind, fill, stroke, shadow } => {
-            if let ShapeKind::Rectangle { corner_radius } | ShapeKind::RoundedRect { corner_radius } = kind {
+        ElementPayload::Shape {
+            kind,
+            fill,
+            stroke,
+            shadow,
+        } => {
+            if let ShapeKind::Rectangle { corner_radius }
+            | ShapeKind::RoundedRect { corner_radius } = kind
+            {
                 *corner_radius = clamp_num(*corner_radius, 0.0, MAX_CORNER_RADIUS_PT);
             }
             clamp_fill(fill);
             clamp_stroke(stroke);
             clamp_shadow(shadow);
         }
-        ElementPayload::Table { rows, cols, cells, col_widths, row_heights, cell_padding_pt, border_width, .. } => {
-            clamp_table_payload(rows, cols, cells, col_widths, row_heights, cell_padding_pt, border_width, elem_width, elem_height);
+        ElementPayload::Table {
+            rows,
+            cols,
+            cells,
+            col_widths,
+            row_heights,
+            cell_padding_pt,
+            border_width,
+            ..
+        } => {
+            clamp_table_payload(
+                rows,
+                cols,
+                cells,
+                col_widths,
+                row_heights,
+                cell_padding_pt,
+                border_width,
+                elem_width,
+                elem_height,
+            );
         }
-        ElementPayload::PictureFrame { effective_dpi, fill, stroke, corner_radius, shadow, crop, .. } => {
+        ElementPayload::PictureFrame {
+            effective_dpi,
+            fill,
+            stroke,
+            corner_radius,
+            shadow,
+            crop,
+            ..
+        } => {
             if *effective_dpi == 0 {
                 *effective_dpi = 1;
             }
@@ -2661,9 +3196,270 @@ fn clamp_element(elem: &mut LayoutElement) {
     }
 }
 
+/// Structural payload invariants shared by `validate_for_save` and paste sanitization.
+fn validate_element_payload(elem: &LayoutElement, context: &str) -> Result<(), String> {
+    match &elem.payload {
+        ElementPayload::TextFrame { columns, .. } => {
+            if *columns == 0 || *columns > MAX_TEXT_COLUMNS {
+                return Err(format!(
+                    "{}: text columns {} outside 1..={}.",
+                    context, columns, MAX_TEXT_COLUMNS
+                ));
+            }
+        }
+        ElementPayload::Table {
+            rows,
+            cols,
+            cells,
+            col_widths,
+            row_heights,
+            ..
+        } => {
+            if *rows == 0 || *rows > MAX_TABLE_ROWS {
+                return Err(format!(
+                    "{}: table has {} rows; supported range is 1..={}.",
+                    context, rows, MAX_TABLE_ROWS
+                ));
+            }
+            if *cols == 0 || *cols > MAX_TABLE_COLS {
+                return Err(format!(
+                    "{}: table has {} columns; supported range is 1..={}.",
+                    context, cols, MAX_TABLE_COLS
+                ));
+            }
+            if cells.len() != *rows {
+                return Err(format!(
+                    "{}: table has {} cell rows but declares {} rows.",
+                    context,
+                    cells.len(),
+                    rows
+                ));
+            }
+            for (ri, row) in cells.iter().enumerate() {
+                if row.len() != *cols {
+                    return Err(format!(
+                        "{}: table row {} has {} cells but declares {} columns.",
+                        context,
+                        ri + 1,
+                        row.len(),
+                        cols
+                    ));
+                }
+            }
+            if col_widths.len() != *cols {
+                return Err(format!(
+                    "{}: table has {} column widths for {} columns.",
+                    context,
+                    col_widths.len(),
+                    cols
+                ));
+            }
+            if row_heights.len() != *rows {
+                return Err(format!(
+                    "{}: table has {} row heights for {} rows.",
+                    context,
+                    row_heights.len(),
+                    rows
+                ));
+            }
+            if col_widths.iter().any(|w| !w.is_finite() || *w < 0.0) {
+                return Err(format!(
+                    "{}: table has a negative or invalid column width.",
+                    context
+                ));
+            }
+            if row_heights.iter().any(|h| !h.is_finite() || *h < 0.0) {
+                return Err(format!(
+                    "{}: table has a negative or invalid row height.",
+                    context
+                ));
+            }
+        }
+        ElementPayload::PictureFrame { crop, .. } => {
+            let valid_crop = |v: f32| v.is_finite() && (0.0..=0.9001_f32).contains(&v);
+            if !valid_crop(crop.left)
+                || !valid_crop(crop.right)
+                || !valid_crop(crop.top)
+                || !valid_crop(crop.bottom)
+            {
+                return Err(format!(
+                    "{}: image crop values must be within 0.0..=0.9.",
+                    context
+                ));
+            }
+            if crop.left + crop.right > 0.9501_f32 || crop.top + crop.bottom > 0.9501_f32 {
+                return Err(format!(
+                    "{}: image crop removes more than 95% of the image.",
+                    context
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// External clipboard / paste sanitization
+// ---------------------------------------------------------------------------
+
+fn pasted_name_preview(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.chars().count() <= 40 {
+        return trimmed.to_string();
+    }
+    let mut preview: String = trimmed.chars().take(40).collect();
+    preview.push('…');
+    preview
+}
+
+fn paste_context(elem: &LayoutElement) -> String {
+    format!(
+        "Pasted element #{} ('{}')",
+        elem.id,
+        pasted_name_preview(&elem.name)
+    )
+}
+
+/// Reject tables whose declared/cell grid exceeds the supported 512x512 cap instead of silently
+/// truncating rows/columns during paste.
+fn check_pasted_table_limits(elem: &LayoutElement, context: &str) -> Result<(), String> {
+    if let ElementPayload::Table {
+        rows, cols, cells, ..
+    } = &elem.payload
+    {
+        let max_cells_row = cells.iter().map(|row| row.len()).max().unwrap_or(0);
+        let actual_rows = (*rows).max(cells.len());
+        let actual_cols = (*cols).max(max_cells_row);
+        if actual_rows > MAX_TABLE_ROWS || actual_cols > MAX_TABLE_COLS {
+            return Err(format!(
+                "{}: table is {} row(s) x {} column(s); the supported maximum is {} x {}.",
+                context, actual_rows, actual_cols, MAX_TABLE_ROWS, MAX_TABLE_COLS
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_pasted_element_with_context(
+    mut elem: LayoutElement,
+    context: &str,
+) -> Result<LayoutElement, String> {
+    check_element_finite(&elem, context)?;
+    check_pasted_table_limits(&elem, context)?;
+    clamp_element(&mut elem);
+    // `is_overset` is derived state; preflight recomputes it from the current document, so never
+    // trust the clipboard value.
+    if let ElementPayload::TextFrame { is_overset, .. } = &mut elem.payload {
+        *is_overset = false;
+    }
+    validate_element_payload(&elem, context)?;
+    Ok(elem)
+}
+
+/// Sanitize one externally supplied (clipboard) element before it is inserted into a document.
+///
+/// Values are clamped/normalized with the same bounds `repair_loaded_document` uses (geometry,
+/// opacity, rotation, font/shadow/stroke/outline, text columns 1..=6, padding/gutter, crop range
+/// and axis sums, table rows/cols/cells/tracks up to 512x512, effective DPI >= 1, ...). Returns
+/// `Err` for values that cannot be repaired safely: non-finite floats, or table grids exceeding
+/// the 512x512 cap (rather than silently truncating data). IDs/names/positions are left to the
+/// caller; `is_overset` is reset.
+pub fn sanitize_pasted_element(elem: LayoutElement) -> Result<LayoutElement, String> {
+    let context = paste_context(&elem);
+    sanitize_pasted_element_with_context(elem, &context)
+}
+
+/// Sanitize a list of externally supplied elements (e.g. a multi-select clipboard payload).
+pub fn sanitize_pasted_elements(elems: Vec<LayoutElement>) -> Result<Vec<LayoutElement>, String> {
+    if elems.len() > MAX_PASTED_ELEMENTS {
+        return Err(format!(
+            "Clipboard contains {} elements; the maximum is {}.",
+            elems.len(),
+            MAX_PASTED_ELEMENTS
+        ));
+    }
+    let total = elems.len();
+    let mut out: Vec<LayoutElement> = Vec::with_capacity(total);
+    for (idx, elem) in elems.into_iter().enumerate() {
+        let context = format!(
+            "Pasted element {} of {} (#{} '{}')",
+            idx + 1,
+            total,
+            elem.id,
+            pasted_name_preview(&elem.name)
+        );
+        out.push(sanitize_pasted_element_with_context(elem, &context)?);
+    }
+    Ok(out)
+}
+
+impl PublisherDocument {
+    /// Try to interpret raw clipboard text as Oxide element JSON: either one `LayoutElement` or
+    /// an array `Vec<LayoutElement>`.
+    ///
+    /// Returns `Ok(None)` when the text is not pasteable element JSON (empty, empty array, or not
+    /// element JSON) so the caller can fall back to TSV/plain-text paste. Returns `Ok(Some(elems))`
+    /// with sanitized, non-empty elements in source order; unknown layer IDs are mapped into a
+    /// visible+printable layer of this document. Returns `Err` when the text is recognized element
+    /// JSON but rejected (non-finite values, table over 512x512, more than `MAX_PASTED_ELEMENTS`
+    /// elements). Element IDs are left untouched: the caller assigns fresh IDs before insertion.
+    pub fn parse_pasted_elements_json(
+        &self,
+        raw: &str,
+    ) -> Result<Option<Vec<LayoutElement>>, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let parsed: Vec<LayoutElement> =
+            if let Ok(list) = serde_json::from_str::<Vec<LayoutElement>>(trimmed) {
+                list
+            } else if let Ok(elem) = serde_json::from_str::<LayoutElement>(trimmed) {
+                vec![elem]
+            } else {
+                return Ok(None);
+            };
+        if parsed.is_empty() {
+            return Ok(None);
+        }
+        if parsed.len() > MAX_PASTED_ELEMENTS {
+            return Err(format!(
+                "Clipboard contains {} elements; the maximum is {}.",
+                parsed.len(),
+                MAX_PASTED_ELEMENTS
+            ));
+        }
+        let total = parsed.len();
+        let mut out: Vec<LayoutElement> = Vec::with_capacity(total);
+        for (idx, elem) in parsed.into_iter().enumerate() {
+            let context = format!(
+                "Pasted element {} of {} (#{} '{}')",
+                idx + 1,
+                total,
+                elem.id,
+                pasted_name_preview(&elem.name)
+            );
+            let mut elem = sanitize_pasted_element_with_context(elem, &context)?;
+            if !self.layers.iter().any(|layer| layer.id == elem.layer_id) {
+                let fallback = self
+                    .preferred_printable_visible_layer_id()
+                    .or_else(|| self.layers.first().map(|layer| layer.id))
+                    .unwrap_or(1);
+                elem.layer_id = fallback;
+            }
+            out.push(elem);
+        }
+        Ok(Some(out))
+    }
+}
+
 impl PublisherDocument {
     pub fn resolve_page_number(&self, page_idx: usize) -> String {
-        let num = self.page_numbering.start_number.saturating_add(page_idx as u32);
+        let num = self
+            .page_numbering
+            .start_number
+            .saturating_add(page_idx as u32);
         self.page_numbering.format.format(num)
     }
 
@@ -2689,11 +3485,12 @@ impl PublisherDocument {
             num_str.as_str()
         };
         let total_str = self.pages.len().to_string();
-        let csv_row: Option<&Vec<String>> = if !self.csv_headers.is_empty() && !self.csv_rows.is_empty() {
-            Some(&self.csv_rows[page_idx % self.csv_rows.len()])
-        } else {
-            None
-        };
+        let csv_row: Option<&Vec<String>> =
+            if !self.csv_headers.is_empty() && !self.csv_rows.is_empty() {
+                Some(&self.csv_rows[page_idx % self.csv_rows.len()])
+            } else {
+                None
+            };
 
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -2756,13 +3553,18 @@ impl PublisherDocument {
                             style.color = c[4]; // Body text
                         }
                     }
-                    ElementPayload::Shape { kind, fill, stroke, .. } => {
+                    ElementPayload::Shape {
+                        kind, fill, stroke, ..
+                    } => {
                         match kind {
                             ShapeKind::Diamond | ShapeKind::Star5 => {
                                 *fill = FillStyle::Solid(c[3]);
                                 stroke.color = [255, 255, 255, 255];
                             }
-                            ShapeKind::Line | ShapeKind::Arrow | ShapeKind::DoubleArrow | ShapeKind::DimensionLine => {
+                            ShapeKind::Line
+                            | ShapeKind::Arrow
+                            | ShapeKind::DoubleArrow
+                            | ShapeKind::DimensionLine => {
                                 stroke.color = c[0];
                             }
                             _ => {
@@ -2823,7 +3625,9 @@ impl PublisherDocument {
             visible: true,
             layer_id: 1,
             payload: ElementPayload::Shape {
-                kind: ShapeKind::RoundedRect { corner_radius: 16.0_f32 },
+                kind: ShapeKind::RoundedRect {
+                    corner_radius: 16.0_f32,
+                },
                 fill: FillStyle::LinearGradient {
                     start_color: [242, 246, 254, 255],
                     end_color: [230, 238, 252, 255],
@@ -2833,7 +3637,8 @@ impl PublisherDocument {
                     color: [190, 208, 235, 255],
                     width: 1.5_f32,
                     dashed: false,
-                    dotted: false, dash_pattern: DashPattern::Solid
+                    dotted: false,
+                    dash_pattern: DashPattern::Solid,
                 },
                 shadow: ShadowEffect {
                     enabled: true,
@@ -2889,9 +3694,21 @@ impl PublisherDocument {
                 rows: 3,
                 cols: 3,
                 cells: vec![
-                    vec!["Production Tier".into(), "Paper Weight".into(), "Turnaround".into()],
-                    vec!["Standard Press".into(), "100 lb Gloss".into(), "48 Hours".into()],
-                    vec!["Deluxe Foil Emboss".into(), "130 lb Silk Linen".into(), "24 Hours Express".into()],
+                    vec![
+                        "Production Tier".into(),
+                        "Paper Weight".into(),
+                        "Turnaround".into(),
+                    ],
+                    vec![
+                        "Standard Press".into(),
+                        "100 lb Gloss".into(),
+                        "48 Hours".into(),
+                    ],
+                    vec![
+                        "Deluxe Foil Emboss".into(),
+                        "130 lb Silk Linen".into(),
+                        "24 Hours Express".into(),
+                    ],
                 ],
                 col_widths: vec![180.0, 180.0, 180.0],
                 row_heights: vec![30.0, 30.0, 30.0],
@@ -2922,7 +3739,8 @@ impl PublisherDocument {
                     color: [0, 102, 204, 255],
                     width: 1.25_f32,
                     dashed: false,
-                    dotted: false, dash_pattern: DashPattern::Solid
+                    dotted: false,
+                    dash_pattern: DashPattern::Solid,
                 },
                 shadow: ShadowEffect::default(),
             },
@@ -2966,10 +3784,38 @@ impl PublisherDocument {
         master.elements.insert(master_footer.id, master_footer);
 
         let default_layers = vec![
-            DocumentLayer { id: 0, name: "Master Layer".into(), visible: true, locked: false, printable: true, color_tag: [120, 120, 120, 255] },
-            DocumentLayer { id: 1, name: "Layout & Artwork".into(), visible: true, locked: false, printable: true, color_tag: [0, 120, 215, 255] },
-            DocumentLayer { id: 2, name: "Annotations & Specs".into(), visible: true, locked: false, printable: true, color_tag: [0, 160, 90, 255] },
-            DocumentLayer { id: 3, name: "Guides & Slugs".into(), visible: true, locked: false, printable: false, color_tag: [220, 90, 40, 255] },
+            DocumentLayer {
+                id: 0,
+                name: "Master Layer".into(),
+                visible: true,
+                locked: false,
+                printable: true,
+                color_tag: [120, 120, 120, 255],
+            },
+            DocumentLayer {
+                id: 1,
+                name: "Layout & Artwork".into(),
+                visible: true,
+                locked: false,
+                printable: true,
+                color_tag: [0, 120, 215, 255],
+            },
+            DocumentLayer {
+                id: 2,
+                name: "Annotations & Specs".into(),
+                visible: true,
+                locked: false,
+                printable: true,
+                color_tag: [0, 160, 90, 255],
+            },
+            DocumentLayer {
+                id: 3,
+                name: "Guides & Slugs".into(),
+                visible: true,
+                locked: false,
+                printable: false,
+                color_tag: [220, 90, 40, 255],
+            },
         ];
 
         Self {
@@ -2988,8 +3834,14 @@ impl PublisherDocument {
             guides: LayoutGuideSettings::default(),
             color_scheme: ColorSchemeKind::Office,
             user_guides: vec![
-                UserGuideLine { orientation: GuideOrientation::Horizontal, position_pt: 116.0_f32 },
-                UserGuideLine { orientation: GuideOrientation::Vertical, position_pt: 306.0_f32 },
+                UserGuideLine {
+                    orientation: GuideOrientation::Horizontal,
+                    position_pt: 116.0_f32,
+                },
+                UserGuideLine {
+                    orientation: GuideOrientation::Vertical,
+                    position_pt: 306.0_f32,
+                },
             ],
             layers: default_layers,
             active_layer_id: 1,
@@ -3002,7 +3854,6 @@ impl PublisherDocument {
         }
     }
 
-    
     pub fn create_tent_card_flyer() -> Self {
         let mut first_page = DocumentPage::new(1, "Tent-Card Flyer".to_string());
 
@@ -3048,10 +3899,24 @@ impl PublisherDocument {
             visible: true,
             layer_id: 1,
             payload: ElementPayload::Shape {
-                kind: ShapeKind::RoundedRect { corner_radius: 8.0_f32 },
+                kind: ShapeKind::RoundedRect {
+                    corner_radius: 8.0_f32,
+                },
                 fill: FillStyle::Solid([220, 35, 45, 255]),
-                stroke: StrokeStyle { color: [255, 255, 255, 255], width: 2.0_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
-                shadow: ShadowEffect { enabled: true, offset_x: 3.0_f32, offset_y: 3.0_f32, blur: 6.0_f32, color: [0, 0, 0, 60] },
+                stroke: StrokeStyle {
+                    color: [255, 255, 255, 255],
+                    width: 2.0_f32,
+                    dashed: false,
+                    dotted: false,
+                    dash_pattern: DashPattern::Solid,
+                },
+                shadow: ShadowEffect {
+                    enabled: true,
+                    offset_x: 3.0_f32,
+                    offset_y: 3.0_f32,
+                    blur: 6.0_f32,
+                    color: [0, 0, 0, 60],
+                },
             },
         };
 
@@ -3071,8 +3936,20 @@ impl PublisherDocument {
             payload: ElementPayload::Shape {
                 kind: ShapeKind::Line,
                 fill: FillStyle::None,
-                stroke: StrokeStyle { color: [160, 170, 185, 255], width: 1.0_f32, dashed: true, dotted: false, dash_pattern: DashPattern::Dash },
-                shadow: ShadowEffect { enabled: false, offset_x: 0.0_f32, offset_y: 0.0_f32, blur: 0.0_f32, color: [0, 0, 0, 0] },
+                stroke: StrokeStyle {
+                    color: [160, 170, 185, 255],
+                    width: 1.0_f32,
+                    dashed: true,
+                    dotted: false,
+                    dash_pattern: DashPattern::Dash,
+                },
+                shadow: ShadowEffect {
+                    enabled: false,
+                    offset_x: 0.0_f32,
+                    offset_y: 0.0_f32,
+                    blur: 0.0_f32,
+                    color: [0, 0, 0, 0],
+                },
             },
         };
 
@@ -3090,7 +3967,8 @@ impl PublisherDocument {
             visible: true,
             layer_id: 1,
             payload: ElementPayload::TextFrame {
-                text: "PREMIUM STYLING & TREATMENTS\nValid for all new & returning clients".to_string(),
+                text: "PREMIUM STYLING & TREATMENTS\nValid for all new & returning clients"
+                    .to_string(),
                 style: TextStyle {
                     font_size: 20.0_f32,
                     bold: true,
@@ -3121,10 +3999,26 @@ impl PublisherDocument {
                 rows: 4,
                 cols: 3,
                 cells: vec![
-                    vec!["Service Package".to_string(), "Duration".to_string(), "Price".to_string()],
-                    vec!["Express Cut & Blowdry".to_string(), "30 mins".to_string(), "$45.00".to_string()],
-                    vec!["Full Balayage & Gloss".to_string(), "90 mins".to_string(), "$140.00".to_string()],
-                    vec!["Keratin Smoothing Treatment".to_string(), "120 mins".to_string(), "$185.00".to_string()],
+                    vec![
+                        "Service Package".to_string(),
+                        "Duration".to_string(),
+                        "Price".to_string(),
+                    ],
+                    vec![
+                        "Express Cut & Blowdry".to_string(),
+                        "30 mins".to_string(),
+                        "$45.00".to_string(),
+                    ],
+                    vec![
+                        "Full Balayage & Gloss".to_string(),
+                        "90 mins".to_string(),
+                        "$140.00".to_string(),
+                    ],
+                    vec![
+                        "Keratin Smoothing Treatment".to_string(),
+                        "120 mins".to_string(),
+                        "$185.00".to_string(),
+                    ],
                 ],
                 col_widths: vec![180.0, 240.0, 120.0],
                 row_heights: vec![22.0, 20.0, 20.0, 20.0],
@@ -3155,14 +4049,43 @@ impl PublisherDocument {
             editing_master_page: false,
             next_element_id: 306,
             guides: LayoutGuideSettings::default(),
-            user_guides: vec![
-                UserGuideLine { orientation: GuideOrientation::Horizontal, position_pt: 396.0_f32 }
-            ],
+            user_guides: vec![UserGuideLine {
+                orientation: GuideOrientation::Horizontal,
+                position_pt: 396.0_f32,
+            }],
             layers: vec![
-                DocumentLayer { id: 0, name: "Master Layer".to_string(), visible: true, locked: false, printable: true, color_tag: [120, 120, 120, 255] },
-                DocumentLayer { id: 1, name: "Layout & Artwork".to_string(), visible: true, locked: false, printable: true, color_tag: [0, 120, 215, 255] },
-                DocumentLayer { id: 2, name: "Annotations & Specs".to_string(), visible: true, locked: false, printable: true, color_tag: [0, 160, 90, 255] },
-                DocumentLayer { id: 3, name: "Guides & Score Lines".to_string(), visible: true, locked: true, printable: false, color_tag: [220, 90, 40, 255] },
+                DocumentLayer {
+                    id: 0,
+                    name: "Master Layer".to_string(),
+                    visible: true,
+                    locked: false,
+                    printable: true,
+                    color_tag: [120, 120, 120, 255],
+                },
+                DocumentLayer {
+                    id: 1,
+                    name: "Layout & Artwork".to_string(),
+                    visible: true,
+                    locked: false,
+                    printable: true,
+                    color_tag: [0, 120, 215, 255],
+                },
+                DocumentLayer {
+                    id: 2,
+                    name: "Annotations & Specs".to_string(),
+                    visible: true,
+                    locked: false,
+                    printable: true,
+                    color_tag: [0, 160, 90, 255],
+                },
+                DocumentLayer {
+                    id: 3,
+                    name: "Guides & Score Lines".to_string(),
+                    visible: true,
+                    locked: true,
+                    printable: false,
+                    color_tag: [220, 90, 40, 255],
+                },
             ],
             active_layer_id: 1,
             color_scheme: ColorSchemeKind::Office,
@@ -3191,7 +4114,9 @@ impl PublisherDocument {
             visible: true,
             layer_id: 1,
             payload: ElementPayload::Shape {
-                kind: ShapeKind::Rectangle { corner_radius: 0.0_f32 },
+                kind: ShapeKind::Rectangle {
+                    corner_radius: 0.0_f32,
+                },
                 fill: FillStyle::LinearGradient {
                     start_color: [20, 25, 35, 255],
                     end_color: [35, 45, 65, 255],
@@ -3201,7 +4126,8 @@ impl PublisherDocument {
                     color: [0, 110, 220, 255],
                     width: 2.0_f32,
                     dashed: false,
-                    dotted: false, dash_pattern: DashPattern::Solid
+                    dotted: false,
+                    dash_pattern: DashPattern::Solid,
                 },
                 shadow: ShadowEffect::default(),
             },
@@ -3270,7 +4196,13 @@ impl PublisherDocument {
             schema_version: CURRENT_SCHEMA_VERSION,
             title: "Calling Card Matrix (N-Up).oxpub".to_string(),
             format: PageFormat::BusinessCardUS,
-            margins: PageMargins { top: 12.0_f32, bottom: 12.0_f32, inside_left: 12.0_f32, outside_right: 12.0_f32, bleed: 9.0_f32 },
+            margins: PageMargins {
+                top: 12.0_f32,
+                bottom: 12.0_f32,
+                inside_left: 12.0_f32,
+                outside_right: 12.0_f32,
+                bleed: 9.0_f32,
+            },
             unit_system: UnitSystem::Inches,
             pages: vec![first_page],
             master_page: DocumentPage::new(0, "Master".into()),
@@ -3294,9 +4226,14 @@ impl PublisherDocument {
                 show_row_center_guides: false,
             },
             user_guides: Vec::new(),
-            layers: vec![
-                DocumentLayer { id: 1, name: "Default".into(), visible: true, locked: false, printable: true, color_tag: [0, 120, 215, 255] }
-            ],
+            layers: vec![DocumentLayer {
+                id: 1,
+                name: "Default".into(),
+                visible: true,
+                locked: false,
+                printable: true,
+                color_tag: [0, 120, 215, 255],
+            }],
             active_layer_id: 1,
             color_scheme: ColorSchemeKind::Office,
             page_numbering: PageNumberingSettings::default(),
@@ -3322,14 +4259,28 @@ impl PublisherDocument {
                 height: 264.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::Shape {
-                    kind: ShapeKind::RoundedRect { corner_radius: 14.0_f32 },
+                    kind: ShapeKind::RoundedRect {
+                        corner_radius: 14.0_f32,
+                    },
                     fill: FillStyle::Solid([255, 255, 255, 255]),
-                    stroke: StrokeStyle { color: [195, 20, 110, 255], width: 3.5_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
-                    shadow: ShadowEffect { enabled: true, offset_x: 2.0_f32, offset_y: 3.0_f32, blur: 5.0_f32, color: [0, 0, 0, 50] },
+                    stroke: StrokeStyle {
+                        color: [195, 20, 110, 255],
+                        width: 3.5_f32,
+                        dashed: false,
+                        dotted: false,
+                        dash_pattern: DashPattern::Solid,
+                    },
+                    shadow: ShadowEffect {
+                        enabled: true,
+                        offset_x: 2.0_f32,
+                        offset_y: 3.0_f32,
+                        blur: 5.0_f32,
+                        color: [0, 0, 0, 50],
+                    },
                 },
             };
 
@@ -3342,13 +4293,21 @@ impl PublisherDocument {
                 height: 40.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::Shape {
-                    kind: ShapeKind::Rectangle { corner_radius: 4.0_f32 },
+                    kind: ShapeKind::Rectangle {
+                        corner_radius: 4.0_f32,
+                    },
                     fill: FillStyle::Solid([160, 20, 30, 255]),
-                    stroke: StrokeStyle { color: [220, 160, 20, 255], width: 1.5_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                    stroke: StrokeStyle {
+                        color: [220, 160, 20, 255],
+                        width: 1.5_f32,
+                        dashed: false,
+                        dotted: false,
+                        dash_pattern: DashPattern::Solid,
+                    },
                     shadow: ShadowEffect::default(),
                 },
             };
@@ -3362,7 +4321,7 @@ impl PublisherDocument {
                 height: 32.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::TextFrame {
@@ -3391,7 +4350,7 @@ impl PublisherDocument {
                 height: 70.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::TextFrame {
@@ -3420,13 +4379,21 @@ impl PublisherDocument {
                 height: 24.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::Shape {
-                    kind: ShapeKind::Rectangle { corner_radius: 2.0_f32 },
+                    kind: ShapeKind::Rectangle {
+                        corner_radius: 2.0_f32,
+                    },
                     fill: FillStyle::Solid([10, 75, 155, 255]),
-                    stroke: StrokeStyle { color: [255, 255, 255, 255], width: 1.0_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                    stroke: StrokeStyle {
+                        color: [255, 255, 255, 255],
+                        width: 1.0_f32,
+                        dashed: false,
+                        dotted: false,
+                        dash_pattern: DashPattern::Solid,
+                    },
                     shadow: ShadowEffect::default(),
                 },
             };
@@ -3440,7 +4407,7 @@ impl PublisherDocument {
                 height: 20.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::TextFrame {
@@ -3469,7 +4436,7 @@ impl PublisherDocument {
                 height: 36.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::TextFrame {
@@ -3498,7 +4465,7 @@ impl PublisherDocument {
                 height: 22.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::TextFrame {
@@ -3527,7 +4494,7 @@ impl PublisherDocument {
                 height: 48.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::PictureFrame {
@@ -3535,7 +4502,13 @@ impl PublisherDocument {
                     image_path: None,
                     effective_dpi: 300,
                     caption: "Official City Seals".into(),
-                    stroke: StrokeStyle { color: [200, 205, 215, 255], width: 1.0_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                    stroke: StrokeStyle {
+                        color: [200, 205, 215, 255],
+                        width: 1.0_f32,
+                        dashed: false,
+                        dotted: false,
+                        dash_pattern: DashPattern::Solid,
+                    },
                     fill: FillStyle::Solid([248, 250, 254, 255]),
                     corner_radius: 4.0_f32,
                     shadow: ShadowEffect::default(),
@@ -3556,7 +4529,7 @@ impl PublisherDocument {
                 height: 22.0_f32,
                 rotation_deg: 0.0_f32,
                 opacity: 1.0_f32,
-            locked: false,
+                locked: false,
                 visible: true,
                 layer_id: 1,
                 payload: ElementPayload::TextFrame {
@@ -3594,7 +4567,13 @@ impl PublisherDocument {
             schema_version: CURRENT_SCHEMA_VERSION,
             title: "dv-stickers-2027-VAN.oxpub".to_string(),
             format: PageFormat::VehicleDecal,
-            margins: PageMargins { top: 12.0_f32, bottom: 12.0_f32, inside_left: 12.0_f32, outside_right: 12.0_f32, bleed: 9.0_f32 },
+            margins: PageMargins {
+                top: 12.0_f32,
+                bottom: 12.0_f32,
+                inside_left: 12.0_f32,
+                outside_right: 12.0_f32,
+                bleed: 9.0_f32,
+            },
             unit_system: UnitSystem::Inches,
             pages,
             master_page: DocumentPage::new(0, "Master".into()),
@@ -3618,9 +4597,14 @@ impl PublisherDocument {
                 show_row_center_guides: false,
             },
             user_guides: Vec::new(),
-            layers: vec![
-                DocumentLayer { id: 1, name: "Decal Artwork".into(), visible: true, locked: false, printable: true, color_tag: [195, 20, 110, 255] }
-            ],
+            layers: vec![DocumentLayer {
+                id: 1,
+                name: "Decal Artwork".into(),
+                visible: true,
+                locked: false,
+                printable: true,
+                color_tag: [195, 20, 110, 255],
+            }],
             active_layer_id: 1,
             color_scheme: ColorSchemeKind::Office,
             page_numbering: PageNumberingSettings {
@@ -3635,7 +4619,6 @@ impl PublisherDocument {
             author: Some("Dan Borja".to_string()),
         }
     }
-
 }
 
 // ============================================================================
@@ -3655,7 +4638,8 @@ mod tests {
         let mut doc = blank_doc();
         doc.pages.clear();
         for i in 0..count {
-            doc.pages.push(DocumentPage::new((i + 1) as u64, format!("Page {}", i + 1)));
+            doc.pages
+                .push(DocumentPage::new((i + 1) as u64, format!("Page {}", i + 1)));
         }
         doc
     }
@@ -3689,7 +4673,14 @@ mod tests {
         }
     }
 
-    fn rectangle_element(id: ElementId, x: f32, y: f32, w: f32, h: f32, rotation_deg: f32) -> LayoutElement {
+    fn rectangle_element(
+        id: ElementId,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        rotation_deg: f32,
+    ) -> LayoutElement {
         LayoutElement {
             id,
             name: format!("Shape {}", id),
@@ -3705,7 +4696,10 @@ mod tests {
             payload: ElementPayload::Shape {
                 kind: ShapeKind::Rectangle { corner_radius: 0.0 },
                 fill: FillStyle::Solid([200, 200, 200, 255]),
-                stroke: StrokeStyle { width: 1.0, ..Default::default() },
+                stroke: StrokeStyle {
+                    width: 1.0,
+                    ..Default::default()
+                },
                 shadow: ShadowEffect::default(),
             },
         }
@@ -3746,7 +4740,12 @@ mod tests {
         }
     }
 
-    fn picture_element(id: ElementId, path: Option<&str>, width: f32, height: f32) -> LayoutElement {
+    fn picture_element(
+        id: ElementId,
+        path: Option<&str>,
+        width: f32,
+        height: f32,
+    ) -> LayoutElement {
         LayoutElement {
             id,
             name: format!("Picture {}", id),
@@ -3785,7 +4784,10 @@ mod tests {
     }
 
     fn max_element_id(doc: &PublisherDocument) -> ElementId {
-        let pages = doc.pages.iter().flat_map(|page| page.elements.keys().copied());
+        let pages = doc
+            .pages
+            .iter()
+            .flat_map(|page| page.elements.keys().copied());
         let master = doc.master_page.elements.keys().copied();
         pages.chain(master).max().unwrap_or(0)
     }
@@ -3796,19 +4798,45 @@ mod tests {
 
     #[test]
     fn page_range_validation_accepts_valid_ranges() {
-        assert_eq!(settings_with_range("1-3, 5").validate_page_range(6).unwrap(), vec![0, 1, 2, 4]);
-        assert_eq!(settings_with_range("2").validate_page_range(2).unwrap(), vec![1]);
-        assert_eq!(settings_with_range(" 2 ; 4-5 ").validate_page_range(5).unwrap(), vec![1, 3, 4]);
-        assert_eq!(settings_with_range("3-3").validate_page_range(3).unwrap(), vec![2]);
+        assert_eq!(
+            settings_with_range("1-3, 5")
+                .validate_page_range(6)
+                .unwrap(),
+            vec![0, 1, 2, 4]
+        );
+        assert_eq!(
+            settings_with_range("2").validate_page_range(2).unwrap(),
+            vec![1]
+        );
+        assert_eq!(
+            settings_with_range(" 2 ; 4-5 ")
+                .validate_page_range(5)
+                .unwrap(),
+            vec![1, 3, 4]
+        );
+        assert_eq!(
+            settings_with_range("3-3").validate_page_range(3).unwrap(),
+            vec![2]
+        );
         // Duplicates collapse and the result is sorted; trailing separators are tolerated.
-        assert_eq!(settings_with_range("4, 2, 2-3,").validate_page_range(4).unwrap(), vec![1, 2, 3]);
-        assert_eq!(settings_with_range("1, 2,").validate_page_range(4).unwrap(), vec![0, 1]);
+        assert_eq!(
+            settings_with_range("4, 2, 2-3,")
+                .validate_page_range(4)
+                .unwrap(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            settings_with_range("1, 2,").validate_page_range(4).unwrap(),
+            vec![0, 1]
+        );
     }
 
     #[test]
     fn page_range_validation_rejects_bad_ranges() {
         assert!(settings_with_range("").validate_page_range(5).is_err());
-        assert!(settings_with_range("   ,, ; ").validate_page_range(5).is_err());
+        assert!(settings_with_range("   ,, ; ")
+            .validate_page_range(5)
+            .is_err());
         assert!(settings_with_range("abc").validate_page_range(5).is_err());
         assert!(settings_with_range("1-").validate_page_range(5).is_err());
         assert!(settings_with_range("-3").validate_page_range(5).is_err());
@@ -3820,8 +4848,12 @@ mod tests {
         assert!(settings_with_range("1").validate_page_range(0).is_err());
 
         // Invalid ranges must never silently fall back to "all pages".
-        assert!(settings_with_range("nonsense").parse_range_indices(5).is_empty());
-        assert!(settings_with_range("9-12").parse_range_indices(5).is_empty());
+        assert!(settings_with_range("nonsense")
+            .parse_range_indices(5)
+            .is_empty());
+        assert!(settings_with_range("9-12")
+            .parse_range_indices(5)
+            .is_empty());
         assert!(settings_with_range("5-2").parse_range_indices(5).is_empty());
 
         // ... while print_all_pages still selects everything (including an empty document).
@@ -3842,7 +4874,10 @@ mod tests {
         settings.print_all_pages = false;
         settings.page_range_text = "1-3, 5".to_string();
         let json = serde_json::to_value(&settings).unwrap();
-        assert_eq!(json["page_range_text"], serde_json::Value::String("1-3, 5".to_string()));
+        assert_eq!(
+            json["page_range_text"],
+            serde_json::Value::String("1-3, 5".to_string())
+        );
         let decoded: PrintSetupSettings = serde_json::from_value(json).unwrap();
         assert_eq!(decoded.page_range_text, "1-3, 5");
         assert_eq!(decoded, settings);
@@ -3936,7 +4971,13 @@ mod tests {
         assert_eq!(elem.rotation_deg, 0.0);
         assert_eq!(elem.layer_id, 1);
         match &elem.payload {
-            ElementPayload::PictureFrame { crop, color_mode, lock_aspect_ratio, corner_radius, .. } => {
+            ElementPayload::PictureFrame {
+                crop,
+                color_mode,
+                lock_aspect_ratio,
+                corner_radius,
+                ..
+            } => {
                 assert_eq!(*crop, ImageCrop::default());
                 assert_eq!(*color_mode, ImageColorMode::Original);
                 assert!(*lock_aspect_ratio);
@@ -3950,9 +4991,19 @@ mod tests {
 
     #[test]
     fn legacy_payload_variants_default_missing_fields() {
-        let payload: ElementPayload = serde_json::from_value(serde_json::json!({ "TextFrame": { "text": "legacy" } })).unwrap();
+        let payload: ElementPayload =
+            serde_json::from_value(serde_json::json!({ "TextFrame": { "text": "legacy" } }))
+                .unwrap();
         match payload {
-            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, padding_pt, vertical_align, is_overset } => {
+            ElementPayload::TextFrame {
+                text,
+                style,
+                columns,
+                column_gutter_pt,
+                padding_pt,
+                vertical_align,
+                is_overset,
+            } => {
                 assert_eq!(text, "legacy");
                 assert_eq!(columns, 1);
                 assert_eq!(column_gutter_pt, 0.0);
@@ -3965,9 +5016,15 @@ mod tests {
             _ => panic!("expected TextFrame"),
         }
 
-        let payload: ElementPayload = serde_json::from_value(serde_json::json!({ "Shape": {} })).unwrap();
+        let payload: ElementPayload =
+            serde_json::from_value(serde_json::json!({ "Shape": {} })).unwrap();
         match payload {
-            ElementPayload::Shape { kind, fill, stroke, shadow } => {
+            ElementPayload::Shape {
+                kind,
+                fill,
+                stroke,
+                shadow,
+            } => {
                 assert!(matches!(kind, ShapeKind::Rectangle { .. }));
                 assert_eq!(fill, FillStyle::None);
                 assert_eq!(stroke.width, 1.5);
@@ -3976,9 +5033,21 @@ mod tests {
             _ => panic!("expected Shape"),
         }
 
-        let payload: ElementPayload = serde_json::from_value(serde_json::json!({ "Table": {} })).unwrap();
+        let payload: ElementPayload =
+            serde_json::from_value(serde_json::json!({ "Table": {} })).unwrap();
         match payload {
-            ElementPayload::Table { rows, cols, cells, col_widths, row_heights, cell_padding_pt, border_width, header_fill, alt_row_fill, .. } => {
+            ElementPayload::Table {
+                rows,
+                cols,
+                cells,
+                col_widths,
+                row_heights,
+                cell_padding_pt,
+                border_width,
+                header_fill,
+                alt_row_fill,
+                ..
+            } => {
                 assert_eq!((rows, cols), (1, 1));
                 assert!(cells.is_empty());
                 assert!(col_widths.is_empty());
@@ -3991,9 +5060,18 @@ mod tests {
             _ => panic!("expected Table"),
         }
 
-        let payload: ElementPayload = serde_json::from_value(serde_json::json!({ "PictureFrame": {} })).unwrap();
+        let payload: ElementPayload =
+            serde_json::from_value(serde_json::json!({ "PictureFrame": {} })).unwrap();
         match payload {
-            ElementPayload::PictureFrame { effective_dpi, crop, color_mode, flip_h, flip_v, lock_aspect_ratio, .. } => {
+            ElementPayload::PictureFrame {
+                effective_dpi,
+                crop,
+                color_mode,
+                flip_h,
+                flip_v,
+                lock_aspect_ratio,
+                ..
+            } => {
                 assert_eq!(effective_dpi, 300);
                 assert_eq!(crop, ImageCrop::default());
                 assert_eq!(color_mode, ImageColorMode::Original);
@@ -4004,9 +5082,13 @@ mod tests {
         }
 
         // Custom page format fields also have defaults.
-        let format: PageFormat = serde_json::from_value(serde_json::json!({ "Custom": {} })).unwrap();
+        let format: PageFormat =
+            serde_json::from_value(serde_json::json!({ "Custom": {} })).unwrap();
         match format {
-            PageFormat::Custom { width_pt, height_pt } => {
+            PageFormat::Custom {
+                width_pt,
+                height_pt,
+            } => {
                 assert_eq!(width_pt, 612.0);
                 assert_eq!(height_pt, 792.0);
             }
@@ -4025,14 +5107,29 @@ mod tests {
         doc.page_numbering.format = PageNumberFormat::Decimal;
         doc.page_numbering.show_on_first_page = false;
         // {#page}/{#p} are suppressed on page 0, but {#serial} is never suppressed.
-        assert_eq!(doc.format_text_for_page("{#page}/{#serial}/{#total}", 0), "/1/3");
-        assert_eq!(doc.format_text_for_page("{#p}/{#serial}/{#total}", 1), "2/2/3");
+        assert_eq!(
+            doc.format_text_for_page("{#page}/{#serial}/{#total}", 0),
+            "/1/3"
+        );
+        assert_eq!(
+            doc.format_text_for_page("{#p}/{#serial}/{#total}", 1),
+            "2/2/3"
+        );
         doc.page_numbering.show_on_first_page = true;
-        assert_eq!(doc.format_text_for_page("{#page}-{#p}-{#serial}-{#total}", 0), "1-1-1-3");
+        assert_eq!(
+            doc.format_text_for_page("{#page}-{#p}-{#serial}-{#total}", 0),
+            "1-1-1-3"
+        );
         // No tokens -> exact original text.
-        assert_eq!(doc.format_text_for_page("plain text {not a token}", 0), "plain text {not a token}");
+        assert_eq!(
+            doc.format_text_for_page("plain text {not a token}", 0),
+            "plain text {not a token}"
+        );
         // Unknown tokens are preserved; unmatched braces stay literal.
-        assert_eq!(doc.format_text_for_page("{#unknown} {#page}", 0), "{#unknown} 1");
+        assert_eq!(
+            doc.format_text_for_page("{#unknown} {#page}", 0),
+            "{#unknown} 1"
+        );
         assert_eq!(doc.format_text_for_page("tail {#pag", 0), "tail {#pag");
     }
 
@@ -4040,7 +5137,12 @@ mod tests {
     fn format_text_csv_headers_override_builtins_and_values_are_not_rescanned() {
         let mut doc = doc_with_pages(3);
         doc.page_numbering.format = PageNumberFormat::Decimal;
-        doc.csv_headers = vec!["page".into(), "serial".into(), "total".into(), "name".into()];
+        doc.csv_headers = vec![
+            "page".into(),
+            "serial".into(),
+            "total".into(),
+            "name".into(),
+        ];
         doc.csv_rows = vec![
             vec!["P-A".into(), "S-A".into(), "T-A".into(), "{#page}".into()],
             vec!["P-B".into(), "S-B".into(), "T-B".into(), "Name B".into()],
@@ -4072,7 +5174,11 @@ mod tests {
         assert_eq!(to_roman_upper(u32::MAX), u32::MAX.to_string());
         assert_eq!(to_roman_lower(4_000_000), "4000000");
         let bound = to_roman_upper(MAX_ROMAN_NUMERAL_VALUE);
-        assert!(bound.len() < 5_000, "guarded Roman numeral should stay small, got {}", bound.len());
+        assert!(
+            bound.len() < 5_000,
+            "guarded Roman numeral should stay small, got {}",
+            bound.len()
+        );
         assert_eq!(to_alpha_upper(1), "A");
         assert_eq!(to_alpha_upper(26), "Z");
         assert_eq!(to_alpha_upper(27), "AA");
@@ -4103,9 +5209,12 @@ mod tests {
         p1.elements.insert(5, text_element(5, "a", 100.0, 50.0));
         p1.elements.insert(6, text_element(6, "b", 100.0, 50.0));
         let mut p2 = DocumentPage::new(2, "Page 2".into());
-        p2.elements.insert(5, text_element(5, "duplicate of 5", 100.0, 50.0));
+        p2.elements
+            .insert(5, text_element(5, "duplicate of 5", 100.0, 50.0));
         doc.pages = vec![p1, p2];
-        doc.master_page.elements.insert(5, text_element(5, "master duplicate", 100.0, 50.0));
+        doc.master_page
+            .elements
+            .insert(5, text_element(5, "master duplicate", 100.0, 50.0));
         doc.next_element_id = 6;
         doc.element_groups.insert(5, 7);
         doc.element_groups.insert(999, 8); // stale group entry
@@ -4171,7 +5280,10 @@ mod tests {
 
         doc.repair_loaded_document().unwrap();
         assert_eq!(doc.pages[0].elements[&5].name, "Text 5");
-        assert!(doc.pages[1].elements.contains_key(&6), "duplicate should be reassigned from max existing + 1");
+        assert!(
+            doc.pages[1].elements.contains_key(&6),
+            "duplicate should be reassigned from max existing + 1"
+        );
         assert_eq!(doc.pages[1].elements[&6].id, 6);
         // next = max(existing after = 6, stored next = 6) + 1
         assert_eq!(doc.next_element_id, 7);
@@ -4184,7 +5296,9 @@ mod tests {
         // A stored next_element_id above the existing IDs is still respected by the final next
         // computation (while duplicate IDs start from max existing + 1).
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(5, text_element(5, "x", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(5, text_element(5, "x", 100.0, 50.0));
         doc.next_element_id = 100;
         doc.repair_loaded_document().unwrap();
         assert_eq!(doc.next_element_id, 101);
@@ -4193,12 +5307,18 @@ mod tests {
     #[test]
     fn repair_rejects_non_finite_values_without_mutating() {
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(1, text_element(1, "bad", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "bad", 100.0, 50.0));
         doc.pages[0].elements.get_mut(&1).unwrap().x = f32::NAN;
         doc.schema_version = 0;
         doc.next_element_id = 1;
         let err = doc.repair_loaded_document().unwrap_err();
-        assert!(err.contains("Page 1 element #1"), "unexpected error: {}", err);
+        assert!(
+            err.contains("Page 1 element #1"),
+            "unexpected error: {}",
+            err
+        );
         assert!(err.contains("x"), "unexpected error: {}", err);
         assert!(err.contains("finite"), "unexpected error: {}", err);
         // Nothing was mutated before the rejection.
@@ -4228,7 +5348,9 @@ mod tests {
 
         // validate_for_save performs the same non-finite rejection.
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(1, text_element(1, "bad", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "bad", 100.0, 50.0));
         doc.pages[0].elements.get_mut(&1).unwrap().opacity = f32::NAN;
         let err = doc.validate_for_save().unwrap_err();
         assert!(err.contains("opacity"), "unexpected error: {}", err);
@@ -4238,7 +5360,9 @@ mod tests {
     fn repair_maps_unknown_and_missing_layers_to_printable_layer() {
         // Unknown layer id -> the visible+printable layer; unknown active layer fixed too.
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(1, text_element(1, "unknown layer", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "unknown layer", 100.0, 50.0));
         doc.pages[0].elements.get_mut(&1).unwrap().layer_id = 200;
         doc.active_layer_id = 200;
         doc.repair_loaded_document().unwrap();
@@ -4252,11 +5376,17 @@ mod tests {
             layer.printable = false;
             layer.visible = false;
         }
-        doc.master_page.elements.insert(50, text_element(50, "master orphan", 100.0, 50.0));
+        doc.master_page
+            .elements
+            .insert(50, text_element(50, "master orphan", 100.0, 50.0));
         doc.master_page.elements.get_mut(&50).unwrap().layer_id = 250;
         doc.active_layer_id = 3;
         doc.repair_loaded_document().unwrap();
-        let recovered = doc.layers.iter().find(|l| l.id == 4).expect("recovery layer should be added");
+        let recovered = doc
+            .layers
+            .iter()
+            .find(|l| l.id == 4)
+            .expect("recovery layer should be added");
         assert!(recovered.visible && recovered.printable);
         assert_eq!(doc.master_page.elements[&50].layer_id, 4);
         // The existing active layer still exists, so it is left alone.
@@ -4266,7 +5396,9 @@ mod tests {
         let mut doc = blank_doc();
         doc.layers.clear();
         doc.active_layer_id = 9;
-        doc.pages[0].elements.insert(1, text_element(1, "orphan", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "orphan", 100.0, 50.0));
         doc.pages[0].elements.get_mut(&1).unwrap().layer_id = 9;
         doc.repair_loaded_document().unwrap();
         assert_eq!(doc.layers.len(), 1);
@@ -4281,12 +5413,26 @@ mod tests {
         let mut doc = blank_doc();
         doc.pages[0].elements.insert(
             1,
-            table_element(1, 600, 2, vec![vec!["x".into(), "y".into()]], vec![10.0, 20.0], vec![5.0]),
+            table_element(
+                1,
+                600,
+                2,
+                vec![vec!["x".into(), "y".into()]],
+                vec![10.0, 20.0],
+                vec![5.0],
+            ),
         );
         doc.next_element_id = 2;
         doc.repair_loaded_document().unwrap();
         match &doc.pages[0].elements[&1].payload {
-            ElementPayload::Table { rows, cols, cells, col_widths, row_heights, .. } => {
+            ElementPayload::Table {
+                rows,
+                cols,
+                cells,
+                col_widths,
+                row_heights,
+                ..
+            } => {
                 assert_eq!(*rows, MAX_TABLE_ROWS);
                 assert_eq!(*cols, 2);
                 assert_eq!(cells.len(), MAX_TABLE_ROWS);
@@ -4301,13 +5447,27 @@ mod tests {
 
         // Oversized columns are capped; empty track lists fall back to equal division.
         let mut doc = blank_doc();
-        let mut elem = table_element(1, 1, 700, vec![vec!["a".into(), "b".into(), "c".into()]], vec![], vec![]);
+        let mut elem = table_element(
+            1,
+            1,
+            700,
+            vec![vec!["a".into(), "b".into(), "c".into()]],
+            vec![],
+            vec![],
+        );
         elem.width = 300.0;
         elem.height = 90.0;
         doc.pages[0].elements.insert(1, elem);
         doc.repair_loaded_document().unwrap();
         match &doc.pages[0].elements[&1].payload {
-            ElementPayload::Table { rows, cols, cells, col_widths, row_heights, .. } => {
+            ElementPayload::Table {
+                rows,
+                cols,
+                cells,
+                col_widths,
+                row_heights,
+                ..
+            } => {
                 assert_eq!((*rows, *cols), (1, MAX_TABLE_COLS));
                 assert_eq!(cells.len(), 1);
                 assert_eq!(cells[0].len(), MAX_TABLE_COLS);
@@ -4336,7 +5496,11 @@ mod tests {
         );
         doc.repair_loaded_document().unwrap();
         match &doc.pages[0].elements[&1].payload {
-            ElementPayload::Table { col_widths, row_heights, .. } => {
+            ElementPayload::Table {
+                col_widths,
+                row_heights,
+                ..
+            } => {
                 assert_eq!(col_widths[0], 0.0);
                 assert_eq!(col_widths[1], 10.0);
                 assert_eq!(row_heights[0], 0.0);
@@ -4345,13 +5509,24 @@ mod tests {
             _ => panic!("expected table"),
         }
         let mut doc = blank_doc();
-        let mut elem = table_element(1, 1, 2, vec![vec!["a".into(), "b".into()]], vec![0.0, 0.0], vec![0.0]);
+        let mut elem = table_element(
+            1,
+            1,
+            2,
+            vec![vec!["a".into(), "b".into()]],
+            vec![0.0, 0.0],
+            vec![0.0],
+        );
         elem.width = 200.0;
         elem.height = 60.0;
         doc.pages[0].elements.insert(1, elem);
         doc.repair_loaded_document().unwrap();
         match &doc.pages[0].elements[&1].payload {
-            ElementPayload::Table { col_widths, row_heights, .. } => {
+            ElementPayload::Table {
+                col_widths,
+                row_heights,
+                ..
+            } => {
                 assert_eq!(col_widths, &vec![100.0, 100.0]);
                 assert_eq!(row_heights, &vec![60.0]);
             }
@@ -4363,7 +5538,10 @@ mod tests {
     #[test]
     fn repair_clamps_geometry_payloads_and_print_setup() {
         let mut doc = blank_doc();
-        doc.format = PageFormat::Custom { width_pt: 0.0, height_pt: 1.0e9 };
+        doc.format = PageFormat::Custom {
+            width_pt: 0.0,
+            height_pt: 1.0e9,
+        };
         doc.margins = PageMargins {
             top: -20.0,
             bottom: 5000.0,
@@ -4395,7 +5573,14 @@ mod tests {
         text.height = 2.0e9;
         text.opacity = 2.5;
         text.rotation_deg = 1.0e9;
-        if let ElementPayload::TextFrame { style, columns, column_gutter_pt, padding_pt, .. } = &mut text.payload {
+        if let ElementPayload::TextFrame {
+            style,
+            columns,
+            column_gutter_pt,
+            padding_pt,
+            ..
+        } = &mut text.payload
+        {
             style.font_size = 0.0;
             style.line_height_factor = 100.0;
             style.outline_width = -3.0;
@@ -4406,15 +5591,33 @@ mod tests {
         }
         let mut shape = rectangle_element(2, 10.0, 10.0, 50.0, 50.0, 0.0);
         shape.opacity = -1.0;
-        if let ElementPayload::Shape { kind, stroke, shadow, fill } = &mut shape.payload {
-            *kind = ShapeKind::RoundedRect { corner_radius: -10.0 };
-            *fill = FillStyle::LinearGradient { start_color: [0; 4], end_color: [0; 4], angle_deg: 1.0e9 };
+        if let ElementPayload::Shape {
+            kind,
+            stroke,
+            shadow,
+            fill,
+        } = &mut shape.payload
+        {
+            *kind = ShapeKind::RoundedRect {
+                corner_radius: -10.0,
+            };
+            *fill = FillStyle::LinearGradient {
+                start_color: [0; 4],
+                end_color: [0; 4],
+                angle_deg: 1.0e9,
+            };
             stroke.width = -2.0;
             shadow.offset_x = 1.0e9;
             shadow.blur = -1.0;
         }
         let mut pic = picture_element(3, None, 100.0, 80.0);
-        if let ElementPayload::PictureFrame { crop, effective_dpi, corner_radius, .. } = &mut pic.payload {
+        if let ElementPayload::PictureFrame {
+            crop,
+            effective_dpi,
+            corner_radius,
+            ..
+        } = &mut pic.payload
+        {
             crop.left = 0.8;
             crop.right = 0.8;
             crop.top = 0.9;
@@ -4429,7 +5632,10 @@ mod tests {
         doc.repair_loaded_document().unwrap();
 
         match doc.format {
-            PageFormat::Custom { width_pt, height_pt } => {
+            PageFormat::Custom {
+                width_pt,
+                height_pt,
+            } => {
                 assert_eq!(width_pt, MIN_PAGE_DIM_PT);
                 assert_eq!(height_pt, MAX_PAGE_DIM_PT);
             }
@@ -4454,7 +5660,13 @@ mod tests {
         assert_eq!(t.opacity, 1.0);
         assert_eq!(t.rotation_deg, MAX_ROTATION_DEG);
         match &t.payload {
-            ElementPayload::TextFrame { style, columns, column_gutter_pt, padding_pt, .. } => {
+            ElementPayload::TextFrame {
+                style,
+                columns,
+                column_gutter_pt,
+                padding_pt,
+                ..
+            } => {
                 assert_eq!(*columns, MAX_TEXT_COLUMNS);
                 assert_eq!(style.font_size, MIN_FONT_SIZE_PT);
                 assert_eq!(style.line_height_factor, MAX_LINE_HEIGHT_FACTOR);
@@ -4471,9 +5683,18 @@ mod tests {
         let s = &doc.pages[0].elements[&2];
         assert_eq!(s.opacity, 0.0);
         match &s.payload {
-            ElementPayload::Shape { kind, fill, stroke, shadow } => {
-                assert!(matches!(kind, ShapeKind::RoundedRect { corner_radius } if *corner_radius == 0.0));
-                assert!(matches!(fill, FillStyle::LinearGradient { angle_deg, .. } if *angle_deg == MAX_GRADIENT_ANGLE_DEG));
+            ElementPayload::Shape {
+                kind,
+                fill,
+                stroke,
+                shadow,
+            } => {
+                assert!(
+                    matches!(kind, ShapeKind::RoundedRect { corner_radius } if *corner_radius == 0.0)
+                );
+                assert!(
+                    matches!(fill, FillStyle::LinearGradient { angle_deg, .. } if *angle_deg == MAX_GRADIENT_ANGLE_DEG)
+                );
                 assert_eq!(stroke.width, 0.0);
                 assert_eq!(shadow.offset_x, MAX_SHADOW_OFFSET_PT);
                 assert_eq!(shadow.blur, 0.0);
@@ -4482,7 +5703,12 @@ mod tests {
         }
         let p = &doc.pages[0].elements[&3];
         match &p.payload {
-            ElementPayload::PictureFrame { crop, effective_dpi, corner_radius, .. } => {
+            ElementPayload::PictureFrame {
+                crop,
+                effective_dpi,
+                corner_radius,
+                ..
+            } => {
                 assert_eq!(*effective_dpi, 1);
                 assert_eq!(*corner_radius, MAX_CORNER_RADIUS_PT);
                 assert!(crop.left <= 0.9 && crop.right <= 0.9 && crop.left + crop.right <= 0.9501);
@@ -4513,7 +5739,9 @@ mod tests {
 
         // An element at u64::MAX also overflows.
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(u64::MAX, text_element(u64::MAX, "max", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(u64::MAX, text_element(u64::MAX, "max", 100.0, 50.0));
         doc.next_element_id = 1;
         let err = doc.repair_loaded_document().unwrap_err();
         assert!(err.contains("overflow"), "unexpected error: {}", err);
@@ -4563,17 +5791,29 @@ mod tests {
         let mut doc = blank_doc();
         let mut p2 = DocumentPage::new(2, "Page 2".into());
         p2.elements.insert(1, text_element(1, "dup", 100.0, 50.0));
-        doc.pages[0].elements.insert(1, text_element(1, "orig", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "orig", 100.0, 50.0));
         doc.pages.push(p2);
         doc.next_element_id = 2;
-        assert!(doc.validate_for_save().unwrap_err().contains("duplicate element ID"));
+        assert!(doc
+            .validate_for_save()
+            .unwrap_err()
+            .contains("duplicate element ID"));
 
         // Duplicate element ID between a page and the master page.
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(1, text_element(1, "orig", 100.0, 50.0));
-        doc.master_page.elements.insert(1, text_element(1, "master dup", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "orig", 100.0, 50.0));
+        doc.master_page
+            .elements
+            .insert(1, text_element(1, "master dup", 100.0, 50.0));
         doc.next_element_id = 2;
-        assert!(doc.validate_for_save().unwrap_err().contains("duplicate element ID"));
+        assert!(doc
+            .validate_for_save()
+            .unwrap_err()
+            .contains("duplicate element ID"));
 
         // Map key does not match element.id.
         let mut doc = blank_doc();
@@ -4585,9 +5825,14 @@ mod tests {
 
         // next_element_id must be greater than the largest element ID.
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(5, text_element(5, "x", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(5, text_element(5, "x", 100.0, 50.0));
         doc.next_element_id = 5;
-        assert!(doc.validate_for_save().unwrap_err().contains("next_element_id"));
+        assert!(doc
+            .validate_for_save()
+            .unwrap_err()
+            .contains("next_element_id"));
         doc.next_element_id = 6;
         assert!(doc.validate_for_save().is_ok());
         doc.next_element_id = 0;
@@ -4595,29 +5840,47 @@ mod tests {
 
         // Stale element group reference.
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(1, text_element(1, "x", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "x", 100.0, 50.0));
         doc.next_element_id = 2;
         doc.element_groups.insert(123, 1);
-        assert!(doc.validate_for_save().unwrap_err().contains("missing element ID"));
+        assert!(doc
+            .validate_for_save()
+            .unwrap_err()
+            .contains("missing element ID"));
 
         // Duplicate page IDs.
         let mut doc = blank_doc();
-        doc.pages.push(DocumentPage::new(1, "Page 1 duplicate".into()));
-        assert!(doc.validate_for_save().unwrap_err().contains("Duplicate page ID"));
+        doc.pages
+            .push(DocumentPage::new(1, "Page 1 duplicate".into()));
+        assert!(doc
+            .validate_for_save()
+            .unwrap_err()
+            .contains("Duplicate page ID"));
 
         // Invalid active_page_idx.
         let mut doc = blank_doc();
         doc.active_page_idx = 9;
-        assert!(doc.validate_for_save().unwrap_err().contains("active_page_idx"));
+        assert!(doc
+            .validate_for_save()
+            .unwrap_err()
+            .contains("active_page_idx"));
 
         // Invalid active layer.
         let mut doc = blank_doc();
         doc.active_layer_id = 250;
-        assert!(doc.validate_for_save().unwrap_err().contains("active_layer_id"));
+        assert!(doc
+            .validate_for_save()
+            .unwrap_err()
+            .contains("active_layer_id"));
 
         // Table dimensions beyond the cap.
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(1, table_element(1, MAX_TABLE_ROWS + 1, 1, vec![], vec![], vec![]));
+        doc.pages[0].elements.insert(
+            1,
+            table_element(1, MAX_TABLE_ROWS + 1, 1, vec![], vec![], vec![]),
+        );
         doc.next_element_id = 2;
         let err = doc.validate_for_save().unwrap_err();
         assert!(err.contains("rows"), "unexpected error: {}", err);
@@ -4626,7 +5889,14 @@ mod tests {
         let mut doc = blank_doc();
         doc.pages[0].elements.insert(
             1,
-            table_element(1, 2, 2, vec![vec!["a".into(), "b".into()]], vec![10.0, 10.0], vec![10.0, 10.0]),
+            table_element(
+                1,
+                2,
+                2,
+                vec![vec!["a".into(), "b".into()]],
+                vec![10.0, 10.0],
+                vec![10.0, 10.0],
+            ),
         );
         doc.next_element_id = 2;
         let err = doc.validate_for_save().unwrap_err();
@@ -4637,7 +5907,10 @@ mod tests {
         // Newer schema versions are not overwritten.
         let mut doc = blank_doc();
         doc.schema_version = CURRENT_SCHEMA_VERSION + 1;
-        assert!(doc.validate_for_save().unwrap_err().contains("schema version"));
+        assert!(doc
+            .validate_for_save()
+            .unwrap_err()
+            .contains("schema version"));
     }
 
     // ------------------------------------------------------------------
@@ -4647,7 +5920,9 @@ mod tests {
     #[test]
     fn content_json_excludes_view_state_and_includes_print_setup() {
         let mut doc = blank_doc();
-        doc.pages[0].elements.insert(1, text_element(1, "hello", 100.0, 50.0));
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "hello", 100.0, 50.0));
         doc.next_element_id = 2;
         let settings = PrintSetupSettings::default();
         let baseline = doc.content_json(&settings);
@@ -4683,14 +5958,38 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&baseline).unwrap();
         let obj = value.as_object().expect("content view should be an object");
         for key in [
-            "schema_version", "title", "format", "margins", "pages", "master_page", "next_element_id",
-            "user_guides", "layers", "color_scheme", "page_numbering", "print_setup", "element_groups",
-            "csv_headers", "csv_rows", "author",
+            "schema_version",
+            "title",
+            "format",
+            "margins",
+            "pages",
+            "master_page",
+            "next_element_id",
+            "user_guides",
+            "layers",
+            "color_scheme",
+            "page_numbering",
+            "print_setup",
+            "element_groups",
+            "csv_headers",
+            "csv_rows",
+            "author",
         ] {
             assert!(obj.contains_key(key), "content_json missing '{}'", key);
         }
-        for key in ["show_master_items", "active_page_idx", "editing_master_page", "guides", "unit_system", "active_layer_id"] {
-            assert!(!obj.contains_key(key), "content_json must exclude view field '{}'", key);
+        for key in [
+            "show_master_items",
+            "active_page_idx",
+            "editing_master_page",
+            "guides",
+            "unit_system",
+            "active_layer_id",
+        ] {
+            assert!(
+                !obj.contains_key(key),
+                "content_json must exclude view field '{}'",
+                key
+            );
         }
         assert_eq!(obj["print_setup"]["print_dpi"], serde_json::json!(300.0));
         assert!(obj["print_setup"]["page_range_text"].is_string());
@@ -4703,19 +6002,28 @@ mod tests {
     #[test]
     fn templates_have_valid_unique_ids_and_pass_validation() {
         let templates: Vec<(&str, PublisherDocument)> = vec![
-            ("blank", PublisherDocument::create_blank_document(PageFormat::A4Portrait)),
+            (
+                "blank",
+                PublisherDocument::create_blank_document(PageFormat::A4Portrait),
+            ),
             ("brochure", PublisherDocument::create_brochure_template()),
             ("tent", PublisherDocument::create_tent_card_flyer()),
             ("business", PublisherDocument::create_business_card_matrix()),
             ("decal", PublisherDocument::create_decal_template()),
         ];
         for (name, mut doc) in templates {
-            assert_eq!(doc.schema_version, CURRENT_SCHEMA_VERSION, "{}: schema version", name);
+            assert_eq!(
+                doc.schema_version, CURRENT_SCHEMA_VERSION,
+                "{}: schema version",
+                name
+            );
             let max_id = max_element_id(&doc);
             assert!(
                 doc.next_element_id > max_id,
                 "{}: next_element_id {} must exceed max element id {}",
-                name, doc.next_element_id, max_id
+                name,
+                doc.next_element_id,
+                max_id
             );
             let mut ids = HashSet::new();
             for page in doc.pages.iter().chain(std::iter::once(&doc.master_page)) {
@@ -4724,10 +6032,18 @@ mod tests {
                     assert_eq!(id, elem.id, "{}: map key mismatch for element {}", name, id);
                 }
             }
-            doc.validate_for_save().unwrap_or_else(|e| panic!("{}: template failed validate_for_save: {}", name, e));
-            doc.repair_loaded_document().unwrap_or_else(|e| panic!("{}: template failed repair: {}", name, e));
-            assert!(doc.next_element_id > max_element_id(&doc), "{}: next id after repair", name);
-            doc.validate_for_save().unwrap_or_else(|e| panic!("{}: template failed validate after repair: {}", name, e));
+            doc.validate_for_save()
+                .unwrap_or_else(|e| panic!("{}: template failed validate_for_save: {}", name, e));
+            doc.repair_loaded_document()
+                .unwrap_or_else(|e| panic!("{}: template failed repair: {}", name, e));
+            assert!(
+                doc.next_element_id > max_element_id(&doc),
+                "{}: next id after repair",
+                name
+            );
+            doc.validate_for_save().unwrap_or_else(|e| {
+                panic!("{}: template failed validate after repair: {}", name, e)
+            });
         }
     }
 
@@ -4780,7 +6096,10 @@ mod tests {
     fn calculate_grid_clamps_pathological_inputs() {
         // Tiny custom page with no margins: auto grid would be thousands of tiles; it is capped.
         let mut doc = blank_doc();
-        doc.format = PageFormat::Custom { width_pt: 2.0, height_pt: 2.0 };
+        doc.format = PageFormat::Custom {
+            width_pt: 2.0,
+            height_pt: 2.0,
+        };
         let mut setup = PrintSetupSettings::default();
         setup.layout_mode = PrintLayoutMode::MultipleCopiesPerSheet;
         setup.auto_calculate_grid = true;
@@ -4791,7 +6110,10 @@ mod tests {
         let grid = setup.calculate_grid(&doc);
         assert_eq!(grid.cols, MAX_AUTO_GRID_COLS);
         assert_eq!(grid.rows, MAX_AUTO_GRID_ROWS);
-        assert_eq!(grid.tiles_per_sheet, MAX_AUTO_GRID_COLS * MAX_AUTO_GRID_ROWS);
+        assert_eq!(
+            grid.tiles_per_sheet,
+            MAX_AUTO_GRID_COLS * MAX_AUTO_GRID_ROWS
+        );
 
         // Negative margins/gaps must not inflate the grid or produce negative steps.
         let mut doc = blank_doc();
@@ -4852,37 +6174,62 @@ mod tests {
     #[test]
     fn preflight_audits_master_page_and_flags_overset() {
         let mut doc = blank_doc();
-        let mut master_elem = text_element(50, "This master text is far too long to fit in a tiny frame", 10.0, 10.0);
+        let mut master_elem = text_element(
+            50,
+            "This master text is far too long to fit in a tiny frame",
+            10.0,
+            10.0,
+        );
         master_elem.x = 20.0;
         master_elem.y = 20.0;
         doc.master_page.elements.insert(50, master_elem);
         // Page 2 has its own overset frame.
         doc.pages.push(DocumentPage::new(2, "Page 2".into()));
-        let mut page_elem = text_element(7, "This page text is also far too long for its tiny frame", 10.0, 10.0);
+        let mut page_elem = text_element(
+            7,
+            "This page text is also far too long for its tiny frame",
+            10.0,
+            10.0,
+        );
         page_elem.x = 20.0;
         page_elem.y = 20.0;
         doc.pages[1].elements.insert(7, page_elem);
         doc.next_element_id = 51;
 
         let issues = PreflightEngine::audit(&doc);
-        let master_issue = issues.iter().find(|i| i.is_master).expect("master issue expected");
-        assert_eq!(master_issue.title, "Overset Text Frame");
-        assert_eq!(master_issue.page_index, 0);
-        assert_eq!(master_issue.element_id, Some(50));
-        let page_issue = issues.iter().find(|i| !i.is_master).expect("page issue expected");
+        // Master text is laid out for every page, so the (always overset) master frame is reported
+        // once per page with the actual page index and `is_master = true`.
+        let master_issues: Vec<&PreflightIssue> = issues.iter().filter(|i| i.is_master).collect();
+        assert_eq!(
+            master_issues.len(),
+            2,
+            "master text should be audited per page, got {:?}",
+            issues
+                .iter()
+                .map(|i| (i.is_master, i.page_index, i.title.as_str()))
+                .collect::<Vec<_>>()
+        );
+        for (expected_page, issue) in master_issues.iter().enumerate() {
+            assert_eq!(issue.title, "Overset Text Frame");
+            assert_eq!(issue.page_index, expected_page);
+            assert_eq!(issue.element_id, Some(50));
+        }
+        let page_issue = issues
+            .iter()
+            .find(|i| !i.is_master)
+            .expect("page issue expected");
         assert_eq!(page_issue.title, "Overset Text Frame");
         assert_eq!(page_issue.page_index, 1);
         assert_eq!(page_issue.element_id, Some(7));
-        assert_eq!(issues.iter().filter(|i| i.is_master).count(), 1);
     }
 
     #[test]
     fn preflight_uses_expanded_tokens_for_overset_estimates() {
-        // 12 pages -> {#total} expands to "12" (2 chars). The frame fits 2 chars on one line, so
-        // the literal "{#total}" (7 chars) would have been a false positive.
+        // 12 pages -> {#total} expands to "12" (2 chars). The 16x20pt frame fits 2 chars on one
+        // line, so the literal "{#total}" (7 chars) would have been a false positive.
         let mut doc = doc_with_pages(12);
         doc.next_element_id = 10;
-        let mut elem = text_element(1, "{#total}", 16.0, 10.0);
+        let mut elem = text_element(1, "{#total}", 16.0, 20.0);
         elem.x = 20.0;
         elem.y = 20.0;
         doc.pages[0].elements.insert(1, elem);
@@ -4890,7 +6237,10 @@ mod tests {
         assert!(
             issues.iter().all(|i| i.title != "Overset Text Frame"),
             "expanded '12' should fit, got {:?}",
-            issues.iter().map(|i| (&i.title, &i.detail)).collect::<Vec<_>>()
+            issues
+                .iter()
+                .map(|i| (&i.title, &i.detail))
+                .collect::<Vec<_>>()
         );
 
         // First-page suppression: {#page} expands to "" on page 0 -> empty text is not overset.
@@ -4898,7 +6248,7 @@ mod tests {
         doc.page_numbering.show_on_first_page = false;
         doc.page_numbering.format = PageNumberFormat::Decimal;
         doc.next_element_id = 2;
-        let mut elem = text_element(1, "{#page}", 10.0, 10.0);
+        let mut elem = text_element(1, "{#page}", 10.0, 20.0);
         elem.x = 20.0;
         elem.y = 20.0;
         doc.pages[0].elements.insert(1, elem);
@@ -4906,7 +6256,10 @@ mod tests {
         assert!(
             issues.iter().all(|i| i.title != "Overset Text Frame"),
             "suppressed first-page token should not overset, got {:?}",
-            issues.iter().map(|i| (&i.title, &i.detail)).collect::<Vec<_>>()
+            issues
+                .iter()
+                .map(|i| (&i.title, &i.detail))
+                .collect::<Vec<_>>()
         );
 
         // A token whose expansion really is too long is still reported.
@@ -4914,22 +6267,30 @@ mod tests {
         doc.page_numbering.start_number = 123_456_789;
         doc.page_numbering.format = PageNumberFormat::Decimal;
         doc.next_element_id = 2;
-        let mut elem = text_element(1, "{#serial}", 16.0, 10.0);
+        let mut elem = text_element(1, "{#serial}", 16.0, 20.0);
         elem.x = 20.0;
         elem.y = 20.0;
         doc.pages[0].elements.insert(1, elem);
         let issues = PreflightEngine::audit(&doc);
         assert!(
-            issues.iter().any(|i| i.title == "Overset Text Frame" && !i.is_master),
+            issues
+                .iter()
+                .any(|i| i.title == "Overset Text Frame" && !i.is_master),
             "expanded long serial should overset, got {:?}",
-            issues.iter().map(|i| (&i.title, &i.detail)).collect::<Vec<_>>()
+            issues
+                .iter()
+                .map(|i| (&i.title, &i.detail))
+                .collect::<Vec<_>>()
         );
     }
 
     #[test]
     fn preflight_recomputes_image_dpi_and_reports_missing_images() {
         let dir = std::env::temp_dir();
-        let path = dir.join(format!("oxide_model_preflight_{}_low.png", std::process::id()));
+        let path = dir.join(format!(
+            "oxide_model_preflight_{}_low.png",
+            std::process::id()
+        ));
         // 100 x 100 px image shown in a 100 x 100 pt (1.389 in) frame -> 72 DPI.
         image::RgbImage::from_pixel(100, 100, image::Rgb([200, 30, 30]))
             .save(&path)
@@ -4947,12 +6308,22 @@ mod tests {
         }
         doc.pages[0].elements.insert(1, pic);
         let issues = PreflightEngine::audit(&doc);
-        let low = issues.iter().find(|i| i.title == "Low Image DPI (< 200)").expect("low DPI error expected");
+        let low = issues
+            .iter()
+            .find(|i| i.title == "Low Image DPI (< 200)")
+            .expect("low DPI error expected");
         assert!(!low.is_master);
-        assert!(low.detail.contains("72 DPI"), "unexpected detail: {}", low.detail);
+        assert!(
+            low.detail.contains("72 DPI"),
+            "unexpected detail: {}",
+            low.detail
+        );
 
         // 300 x 300 px in a 72 x 72 pt frame (1 in) -> 300 DPI -> no DPI issue.
-        let path_hi = dir.join(format!("oxide_model_preflight_{}_hi.png", std::process::id()));
+        let path_hi = dir.join(format!(
+            "oxide_model_preflight_{}_hi.png",
+            std::process::id()
+        ));
         image::RgbImage::from_pixel(300, 300, image::Rgb([30, 30, 200]))
             .save(&path_hi)
             .expect("write temp png");
@@ -4973,12 +6344,16 @@ mod tests {
         // Missing file -> error on the master page (is_master = true).
         let mut doc = blank_doc();
         doc.next_element_id = 2;
-        let mut master_pic = picture_element(50, Some("C:/definitely/not/here/missing.png"), 100.0, 100.0);
+        let mut master_pic =
+            picture_element(50, Some("C:/definitely/not/here/missing.png"), 100.0, 100.0);
         master_pic.x = 20.0;
         master_pic.y = 20.0;
         doc.master_page.elements.insert(50, master_pic);
         let issues = PreflightEngine::audit(&doc);
-        let missing = issues.iter().find(|i| i.title == "Missing or Unreadable Image").expect("missing image issue expected");
+        let missing = issues
+            .iter()
+            .find(|i| i.title == "Missing or Unreadable Image")
+            .expect("missing image issue expected");
         assert!(missing.is_master);
         assert_eq!(missing.page_index, 0);
         assert_eq!(missing.element_id, Some(50));
@@ -4991,7 +6366,9 @@ mod tests {
         placeholder.y = 20.0;
         doc.pages[0].elements.insert(1, placeholder);
         let issues = PreflightEngine::audit(&doc);
-        assert!(issues.iter().any(|i| i.title == "Missing or Unreadable Image" && !i.is_master));
+        assert!(issues
+            .iter()
+            .any(|i| i.title == "Missing or Unreadable Image" && !i.is_master));
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&path_hi);
@@ -5021,6 +6398,950 @@ mod tests {
         doc.pages[0].elements.insert(1, elem);
         let issues = PreflightEngine::audit(&doc);
         assert!(issues.iter().all(|i| i.title != "Bleed Boundary Alert"));
+    }
+
+    #[test]
+    fn preflight_master_text_is_evaluated_per_page() {
+        // Master footer uses {#serial}: serials "1".."9" fit a one-character-wide frame, while
+        // "10" and "11" wrap to two lines and overflow. The master frame must therefore be
+        // reported against pages 10 and 11 (indices 9 and 10), not only page 1.
+        let mut doc = doc_with_pages(11);
+        doc.page_numbering.start_number = 1;
+        doc.page_numbering.format = PageNumberFormat::Decimal;
+        let mut master_text = text_element(50, "{#serial}", 8.0, 20.0);
+        master_text.x = 20.0;
+        master_text.y = 20.0;
+        doc.master_page.elements.insert(50, master_text);
+
+        // Page-independent master issues (missing image, hairline) are reported once at page 0.
+        let mut master_pic =
+            picture_element(51, Some("C:/definitely/not/here/master.png"), 100.0, 100.0);
+        master_pic.x = 20.0;
+        master_pic.y = 100.0;
+        doc.master_page.elements.insert(51, master_pic);
+        let mut master_line = rectangle_element(52, 20.0, 200.0, 50.0, 50.0, 0.0);
+        if let ElementPayload::Shape { stroke, .. } = &mut master_line.payload {
+            stroke.width = 0.2;
+        }
+        doc.master_page.elements.insert(52, master_line);
+        doc.next_element_id = 53;
+
+        let issues = PreflightEngine::audit(&doc);
+        let overset_pages: Vec<usize> = issues
+            .iter()
+            .filter(|i| i.is_master && i.title == "Overset Text Frame")
+            .map(|i| i.page_index)
+            .collect();
+        assert_eq!(
+            overset_pages,
+            vec![9, 10],
+            "only serials 10 and 11 overflow"
+        );
+        assert!(issues
+            .iter()
+            .filter(|i| i.is_master && i.title == "Overset Text Frame")
+            .all(|i| i.element_id == Some(50)));
+
+        let missing: Vec<&PreflightIssue> = issues
+            .iter()
+            .filter(|i| i.is_master && i.title == "Missing or Unreadable Image")
+            .collect();
+        assert_eq!(
+            missing.len(),
+            1,
+            "master image issue should be reported once"
+        );
+        assert_eq!(missing[0].page_index, 0);
+        assert_eq!(missing[0].element_id, Some(51));
+
+        let hairlines: Vec<&PreflightIssue> = issues
+            .iter()
+            .filter(|i| i.is_master && i.title == "Hairline Stroke (< 0.35 pt)")
+            .collect();
+        assert_eq!(
+            hairlines.len(),
+            1,
+            "master hairline issue should be reported once"
+        );
+        assert_eq!(hairlines[0].page_index, 0);
+        assert_eq!(hairlines[0].element_id, Some(52));
+    }
+
+    #[test]
+    fn preflight_auto_shrink_reports_only_when_minimum_size_still_overflows() {
+        // "hello world" fits a 100x20pt frame once auto-shrunk to ~18pt -> no overset issue.
+        let mut doc = blank_doc();
+        doc.next_element_id = 2;
+        let mut shrinkable = text_element(1, "hello world", 100.0, 20.0);
+        shrinkable.x = 20.0;
+        shrinkable.y = 20.0;
+        if let ElementPayload::TextFrame { style, .. } = &mut shrinkable.payload {
+            style.font_size = 20.0;
+            style.auto_shrink_to_fit = true;
+        }
+        doc.pages[0].elements.insert(1, shrinkable);
+        let issues = PreflightEngine::audit(&doc);
+        assert!(
+            issues.iter().all(|i| i.title != "Overset Text Frame"),
+            "auto-shrink should fit, got {:?}",
+            issues
+                .iter()
+                .map(|i| (&i.title, &i.detail))
+                .collect::<Vec<_>>()
+        );
+
+        // Even 5pt cannot fit 500 characters into a 10x5pt frame -> reported.
+        let mut doc = blank_doc();
+        doc.next_element_id = 2;
+        let long_text = "x".repeat(500);
+        let mut hopeless = text_element(1, &long_text, 10.0, 5.0);
+        hopeless.x = 20.0;
+        hopeless.y = 20.0;
+        if let ElementPayload::TextFrame { style, .. } = &mut hopeless.payload {
+            style.font_size = 20.0;
+            style.auto_shrink_to_fit = true;
+        }
+        doc.pages[0].elements.insert(1, hopeless);
+        let issues = PreflightEngine::audit(&doc);
+        assert!(issues
+            .iter()
+            .any(|i| i.title == "Overset Text Frame" && !i.is_master));
+    }
+
+    #[test]
+    fn calculate_grid_booklet_uses_two_centered_sides_and_ignores_grid_flags() {
+        let mut doc = blank_doc();
+        doc.format = PageFormat::Custom {
+            width_pt: 300.0,
+            height_pt: 500.0,
+        };
+        doc.pages = (0..8)
+            .map(|i| DocumentPage::new(i as u64 + 1, format!("Page {}", i + 1)))
+            .collect();
+        let mut setup = PrintSetupSettings::default();
+        setup.target_paper = PageFormat::LetterLandscape; // 792 x 612
+        setup.layout_mode = PrintLayoutMode::Booklet;
+        setup.auto_calculate_grid = true;
+        setup.manual_cols = 5;
+        setup.manual_rows = 7;
+        setup.start_row = 9;
+        setup.start_col = 9;
+        setup.tile_gap_h = 30.0;
+        setup.tile_gap_v = 30.0;
+        setup.copies_count = 42;
+        setup.sheet_margin_left = 100.0;
+        let grid = setup.calculate_grid(&doc);
+        assert_eq!((grid.cols, grid.rows, grid.tiles_per_sheet), (2, 1, 2));
+        assert_eq!(grid.page_dim, egui::vec2(300.0, 500.0));
+        assert_eq!(grid.sheet_dim, egui::vec2(792.0, 612.0));
+        assert_eq!(
+            grid.total_sheets, 4,
+            "8 pages -> padded 8 -> 4 output sides"
+        );
+        assert_eq!(
+            grid.total_sheets,
+            crate::imposition::booklet_side_count(doc.pages.len())
+        );
+        assert_eq!(
+            grid.total_sheets,
+            crate::imposition::booklet_sides(doc.pages.len()).len()
+        );
+        // The two-page spread is centered on the target sheet; margins, gaps, copies, start
+        // row/col and auto/manual grid flags are ignored.
+        assert!(
+            (grid.start_x - 96.0).abs() < 0.001,
+            "start_x = {}",
+            grid.start_x
+        );
+        assert!(
+            (grid.start_y - 56.0).abs() < 0.001,
+            "start_y = {}",
+            grid.start_y
+        );
+        assert!((grid.step_x - 300.0).abs() < 0.001);
+        assert!((grid.step_y - 500.0).abs() < 0.001);
+
+        // Side count follows padded pages: 1 page -> 2 sides, 5 pages -> 4 sides, 9 -> 6.
+        for (pages, expected) in [(1usize, 2usize), (5, 4), (8, 4), (9, 6), (12, 6)] {
+            let mut d = blank_doc();
+            d.format = PageFormat::Custom {
+                width_pt: 300.0,
+                height_pt: 500.0,
+            };
+            d.pages = (0..pages)
+                .map(|i| DocumentPage::new(i as u64 + 1, format!("Page {}", i + 1)))
+                .collect();
+            let g = setup.calculate_grid(&d);
+            assert_eq!(g.total_sheets, expected, "sides for {} pages", pages);
+            assert_eq!(
+                g.total_sheets,
+                crate::imposition::booklet_sides(pages).len()
+            );
+        }
+
+        // A too-large page spread is clamped to the sheet origin (app/PDF validates fit).
+        let mut big = blank_doc();
+        big.format = PageFormat::A4Portrait; // 2 * 595.28 > 841.89 on A4 landscape
+        let mut wide = setup.clone();
+        wide.target_paper = PageFormat::A4Landscape;
+        let g = wide.calculate_grid(&big);
+        assert_eq!(g.start_x, 0.0);
+        assert_eq!(g.start_y, 0.0);
+    }
+
+    #[test]
+    fn print_setup_v13_fields_default_serialize_and_repair() {
+        let defaults = PrintSetupSettings::default();
+        assert_eq!(defaults.pdf_jpeg_quality, PdfJpegQuality::Auto);
+        assert!(!defaults.pdf_vector);
+        assert_eq!(defaults.booklet_creep_pt, 0.0);
+
+        // Old files without the v1.3 fields default cleanly.
+        let old: PrintSetupSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old, defaults);
+
+        // New fields and Booklet round-trip through serde.
+        let mut setup = defaults.clone();
+        setup.layout_mode = PrintLayoutMode::Booklet;
+        setup.pdf_jpeg_quality = PdfJpegQuality::Maximum;
+        setup.pdf_vector = true;
+        setup.booklet_creep_pt = 1.5;
+        let json = serde_json::to_string(&setup).unwrap();
+        assert!(
+            json.contains("\"layout_mode\":\"Booklet\""),
+            "json: {}",
+            json
+        );
+        assert!(
+            json.contains("\"pdf_jpeg_quality\":\"Maximum\""),
+            "json: {}",
+            json
+        );
+        let back: PrintSetupSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, setup);
+
+        assert_eq!(PdfJpegQuality::Auto.jpeg_quality(), None);
+        assert_eq!(PdfJpegQuality::Compact.jpeg_quality(), Some(80));
+        assert_eq!(PdfJpegQuality::High.jpeg_quality(), Some(92));
+        assert_eq!(PdfJpegQuality::Maximum.jpeg_quality(), Some(100));
+        assert!(!PdfJpegQuality::Auto.label().is_empty());
+
+        // Repair clamps creep into 0..=72, rejects non-finite creep, and preserves valid fields.
+        let mut doc = blank_doc();
+        doc.print_setup = Some(PrintSetupSettings {
+            booklet_creep_pt: 500.0,
+            ..defaults.clone()
+        });
+        doc.repair_loaded_document().unwrap();
+        let repaired = doc.print_setup.as_ref().unwrap();
+        assert_eq!(repaired.booklet_creep_pt, MAX_BOOKLET_CREEP_PT);
+        assert_eq!(repaired.layout_mode, PrintLayoutMode::OnePagePerSheet);
+
+        let mut doc = blank_doc();
+        doc.print_setup = Some(PrintSetupSettings {
+            booklet_creep_pt: f32::NAN,
+            pdf_jpeg_quality: PdfJpegQuality::High,
+            pdf_vector: true,
+            ..defaults.clone()
+        });
+        let err = doc.repair_loaded_document().unwrap_err();
+        assert!(
+            err.contains("booklet_creep_pt"),
+            "unexpected error: {}",
+            err
+        );
+
+        let mut doc = blank_doc();
+        doc.print_setup = Some(PrintSetupSettings {
+            booklet_creep_pt: f32::INFINITY,
+            ..defaults
+        });
+        assert!(doc
+            .validate_for_save()
+            .unwrap_err()
+            .contains("booklet_creep_pt"));
+
+        // A negative creep is repaired to 0.
+        let mut doc = blank_doc();
+        doc.print_setup = Some(PrintSetupSettings {
+            booklet_creep_pt: -4.0,
+            ..PrintSetupSettings::default()
+        });
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(doc.print_setup.as_ref().unwrap().booklet_creep_pt, 0.0);
+    }
+
+    // ------------------------------------------------------------------
+    // Paste sanitization
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn paste_sanitization_sanitizes_repairable_values() {
+        // Text frame: geometry, opacity, columns, font, padding and derived is_overset are fixed.
+        let mut elem = text_element(7, "paste me", 100.0, 50.0);
+        if let ElementPayload::TextFrame {
+            style,
+            columns,
+            padding_pt,
+            is_overset,
+            ..
+        } = &mut elem.payload
+        {
+            style.font_size = 0.0;
+            style.line_height_factor = 99.0;
+            style.shadow.blur = -3.0;
+            *columns = 99;
+            padding_pt[0] = -5.0;
+            *is_overset = true;
+        }
+        elem.opacity = 5.0;
+        elem.width = -10.0;
+        elem.x = 1.0e9;
+        elem.layer_id = 42;
+        let sanitized = sanitize_pasted_element(elem).unwrap();
+        assert_eq!(sanitized.width, 0.0);
+        assert_eq!(sanitized.opacity, 1.0);
+        assert_eq!(sanitized.x, MAX_ELEMENT_COORD_PT);
+        assert_eq!(
+            sanitized.layer_id, 42,
+            "standalone sanitize keeps the layer id"
+        );
+        match &sanitized.payload {
+            ElementPayload::TextFrame {
+                style,
+                columns,
+                padding_pt,
+                is_overset,
+                ..
+            } => {
+                assert_eq!(*columns, MAX_TEXT_COLUMNS);
+                assert_eq!(style.font_size, MIN_FONT_SIZE_PT);
+                assert_eq!(style.line_height_factor, MAX_LINE_HEIGHT_FACTOR);
+                assert_eq!(style.shadow.blur, 0.0);
+                assert_eq!(padding_pt[0], 0.0);
+                assert!(!*is_overset, "derived overset flag must be reset");
+            }
+            _ => panic!("expected text frame"),
+        }
+
+        // Table: dims grow to cover cells, cells are padded and tracks are reset.
+        let mut table = table_element(
+            9,
+            2,
+            2,
+            vec![vec!["a".into(), "b".into(), "c".into()]],
+            vec![],
+            vec![-1.0],
+        );
+        table.width = 300.0;
+        table.height = 80.0;
+        let sanitized = sanitize_pasted_element(table).unwrap();
+        match &sanitized.payload {
+            ElementPayload::Table {
+                rows,
+                cols,
+                cells,
+                col_widths,
+                row_heights,
+                ..
+            } => {
+                assert_eq!((*rows, *cols), (2, 3));
+                assert_eq!(cells.len(), 2);
+                assert!(cells.iter().all(|row| row.len() == 3));
+                assert_eq!(
+                    cells[0],
+                    vec!["a".to_string(), "b".to_string(), "c".to_string()]
+                );
+                assert_eq!(cells[1], vec![String::new(); 3]);
+                assert_eq!(col_widths.len(), 3);
+                assert_eq!(row_heights, &vec![40.0, 40.0]);
+            }
+            _ => panic!("expected table"),
+        }
+
+        // Picture: crop clamped per axis and summed, DPI/corner radius repaired.
+        let mut pic = picture_element(11, None, 100.0, 80.0);
+        if let ElementPayload::PictureFrame {
+            crop,
+            effective_dpi,
+            corner_radius,
+            ..
+        } = &mut pic.payload
+        {
+            crop.left = 0.8;
+            crop.right = 0.8;
+            crop.top = 0.9;
+            crop.bottom = 0.9;
+            *effective_dpi = 0;
+            *corner_radius = 5000.0;
+        }
+        let sanitized = sanitize_pasted_element(pic).unwrap();
+        match &sanitized.payload {
+            ElementPayload::PictureFrame {
+                crop,
+                effective_dpi,
+                corner_radius,
+                ..
+            } => {
+                assert_eq!(*effective_dpi, 1);
+                assert_eq!(*corner_radius, MAX_CORNER_RADIUS_PT);
+                assert!(crop.left <= 0.9 && crop.right <= 0.9 && crop.left + crop.right <= 0.9501);
+                assert!(crop.top <= 0.9 && crop.bottom <= 0.9 && crop.top + crop.bottom <= 0.9501);
+            }
+            _ => panic!("expected picture"),
+        }
+
+        // Unrepairable values are rejected with a field-specific message.
+        let mut bad = text_element(13, "bad", 100.0, 50.0);
+        bad.x = f32::NAN;
+        let err = sanitize_pasted_element(bad).unwrap_err();
+        assert!(err.contains("Pasted element"), "unexpected error: {}", err);
+        assert!(err.contains("x"), "unexpected error: {}", err);
+        assert!(err.contains("finite"), "unexpected error: {}", err);
+
+        let mut bad = rectangle_element(14, 0.0, 0.0, 10.0, 10.0, 0.0);
+        if let ElementPayload::Shape { shadow, .. } = &mut bad.payload {
+            shadow.blur = f32::INFINITY;
+        }
+        assert!(sanitize_pasted_element(bad).unwrap_err().contains("blur"));
+
+        // Oversized tables are rejected rather than silently truncated.
+        let oversized_rows = table_element(15, MAX_TABLE_ROWS + 1, 1, vec![], vec![], vec![]);
+        let err = sanitize_pasted_element(oversized_rows).unwrap_err();
+        assert!(err.contains("table is"), "unexpected error: {}", err);
+        assert!(err.contains("512"), "unexpected error: {}", err);
+        let oversized_cells = table_element(
+            16,
+            1,
+            1,
+            vec![(0..=MAX_TABLE_COLS).map(|i| i.to_string()).collect()],
+            vec![],
+            vec![],
+        );
+        assert!(sanitize_pasted_element(oversized_cells)
+            .unwrap_err()
+            .contains("512"));
+
+        // List sanitizer checks count and indexes error messages.
+        let ok = sanitize_pasted_elements(vec![
+            text_element(1, "a", 50.0, 30.0),
+            text_element(2, "b", 50.0, 30.0),
+        ])
+        .unwrap();
+        assert_eq!(ok.len(), 2);
+        assert!(sanitize_pasted_elements(Vec::new()).unwrap().is_empty());
+        let mut second_bad = text_element(2, "b", 50.0, 30.0);
+        second_bad.y = f32::NAN;
+        let err = sanitize_pasted_elements(vec![text_element(1, "a", 50.0, 30.0), second_bad])
+            .unwrap_err();
+        assert!(err.contains("element 2 of 2"), "unexpected error: {}", err);
+    }
+
+    #[test]
+    fn paste_json_parser_handles_single_array_and_rejections() {
+        let doc = blank_doc();
+
+        // Not element JSON -> Ok(None) so the caller can fall back to text/TSV paste.
+        for raw in [
+            "",
+            "   ",
+            "plain text",
+            "1-2, 4",
+            "{}",
+            "[]",
+            "[1,2,3]",
+            "{\"a\":1}",
+            "{\"payload\":\"Bogus\"}",
+        ] {
+            assert!(
+                doc.parse_pasted_elements_json(raw).unwrap().is_none(),
+                "raw = {:?}",
+                raw
+            );
+        }
+
+        // Single element JSON: sanitized, order/ids preserved, unknown layer mapped into the doc.
+        let mut elem = text_element(5, "single", 100.0, 50.0);
+        elem.name = "single".to_string();
+        elem.layer_id = 42;
+        elem.opacity = 9.0;
+        let single_json = serde_json::to_string(&elem).unwrap();
+        let parsed = doc
+            .parse_pasted_elements_json(&single_json)
+            .unwrap()
+            .expect("single element parsed");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, 5);
+        assert_eq!(parsed[0].name, "single");
+        assert_eq!(parsed[0].opacity, 1.0);
+        assert_eq!(
+            parsed[0].layer_id, 1,
+            "unknown layer 42 maps to the printable layout layer"
+        );
+        // A valid existing layer id is preserved (including layer 0).
+        let mut zero_layer = text_element(6, "layer zero", 100.0, 50.0);
+        zero_layer.layer_id = 0;
+        let parsed = doc
+            .parse_pasted_elements_json(&serde_json::to_string(&zero_layer).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed[0].layer_id, 0);
+
+        // Array JSON (multi-select clipboard): order and sanitization preserved.
+        let mut first = text_element(7, "first", 100.0, 50.0);
+        first.x = 1.0e9;
+        let second = rectangle_element(8, 1.0, 2.0, 3.0, 4.0, 0.0);
+        let array_json = serde_json::to_string(&vec![first, second]).unwrap();
+        let parsed = doc
+            .parse_pasted_elements_json(&array_json)
+            .unwrap()
+            .expect("array parsed");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, 7);
+        assert_eq!(parsed[0].x, MAX_ELEMENT_COORD_PT);
+        assert_eq!(parsed[1].id, 8);
+
+        // A document whose only layer is 1 maps layer 0 into it as well.
+        let mut minimal = blank_doc();
+        minimal.layers = vec![DocumentLayer {
+            id: 1,
+            name: "Only".into(),
+            visible: true,
+            locked: false,
+            printable: true,
+            color_tag: [0; 4],
+        }];
+        let mut orphan = text_element(6, "orphan", 100.0, 50.0);
+        orphan.layer_id = 0;
+        let parsed = minimal
+            .parse_pasted_elements_json(&serde_json::to_string(&orphan).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed[0].layer_id, 1);
+
+        // Recognized element JSON with repairable problems is sanitized.
+        let mut columns = text_element(9, "cols", 100.0, 50.0);
+        if let ElementPayload::TextFrame { columns: cols, .. } = &mut columns.payload {
+            *cols = 0;
+        }
+        let parsed = doc
+            .parse_pasted_elements_json(&serde_json::to_string(&columns).unwrap())
+            .unwrap()
+            .unwrap();
+        match &parsed[0].payload {
+            ElementPayload::TextFrame { columns, .. } => assert_eq!(*columns, 1),
+            _ => panic!("expected text"),
+        }
+
+        // Recognized element JSON with unrepairable problems is rejected.
+        let huge_table = table_element(10, MAX_TABLE_ROWS + 5, 2, vec![], vec![], vec![]);
+        let err = doc
+            .parse_pasted_elements_json(&serde_json::to_string(&huge_table).unwrap())
+            .unwrap_err();
+        assert!(err.contains("table is"), "unexpected error: {}", err);
+
+        // Non-finite / out-of-range float encodings: either the parser rejects the number or the
+        // sanitizer clamps/rejects it; never insert an unclamped/infinite value.
+        let mut bad = text_element(11, "bad", 100.0, 50.0);
+        bad.x = 1.0;
+        let bad_json = serde_json::to_string(&bad)
+            .unwrap()
+            .replace("\"x\":1.0", "\"x\":1e39");
+        if let Ok(Some(elems)) = doc.parse_pasted_elements_json(&bad_json) {
+            assert_eq!(elems[0].x, MAX_ELEMENT_COORD_PT);
+        }
+
+        // Too many elements are rejected up-front.
+        let many: Vec<LayoutElement> = (0..=MAX_PASTED_ELEMENTS)
+            .map(|i| text_element(i as u64, "e", 10.0, 10.0))
+            .collect();
+        let many_json = serde_json::to_string(&many).unwrap();
+        let err = doc.parse_pasted_elements_json(&many_json).unwrap_err();
+        assert!(err.contains("maximum"), "unexpected error: {}", err);
+    }
+
+    // ------------------------------------------------------------------
+    // Deterministic fuzz-ish robustness test
+    // ------------------------------------------------------------------
+
+    fn fuzz_next(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn json_pointer_mut<'a>(
+        root: &'a mut serde_json::Value,
+        pointer: &str,
+    ) -> Option<&'a mut serde_json::Value> {
+        let mut current = root;
+        for token in pointer.trim_start_matches('/').split('/') {
+            let token = token.replace("~1", "/").replace("~0", "~");
+            current = match current {
+                serde_json::Value::Object(map) => map.get_mut(&token)?,
+                serde_json::Value::Array(items) => items.get_mut(token.parse::<usize>().ok()?)?,
+                _ => return None,
+            };
+        }
+        Some(current)
+    }
+
+    fn fuzz_seed_document() -> PublisherDocument {
+        let mut doc = blank_doc();
+        doc.title = "Fuzz Seed.oxpub".into();
+        doc.pages[0].elements.insert(
+            1,
+            text_element(1, "Hello {#page} / {#serial} / {#total}", 200.0, 80.0),
+        );
+        doc.pages[0]
+            .elements
+            .insert(2, rectangle_element(2, 10.0, 10.0, 80.0, 40.0, 15.0));
+        doc.pages[0].elements.insert(
+            3,
+            table_element(
+                3,
+                2,
+                2,
+                vec![vec!["a".into(), "b".into()], vec!["c".into(), "d".into()]],
+                vec![40.0, 40.0],
+                vec![20.0, 20.0],
+            ),
+        );
+        doc.pages[0].elements.insert(
+            4,
+            picture_element(4, Some("C:/missing/fuzz.png"), 90.0, 60.0),
+        );
+        doc.pages.push(DocumentPage::new(2, "Page 2".into()));
+        doc.pages[1]
+            .elements
+            .insert(5, text_element(5, "second page {#page}", 120.0, 40.0));
+        let mut master = text_element(50, "master {#serial}", 120.0, 20.0);
+        master.x = 20.0;
+        doc.master_page.elements.insert(50, master);
+        doc.next_element_id = 51;
+        doc.element_groups.insert(1, 1);
+        doc.element_groups.insert(2, 1);
+        doc.csv_headers = vec!["name".into()];
+        doc.csv_rows = vec![vec!["Alice".into()]];
+        doc.print_setup = Some(PrintSetupSettings {
+            layout_mode: PrintLayoutMode::Booklet,
+            print_all_pages: false,
+            page_range_text: "1-2".into(),
+            pdf_jpeg_quality: PdfJpegQuality::High,
+            booklet_creep_pt: 0.5,
+            ..PrintSetupSettings::default()
+        });
+        doc
+    }
+
+    /// Run the fuzz pipeline on one candidate: returns
+    /// `(parsed_ok, repaired_ok, post_repair_checks_ok)`. Must never panic.
+    fn fuzz_check_candidate(candidate: &str, base: &PublisherDocument) -> (bool, bool, bool) {
+        // Also exercise the paste JSON parser on every candidate.
+        let _ = base.parse_pasted_elements_json(candidate);
+        let Ok(mut doc) = serde_json::from_str::<PublisherDocument>(candidate) else {
+            return (false, false, true);
+        };
+        // validate_for_save must be safe to call on unrepaired data too.
+        let _ = doc.validate_for_save();
+        if doc.repair_loaded_document().is_err() {
+            return (true, false, true);
+        }
+        // Post-repair invariants: validate_for_save passes (except for a future schema version,
+        // which repair preserves and validate intentionally refuses to overwrite), content_json is
+        // valid JSON, serialization round-trips, preflight and grid math do not panic.
+        let validated =
+            doc.validate_for_save().is_ok() || doc.schema_version > CURRENT_SCHEMA_VERSION;
+        let content = doc.content_json(&PrintSetupSettings::default());
+        let content_ok = serde_json::from_str::<serde_json::Value>(&content).is_ok();
+        let roundtrip_ok = serde_json::to_string(&doc)
+            .ok()
+            .and_then(|text| serde_json::from_str::<PublisherDocument>(&text).ok())
+            .is_some();
+        let _ = PreflightEngine::audit(&doc);
+        for mode in [
+            PrintLayoutMode::OnePagePerSheet,
+            PrintLayoutMode::MultipleCopiesPerSheet,
+            PrintLayoutMode::MultiplePagesPerSheet,
+            PrintLayoutMode::Booklet,
+        ] {
+            let mut setup = PrintSetupSettings::default();
+            setup.layout_mode = mode;
+            let grid = setup.calculate_grid(&doc);
+            assert!(
+                grid.total_sheets <= MAX_TOTAL_SHEETS,
+                "grid total_sheets out of range for {:?}",
+                mode
+            );
+            let _ = setup.find_optimal_yield(&doc);
+        }
+        (true, true, validated && content_ok && roundtrip_ok)
+    }
+
+    #[test]
+    fn malformed_and_mutated_document_json_never_panics() {
+        let seed_doc = fuzz_seed_document();
+        // The seed itself must be fully valid.
+        seed_doc
+            .validate_for_save()
+            .expect("fuzz seed doc must validate");
+        let seed = serde_json::to_string(&seed_doc).unwrap();
+        let seed_value: serde_json::Value = serde_json::from_str(&seed).unwrap();
+        let base = blank_doc();
+
+        let mut candidates: Vec<String> = Vec::new();
+
+        // (a) Truncations at byte offsets, plus degenerate strings.
+        let step = (seed.len() / 48).max(1);
+        let mut cut = 0usize;
+        while cut < seed.len() {
+            if let Some(prefix) = seed.get(..cut) {
+                candidates.push(prefix.to_string());
+            }
+            cut += step;
+        }
+        candidates.push(seed[..seed.len() - 1].to_string());
+        candidates.push(String::new());
+        candidates.push("not json at all".to_string());
+        candidates.push("{".to_string());
+        candidates.push("[".to_string());
+
+        // (b) Deterministic random byte mutations.
+        let seed_bytes = seed.as_bytes();
+        let interesting: &[u8] = b"{}[]\",:019-.eE+-nulltruefalse\\\n\t\x00\xff";
+        let mut state: u64 = 0x0DDB_1A5E_5BAD_5EED;
+        let mut mutated: Vec<u8> = Vec::new();
+        for _ in 0..160 {
+            mutated.clear();
+            mutated.extend_from_slice(seed_bytes);
+            let mutation_count = 1 + (fuzz_next(&mut state) % 4) as usize;
+            for _ in 0..mutation_count {
+                if mutated.is_empty() {
+                    break;
+                }
+                let idx = (fuzz_next(&mut state) as usize) % mutated.len();
+                let byte = interesting[(fuzz_next(&mut state) as usize) % interesting.len()];
+                mutated[idx] = byte;
+            }
+            candidates.push(String::from_utf8_lossy(&mutated).into_owned());
+        }
+
+        // (c) Deterministic insertions/deletions of JSON-ish noise.
+        for _ in 0..64 {
+            mutated.clear();
+            mutated.extend_from_slice(seed_bytes);
+            let idx = (fuzz_next(&mut state) as usize) % (mutated.len() + 1);
+            match fuzz_next(&mut state) % 3 {
+                0 => {
+                    let snippets: &[&[u8]] = &[
+                        b"{", b"}", b"[", b"]", b"null", b"1e39", b"\"x\"", b",", b":",
+                    ];
+                    let snippet = snippets[(fuzz_next(&mut state) as usize) % snippets.len()];
+                    mutated.splice(idx..idx, snippet.iter().copied());
+                }
+                1 => {
+                    if !mutated.is_empty() {
+                        let max_len = mutated.len().min(24);
+                        let len = 1 + (fuzz_next(&mut state) as usize) % max_len;
+                        let start = idx.min(mutated.len() - len);
+                        mutated.drain(start..start + len);
+                    }
+                }
+                _ => {
+                    let snippet = b"{\"x\":[null,1e39,-1]}";
+                    mutated.splice(idx..idx, snippet.iter().copied());
+                }
+            }
+            candidates.push(String::from_utf8_lossy(&mutated).into_owned());
+        }
+
+        // (d) Targeted JSON-value mutations that still parse as JSON: extreme numbers, wrong
+        // types, nulls, missing sections and legacy encodings, exercising repair/validate paths.
+        let legacy_range: serde_json::Value = serde_json::json!([
+            49, 45, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0
+        ]);
+        let targeted: Vec<(&str, serde_json::Value)> = vec![
+            ("/schema_version", serde_json::json!(999)),
+            ("/schema_version", serde_json::json!(0)),
+            ("/title", serde_json::json!(null)),
+            (
+                "/format",
+                serde_json::json!({"Custom": {"width_pt": 1e39, "height_pt": -5.0}}),
+            ),
+            ("/format", serde_json::json!({"Custom": {}})),
+            ("/margins/bleed", serde_json::json!(-100.0)),
+            ("/margins/top", serde_json::json!(1e39)),
+            ("/next_element_id", serde_json::json!(0)),
+            (
+                "/next_element_id",
+                serde_json::json!(18446744073709551615u64),
+            ),
+            (
+                "/next_element_id",
+                serde_json::json!(18446744073709551614u64),
+            ),
+            ("/active_page_idx", serde_json::json!(9999)),
+            ("/active_layer_id", serde_json::json!(250)),
+            ("/layers", serde_json::json!([])),
+            ("/layers/0/id", serde_json::json!(999)),
+            ("/pages", serde_json::json!([])),
+            ("/master_page/elements", serde_json::json!({})),
+            ("/pages/0/elements/1/x", serde_json::json!(1e39)),
+            ("/pages/0/elements/1/width", serde_json::json!(-5.0)),
+            ("/pages/0/elements/1/opacity", serde_json::json!(2.5)),
+            ("/pages/0/elements/1/layer_id", serde_json::json!(200)),
+            (
+                "/pages/0/elements/1/payload/TextFrame/columns",
+                serde_json::json!(99),
+            ),
+            (
+                "/pages/0/elements/1/payload/TextFrame/columns",
+                serde_json::json!(0),
+            ),
+            (
+                "/pages/0/elements/1/payload/TextFrame/style/font_size",
+                serde_json::json!(0.0),
+            ),
+            (
+                "/pages/0/elements/1/payload/TextFrame/style/font_size",
+                serde_json::json!(-1e39),
+            ),
+            (
+                "/pages/0/elements/1/payload/TextFrame/style/shadow/blur",
+                serde_json::json!(-50.0),
+            ),
+            (
+                "/pages/0/elements/1/payload/TextFrame/padding_pt/0",
+                serde_json::json!(1e39),
+            ),
+            (
+                "/pages/0/elements/3/payload/Table/rows",
+                serde_json::json!(0),
+            ),
+            (
+                "/pages/0/elements/3/payload/Table/rows",
+                serde_json::json!(100000),
+            ),
+            (
+                "/pages/0/elements/3/payload/Table/cells/0",
+                serde_json::json!([]),
+            ),
+            (
+                "/pages/0/elements/3/payload/Table/cells/0",
+                serde_json::json!(null),
+            ),
+            (
+                "/pages/0/elements/3/payload/Table/col_widths/0",
+                serde_json::json!(-10.0),
+            ),
+            (
+                "/pages/0/elements/4/payload/PictureFrame/crop/left",
+                serde_json::json!(5.0),
+            ),
+            (
+                "/pages/0/elements/4/payload/PictureFrame/effective_dpi",
+                serde_json::json!(0),
+            ),
+            (
+                "/pages/0/elements/4/payload/PictureFrame/corner_radius",
+                serde_json::json!(-9.0),
+            ),
+            (
+                "/pages/0/elements/1/payload",
+                serde_json::json!({"TextFrame": {}}),
+            ),
+            (
+                "/master_page/elements/50/payload/TextFrame/style/line_height_factor",
+                serde_json::json!(0.0),
+            ),
+            (
+                "/element_groups/1",
+                serde_json::json!(18446744073709551615u64),
+            ),
+            ("/element_groups/999", serde_json::json!(1)),
+            ("/element_groups", serde_json::json!([])),
+            ("/csv_headers", serde_json::json!([null, 5])),
+            ("/csv_rows/0/0", serde_json::json!(null)),
+            ("/print_setup", serde_json::json!(null)),
+            ("/print_setup/layout_mode", serde_json::json!("Booklet")),
+            ("/print_setup/layout_mode", serde_json::json!("Bogus")),
+            ("/print_setup/page_range_text", legacy_range.clone()),
+            ("/print_setup/page_range_text", serde_json::json!("1-3, 9")),
+            ("/print_setup/page_range_text", serde_json::json!(null)),
+            ("/print_setup/booklet_creep_pt", serde_json::json!(1e39)),
+            ("/print_setup/booklet_creep_pt", serde_json::json!(-5.0)),
+            (
+                "/print_setup/pdf_jpeg_quality",
+                serde_json::json!("Maximum"),
+            ),
+            ("/print_setup/pdf_jpeg_quality", serde_json::json!("Bogus")),
+            ("/print_setup/pdf_vector", serde_json::json!(true)),
+            ("/print_setup/print_dpi", serde_json::json!(1e39)),
+            ("/print_setup/layout_mode", serde_json::json!("Booklet")),
+            (
+                "/print_setup/target_paper",
+                serde_json::json!({"Custom": {"width_pt": 0.0, "height_pt": 1e39}}),
+            ),
+        ];
+        for (pointer, value) in targeted {
+            let mut value_doc = seed_value.clone();
+            if let Some(slot) = json_pointer_mut(&mut value_doc, pointer) {
+                *slot = value;
+                if let Ok(text) = serde_json::to_string(&value_doc) {
+                    candidates.push(text);
+                }
+            }
+        }
+
+        let mut parsed_ok = 0usize;
+        let mut repaired_ok = 0usize;
+        let mut rejected_by_repair = 0usize;
+        for (index, candidate) in candidates.iter().enumerate() {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fuzz_check_candidate(candidate, &base)
+            }));
+            let (did_parse, did_repair, post_ok) = match outcome {
+                Ok(result) => result,
+                Err(_) => panic!(
+                    "fuzz candidate #{} panicked (len {}): {:?}",
+                    index,
+                    candidate.len(),
+                    candidate.chars().take(200).collect::<String>()
+                ),
+            };
+            if did_parse {
+                parsed_ok += 1;
+            }
+            if did_repair {
+                repaired_ok += 1;
+            } else if did_parse {
+                rejected_by_repair += 1;
+            }
+            assert!(
+                !did_repair || post_ok,
+                "fuzz candidate #{} repaired but post-repair checks failed (len {}): {:?}",
+                index,
+                candidate.len(),
+                candidate.chars().take(200).collect::<String>()
+            );
+        }
+        assert!(
+            parsed_ok > 20,
+            "fuzz corpus should contain many parseable mutations, got {}",
+            parsed_ok
+        );
+        assert!(
+            repaired_ok > 20,
+            "fuzz corpus should contain many repairable mutations, got {}",
+            repaired_ok
+        );
+        assert!(
+            rejected_by_repair > 0,
+            "fuzz corpus should include repair rejections"
+        );
     }
 }
 

@@ -4,28 +4,30 @@
 //! headless diagnostics can exercise it without launching a window. The binary
 //! entry point (`src/main.rs`) is intentionally thin.
 
-pub mod units;
-pub mod theme;
+pub mod app;
+pub mod imposition;
+pub mod jobs;
 pub mod model;
 pub mod multi_edit;
-pub mod text_layout;
-pub mod imposition;
 pub mod pdf_export;
-pub mod jobs;
 pub mod print_diag;
-pub mod app;
-pub mod win32_media;
+pub mod sample_page;
+pub mod text_layout;
+pub mod theme;
+pub mod ui_canvas;
 pub mod ui_update;
 pub mod ui_workflow;
-pub mod ui_canvas;
+pub mod units;
+pub mod win32_media;
 
-pub use units::*;
-pub use theme::*;
+pub use app::*;
+pub use jobs::*;
 pub use model::*;
 pub use multi_edit::*;
 pub use pdf_export::*;
-pub use jobs::*;
 pub use print_diag::*;
-pub use app::*;
-pub use win32_media::*;
+pub use sample_page::*;
+pub use theme::*;
 pub use ui_canvas::install_crash_telemetry_hook;
+pub use units::*;
+pub use win32_media::*;
