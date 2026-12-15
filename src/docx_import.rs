@@ -4836,6 +4836,11 @@ impl<'a> Importer<'a> {
             _ => 0.0,
         };
         let page_body_height = (self.flow.bottom - self.flow.top).max(1.0);
+        // Persisted header rule: an unsplit imported table stores its leading `tblHeader` count;
+        // split fragments store the effective repeated-header count (`fragment.header_rows`).
+        // Each continuation fragment already contains its own copy of those leading rows, so a
+        // later native split repeats exactly that fragment's leading header rows and never adds
+        // the original source table's headers a second time.
         let header_rows = leading_header_rows;
         // If the table does not fit the remaining flow space and even the header rows plus the
         // first body row cannot fit there, move to the next flow area before splitting so the
@@ -4896,6 +4901,7 @@ impl<'a> Importer<'a> {
                     cells,
                     col_widths,
                     row_heights,
+                    header_rows,
                     cell_padding_pt,
                     border_color,
                     border_width,
@@ -4966,6 +4972,7 @@ impl<'a> Importer<'a> {
                     cells: data.cells,
                     col_widths: data.col_widths,
                     row_heights: data.row_heights,
+                    header_rows: fragment.header_rows,
                     cell_padding_pt,
                     border_color,
                     border_width,
@@ -6131,6 +6138,7 @@ mod tests {
             cells,
             col_widths,
             row_heights,
+            header_rows,
             merged_cells,
             cell_formats,
             cell_padding_pt,
@@ -6142,6 +6150,10 @@ mod tests {
             unreachable!();
         };
         assert_eq!((*rows, *cols), (3, 3));
+        assert_eq!(
+            *header_rows, 1,
+            "the single leading tblHeader row is stored on the imported table"
+        );
         assert_eq!(cells[0][0], "Merged Header");
         assert_eq!(cells[0][1], "");
         assert_eq!(cells[0][2], "Right");
@@ -6221,6 +6233,7 @@ mod tests {
             rows: first_rows,
             cells: first_cells,
             row_heights: first_heights,
+            header_rows: first_header_rows,
             cell_formats: first_formats,
             ..
         } = &first.payload
@@ -6231,6 +6244,7 @@ mod tests {
             rows: second_rows,
             cells: second_cells,
             row_heights: second_heights,
+            header_rows: second_header_rows,
             cell_formats: second_formats,
             col_widths: second_widths,
             ..
@@ -6241,6 +6255,8 @@ mod tests {
         // 120 pt rows on a 648 pt body: header + four body rows, then header + three body rows.
         assert_eq!(*first_rows, 5);
         assert_eq!(*second_rows, 4);
+        assert_eq!(*first_header_rows, 1);
+        assert_eq!(*second_header_rows, 1);
         assert_eq!(first_cells[0], vec!["R0".to_string(), "C0".to_string()]);
         assert_eq!(first_cells[4], vec!["R4".to_string(), "C4".to_string()]);
         assert_eq!(second_cells[0], vec!["R0".to_string(), "C0".to_string()]);
@@ -6292,6 +6308,96 @@ mod tests {
             after.y,
             second.y + second.height
         );
+    }
+
+    #[test]
+    fn split_imported_tables_store_header_rows_and_continuations_do_not_double_headers() {
+        // Two leading tblHeader rows, 120 pt rows: page 1 gets header + body rows 2..4, page 2
+        // gets header + body rows 5..7, page 3 gets header + body rows 8..9.
+        let table = simple_table_xml(
+            &[
+                true, true, false, false, false, false, false, false, false, false,
+            ],
+            2400,
+        );
+        let result = import_text(&simple_parts_with_body(&table));
+        let tables: Vec<&LayoutElement> = all_elements(&result)
+            .into_iter()
+            .filter(|element| matches!(element.payload, ElementPayload::Table { .. }))
+            .collect();
+        assert_eq!(
+            tables.len(),
+            3,
+            "the long table should import as three page fragments"
+        );
+        for table in &tables {
+            let ElementPayload::Table {
+                header_rows, cells, ..
+            } = &table.payload
+            else {
+                unreachable!();
+            };
+            assert_eq!(*header_rows, 2, "each fragment stores its two header rows");
+            assert_eq!(cells[0][0], "R0");
+            assert_eq!(cells[1][0], "R1");
+        }
+        let ElementPayload::Table {
+            rows: second_rows,
+            cols: second_cols,
+            cells: second_cells,
+            col_widths: second_col_widths,
+            row_heights: second_row_heights,
+            header_rows: second_header_rows,
+            merged_cells: second_merges,
+            cell_formats: second_formats,
+            ..
+        } = &tables[1].payload
+        else {
+            unreachable!();
+        };
+        assert_eq!(*second_rows, 5);
+        assert_eq!(second_cells[2][0], "R5");
+        assert_eq!(second_cells[4][0], "R7");
+
+        // Splitting the continuation again repeats exactly its own leading header rows once per
+        // resulting fragment; the original source table's headers are not added a second time.
+        let source = TableFragmentData {
+            rows: *second_rows,
+            cols: *second_cols,
+            cells: second_cells.clone(),
+            col_widths: second_col_widths.clone(),
+            row_heights: second_row_heights.clone(),
+            merged_cells: second_merges.clone(),
+            cell_formats: second_formats.clone(),
+        };
+        let plan = crate::table_ops::plan_table_split(
+            *second_rows,
+            second_row_heights,
+            second_merges,
+            *second_header_rows,
+            360.0,
+            360.0,
+        );
+        assert_eq!(plan.fragments.len(), 3);
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        for fragment in &plan.fragments {
+            assert_eq!(fragment.header_rows, 2);
+            let header_cells: Vec<usize> = fragment
+                .source_rows
+                .iter()
+                .copied()
+                .filter(|row| *row < 2)
+                .collect();
+            assert_eq!(
+                header_cells,
+                vec![0, 1],
+                "each fragment contains the header rows exactly once: {:?}",
+                fragment.source_rows
+            );
+            let data = crate::table_ops::fragment_table_data(&source, &fragment.source_rows);
+            assert_eq!(data.cells[0][0], "R0");
+            assert_eq!(data.cells[1][0], "R1");
+        }
     }
 
     #[test]

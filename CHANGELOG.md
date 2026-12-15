@@ -1,5 +1,61 @@
 # Changelog
 
+## [1.19.0] — Persisted table header rows & Auto-Paginate Tables (2026-12-16)
+
+Eighth phase of the in-process gap work. No DLLs/dependencies/support files. Table JSON gains only
+an optional `header_rows` field with serde default (legacy files load as 0); no schema bump.
+
+### Persisted header rows
+- `ElementPayload::Table { header_rows }` is persisted and validated (`header_rows <= rows`;
+  repair clamps, `validate_for_save` rejects out-of-range); included in content fingerprints and
+  page-thumbnail hashes. The session-only repeat-count state is removed.
+- Table inspector **Header rows to repeat** edits the persisted value through the existing
+  inspector undo/dirty session; **Split Table Across Pages** uses it. Add/remove row, CSV import,
+  paste/repair and table sanitization keep header_rows within bounds. Fragment rule: each
+  fragment stores the effective repeated-header count it actually contains, so a later split of a
+  continuation never re-adds the original headers (no double repetition); all-header fallback to
+  0 stored as 0.
+- DOCX import stores the leading `tblHeader` count on the unsplit table and on each split
+  continuation fragment (tests cover 1- and 2-row headers and re-planning a continuation).
+
+### Auto-Paginate Tables
+- New **Page → Auto-Paginate Tables** and **Table inspector → Pagination → Auto-Paginate All
+  Tables** command. On normal pages it scans tables whose stored row-height sum exceeds the
+  remaining page content band and splits/moves them using the existing row-level planner/splitter
+  with each table's persisted header count. Master-page tables are skipped; master editing refuses
+  the command. Continuation pages use the existing insertion helper; newly inserted fragments are
+  only re-examined if still overflowing and every element id is attempted at most once, preventing
+  loops for over-tall rows. Page/object/ID caps are checked before mutation and refused tables are
+  reported.
+- Report counts tables split/moved, pages inserted, layout warnings, fit-skipped, master-skipped,
+  no-change/unfixable, page-limit and object-limit; the primary status message sums these. One undo
+  snapshot covers the whole run (only on change); no-op/limit-only runs leave the undo stack and
+  document unchanged. After a change the first changed table is selected on its page, scrolled to,
+  stale edit/cell selection is cleared and dirty/preflight state invalidated.
+- Uses stored row heights only; no content-aware height planning, row auto-growth, merging or
+  continuous reflow after later edits. These remain explicit residuals.
+
+### Tests and verification
+- **551 tests passed, 0 failed** (+8): header_rows serde/round-trip/validation/repair/fingerprint,
+  DOCX import and continuation header rules with no double repetition, split-command persistence,
+  auto-pagination with multiple overflowing tables/pages and 1-/2-row headers, fit/master skips,
+  no-op byte-identical, over-tall-row termination, page/element-ID cap skips, and existing
+  same-page/cross-page/text-flow tests. fmt and clippy clean.
+- Live GUI: opened the 55-row native fixture with persisted `header_rows=1`, ran Page →
+  Auto-Paginate Tables. Status: "Auto-paginated tables: 1 split, 0 moved, 1 page(s) inserted";
+  selected fragment showed 36 rows, Pages deck showed 2 pages, and page 2 displayed the repeated
+  "Row 1" header followed by rows 37–55.
+- Installer smoke: silent install → `oxide-diag 1.19.0` → silent uninstall.
+
+### Known residuals
+- Auto-Paginate Tables is a one-click document-wide command, not continuous automatic reflow:
+  later edits do not re-split/merge, other objects/pages do not reflow, and rows larger than a page
+  use the existing splitter warnings rather than looping. Master table pagination is unsupported.
+- Table rows still do not auto-grow to fit content; the command uses stored heights (run Auto-fit
+  Rows first). No table/cell styles, no table chain/edit synchronization beyond header copies.
+- Remaining gap phases: sections/spreads; next-style/paragraph controls; full WYSIWYG; PDF/UA
+  semantics/embedded fonts; named history, comments and advanced Find/paste.
+
 ## [1.18.0] — Explicit cross-page text threading (2026-12-16)
 
 Seventh phase of the in-process gap work. No new DLLs/dependencies/support files; no new `.oxpub`

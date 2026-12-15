@@ -1487,6 +1487,14 @@ pub enum ElementPayload {
         col_widths: Vec<f32>,
         #[serde(default)]
         row_heights: Vec<f32>,
+        /// Number of leading rows that are header rows. When the table is split across pages by
+        /// the one-time table pagination commands, these rows are repeated at the top of every
+        /// continuation fragment. Every produced fragment stores the effective repeated-header
+        /// count it contains, so splitting a continuation later repeats its own leading header
+        /// rows once (never a second copy of the source table's headers). Clamped to `rows` by
+        /// repair; `0` means no repeated header.
+        #[serde(default)]
+        header_rows: usize,
         #[serde(default = "default_table_padding_pt")]
         cell_padding_pt: f32,
         #[serde(default = "default_table_border_color")]
@@ -5967,6 +5975,7 @@ fn clamp_table_payload(
     cells: &mut Vec<Vec<String>>,
     col_widths: &mut Vec<f32>,
     row_heights: &mut Vec<f32>,
+    header_rows: &mut usize,
     cell_padding_pt: &mut f32,
     border_width: &mut f32,
     merged_cells: &mut Vec<crate::table_ops::MergedCell>,
@@ -6028,6 +6037,10 @@ fn clamp_table_payload(
     } else {
         *row_heights = vec![default_row_h; rows_n];
     }
+
+    // The header count is a row count into the final grid; a file that shrinks the grid (or
+    // declares an oversized header count) keeps a valid count instead of failing validation.
+    *header_rows = (*header_rows).min(rows_n);
 
     *cell_padding_pt = clamp_num(*cell_padding_pt, 0.0, MAX_TABLE_PADDING_PT);
     *border_width = clamp_num(*border_width, 0.0, MAX_TABLE_BORDER_PT);
@@ -6282,6 +6295,7 @@ fn clamp_element(elem: &mut LayoutElement) {
             cells,
             col_widths,
             row_heights,
+            header_rows,
             cell_padding_pt,
             border_width,
             merged_cells,
@@ -6294,6 +6308,7 @@ fn clamp_element(elem: &mut LayoutElement) {
                 cells,
                 col_widths,
                 row_heights,
+                header_rows,
                 cell_padding_pt,
                 border_width,
                 merged_cells,
@@ -6387,6 +6402,7 @@ fn validate_element_payload(elem: &LayoutElement, context: &str) -> Result<(), S
             cells,
             col_widths,
             row_heights,
+            header_rows,
             merged_cells,
             cell_formats,
             ..
@@ -6448,6 +6464,12 @@ fn validate_element_payload(elem: &LayoutElement, context: &str) -> Result<(), S
                 return Err(format!(
                     "{}: table has a negative or invalid row height.",
                     context
+                ));
+            }
+            if *header_rows > *rows {
+                return Err(format!(
+                    "{}: table has {} header rows for {} rows.",
+                    context, header_rows, rows
                 ));
             }
             validate_table_merges_and_formats(
@@ -6933,6 +6955,7 @@ impl PublisherDocument {
                 ],
                 col_widths: vec![180.0, 180.0, 180.0],
                 row_heights: vec![30.0, 30.0, 30.0],
+                header_rows: 0,
                 cell_padding_pt: 5.0_f32,
                 border_color: [180, 200, 225, 255],
                 border_width: 1.0_f32,
@@ -7278,6 +7301,7 @@ impl PublisherDocument {
                 ],
                 col_widths: vec![180.0, 240.0, 120.0],
                 row_heights: vec![22.0, 20.0, 20.0, 20.0],
+                header_rows: 0,
                 cell_padding_pt: 6.0_f32,
                 border_color: [200, 215, 235, 255],
                 border_width: 1.0_f32,
@@ -8085,6 +8109,7 @@ mod tests {
                 cells,
                 col_widths,
                 row_heights,
+                header_rows: 0,
                 cell_padding_pt: 4.0,
                 border_color: [0, 0, 0, 255],
                 border_width: 1.0,
@@ -16537,6 +16562,80 @@ mod tests {
             }
             _ => panic!("expected table"),
         }
+    }
+
+    #[test]
+    fn table_header_rows_serde_default_roundtrip_validation_and_clamp() {
+        // Legacy payloads without header_rows load as zero.
+        let legacy = serde_json::json!({
+            "Table": {
+                "rows": 2,
+                "cols": 2,
+                "cells": [["a", "b"], ["c", "d"]],
+                "col_widths": [50.0, 50.0],
+                "row_heights": [20.0, 20.0]
+            }
+        });
+        let payload: ElementPayload = serde_json::from_value(legacy).unwrap();
+        match payload {
+            ElementPayload::Table { header_rows, .. } => {
+                assert_eq!(header_rows, 0, "missing header_rows must default to 0");
+            }
+            _ => panic!("expected table"),
+        }
+
+        // The persisted value round-trips through document JSON.
+        let mut doc = table_doc(3, 2, vec![], vec![]);
+        if let ElementPayload::Table { header_rows, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            *header_rows = 2;
+        }
+        let json = serde_json::to_string(&doc).unwrap();
+        assert!(json.contains("\"header_rows\":2"), "{json}");
+        let loaded: PublisherDocument = serde_json::from_str(&json).unwrap();
+        match &loaded.pages[0].elements[&1].payload {
+            ElementPayload::Table { header_rows, .. } => assert_eq!(*header_rows, 2),
+            _ => panic!("expected table"),
+        }
+
+        // Validation rejects an oversized count; repair clamps it to the row count.
+        let mut doc = table_doc(2, 2, vec![], vec![]);
+        if let ElementPayload::Table { header_rows, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            *header_rows = 5;
+        }
+        let error = doc.validate_for_save().unwrap_err();
+        assert!(error.contains("header rows"), "{error}");
+        doc.repair_loaded_document().unwrap();
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::Table { header_rows, .. } => assert_eq!(*header_rows, 2),
+            _ => panic!("expected table"),
+        }
+        assert!(doc.validate_for_save().is_ok());
+
+        // A legacy whole document without the field loads, repairs and validates unchanged with
+        // zero repeated header rows.
+        let legacy_doc = serde_json::json!({
+            "pages": [{"id": 1, "name": "Page 1", "elements": {"1": {
+                "id": 1, "name": "Table 1", "x": 0.0, "y": 0.0, "width": 100.0, "height": 40.0,
+                "payload": {"Table": {
+                    "rows": 2, "cols": 2,
+                    "cells": [["a", "b"], ["c", "d"]],
+                    "col_widths": [50.0, 50.0],
+                    "row_heights": [20.0, 20.0]
+                }}
+            }}}],
+            "master_page": {"id": 0, "name": "Master", "elements": {}}
+        });
+        let mut legacy_doc: PublisherDocument = serde_json::from_value(legacy_doc).unwrap();
+        legacy_doc.repair_loaded_document().unwrap();
+        match &legacy_doc.pages[0].elements[&1].payload {
+            ElementPayload::Table { header_rows, .. } => assert_eq!(*header_rows, 0),
+            _ => panic!("expected table"),
+        }
+        assert!(legacy_doc.validate_for_save().is_ok());
     }
 
     #[test]

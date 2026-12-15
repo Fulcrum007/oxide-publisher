@@ -2434,6 +2434,13 @@ impl eframe::App for OxidePublisherApp {
                         self.page_delete(self.doc.active_page_idx);
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(ui, icons::PAGES, "Auto-Paginate Tables", None)
+                        .on_hover_text("Split every native table that overflows its page, repeating each table's saved header rows. Master-page tables and tables that fit are skipped.")
+                        .clicked()
+                    {
+                        self.auto_paginate_tables();
+                        ui.close_menu();
+                    }
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::PAGE_SETUP, "Page Setup & Margins...", None).clicked() {
                         self.show_page_setup_dialog = true;
@@ -3560,7 +3567,7 @@ impl eframe::App for OxidePublisherApp {
         let mut sb_merge_table_cells = false;
         let mut sb_split_table_cell = false;
         let mut sb_split_table_across_pages = false;
-        let mut sb_table_split_header_rows = self.table_split_repeat_rows;
+        let mut sb_auto_paginate_tables = false;
         let mut sb_table_cell_command: Option<TableCellCommand> = None;
         let mut sb_table_action: Option<DtpAction> = None;
         let mut clear_editing_text_id = false;
@@ -4685,7 +4692,7 @@ impl eframe::App for OxidePublisherApp {
                                                 });
                                                 draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
-                                            ElementPayload::Table { rows, cols, cells, col_widths, row_heights, border_color, border_width, header_fill, alt_row_fill, cell_formats, .. } => {
+                                            ElementPayload::Table { rows, cols, cells, col_widths, row_heights, header_rows, border_color, border_width, header_fill, alt_row_fill, cell_formats, .. } => {
                                                 while cells.len() < *rows { cells.push(vec![String::new(); *cols]); }
                                                 while cells.len() > *rows { cells.pop(); }
                                                 for row in cells.iter_mut() {
@@ -4694,6 +4701,7 @@ impl eframe::App for OxidePublisherApp {
                                                 }
                                                 if col_widths.len() != *cols { *col_widths = vec![elem.width / (*cols as f32).max(1.0); *cols]; }
                                                 if row_heights.len() != *rows { *row_heights = vec![elem.height / (*rows as f32).max(1.0); *rows]; }
+                                                *header_rows = (*header_rows).min(*rows);
 
                                                 // Cell selection is only active when it belongs to this table.
                                                 let table_cell_range = self
@@ -4892,29 +4900,30 @@ impl eframe::App for OxidePublisherApp {
                                                             .unwrap_or((false, *rows));
                                                         let can_split = needs_split && *rows >= 2;
                                                         ui.horizontal(|ui| {
-                                                            ui.label(ui_kit::text_label("Repeat header rows:"));
-                                                            let mut repeat = sb_table_split_header_rows.min(*rows);
-                                                            if ui
-                                                                .add(
-                                                                    egui::DragValue::new(&mut repeat)
-                                                                        .speed(1.0_f32)
-                                                                        .clamp_range(0..=*rows),
-                                                                )
-                                                                .changed()
-                                                            {
-                                                                sb_table_split_header_rows = repeat;
-                                                            }
+                                                            ui.label(ui_kit::text_label("Header rows to repeat:"));
+                                                            ui.add(
+                                                                egui::DragValue::new(header_rows)
+                                                                    .speed(1.0_f32)
+                                                                    .clamp_range(0..=*rows),
+                                                            )
+                                                            .on_hover_text("Number of leading rows repeated at the top of each continuation page. Saved with the table and used by both Split Table Across Pages and Auto-Paginate Tables.");
                                                         });
                                                         ui.add_enabled_ui(can_split, |ui| {
                                                             if ui_kit::ghost_button(ui, &pal, Some(icons::PAGES), "Split Table Across Pages")
-                                                                .on_hover_text("One-time split: move the rows that overflow the page onto new pages and repeat the chosen top rows as headers on each continuation. The repeat count is not saved with the table.")
+                                                                .on_hover_text("One-time split: move the rows that overflow the page onto new pages and repeat this table's saved top header rows on each continuation.")
                                                                 .clicked()
                                                             {
                                                                 sb_split_table_across_pages = true;
                                                             }
                                                         });
+                                                        if ui_kit::ghost_button(ui, &pal, Some(icons::PAGES), "Auto-Paginate All Tables")
+                                                            .on_hover_text("Scan all normal pages and split every native table that overflows its page, using each table's saved header-row count. Tables that fit and master-page tables are skipped; page/ID limits are reported. One undo step.")
+                                                            .clicked()
+                                                        {
+                                                            sb_auto_paginate_tables = true;
+                                                        }
                                                         if can_split {
-                                                            ui.label(ui_kit::text_muted(&pal, "Explicit one-time split. The repeat count is not stored; set it again for a later split. Other objects and later edits are not reflowed automatically."));
+                                                            ui.label(ui_kit::text_muted(&pal, "Header rows are saved with the table. Explicit one-time operations; other objects and later edits are not reflowed automatically."));
                                                         } else if *rows < 2 {
                                                             ui.label(ui_kit::text_muted(&pal, "A table needs at least two rows to split across pages."));
                                                         } else {
@@ -5853,9 +5862,11 @@ impl eframe::App for OxidePublisherApp {
         if sb_split_table_cell {
             let _ = self.split_selected_table_cell();
         }
-        self.table_split_repeat_rows = sb_table_split_header_rows;
         if sb_split_table_across_pages {
             let _ = self.split_selected_table_across_pages();
+        }
+        if sb_auto_paginate_tables {
+            let _ = self.auto_paginate_tables();
         }
         if let Some(command) = sb_table_cell_command {
             match command {
@@ -9870,7 +9881,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.18.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.19.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10027,7 +10038,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.18.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.19.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10067,7 +10078,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("5. Open File -> Print & Multi-Up Layout Setup (Ctrl+P) to tile onto your target paper and print or export PDF (Ctrl+E).");
                                         ui.label("• Print Setup -> Tagged PDF (experimental) adds basic structure tags, image alt text and a document language for single-page Vector PDF exports. It is not PDF/UA: fonts are not embedded, tables are coarsely tagged, reading order is paint order, and N-up/booklet tagged exports are rejected.");
                                         ui.label("6. Bring in a Word document with File -> Import Word Document (.docx)... (or drop a .docx on the canvas); review the Word Import Report for approximations/skips and save the editable tab as a new .oxpub.");
-                                        ui.label("• Long Word tables split by row at page/column boundaries with leading header rows repeated. For a native table, Properties -> Table -> Pagination -> Repeat header rows + Split Table Across Pages performs an explicit one-time split; later edits and other objects do not reflow automatically.");
+                                        ui.label("• Long Word tables split by row at page/column boundaries with leading header rows repeated. For a native table, Properties -> Table -> Pagination -> Header rows to repeat (saved with the table) + Split Table Across Pages performs an explicit one-time split; Page -> Auto-Paginate Tables splits every overflowing native table. Later edits and other objects do not reflow automatically.");
                                     }
                                     1 => {
                                         ui.heading(egui::RichText::new("Workspace & Interface").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -11110,6 +11121,7 @@ mod ui_helper_tests {
                 cells: vec![vec!["One cell".to_string(), "Two words".to_string()]],
                 col_widths: vec![120.0, 120.0],
                 row_heights: vec![40.0],
+                header_rows: 0,
                 cell_padding_pt: 4.0,
                 border_color: [0, 0, 0, 255],
                 border_width: 0.5,

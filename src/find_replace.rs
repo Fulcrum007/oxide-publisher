@@ -679,6 +679,7 @@ mod tests {
                 cells: cell_rows,
                 col_widths: vec![100.0; col_count],
                 row_heights: vec![20.0; row_count],
+                header_rows: 0,
                 cell_padding_pt: 4.0,
                 border_color: [0, 0, 0, 255],
                 border_width: 1.0,

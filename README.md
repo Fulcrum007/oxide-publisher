@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.18.0
+# Oxide Studio Publisher Pro 1.19.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -42,7 +42,10 @@ apply character styles with usage and one undo per edit). Version 1.18 adds **ex
 threading**: a story can link through continuation frames on later normal pages, with page-aware
 layout, click/caret mapping, preflight, deletion/unlink preservation and PDF/print output. The
 command "Continue Story on Next Page" adds a continuation (and a page if needed); text overflow
-never creates pages automatically, and sections/spreads remain future work. Version 1.5 "Productivity"
+never creates pages automatically, and sections/spreads remain future work. Version 1.19 adds
+persisted table header-row counts and a document-wide **Auto-Paginate Tables** command (Page menu
+and Table inspector) that one-click splits all overflowing normal-page tables across pages using
+the existing row splitter, with one undo and no continuous reflow. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -264,9 +267,15 @@ and the HIG/Fluent rationale.
   alignment, clear formatting); auto-fit columns to their content and rows to wrapped text.
   Merged cells, per-cell formats and merged-cell editing/rendering work on canvas and in raster
   and vector PDF export. **Table pagination:** Word import splits overflowing tables by row at
-  page/column boundaries and repeats leading `tblHeader` rows; the Table inspector offers
-  **Repeat header rows** plus **Split Table Across Pages** for an explicit one-time split of a
-  native table. Fragments are ordinary Table elements (no format change).
+  page/column boundaries and repeats leading `tblHeader` rows; Table elements now persist an
+  optional `header_rows` count (0 on legacy files; leading Word header count imported). The Table
+  inspector edits **Header rows to repeat** and offers **Split Table Across Pages** for an explicit
+  one-time split of the selected table; **Page → Auto-Paginate Tables** (also Table inspector →
+  Pagination → Auto-Paginate All Tables) scans all normal pages, splits overflowing tables with
+  their persisted header counts and moves single-fragment tables, with one undo for the whole
+  command and skipped/unfixable/limit cases reported. Fragments are ordinary Table elements
+  storing the effective header count they contain; a later split of a continuation repeats its
+  own stored headers once (no double repetition).
 - **Snippets & Custom Templates** (File/Insert → Templates & Snippets…): save the current
   selection as a reusable snippet (relative positions, groups and fresh IDs on insert), save the
   current document as a named template (also listed under File → New from Template), and delete
@@ -316,7 +325,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 543 unit tests at the time of writing
+cargo test                              # 551 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -434,9 +443,11 @@ configured. Without a certificate the artifacts are unsigned.
   Table cell text wraps in canvas, raster PDF and (since v1.11) vector PDF. The vector path uses
   a 10 pt base-14 estimate and centers multi-line blocks while canvas top-aligns, so line breaks
   and vertical placement can differ; row heights do not auto-grow except via the estimated
-  Auto-fit rows command. Table pagination exists only as explicit fragments: Word import splits
-  overflowing tables and repeats detected header rows, and the inspector command splits a native
-  table once; there is no automatic reflow after edits or persisted header-row metadata.
+  Auto-fit rows command. Table pagination still produces explicit fragments: Word import splits
+  overflowing tables and repeats detected header rows; the per-table command and document-wide
+  Auto-Paginate Tables use stored row heights and header counts. There is no continuous reflow
+  after later edits, no merging/shrinking when rows later fit, and no content-aware row-height
+  planning different from the displayed stored heights.
 - **Typography & table scope (v1.6).** These are intentionally focused implementations:
   - **Paragraph styles** are linked to story heads through `paragraph_style_id`. Saving a style
     updates linked frames; continuation frames always follow their head frame, so applying a
@@ -645,9 +656,9 @@ configured. Without a certificate the artifacts are unsigned.
       Auto-fit Rows first for content-accurate heights), inserts continuation pages after the
       source page, does not reflow other objects or reuse later pages, and leaves page labels
       unrenumbered. Repeated header rows are independent table rows—editing a header on one
-      fragment does not update its copies. The repeat count is session-only and not stored in the
-      table. Later edits do not auto-reflow; splitting a continuation again requires choosing the
-      count again.
+      fragment does not update its copies. Header counts are now persisted (`header_rows`, v1.19);
+      a fragment stores the effective count it contains so a later split does not double-repeat.
+      Later edits still do not auto-reflow.
     - Vertical merge groups are kept together when they fit a page; groups taller than a page are
       cut with a warning and the merge origin text/format copied into the continuation. Merges
       crossing header/body boundaries are clipped with a warning. All-header tables are split with
@@ -720,16 +731,29 @@ configured. Without a certificate the artifacts are unsigned.
       cross-page test (Windows raster tests pass). The app command's undo wrapper is clone-based but
       has no app-instance test; the pure command has tests and the UI was live-verified.
     - Same-page threaded rendering/layout comparisons remain byte-identical in tests.
-  - **Still external/backlog after v1.18:** next-style, paragraph controls (spacing/keep/tabs),
-    table/cell/object styles, automatic native table pagination/reflow and persisted header
-    metadata, sections/spreads, automatic page flow on overflow, multi-section page setups and
-    first/even/odd headers, fields/TOC/cross-references/footnotes, comments/track changes,
-    resize-handle snapping, advanced formatting/regex Find & Replace, paste options, PDF/UA
-    features (embedded fonts, heading/table roles, reading-order controls/checker), PDF/IDML/RTF
-    import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version history, command
-    palette/custom shortcuts, batch background removal/batch relink, per-row merge image tokens,
-    multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level numeric
-    transforms in the inspector.
+  - **v1.19 table auto-pagination limits**:
+    - Auto-Paginate Tables is a **one-click command**, not continuous background reflow: later
+      edits do not split, merge or shrink fragments automatically; other pages/objects are not
+      reflowed; tables are processed only on normal pages and master tables are skipped; no content
+      other than table elements is moved. Master-page editing refuses the command. Page/object/ID
+      caps can skip tables, reported in the command status; a row taller than a page may split
+      with warnings rather than loop. `header_rows` is persisted (0 on legacy files) and
+      included in fingerprints/thumbnail hashes; fragments store the effective repeated count they
+      contain. The command uses **stored** row heights for capacity (manual Auto-fit Rows first for
+      content-accurate heights); it does not grow rows to fit content or use a different planning
+      height from display. Repeated header copies remain independent tables. Vertical merge/
+      header fallbacks, alt-row stripe phase and stored-height row sizing remain as in v1.13.
+      Undo/command wrapper is clone-based; pure/document-level behavior and split paths are tested,
+      but the app-instance command is not unit-tested (live UI verified).
+  - **Still external/backlog after v1.19:** next-style, paragraph controls (spacing/keep/tabs),
+    table/cell/object styles, continuous table reflow/merge and true content-driven row growth,
+    sections/spreads, automatic page flow on overflow, multi-section page setups and first/even/odd
+    headers, fields/TOC/cross-references/footnotes, comments/track changes, resize-handle snapping,
+    advanced formatting/regex Find & Replace, paste options, PDF/UA features (embedded fonts,
+    heading/table roles, reading-order controls/checker), PDF/IDML/RTF import, CMYK/ICC/PDF-X/
+    embedded fonts, named/persisted version history, command palette/custom shortcuts, batch
+    background removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
+    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.
