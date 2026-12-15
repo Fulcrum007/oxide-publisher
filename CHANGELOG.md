@@ -1,5 +1,48 @@
 # Changelog
 
+## [1.6.1] — Threaded typing follows the linked frame (2026-12-15)
+
+A focused follow-up to 1.6.0's threaded text. Fit/overset was already chain-wide; this release
+makes **typing at the end of a linked frame continue in the next linked frame**, like Publisher.
+
+### Frame-following inline editing
+- New `text_story::frame_at_story_offset`: maps a raw caret byte offset in the story head to the
+  linked frame that contains it (and returns that frame's first visible byte for scrolling).
+  End-of-story carets resolve to the last frame that has laid-out lines, so typing that fills one
+  frame continues in the next; mid-story carets resolve to the frame whose line range contains
+  them. `{#token}` stories are left anchored in the head (expanded offsets cannot be mapped back
+  without a token map).
+- The inline editor now hosts its overlay in the **caret frame**, not always the story head:
+  the rich renderer suppresses only that frame's text, earlier frames stay rendered read-only,
+  and the editor is scrolled so the caret frame's first line sits at its top. As the caret
+  advances into a new frame, the overlay/caret moves there on the following frame while the
+  story keeps flowing.
+- The editor scroll uses a new galley row lookup (`galley_row_top_for_char`) so a character at a
+  wrap boundary resolves to the **new** row rather than the previous row's end — without it the
+  previous frame's last line was repeated at the top of the continuation overlay.
+- Character-style Apply/Capture and text-selection retention keep working when the editor is in a
+  continuation frame; clearing editing/selection resets the anchor and caret.
+- Double-clicking a threaded story opens the editor at the story end in the frame holding the end
+  (new notify text "Editing Threaded Story"); click inside the editor to reposition.
+
+### Verification
+- New tests: `frame_at_story_offset_follows_caret_across_linked_frames` (start/mid/end mapping),
+  `frame_at_story_offset_skips_token_stories`, and
+  `galley_row_top_prefers_the_new_row_at_a_wrap_boundary` (the boundary-scroll fix). Total suite:
+  **357 passed, 0 failed**; fmt and clippy clean.
+- Live GUI checks (screenshots in `target/release/ui-verification-v161/`): in a 3-frame threaded
+  story, double-clicking the primary frame anchored the editor in the second frame with the caret
+  at the story end; pasting enough text to fill that frame moved the editor/caret into the third
+  frame while the first two frames stayed rendered. Overset/overflow remains reported only on the
+  final frame.
+
+### Known residuals (also in README)
+- Editor overlay is plain text; when rich layout wraps differently (inline runs, hyphenation, or
+  frames of different widths) the overlay can briefly show the boundary line twice while editing.
+  The committed rich layout is exact. `{#token}` stories keep the previous head-anchored editor.
+- Double-click does not map the clicked word to a story offset; it starts at the story end, and
+  the user can click inside the editor to reposition.
+
 ## [1.6.0] — Typography & Tables (2026-12-15)
 
 A native/offline text-and-table release. The v1.5 productivity tools, v1.4 design system and all

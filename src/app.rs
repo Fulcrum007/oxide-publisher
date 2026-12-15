@@ -1047,6 +1047,10 @@ pub struct OxidePublisherApp {
     // v1.6 text engine: character styles, inline selection and threading.
     pub new_character_style_name: String,
     pub text_edit_selection: Option<TextEditSelection>,
+    /// v1.6.1: frame that hosts the inline-editor overlay for a threaded story (the frame
+    /// containing the caret) and the last known raw caret byte offset in the story head.
+    pub text_edit_frame_id: Option<ElementId>,
+    pub text_edit_caret: Option<usize>,
     // v1.6 spellcheck dialog/state.
     pub show_spellcheck_dialog: bool,
     pub spell_issues: Vec<spellcheck::SpellIssue>,
@@ -1346,6 +1350,8 @@ impl OxidePublisherApp {
             new_text_style_name: String::new(),
             new_character_style_name: String::new(),
             text_edit_selection: None,
+            text_edit_frame_id: None,
+            text_edit_caret: None,
             show_spellcheck_dialog: false,
             spell_issues: Vec::new(),
             spell_index: 0,
@@ -5202,8 +5208,11 @@ impl OxidePublisherApp {
             .text_edit_selection
             .map(|s| Some(s.element_id) != self.selected_id)
             .unwrap_or(false)
+            || (self.editing_text_id.is_some() && self.editing_text_id != self.selected_id)
         {
             self.text_edit_selection = None;
+            self.text_edit_frame_id = None;
+            self.text_edit_caret = None;
         }
     }
 

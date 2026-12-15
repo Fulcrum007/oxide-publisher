@@ -3,7 +3,7 @@
 ; then run: iscc installer\oxide-studio-publisher.iss
 
 #define MyAppName "Oxide Studio Publisher"
-#define MyAppVersion "1.6.0"
+#define MyAppVersion "1.6.1"
 #define MyAppPublisher "Oxide Studio"
 #define MyAppExeName "oxide-studio-publisher.exe"
 #define MyAppDiagName "oxide-diag.exe"
@@ -75,3 +75,4 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   { Reserved for future post-install checks. }
 end;
+

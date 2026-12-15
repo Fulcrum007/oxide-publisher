@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.6.0
+# Oxide Studio Publisher Pro 1.6.1
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -7,7 +7,9 @@ Version 1.6 "Typography & Tables" adds a real **rich-text engine** with threaded
 text frames, linked paragraph styles, character styles and inline style runs, English
 hyphenation, and offline **Windows spellcheck** (the built-in Windows Spell Checking service, no
 bundled dictionary). It also upgrades tables with **clipboard TSV/CSV paste**, **multi-cell
-formatting**, **merge/split cells**, and **auto-fit rows/columns**. Version 1.5 "Productivity"
+formatting**, **merge/split cells**, and **auto-fit rows/columns**. Version 1.6.1 makes threaded
+editing follow the caret: typing at the end of one linked frame continues in the next linked
+frame, and the fit/overset check always uses the whole frame chain. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -38,6 +40,11 @@ and the HIG/Fluent rationale.
   choose Text Flow → Thread Selected Frames. Text flows automatically from the head frame through
   each continuation frame; only the final frame can report overset. Unlink breaks the chain and
   keeps the story text in the head frame. Flow links are repaired/validated on load and save.
+- **Frame-following story editing**: while editing a threaded story, the inline editor follows the
+  caret into whichever linked frame holds it. Typing that fills the current frame continues in
+  the next linked frame automatically (caret and editor jump forward with the text); editing
+  mid-story keeps the caret in that frame and reflows later frames. Fit/overset stays chain-wide,
+  so a story is not overset while any linked frame still has room.
 - **Linked paragraph styles & character styles**: save the primary text frame's typography as a
   named paragraph style, apply it to selected story heads, update linked frames by saving under
   the same name, or detach/delete it. Add starter character styles (Strong, Emphasis, Underline,
@@ -234,6 +241,15 @@ configured. Without a certificate the artifacts are unsigned.
     have empty text/runs. Unlink breaks links; **deleting the head frame discards the story text**
     (Undo restores it) — unlink first if you want to keep the text. Linked frames do not flow
     across page boundaries automatically.
+  - **Frame-following inline editing** maps the caret's raw story byte offset to the linked frame
+    that holds it and anchors the editor there; at end-of-story the editor follows the last frame
+    that contains text, so typing crosses into the next frame as soon as the prior one is full.
+    Stories containing `{#token}` placeholders stay anchored in the head frame because rich-layout
+    offsets are into expanded text. Editor text is plain (runs/hyphenation are not previewed in
+    the overlay), so when rich layout breaks lines differently (runs, hyphenation, or frames with
+    different widths) the overlay can briefly show the boundary line twice while editing; the
+    committed layout is exact. Double-click opens the editor at the story end; click inside the
+    editor to move to another position.
   - **Hyphenation** is English (en-US embedded patterns) only; dictionary breaks apply to
     all-alphabetic words of at least 5 characters with at least 2 characters on each side, and
     soft hyphens (U+00AD) are always honoured. It is a paragraph/story switch, not per-word

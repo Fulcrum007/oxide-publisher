@@ -371,6 +371,64 @@ pub fn has_next_frame(elements: &BTreeMap<ElementId, LayoutElement>, frame_id: E
     text_flow_next(elements, frame_id).is_some()
 }
 
+/// Map a raw caret byte offset in a story head's text to the linked frame that should show the
+/// inline-editor caret, plus the raw byte offset where that frame's visible text starts (used to
+/// scroll the whole-story editor so the frame's content begins at its top).
+///
+/// - A caret at the end of the story belongs to the last frame that has laid-out lines, so typing
+///   that fills one frame naturally continues in the next linked frame.
+/// - A caret inside the story belongs to the frame whose emitted line range contains it.
+/// - Returns `None` for `{#token}` stories: the rich engine's source offsets are into expanded
+///   text and cannot be mapped back to raw head text without a token map. Callers keep editing in
+///   the head frame in that case.
+pub fn frame_at_story_offset(
+    doc: &PublisherDocument,
+    elements: &BTreeMap<ElementId, LayoutElement>,
+    page_index: usize,
+    head_id: ElementId,
+    raw_offset: usize,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<(ElementId, usize)> {
+    let head = head_text(elements, head_id)?;
+    if head.text.contains("{#") {
+        return None;
+    }
+    let text_len = head.text.len();
+    let mut caret = raw_offset.min(text_len);
+    while caret > 0 && !head.text.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    let (_, chain) = story_chain(elements, head_id);
+    let mut frames: Vec<(ElementId, Vec<RichLine>)> = Vec::new();
+    for fid in &chain {
+        if let Some(layout) = layout_story_for_frame(doc, elements, page_index, *fid, measurer) {
+            if !layout.lines.is_empty() {
+                frames.push((*fid, layout.lines));
+            }
+        }
+    }
+    if frames.is_empty() {
+        return Some((head_id, 0));
+    }
+    let first_start = |lines: &[RichLine]| lines.first().map(|l| l.source_start).unwrap_or(0);
+    if caret >= text_len {
+        // Last frame with lines; for a trailing empty paragraph this is the frame containing that
+        // empty line (so typing there starts in the correct next frame).
+        let (fid, lines) = frames.last().expect("frames is non-empty");
+        return Some((*fid, first_start(lines)));
+    }
+    for (fid, lines) in &frames {
+        let start = first_start(lines);
+        let end = lines.last().map(|l| l.source_resume).unwrap_or(start);
+        if caret >= start && caret < end {
+            return Some((*fid, start));
+        }
+    }
+    // Fallback for a caret exactly at the last frame's resume or any gap: use the last frame.
+    let (fid, lines) = frames.last().expect("frames is non-empty");
+    Some((*fid, first_start(lines)))
+}
+
 /// Resolve a character style's overrides against a base style (delegates to model; exposed here so
 /// callers that only import text_story can resolve runs consistently).
 pub fn resolve_style(base: &TextStyle, overrides: &CharacterStyleOverrides) -> TextStyle {
@@ -506,5 +564,55 @@ mod tests {
         );
         assert!(second.is_continuation);
         assert!(!second.lines.is_empty() || second.empty_story);
+    }
+
+    #[test]
+    fn frame_at_story_offset_follows_caret_across_linked_frames() {
+        let story = "one two three four five six seven eight nine ten eleven twelve";
+        let mut a = text_frame(1, story, 0.0, 0.0, 60.0, 40.0);
+        let mut b = text_frame(2, "", 70.0, 0.0, 60.0, 40.0);
+        if let ElementPayload::TextFrame { flow_next, .. } = &mut a.payload {
+            *flow_next = Some(2);
+        }
+        if let ElementPayload::TextFrame { flow_prev, .. } = &mut b.payload {
+            *flow_prev = Some(1);
+        }
+        let (doc, map) = doc_with_elems(vec![a, b]);
+        let measurer = ApproxRichMeasurer::default();
+
+        // Caret at the start stays in the head frame.
+        let (fid, start) =
+            frame_at_story_offset(&doc, &map, 0, 1, 0, &measurer).expect("head mapping");
+        assert_eq!(fid, 1);
+        assert_eq!(start, 0);
+
+        // End-of-story caret belongs to the last frame with laid-out lines, not the head, so
+        // typing that fills frame 1 continues in frame 2.
+        let (fid, start) =
+            frame_at_story_offset(&doc, &map, 0, 1, story.len(), &measurer).expect("end mapping");
+        assert_eq!(fid, 2);
+        assert!(
+            start > 0,
+            "continuation frame should start after the head's text"
+        );
+
+        // A caret inside frame 1's range stays in frame 1.
+        let first = layout_story_for_frame(&doc, &map, 0, 1, &measurer).expect("frame 1");
+        let head_end = first.lines.last().map(|l| l.source_resume).unwrap_or(0);
+        assert!(head_end > 1);
+        let (fid, _) =
+            frame_at_story_offset(&doc, &map, 0, 1, head_end - 1, &measurer).expect("mid mapping");
+        assert_eq!(fid, 1);
+    }
+
+    #[test]
+    fn frame_at_story_offset_skips_token_stories() {
+        let a = text_frame(1, "Hello {#Name}!", 0.0, 0.0, 80.0, 16.0);
+        let (doc, map) = doc_with_elems(vec![a]);
+        let measurer = ApproxRichMeasurer::default();
+        assert!(
+            frame_at_story_offset(&doc, &map, 0, 1, 6, &measurer).is_none(),
+            "expanded-text offsets cannot be mapped back to raw token text"
+        );
     }
 }

@@ -7,11 +7,77 @@ use eframe::egui;
 use std::collections::BTreeMap;
 
 impl OxidePublisherApp {
+    /// Resolve which frame should host the inline editor for a threaded story: the frame that
+    /// contains the caret (or the last frame with content when the caret is at the story end).
+    /// Returns the anchor frame and the raw byte offset where that frame's text begins.
+    fn resolve_text_edit_anchor(&mut self, ctx: &egui::Context) -> Option<(ElementId, usize)> {
+        let edit_id = self.editing_text_id?;
+        let resolved = {
+            let (elements, page_index) = if self.doc.editing_master_page {
+                (&self.doc.master_page.elements, self.doc.active_page_idx)
+            } else {
+                (
+                    &self.doc.pages.get(self.doc.active_page_idx)?.elements,
+                    self.doc.active_page_idx,
+                )
+            };
+            let elem = elements.get(&edit_id)?;
+            let ElementPayload::TextFrame { text, .. } = &elem.payload else {
+                return None;
+            };
+            let raw_len = text.len();
+            let mut caret = if self.just_started_text_edit {
+                raw_len
+            } else {
+                self.text_edit_caret.unwrap_or(raw_len).min(raw_len)
+            };
+            while caret > 0 && !text.is_char_boundary(caret) {
+                caret -= 1;
+            }
+            let (head, chain) = crate::text_story::story_chain(elements, edit_id);
+            if head != edit_id || chain.len() <= 1 {
+                (edit_id, 0usize)
+            } else {
+                let measurer = EguiRichTextMeasurer {
+                    ctx,
+                    valid_font_families: &self.valid_font_families,
+                    zoom: self.viewport.zoom,
+                };
+                match crate::text_story::frame_at_story_offset(
+                    &self.doc, elements, page_index, head, caret, &measurer,
+                ) {
+                    Some((fid, start)) => {
+                        // Rotated frames edit in an upright centred card; keep those on the head.
+                        let rotated = elements
+                            .get(&fid)
+                            .map(|e| e.rotation_deg.abs() > 0.001_f32)
+                            .unwrap_or(false);
+                        if rotated {
+                            (edit_id, 0)
+                        } else {
+                            (fid, start)
+                        }
+                    }
+                    None => (edit_id, 0),
+                }
+            }
+        };
+        self.text_edit_frame_id = Some(resolved.0);
+        Some(resolved)
+    }
+
     pub(crate) fn render_pasteboard(&mut self, ui: &mut egui::Ui) {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let canvas_rect = response.rect;
         let pal = self.palette();
+        // v1.6.1: while editing a threaded story, the inline editor follows the caret into the
+        // linked frame that contains it. Resolve the anchor before painting so only that frame's
+        // rich text is suppressed in favour of the editor overlay.
+        let edit_anchor = self.resolve_text_edit_anchor(ui.ctx());
+        if edit_anchor.is_none() {
+            self.text_edit_frame_id = None;
+        }
 
         let ruler_thickness = 20.0_f32;
         // Use the press origin while a button is held so a drag that started in a ruler keeps
@@ -2286,7 +2352,12 @@ impl OxidePublisherApp {
                     flow_prev,
                     ..
                 } => {
-                    let is_being_edited = self.editing_text_id == Some(id);
+                    // Suppress the frame that hosts the inline editor overlay (the caret frame
+                    // for a threaded story), not necessarily the story head.
+                    let is_being_edited = self
+                        .editing_text_id
+                        .map(|eid| self.text_edit_frame_id.unwrap_or(eid) == id)
+                        .unwrap_or(false);
                     let zoom = self.viewport.zoom;
                     // Frame geometry (padding / columns / gutter) is shared by the legacy and rich
                     // paths and matches both layout cores' column formula.
@@ -3473,6 +3544,7 @@ impl OxidePublisherApp {
             // Updated from the TextEdit cursor each frame; applied after the page borrow ends so a
             // stale selection never outlives its editor or ranges past the edited text.
             let mut pending_text_selection: Option<Option<TextEditSelection>> = None;
+            let mut pending_text_caret: Option<usize> = None;
             // Preview of what the committed frame will display (tokens expanded, placeholder = empty)
             // so the editor's auto-fit size and column geometry match the canvas rendering.
             let edit_preview_text = {
@@ -3501,23 +3573,34 @@ impl OxidePublisherApp {
                     .unwrap_or_default()
             };
             {
+                let (anchor_id, anchor_start_byte) = edit_anchor.unwrap_or((edit_id, 0));
                 let page = if self.doc.editing_master_page {
                     &mut self.doc.master_page
                 } else {
                     &mut self.doc.pages[self.doc.active_page_idx]
                 };
+                let anchor_geom = page.elements.get(&anchor_id).cloned();
                 if let Some(elem) = page.elements.get_mut(&edit_id) {
-                    let elem_rect = elem.rect();
-                    let r_screen = self.viewport.doc_rect_to_screen(elem_rect);
+                    let anchor_rect = anchor_geom
+                        .as_ref()
+                        .map(|e| e.rect())
+                        .unwrap_or_else(|| elem.rect());
+                    let anchor_rotation = anchor_geom
+                        .as_ref()
+                        .map(|e| e.rotation_deg)
+                        .unwrap_or(elem.rotation_deg);
+                    let anchor_opacity = anchor_geom
+                        .as_ref()
+                        .map(|e| e.opacity)
+                        .unwrap_or(elem.opacity);
+                    let r_screen = self.viewport.doc_rect_to_screen(anchor_rect);
                     // Rotated frames can't host a rotated egui TextEdit; edit upright in an overlay card
                     // centred on the rotated frame's AABB, using the local wrap width/height so the text
                     // wraps the same way it will when committed.
-                    let overlay_center = if elem.rotation_deg.abs() > 0.001_f32 {
-                        Some(
-                            self.viewport
-                                .doc_rect_to_screen(elem.rotated_aabb())
-                                .center(),
-                        )
+                    let overlay_center = if anchor_rotation.abs() > 0.001_f32 {
+                        anchor_geom
+                            .as_ref()
+                            .map(|e| self.viewport.doc_rect_to_screen(e.rotated_aabb()).center())
                     } else {
                         None
                     };
@@ -3533,6 +3616,31 @@ impl OxidePublisherApp {
                         ..
                     } = &mut elem.payload
                     {
+                        // Geometry comes from the caret frame (anchor); style and text come from
+                        // the story head. Threaded continuations are repaired to the head's style.
+                        let (a_columns, a_gutter, a_padding, a_vertical) = anchor_geom
+                            .as_ref()
+                            .and_then(|e| match &e.payload {
+                                ElementPayload::TextFrame {
+                                    columns,
+                                    column_gutter_pt,
+                                    padding_pt,
+                                    vertical_align,
+                                    ..
+                                } => Some((
+                                    *columns,
+                                    *column_gutter_pt,
+                                    *padding_pt,
+                                    *vertical_align,
+                                )),
+                                _ => None,
+                            })
+                            .unwrap_or((*columns, *column_gutter_pt, *padding_pt, *vertical_align));
+                        let style = style.clone();
+                        let columns = a_columns;
+                        let column_gutter_pt = a_gutter;
+                        let padding_pt = a_padding;
+                        let vertical_align = a_vertical;
                         // Instantly clear any placeholder text the moment the user clicks into the text box.
                         // Placeholder text is not real user content, so drop any runs that referenced it
                         // instead of trying to remap them onto the cleared text.
@@ -3566,12 +3674,12 @@ impl OxidePublisherApp {
                             self.viewport.zoom,
                             &font_family,
                             &edit_preview_text,
-                            style,
-                            elem_rect.width(),
-                            elem_rect.height(),
-                            *padding_pt,
-                            *columns,
-                            *column_gutter_pt,
+                            &style,
+                            anchor_rect.width(),
+                            anchor_rect.height(),
+                            padding_pt,
+                            columns,
+                            column_gutter_pt,
                         );
                         let metrics = text_layout.metrics;
                         let fitted_size = text_layout.result.font_size;
@@ -3629,7 +3737,7 @@ impl OxidePublisherApp {
                         let measure_size = measure_galley.size();
                         let text_h = measure_size.y;
                         let _text_w = measure_size.x;
-                        let v_offset = match *vertical_align {
+                        let v_offset = match vertical_align {
                             VerticalAlign::Top => pad_t,
                             VerticalAlign::Center => {
                                 pad_t + (usable_h - text_h).max(0.0_f32) * 0.5_f32
@@ -3639,11 +3747,33 @@ impl OxidePublisherApp {
                             }
                         };
 
-                        let edit_top = (r_screen.top() + v_offset).max(r_screen.top() + pad_t);
+                        let target_wrap_w = if col_count == 1 { usable_w } else { col_w };
+                        // When the caret frame is a continuation, scroll the whole-story editor so
+                        // that frame's first visible line sits at the frame top. The editor clip
+                        // then shows exactly the part of the story that belongs to this frame;
+                        // typing at the bottom naturally spills into the next linked frame.
+                        let anchor_scroll = if anchor_id != edit_id && !is_rotated_edit {
+                            let mut start = anchor_start_byte.min(text.len());
+                            while start > 0 && !text.is_char_boundary(start) {
+                                start -= 1;
+                            }
+                            let char_idx = text[..start].chars().count();
+                            // Use the row that *starts* at this character; `pos_from_ccursor`
+                            // returns the previous row for a character exactly at a wrap boundary,
+                            // which would show the last line of the previous frame here.
+                            galley_row_top_for_char(&measure_galley, char_idx)
+                        } else {
+                            0.0_f32
+                        };
+                        let base_top = if anchor_id != edit_id {
+                            r_screen.top() + pad_t
+                        } else {
+                            (r_screen.top() + v_offset).max(r_screen.top() + pad_t)
+                        };
+                        let edit_top = base_top - anchor_scroll;
                         let edit_left = r_screen.left() + pad_l;
                         let edit_bottom =
                             (r_screen.bottom() - pad_b).max(edit_top + text_h.max(20.0_f32));
-                        let target_wrap_w = if col_count == 1 { usable_w } else { col_w };
                         let mut edit_rect = egui::Rect::from_min_max(
                             egui::pos2(edit_left, edit_top),
                             egui::pos2(edit_left + target_wrap_w, edit_bottom),
@@ -3707,7 +3837,7 @@ impl OxidePublisherApp {
                             }
                         };
 
-                        let elem_op = elem.opacity.clamp(0.0_f32, 1.0_f32);
+                        let elem_op = anchor_opacity.clamp(0.0_f32, 1.0_f32);
                         let apply_op = |c: [u8; 4]| -> egui::Color32 {
                             let a = ((c[3] as f32) * elem_op).round() as u8;
                             egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
@@ -3822,6 +3952,12 @@ impl OxidePublisherApp {
                                 None
                             }
                         });
+                        // Primary cursor byte offset drives which linked frame hosts the editor
+                        // next frame (including auto-advancing into the next frame as text spills).
+                        pending_text_caret = cursor_range.map(|range| {
+                            let idx = range.primary.ccursor.index;
+                            char_range_to_byte_range(text.as_str(), idx, idx).0
+                        });
                         // Clicking an Inspector button collapses the TextEdit cursor before the
                         // button's click is delivered; keep the last non-empty selection when the
                         // pointer is outside the editor so character-style Apply/Capture still see
@@ -3861,10 +3997,17 @@ impl OxidePublisherApp {
                 self.just_started_text_edit = false;
                 // Keep `text_edit_selection` so an Inspector character-style action clicked in
                 // this frame can still use it; selection changes/new edits clear it.
+                self.text_edit_frame_id = None;
+                self.text_edit_caret = None;
                 self.eyedropper_page_buffer = None;
                 self.preflight_dirty = true;
-            } else if let Some(selection) = pending_text_selection {
-                self.text_edit_selection = selection;
+            } else {
+                if let Some(caret) = pending_text_caret {
+                    self.text_edit_caret = Some(caret);
+                }
+                if let Some(selection) = pending_text_selection {
+                    self.text_edit_selection = selection;
+                }
             }
         }
 
@@ -4762,10 +4905,10 @@ impl OxidePublisherApp {
                                 self.editing_text_id = Some(edit_id);
                                 self.just_started_text_edit = true;
                                 self.text_edit_selection = None;
+                                self.text_edit_frame_id = None;
+                                self.text_edit_caret = None;
                                 if edit_id != id {
-                                    self.notify(
-                                        "Editing at the story's first frame (Esc to finish)",
-                                    );
+                                    self.notify("Editing Threaded Story (Esc to finish)");
                                 } else {
                                     self.notify("Editing Text (Esc to finish)");
                                 }
@@ -6660,6 +6803,8 @@ impl OxidePublisherApp {
         self.just_started_table_edit = false;
         // v1.6: an inline-editor selection is only valid while its text editor is active.
         self.text_edit_selection = None;
+        self.text_edit_frame_id = None;
+        self.text_edit_caret = None;
     }
 
     /// Keep modal canvas state coherent before painting/interacting:
@@ -8734,6 +8879,25 @@ fn format_utc_timestamp(unix_secs: u64) -> String {
     )
 }
 
+/// Top y of the galley row containing `char_idx` (a character index into the laid-out text).
+/// Unlike `Galley::pos_from_ccursor`, a character that starts a new wrapped row resolves to that
+/// new row instead of the previous row's end, so scrolling a whole-story editor to a continuation
+/// frame begins exactly at the frame's first line.
+fn galley_row_top_for_char(galley: &egui::Galley, char_idx: usize) -> f32 {
+    let mut offset = 0usize;
+    for row in &galley.rows {
+        let visible = row.char_count_excluding_newline();
+        if char_idx < offset + visible {
+            return row.min_y();
+        }
+        if row.ends_with_newline && char_idx == offset + visible {
+            return row.min_y();
+        }
+        offset += row.char_count_including_newline();
+    }
+    galley.rows.last().map(|r| r.min_y()).unwrap_or(0.0_f32)
+}
+
 /// Map a document point onto a table cell, honouring element rotation.
 /// Returns `None` if the element is not a table or has no cells. Points on the
 /// right/bottom border and slightly-out floating-point overshoots saturate to
@@ -9926,6 +10090,32 @@ mod tests {
             }]
         );
         assert_eq!(char_range_to_byte_range(deleted, 1, 2), (1, 3));
+    }
+
+    #[test]
+    fn galley_row_top_prefers_the_new_row_at_a_wrap_boundary() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = 80.0;
+            job.append(
+                "one two three four five six seven eight nine",
+                0.0,
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(14.0),
+                    ..Default::default()
+                },
+            );
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            assert!(galley.rows.len() >= 2, "text should wrap to multiple rows");
+            let second_row_char = galley.rows[0].char_count_excluding_newline();
+            let top = galley_row_top_for_char(&galley, second_row_char);
+            let expected = galley.rows[1].min_y();
+            assert!(
+                (top - expected).abs() < 0.01,
+                "first char of row 2 should scroll to row 2 (got {top}, expected {expected})"
+            );
+        });
     }
 
     #[test]
