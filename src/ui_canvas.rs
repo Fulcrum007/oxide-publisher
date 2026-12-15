@@ -3804,6 +3804,10 @@ impl OxidePublisherApp {
                 | ToolKind::PictureFrame
         );
 
+        // Set when a creation drag commits an element this frame. The pointer-release frame must
+        // not also be interpreted as a transform-handle drag on the brand-new element (the release
+        // point is exactly where its end handle now lives).
+        let mut created_element_this_frame = false;
         if is_creating && !in_ruler_zone {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             let mut spawn_bounds: Option<CreationGeometry> = None;
@@ -4068,13 +4072,15 @@ impl OxidePublisherApp {
                 page.elements.insert(new_id, elem);
                 self.select_single(Some(new_id));
                 self.active_tool = ToolKind::Pointer;
+                created_element_this_frame = true;
                 self.preflight_issues = PreflightEngine::audit(&self.doc);
                 self.notify("Created Element on Canvas");
             }
         }
 
-        // Selection, Handle Hit-Testing & Interactive Transformations
-        if self.active_tool == ToolKind::Pointer && !is_space_drag {
+        // Selection, Handle Hit-Testing & Interactive Transformations. Skip the creation frame:
+        // the drag that just drew the shape must not also start/stop a resize handle on it.
+        if self.active_tool == ToolKind::Pointer && !is_space_drag && !created_element_this_frame {
             // Hover cursor icon logic: handles/stalk first, then guides only over empty canvas.
             let mut hovered_guide_idx = None;
             let mut hover_handle_cursor: Option<egui::CursorIcon> = None;
@@ -7012,15 +7018,7 @@ fn distance_point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32
 }
 
 fn is_line_like_shape(kind: &ShapeKind) -> bool {
-    matches!(
-        kind,
-        ShapeKind::Line
-            | ShapeKind::Arrow
-            | ShapeKind::ArrowLeft
-            | ShapeKind::DoubleArrow
-            | ShapeKind::DimensionLine
-            | ShapeKind::OrthogonalConnector
-    )
+    kind.is_line_like()
 }
 
 fn handle_cursor_icon(handle: ResizeHandle) -> egui::CursorIcon {

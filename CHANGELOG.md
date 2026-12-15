@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.4.1] — Line-length / selection fix (2026-12-15)
+
+- **Fixed lines, arrows and dimension lines becoming ~5× too long as soon as they were
+  selected.** The topbar and Properties inspector use a 10 pt minimum for width/height, but
+  line-like shapes are intentionally stored as a thin rotated rect (length × 2 pt). Reading
+  that 2 pt thickness back into the editor clamped it to 10 pt; with the default aspect-ratio
+  lock, the length was then multiplied by 5 (e.g. a 2.2 in drag became 11 in). Lines now use a
+  1 pt editing floor and never use aspect-ratio locking; the 10 pt floor remains for area shapes.
+- Line/arrow/dimension creation geometry was already start→release; new strokes now persist
+  with exactly that length and direction. The creation frame also skips the selection/handle
+  pass so the release point cannot start a resize on the brand-new element.
+- Inserted left arrows, double-headed arrows and orthogonal connectors now use the same thin
+  line geometry as straight lines/arrows (previously they were inserted as 100×100 squares).
+- Added a regression test covering line-like minimum dimensions, ratio-lock exclusion and
+  in-place dimension editing. Live-verified: a 2.20 in drag creates a 2.20 in line at 14.04°;
+  line, vector arrow and inserted arrow all stay 2.08 in × 0.028 in (150 pt × 2 pt).
+
 ## [1.4.0] — "Clarity" design pass (2026-12-15)
 
 ### Design system

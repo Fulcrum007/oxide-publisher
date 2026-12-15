@@ -9046,22 +9046,12 @@ impl OxidePublisherApp {
         self.snapshot_for_undo();
         let new_id = self.allocate_next_id();
         let page_dim = self.doc.format.dimensions_pt();
-        let w = if matches!(
-            kind,
-            ShapeKind::Line | ShapeKind::Arrow | ShapeKind::DimensionLine
-        ) {
-            150.0_f32
-        } else {
-            100.0_f32
-        };
-        let h = if matches!(
-            kind,
-            ShapeKind::Line | ShapeKind::Arrow | ShapeKind::DimensionLine
-        ) {
-            2.0_f32
-        } else {
-            100.0_f32
-        };
+        // Thin line kinds are rotated rects (length × 2 pt). Double-headed arrows and left
+        // arrows used to fall through to a 100×100 square; the orthogonal connector keeps a
+        // real bounding box for its bends.
+        let thin_line = kind.is_thin_line();
+        let w = if thin_line { 150.0_f32 } else { 100.0_f32 };
+        let h = if thin_line { 2.0_f32 } else { 100.0_f32 };
         let elem = LayoutElement {
             id: new_id,
             name: format!("{} #{}", name, new_id),
@@ -9076,10 +9066,7 @@ impl OxidePublisherApp {
             layer_id: self.doc.active_layer_id,
             payload: ElementPayload::Shape {
                 kind,
-                fill: if matches!(
-                    kind,
-                    ShapeKind::Line | ShapeKind::Arrow | ShapeKind::DimensionLine
-                ) {
+                fill: if kind.is_thin_line() {
                     FillStyle::None
                 } else {
                     FillStyle::Solid([230, 240, 255, 255])

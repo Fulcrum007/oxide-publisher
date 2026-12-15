@@ -1,8 +1,10 @@
-# Oxide Studio Publisher Pro 1.4
+# Oxide Studio Publisher Pro 1.4.1
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
 
+Version 1.4.1 fixes thin line/arrow/dimension-line creation and selection: dimensions now run
+from the mouse-down point to the release point, and selecting a line no longer stretches it 5×.
 Version 1.4 "Clarity" is a design-system pass: one Phosphor icon language, a contrast-tested
 light/dark palette, a 4 pt spacing/type scale, calmer tool rail and inspector surfaces, a
 two-row contextual toolbar with an overflow menu, consistent dialogs and buttons, an improved
@@ -69,7 +71,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 189 unit tests at the time of writing
+cargo test                              # 190 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release

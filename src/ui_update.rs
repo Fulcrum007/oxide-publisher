@@ -2095,8 +2095,12 @@ impl eframe::App for OxidePublisherApp {
                         }
                         ui_kit::toolbar_separator(ui);
 
-                        // Coordinates
-                        let min_dim = u.from_points(10.0_f32);
+                        // Coordinates. Line-like shapes are thin rotated rects (2 pt thickness);
+                        // clamping their height to 10 pt used to scale the length 5× when aspect
+                        // lock was on, so they get a 1 pt editing floor and no ratio lock.
+                        let line_like = elem.is_thin_line();
+                        let min_dim_pt = elem.min_edit_dimension_pt();
+                        let min_dim = u.from_points(min_dim_pt);
                         let max_dim = u.from_points(14400.0_f32);
                         // Finite positional bounds: keeps typed "inf"/"NaN" text from entering the
                         // document (egui clamps NaN/inf to a finite range end when a range is set).
@@ -2119,13 +2123,24 @@ impl eframe::App for OxidePublisherApp {
                         let w_r = ui.add(egui::DragValue::new(&mut w_v).speed(dim_spd).clamp_range(min_dim..=max_dim));
                         let w_changed = w_r.changed();
 
-                        // Aspect Ratio Lock toggle directly between W and H.
-                        let mut is_aspect_locked = match &elem.payload {
-                            ElementPayload::PictureFrame { lock_aspect_ratio, .. } => *lock_aspect_ratio,
-                            _ => self.element_aspect_locked,
+                        // Aspect Ratio Lock toggle directly between W and H. Lines use length ×
+                        // thickness, so ratio locking is disabled for them.
+                        let mut is_aspect_locked = if line_like {
+                            false
+                        } else {
+                            match &elem.payload {
+                                ElementPayload::PictureFrame { lock_aspect_ratio, .. } => *lock_aspect_ratio,
+                                _ => self.element_aspect_locked,
+                            }
                         };
-                        let lock_hover = if is_aspect_locked { "Aspect Ratio Locked: Width & Height scale proportionally" } else { "Aspect Ratio Unlocked: Width & Height scale independently" };
-                        if ui_kit::icon_button(ui, &pal, if is_aspect_locked { icons::LOCK } else { icons::UNLOCK }, lock_hover, is_aspect_locked) {
+                        let lock_hover = if line_like {
+                            "Lines use length × thickness; aspect-ratio locking is not applied"
+                        } else if is_aspect_locked {
+                            "Aspect Ratio Locked: Width & Height scale proportionally"
+                        } else {
+                            "Aspect Ratio Unlocked: Width & Height scale independently"
+                        };
+                        if ui_kit::icon_button_enabled(ui, &pal, if is_aspect_locked { icons::LOCK } else { icons::UNLOCK }, lock_hover, is_aspect_locked, !line_like) {
                             is_aspect_locked = !is_aspect_locked;
                             if let ElementPayload::PictureFrame { lock_aspect_ratio, .. } = &mut elem.payload {
                                 *lock_aspect_ratio = is_aspect_locked;
@@ -2141,17 +2156,17 @@ impl eframe::App for OxidePublisherApp {
 
                         let aspect = (elem.width / elem.height.max(1.0)).max(0.001);
                         if w_changed {
-                            let new_w = u.to_points(w_v).max(10.0);
+                            let new_w = u.to_points(w_v).max(min_dim_pt);
                             elem.width = new_w;
                             if is_aspect_locked {
-                                elem.height = (new_w / aspect).max(10.0);
+                                elem.height = (new_w / aspect).max(min_dim_pt);
                             }
                         }
                         if h_changed {
-                            let new_h = u.to_points(h_v).max(10.0);
+                            let new_h = u.to_points(h_v).max(min_dim_pt);
                             elem.height = new_h;
                             if is_aspect_locked {
-                                elem.width = (new_h * aspect).max(10.0);
+                                elem.width = (new_h * aspect).max(min_dim_pt);
                             }
                         }
                         if w_changed || h_changed {
@@ -2948,7 +2963,11 @@ impl eframe::App for OxidePublisherApp {
                                         ui.add_space(SPACE_2);
 
                                         let u = self.doc.unit_system;
-                                        let min_dim = u.from_points(10.0_f32);
+                                        // Lines keep their 2 pt thickness envelope; area shapes use
+                                        // the 10 pt editing floor. See LayoutElement::min_edit_dimension_pt.
+                                        let line_like = elem.is_thin_line();
+                                        let min_dim_pt = elem.min_edit_dimension_pt();
+                                        let min_dim = u.from_points(min_dim_pt);
                                         let max_dim = u.from_points(14400.0_f32);
                                         let max_pos = u.from_points(1_000_000.0_f32);
                                         let dim_spd = match u {
@@ -2977,16 +2996,28 @@ impl eframe::App for OxidePublisherApp {
                                                 ui.end_row();
 
                                                 ui.label(ui_kit::text_label("Lock Ratio:"));
-                                                let mut is_aspect_locked = match &elem.payload {
-                                                    ElementPayload::PictureFrame { lock_aspect_ratio, .. } => *lock_aspect_ratio,
-                                                    _ => self.element_aspect_locked,
+                                                let mut is_aspect_locked = if line_like {
+                                                    false
+                                                } else {
+                                                    match &elem.payload {
+                                                        ElementPayload::PictureFrame { lock_aspect_ratio, .. } => *lock_aspect_ratio,
+                                                        _ => self.element_aspect_locked,
+                                                    }
                                                 };
-                                                if ui_kit::icon_button(
+                                                let lock_tip = if line_like {
+                                                    "Lines use length × thickness; aspect-ratio locking is not applied"
+                                                } else if is_aspect_locked {
+                                                    "Aspect Ratio Locked: Width & Height scale proportionally"
+                                                } else {
+                                                    "Aspect Ratio Unlocked: Width & Height scale independently"
+                                                };
+                                                if ui_kit::icon_button_enabled(
                                                     ui,
                                                     &pal,
                                                     if is_aspect_locked { icons::LOCK } else { icons::UNLOCK },
-                                                    if is_aspect_locked { "Aspect Ratio Locked: Width & Height scale proportionally" } else { "Aspect Ratio Unlocked: Width & Height scale independently" },
+                                                    lock_tip,
                                                     is_aspect_locked,
+                                                    !line_like,
                                                 ) {
                                                     is_aspect_locked = !is_aspect_locked;
                                                     if let ElementPayload::PictureFrame { lock_aspect_ratio, .. } = &mut elem.payload {
@@ -3005,17 +3036,17 @@ impl eframe::App for OxidePublisherApp {
 
                                                 let aspect = (elem.width / elem.height.max(1.0)).max(0.001);
                                                 if w_changed {
-                                                    let new_w = u.to_points(w_v).max(10.0);
+                                                    let new_w = u.to_points(w_v).max(min_dim_pt);
                                                     elem.width = new_w;
                                                     if is_aspect_locked {
-                                                        elem.height = (new_w / aspect).max(10.0);
+                                                        elem.height = (new_w / aspect).max(min_dim_pt);
                                                     }
                                                 }
                                                 if h_changed {
-                                                    let new_h = u.to_points(h_v).max(10.0);
+                                                    let new_h = u.to_points(h_v).max(min_dim_pt);
                                                     elem.height = new_h;
                                                     if is_aspect_locked {
-                                                        elem.width = (new_h * aspect).max(10.0);
+                                                        elem.width = (new_h * aspect).max(min_dim_pt);
                                                     }
                                                 }
                                                 if w_changed || h_changed {

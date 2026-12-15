@@ -1181,7 +1181,58 @@ pub struct LayoutElement {
     pub payload: ElementPayload,
 }
 
+impl ShapeKind {
+    /// Line-like shapes are stored as a thin rotated rectangle: `width` is the line length and
+    /// `height` is the stroke envelope. They must not use the 10 pt minimum that applies to
+    /// area shapes, and aspect-ratio locking must never scale their length when the thickness is
+    /// clamped (that used to turn a 2 pt line into a 5× longer line as soon as it was selected).
+    /// Line-like for hit-testing/selection purposes. Includes the orthogonal connector, whose
+    /// editing box is a real rectangle, so use [`Self::is_thin_line`] for the thin-rect kinds.
+    pub fn is_line_like(&self) -> bool {
+        matches!(
+            self,
+            ShapeKind::Line
+                | ShapeKind::Arrow
+                | ShapeKind::ArrowLeft
+                | ShapeKind::DoubleArrow
+                | ShapeKind::DimensionLine
+                | ShapeKind::OrthogonalConnector
+        )
+    }
+
+    /// Thin rotated-rect line kinds: width = length, height = stroke envelope (2 pt). These
+    /// must not use the 10 pt area-shape editing floor or aspect-ratio locking.
+    pub fn is_thin_line(&self) -> bool {
+        matches!(
+            self,
+            ShapeKind::Line
+                | ShapeKind::Arrow
+                | ShapeKind::ArrowLeft
+                | ShapeKind::DoubleArrow
+                | ShapeKind::DimensionLine
+        )
+    }
+}
+
 impl LayoutElement {
+    /// True for a thin rotated line/arrow/dimension element (width = length, height = 2 pt).
+    pub fn is_thin_line(&self) -> bool {
+        matches!(
+            &self.payload,
+            ElementPayload::Shape { kind, .. } if kind.is_thin_line()
+        )
+    }
+
+    /// Minimum editable width/height for the topbar/inspector W/H fields. Thin lines keep their
+    /// intentional 2 pt thickness envelope; everything else keeps the 10 pt editing floor.
+    pub fn min_edit_dimension_pt(&self) -> f32 {
+        if self.is_thin_line() {
+            1.0_f32
+        } else {
+            10.0_f32
+        }
+    }
+
     pub fn rect(&self) -> egui::Rect {
         egui::Rect::from_min_size(
             egui::pos2(self.x, self.y),
@@ -7342,6 +7393,51 @@ mod tests {
             rejected_by_repair > 0,
             "fuzz corpus should include repair rejections"
         );
+    }
+
+    #[test]
+    fn line_like_elements_keep_their_thin_envelope_in_dimension_editors() {
+        // Lines/arrows/dimension lines are rotated thin rects: width = length, height = 2 pt.
+        // The topbar/inspector must not clamp that envelope to the 10 pt area-shape floor, nor
+        // apply aspect-ratio scaling to it (which used to turn 158.3 x 2 into 791.5 x 10).
+        let mut arrow = rectangle_element(1, 207.5, 447.4, 158.3, 2.0, 14.04);
+        if let ElementPayload::Shape { kind, .. } = &mut arrow.payload {
+            *kind = ShapeKind::Arrow;
+        }
+        assert!(arrow.is_thin_line());
+        assert_eq!(arrow.min_edit_dimension_pt(), 1.0_f32);
+        assert!(arrow.height < 10.0_f32);
+        // With a 1 pt floor, reading the 2 pt height back into the editor does not clamp or scale.
+        let min_pt = arrow.min_edit_dimension_pt();
+        assert!(arrow.height.max(min_pt) == arrow.height);
+        assert!(arrow.width.max(min_pt) == arrow.width);
+
+        let rect = rectangle_element(2, 0.0, 0.0, 100.0, 50.0, 0.0);
+        assert!(!rect.is_thin_line());
+        assert_eq!(rect.min_edit_dimension_pt(), 10.0_f32);
+        for kind in [
+            ShapeKind::Line,
+            ShapeKind::Arrow,
+            ShapeKind::ArrowLeft,
+            ShapeKind::DoubleArrow,
+            ShapeKind::DimensionLine,
+        ] {
+            assert!(kind.is_thin_line(), "{kind:?} should be a thin line");
+            assert!(kind.is_line_like(), "{kind:?} should be line-like");
+        }
+        // The orthogonal connector is line-like for hit-testing but keeps a real bounding box
+        // for its bends, so it uses the normal 10 pt/area editing rules.
+        assert!(ShapeKind::OrthogonalConnector.is_line_like());
+        assert!(!ShapeKind::OrthogonalConnector.is_thin_line());
+        for kind in [
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            ShapeKind::Ellipse,
+            ShapeKind::Triangle,
+            ShapeKind::Star5,
+        ] {
+            assert!(!kind.is_line_like(), "{kind:?} should not be line-like");
+            assert!(!kind.is_thin_line(), "{kind:?} should not be a thin line");
+        }
     }
 }
 
