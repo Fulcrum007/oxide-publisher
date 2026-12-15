@@ -1,4 +1,7 @@
+use crate::icons;
 use crate::text_layout::{self, TextMeasurer};
+use crate::theme::tokens::*;
+use crate::ui_kit;
 use crate::*;
 use eframe::egui;
 use std::collections::BTreeMap;
@@ -137,16 +140,10 @@ impl OxidePublisherApp {
                 step_pt * major_mult as f32
             };
 
-            let minor_color = if self.dark_mode {
-                egui::Color32::from_rgb(38, 44, 58)
-            } else {
-                egui::Color32::from_rgb(234, 240, 248)
-            };
-            let major_color = if self.dark_mode {
-                egui::Color32::from_rgb(52, 62, 82)
-            } else {
-                egui::Color32::from_rgb(205, 218, 235)
-            };
+            // The grid is drawn on the paper (white in both themes); palette border tokens give
+            // a quiet light-mode grid and a crisp slate grid in dark mode without RGB literals.
+            let minor_color = pal.border;
+            let major_color = pal.paper_border;
 
             // Cull to visible document region
             let vis_doc_min = self.viewport.screen_to_doc(canvas_rect.min);
@@ -339,8 +336,14 @@ impl OxidePublisherApp {
         if self.doc.guides.show_user_guides {
             for (g_idx, ug) in self.doc.user_guides.iter().enumerate() {
                 let is_sel = self.selected_user_guide == Some(g_idx);
+                // Selected guides stay distinct from royal-blue user guides: amber in light mode,
+                // and the strong paper-safe handle ink in dark mode (amber would wash out on white).
                 let g_col = if is_sel {
-                    egui::Color32::from_rgb(255, 140, 0)
+                    if self.dark_mode {
+                        pal.handle_border
+                    } else {
+                        pal.warning
+                    }
                 } else {
                     pal.user_guide
                 };
@@ -2290,7 +2293,7 @@ impl OxidePublisherApp {
                             .format_text_for_page(text, self.doc.active_page_idx)
                     };
                     let tc = if is_empty {
-                        egui::Color32::from_rgba_unmultiplied(160, 175, 195, 140)
+                        pal.text_disabled
                     } else {
                         apply_op(style.color)
                     };
@@ -2333,11 +2336,9 @@ impl OxidePublisherApp {
                     // Render columns if not currently in inline text edit mode
                     if !is_being_edited {
                         if text.trim().is_empty() {
-                            let hint_tc = if self.dark_mode {
-                                egui::Color32::from_rgb(100, 110, 130)
-                            } else {
-                                egui::Color32::from_rgb(170, 180, 195)
-                            };
+                            // Placeholder hint sits on paper; text_disabled keeps it quiet but
+                            // readable in both themes (and matches the empty-frame placeholder ink).
+                            let hint_tc = pal.text_disabled;
                             let mut hint_job = egui::text::LayoutJob::default();
                             hint_job.wrap.max_width = col_w;
                             let hint_fmt = egui::TextFormat {
@@ -2575,7 +2576,12 @@ impl OxidePublisherApp {
                     if self.selected_id == Some(id) && col_count > 1 {
                         let col_div_stroke = egui::Stroke::new(
                             1.0_f32,
-                            egui::Color32::from_rgba_unmultiplied(0, 160, 240, 100),
+                            egui::Color32::from_rgba_unmultiplied(
+                                pal.column_guide.r(),
+                                pal.column_guide.g(),
+                                pal.column_guide.b(),
+                                110,
+                            ),
                         );
                         for c in 0..col_count - 1 {
                             let gx1 =
@@ -2605,13 +2611,18 @@ impl OxidePublisherApp {
                             rot_pt(r_screen.right_bottom()) - egui::vec2(14.0_f32, 14.0_f32),
                             egui::vec2(14.0_f32, 14.0_f32),
                         );
-                        painter.rect_filled(badge_rect, 2.0_f32, egui::Color32::RED);
+                        painter.rect_filled(badge_rect, RADIUS_SM, pal.danger);
+                        painter.rect_stroke(
+                            badge_rect,
+                            RADIUS_SM,
+                            egui::Stroke::new(1.0_f32, pal.paper_fill),
+                        );
                         painter.text(
                             badge_rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            "+",
-                            egui::FontId::monospace(11.0_f32),
-                            egui::Color32::WHITE,
+                            icons::WARNING,
+                            egui::FontId::new(9.5_f32, egui::FontFamily::Proportional),
+                            pal.on_accent,
                         );
                     }
                 }
@@ -2803,8 +2814,7 @@ impl OxidePublisherApp {
                             // dimmed context lines up with the cropped window in both orientations.
                             if self.is_crop_mode && self.selected_id == Some(id) {
                                 let full_r = picture_full_rect(r_screen, crop, *flip_h, *flip_v);
-                                let dim_tint =
-                                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 90);
+                                let dim_tint = crop_chrome(&pal).dim;
                                 let (u_l, u_r) = if *flip_h {
                                     (1.0_f32, 0.0_f32)
                                 } else {
@@ -3012,9 +3022,9 @@ impl OxidePublisherApp {
                             painter.text(
                                 rot_pt(r_screen.center()),
                                 egui::Align2::CENTER_CENTER,
-                                format!("⏳ Loading {}...", asset_name),
-                                egui::FontId::proportional(12.0_f32),
-                                egui::Color32::from_rgb(45, 120, 225),
+                                format!("{}  Loading {}...", icons::HOURGLASS, asset_name),
+                                egui::FontId::proportional(TYPE_BODY),
+                                pal.handle_border,
                             );
                         } else {
                             painter.line_segment(
@@ -3050,19 +3060,27 @@ impl OxidePublisherApp {
                     rot_pt(r_screen.right_bottom()),
                     rot_pt(r_screen.left_bottom()),
                 ];
+                let chrome = selection_chrome(&pal, elem_editable, self.dark_mode);
+                // Secondary selection stays a slightly softer accent than the primary outline;
+                // the dark-mode fallback keeps it readable against the white page.
                 let stroke_col = if elem_editable {
-                    pal.accent_hover
+                    if self.dark_mode {
+                        pal.selection_box
+                    } else {
+                        pal.accent_hover
+                    }
                 } else {
-                    pal.text_muted
+                    chrome.outline
                 };
                 painter.add(egui::Shape::closed_line(
                     box_pts,
-                    egui::Stroke::new(1.5_f32, stroke_col),
+                    egui::Stroke::new(chrome.outline_width, stroke_col),
                 ));
             }
 
             // Selection Bounding Box & 8 Transform Handles / Publisher Crop Brackets & Rotation Stalk
             if self.selected_id == Some(id) {
+                let chrome = selection_chrome(&pal, elem_editable, self.dark_mode);
                 let box_pts = vec![
                     rot_pt(r_screen.left_top()),
                     rot_pt(r_screen.right_top()),
@@ -3075,23 +3093,24 @@ impl OxidePublisherApp {
                     // to marquee/deselect). A muted outline + label explains the state.
                     painter.add(egui::Shape::closed_line(
                         box_pts,
-                        egui::Stroke::new(1.2_f32, pal.text_muted),
+                        egui::Stroke::new(chrome.outline_width, chrome.outline),
                     ));
                     painter.text(
                         rot_pt(r_screen.left_top()) + egui::vec2(0.0_f32, -5.0_f32),
                         egui::Align2::LEFT_BOTTOM,
-                        "Locked",
-                        egui::FontId::proportional(9.5_f32),
-                        pal.text_muted,
+                        format!("{}  Locked", icons::LOCK),
+                        egui::FontId::proportional(TYPE_CAPTION),
+                        chrome.outline,
                     );
                 } else {
                     if self.is_crop_mode
                         && matches!(elem.payload, ElementPayload::PictureFrame { .. })
                     {
-                        // Microsoft Publisher-style heavy black crop brackets & edge T-bars
-                        let b_col = egui::Color32::BLACK;
-                        let b_stroke = egui::Stroke::new(3.5_f32, b_col);
-                        let arm = 14.0_f32;
+                        // Publisher-style heavy crop brackets & edge T-bars, tinted with the
+                        // handle accent so crop mode reads as part of the selection chrome.
+                        let crop = crop_chrome(&pal);
+                        let b_stroke = egui::Stroke::new(crop.bracket_width, crop.bracket);
+                        let arm = crop.arm;
 
                         painter.line_segment(
                             [
@@ -3184,7 +3203,7 @@ impl OxidePublisherApp {
                     }
                     painter.add(egui::Shape::closed_line(
                         box_pts,
-                        egui::Stroke::new(1.5_f32, pal.selection_box),
+                        egui::Stroke::new(chrome.outline_width, chrome.outline),
                     ));
 
                     let handle_points = [
@@ -3198,14 +3217,14 @@ impl OxidePublisherApp {
                         (ResizeHandle::LeftCenter, rot_pt(r_screen.left_center())),
                     ];
 
+                    // Round surface-filled handles with an accent ring; positions and the 14px
+                    // hit radius in `selected_handle_at` are unchanged.
                     for (_h_kind, h_pt) in &handle_points {
-                        let h_rect =
-                            egui::Rect::from_center_size(*h_pt, egui::vec2(9.0_f32, 9.0_f32));
-                        painter.rect_filled(h_rect, 1.0_f32, egui::Color32::WHITE);
-                        painter.rect_stroke(
-                            h_rect,
-                            0.0_f32,
-                            egui::Stroke::new(1.4_f32, pal.handle_border),
+                        painter.circle_filled(*h_pt, chrome.handle_radius, chrome.handle_fill);
+                        painter.circle_stroke(
+                            *h_pt,
+                            chrome.handle_radius,
+                            egui::Stroke::new(chrome.handle_stroke, chrome.handle_border),
                         );
                     }
 
@@ -3215,13 +3234,23 @@ impl OxidePublisherApp {
                     let stalk_tip = stalk_base + up_vec * 36.0_f32;
                     painter.line_segment(
                         [stalk_base, stalk_tip],
-                        egui::Stroke::new(1.2_f32, pal.selection_box),
+                        egui::Stroke::new(1.5_f32, chrome.outline),
                     );
-                    painter.circle_filled(stalk_tip, 6.0_f32, egui::Color32::WHITE);
+                    // Round rotation grip in the same surface + accent language as the handles;
+                    // its position (36px above the top edge) and hit radius stay unchanged.
+                    let stalk_radius = 8.0_f32;
+                    painter.circle_filled(stalk_tip, stalk_radius, chrome.handle_fill);
                     painter.circle_stroke(
                         stalk_tip,
-                        6.0_f32,
-                        egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(0, 165, 80)),
+                        stalk_radius,
+                        egui::Stroke::new(2.0_f32, chrome.handle_border),
+                    );
+                    painter.text(
+                        stalk_tip,
+                        egui::Align2::CENTER_CENTER,
+                        icons::ROTATE_CW,
+                        egui::FontId::new(11.0_f32, egui::FontFamily::Proportional),
+                        chrome.handle_border,
                     );
                 }
             }
@@ -3472,22 +3501,20 @@ impl OxidePublisherApp {
                             // Make it obvious this upright card is an editor overlaying the rotated frame,
                             // and label it so the orientation change while editing isn't misleading.
                             let card = edit_rect.expand(4.0_f32);
-                            ui.painter().rect_filled(
+                            paint_canvas_callout(
+                                ui.painter(),
+                                &pal,
+                                self.dark_mode,
                                 card,
-                                3.0_f32,
-                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 236),
-                            );
-                            ui.painter().rect_stroke(
-                                card,
-                                3.0_f32,
-                                egui::Stroke::new(1.0_f32, pal.accent),
+                                RADIUS_MD,
+                                pal.handle_border,
                             );
                             ui.painter().text(
                                 egui::pos2(card.center().x, card.top() - 4.0_f32),
                                 egui::Align2::CENTER_BOTTOM,
-                                "Editing rotated frame (upright)",
-                                egui::FontId::proportional(9.5_f32),
-                                pal.accent,
+                                format!("{}  Editing rotated frame (upright)", icons::TEXT),
+                                egui::FontId::proportional(TYPE_CAPTION),
+                                pal.handle_border,
                             );
                         }
 
@@ -3671,27 +3698,28 @@ impl OxidePublisherApp {
                                 };
                                 if table_rotated {
                                     let card = edit_rect.expand(2.0_f32);
-                                    ui.painter().rect_filled(
+                                    paint_canvas_callout(
+                                        ui.painter(),
+                                        &pal,
+                                        self.dark_mode,
                                         card,
-                                        2.0_f32,
-                                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 236),
-                                    );
-                                    ui.painter().rect_stroke(
-                                        card,
-                                        2.0_f32,
-                                        egui::Stroke::new(1.0_f32, pal.accent),
+                                        RADIUS_SM,
+                                        pal.handle_border,
                                     );
                                     ui.painter().text(
                                         egui::pos2(card.center().x, card.top() - 3.0_f32),
                                         egui::Align2::CENTER_BOTTOM,
-                                        "Editing rotated table cell (upright)",
-                                        egui::FontId::proportional(9.0_f32),
-                                        pal.accent,
+                                        format!(
+                                            "{}  Editing rotated table cell (upright)",
+                                            icons::TABLE
+                                        ),
+                                        egui::FontId::proportional(TYPE_CAPTION),
+                                        pal.handle_border,
                                     );
                                 }
                                 let mut cell_text = cells[cell_r][cell_c].clone();
                                 let should_focus = self.just_started_table_edit;
-                                // Note: no extra clip rect here — child_ui inherits the canvas clip, and
+                                // Note: no extra clip rect here â€” child_ui inherits the canvas clip, and
                                 // clipping to the cell would cut off the singleline editor in short rows.
                                 let mut child_ui = ui
                                     .child_ui(edit_rect, egui::Layout::top_down(egui::Align::LEFT));
@@ -4944,8 +4972,9 @@ impl OxidePublisherApp {
             if let Some(m_start) = self.marquee_start {
                 let m_doc = egui::Rect::from_two_pos(m_start, self.mouse_doc_pos);
                 let m_screen = self.viewport.doc_rect_to_screen(m_doc);
-                painter.rect_filled(m_screen, 1.0_f32, pal.accent.gamma_multiply(0.16_f32));
-                painter.rect_stroke(m_screen, 1.0_f32, egui::Stroke::new(1.25_f32, pal.accent));
+                let chrome = selection_chrome(&pal, true, self.dark_mode);
+                painter.rect_filled(m_screen, chrome.marquee_rounding, chrome.marquee_fill);
+                painter.rect_stroke(m_screen, chrome.marquee_rounding, chrome.marquee_stroke);
             }
 
             if response.drag_stopped() {
@@ -5115,50 +5144,55 @@ impl OxidePublisherApp {
                         .get(&id)
                         .map(|e| e.name.clone())
                         .unwrap_or_else(|| "Object".into());
-                    ui.label(
-                        egui::RichText::new(&elem_name)
-                            .font(semibold_font(11.0_f32))
-                            .color(pal.accent),
-                    );
+                    ui.label(ui_kit::text_accent(&pal, &elem_name));
                     ui.separator();
-                    if ui.button("✂ Cut\t\tCtrl+X").clicked() {
+                    if ui_kit::menu_item(ui, icons::TRIM, "Cut", Some("Ctrl+X")).clicked() {
                         ctx_action = Some(DtpAction::Cut);
                         ui.close_menu();
                     }
-                    if ui.button("📋 Copy\t\tCtrl+C").clicked() {
+                    if ui_kit::menu_item(ui, icons::COPY, "Copy", Some("Ctrl+C")).clicked() {
                         ctx_action = Some(DtpAction::Copy);
                         ui.close_menu();
                     }
-                    if ui.button("📄 Paste\t\tCtrl+V").clicked() {
+                    if ui_kit::menu_item(ui, icons::PASTE, "Paste", Some("Ctrl+V")).clicked() {
                         ctx_action = Some(DtpAction::Paste);
                         ui.close_menu();
                     }
-                    if ui.button("⎘ Duplicate\tCtrl+D").clicked() {
+                    if ui_kit::menu_item(ui, icons::COPY, "Duplicate", Some("Ctrl+D")).clicked() {
                         ctx_action = Some(DtpAction::Duplicate);
                         ui.close_menu();
                     }
-                    if ui.button("🗑 Delete\t\tDel").clicked() {
+                    if ui_kit::menu_item(ui, icons::TRASH, "Delete", Some("Del")).clicked() {
                         ctx_action = Some(DtpAction::Delete);
                         ui.close_menu();
                     }
                     ui.separator();
                     let is_locked = page.elements.get(&id).map(|e| e.locked).unwrap_or(false);
-                    if ui
-                        .button(if is_locked {
-                            "🔓 Unlock Object"
+                    if ui_kit::menu_item(
+                        ui,
+                        if is_locked {
+                            icons::UNLOCK
                         } else {
-                            "🔒 Lock Object"
-                        })
-                        .clicked()
+                            icons::LOCK
+                        },
+                        if is_locked {
+                            "Unlock Object"
+                        } else {
+                            "Lock Object"
+                        },
+                        None,
+                    )
+                    .clicked()
                     {
                         ctx_action = Some(DtpAction::ToggleLock);
                         ui.close_menu();
                     }
-                    if ui.button("⤒ Bring to Front\tHome").clicked() {
+                    if ui_kit::menu_item(ui, icons::FRONT, "Bring to Front", Some("Home")).clicked()
+                    {
                         ctx_action = Some(DtpAction::BringToFront);
                         ui.close_menu();
                     }
-                    if ui.button("⤓ Send to Back\tEnd").clicked() {
+                    if ui_kit::menu_item(ui, icons::BACK, "Send to Back", Some("End")).clicked() {
                         ctx_action = Some(DtpAction::SendToBack);
                         ui.close_menu();
                     }
@@ -5166,33 +5200,42 @@ impl OxidePublisherApp {
                     let ctx_all_one_grp = self.is_selection_single_group();
                     if self.selected_ids.len() > 1
                         && !ctx_all_one_grp
-                        && ui.button("⊞ Group Selected\tCtrl+G").clicked()
+                        && ui_kit::menu_item(ui, icons::GROUP, "Group Selected", Some("Ctrl+G"))
+                            .clicked()
                     {
                         ctx_action = Some(DtpAction::GroupSelected);
                         ui.close_menu();
                     }
-                    if ctx_has_grp && ui.button("⊟ Ungroup\t\tCtrl+Shift+G").clicked() {
+                    if ctx_has_grp
+                        && ui_kit::menu_item(ui, icons::UNGROUP, "Ungroup", Some("Ctrl+Shift+G"))
+                            .clicked()
+                    {
                         ctx_action = Some(DtpAction::UngroupSelected);
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui.button("⇄ Flip Horizontal\tShift+H").clicked() {
+                    if ui_kit::menu_item(ui, icons::FLIP_H, "Flip Horizontal", Some("Shift+H"))
+                        .clicked()
+                    {
                         ctx_action = Some(DtpAction::FlipH);
                         ui.close_menu();
                     }
-                    if ui.button("⇅ Flip Vertical\tShift+V").clicked() {
+                    if ui_kit::menu_item(ui, icons::FLIP_V, "Flip Vertical", Some("Shift+V"))
+                        .clicked()
+                    {
                         ctx_action = Some(DtpAction::FlipV);
                         ui.close_menu();
                     }
-                    if ui.button("↶ Rotate 90° CCW").clicked() {
+                    if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Rotate 90Â° CCW", None).clicked()
+                    {
                         ctx_action = Some(DtpAction::RotCcw);
                         ui.close_menu();
                     }
-                    if ui.button("↷ Rotate 90° CW").clicked() {
+                    if ui_kit::menu_item(ui, icons::ROTATE_CW, "Rotate 90Â° CW", None).clicked() {
                         ctx_action = Some(DtpAction::RotCw);
                         ui.close_menu();
                     }
-                    if ui.button("🔃 Invert 180°").clicked() {
+                    if ui_kit::menu_item(ui, icons::ROTATE_180, "Invert 180Â°", None).clicked() {
                         ctx_action = Some(DtpAction::Rot180);
                         ui.close_menu();
                     }
@@ -5204,84 +5247,165 @@ impl OxidePublisherApp {
                                 lock_aspect_ratio, ..
                             } => {
                                 ui.separator();
-                                if ui
-                                    .button(if self.is_crop_mode {
-                                        "✂ Done Cropping"
+                                if ui_kit::menu_item(
+                                    ui,
+                                    icons::CROP,
+                                    if self.is_crop_mode {
+                                        "Done Cropping"
                                     } else {
-                                        "✂ Crop Image"
-                                    })
-                                    .clicked()
+                                        "Crop Image"
+                                    },
+                                    None,
+                                )
+                                .clicked()
                                 {
                                     ctx_action = Some(DtpAction::ToggleCropMode);
                                     ui.close_menu();
                                 }
-                                if ui
-                                    .button(if *lock_aspect_ratio {
-                                        "🔓 Unlock Aspect Ratio"
+                                if ui_kit::menu_item(
+                                    ui,
+                                    if *lock_aspect_ratio {
+                                        icons::UNLOCK
                                     } else {
-                                        "🔒 Lock Aspect Ratio"
-                                    })
-                                    .clicked()
+                                        icons::LOCK
+                                    },
+                                    if *lock_aspect_ratio {
+                                        "Unlock Aspect Ratio"
+                                    } else {
+                                        "Lock Aspect Ratio"
+                                    },
+                                    None,
+                                )
+                                .clicked()
                                 {
                                     ctx_action = Some(DtpAction::ToggleLockAspect);
                                     ui.close_menu();
                                 }
-                                if ui.button("⚲ Reset Aspect Ratio").clicked() {
+                                if ui_kit::menu_item(
+                                    ui,
+                                    icons::RESET_ROTATION,
+                                    "Reset Aspect Ratio",
+                                    None,
+                                )
+                                .clicked()
+                                {
                                     ctx_action = Some(DtpAction::ResetAspect);
                                     ui.close_menu();
                                 }
-                                if ui.button("1:1 Natural Size").clicked() {
+                                if ui_kit::menu_item(
+                                    ui,
+                                    icons::NATURAL_SIZE,
+                                    "1:1 Natural Size",
+                                    None,
+                                )
+                                .clicked()
+                                {
                                     ctx_action = Some(DtpAction::ResetOriginalSize);
                                     ui.close_menu();
                                 }
-                                if ui.button("📂 Choose Image...").clicked() {
+                                if ui_kit::menu_item(ui, icons::IMAGE_FILE, "Choose Image...", None)
+                                    .clicked()
+                                {
                                     ctx_action = Some(DtpAction::ChooseImage);
                                     ui.close_menu();
                                 }
-                                if ui.button("↺ Reset All Cropping").clicked() {
+                                if ui_kit::menu_item(
+                                    ui,
+                                    icons::RESET_ROTATION,
+                                    "Reset All Cropping",
+                                    None,
+                                )
+                                .clicked()
+                                {
                                     ctx_action = Some(DtpAction::ResetCrop);
                                     ui.close_menu();
                                 }
-                                ui.menu_button("✨ Remove BG (AI) ▾", |ui| {
-                                    if ui.button("✨ Transparent (PNG)").clicked() {
-                                        ctx_action =
-                                            Some(DtpAction::RemoveBg(IdBackdrop::Transparent));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("⬜ Pure White (ID)").clicked() {
-                                        ctx_action = Some(DtpAction::RemoveBg(IdBackdrop::White));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("🟦 Studio Blue (ID)").clicked() {
-                                        ctx_action = Some(DtpAction::RemoveBg(IdBackdrop::Blue));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("🟥 ID Red").clicked() {
-                                        ctx_action = Some(DtpAction::RemoveBg(IdBackdrop::Red));
-                                        ui.close_menu();
-                                    }
-                                });
-                            }
-                            ElementPayload::TextFrame { .. } => {
-                                ui.separator();
-                                ui.label(
-                                    egui::RichText::new("Text Alignment:")
-                                        .font(semibold_font(10.5_f32)),
+                                ui.menu_button(
+                                    format!(
+                                        "{}  Remove BG (AI)  {}",
+                                        icons::MAGIC,
+                                        icons::CHEVRON_RIGHT
+                                    ),
+                                    |ui| {
+                                        if ui_kit::menu_item(
+                                            ui,
+                                            icons::TRANSPARENT,
+                                            "Transparent (PNG)",
+                                            None,
+                                        )
+                                        .clicked()
+                                        {
+                                            ctx_action =
+                                                Some(DtpAction::RemoveBg(IdBackdrop::Transparent));
+                                            ui.close_menu();
+                                        }
+                                        if ui_kit::menu_item(
+                                            ui,
+                                            icons::SWATCHES,
+                                            "Pure White (ID)",
+                                            None,
+                                        )
+                                        .clicked()
+                                        {
+                                            ctx_action =
+                                                Some(DtpAction::RemoveBg(IdBackdrop::White));
+                                            ui.close_menu();
+                                        }
+                                        if ui_kit::menu_item(
+                                            ui,
+                                            icons::SWATCHES,
+                                            "Studio Blue (ID)",
+                                            None,
+                                        )
+                                        .clicked()
+                                        {
+                                            ctx_action =
+                                                Some(DtpAction::RemoveBg(IdBackdrop::Blue));
+                                            ui.close_menu();
+                                        }
+                                        if ui_kit::menu_item(ui, icons::SWATCHES, "ID Red", None)
+                                            .clicked()
+                                        {
+                                            ctx_action = Some(DtpAction::RemoveBg(IdBackdrop::Red));
+                                            ui.close_menu();
+                                        }
+                                    },
                                 );
+                            }
+                            ElementPayload::TextFrame { style, .. } => {
+                                ui.separator();
+                                ui.label(ui_kit::text_muted(&pal, "Text Alignment:"));
                                 ui.horizontal(|ui| {
-                                    if ui.button("⇤").on_hover_text("Align Text Left").clicked() {
+                                    ui.spacing_mut().item_spacing.x = SPACE_1;
+                                    if ui_kit::icon_button(
+                                        ui,
+                                        &pal,
+                                        icons::TEXT_LEFT,
+                                        "Align Text Left",
+                                        style.align == HorizontalAlign::Left,
+                                    ) {
                                         ctx_action =
                                             Some(DtpAction::SetTextAlign(HorizontalAlign::Left));
                                         ui.close_menu();
                                     }
-                                    if ui.button("⇥⇤").on_hover_text("Align Text Center").clicked()
-                                    {
+                                    if ui_kit::icon_button(
+                                        ui,
+                                        &pal,
+                                        icons::TEXT_CENTER,
+                                        "Align Text Center",
+                                        style.align == HorizontalAlign::Center,
+                                    ) {
                                         ctx_action =
                                             Some(DtpAction::SetTextAlign(HorizontalAlign::Center));
                                         ui.close_menu();
                                     }
-                                    if ui.button("⇥").on_hover_text("Align Text Right").clicked()
-                                    {
+                                    if ui_kit::icon_button(
+                                        ui,
+                                        &pal,
+                                        icons::TEXT_RIGHT,
+                                        "Align Text Right",
+                                        style.align == HorizontalAlign::Right,
+                                    ) {
                                         ctx_action =
                                             Some(DtpAction::SetTextAlign(HorizontalAlign::Right));
                                         ui.close_menu();
@@ -5290,19 +5414,26 @@ impl OxidePublisherApp {
                             }
                             ElementPayload::Table { .. } => {
                                 ui.separator();
-                                if ui.button("➕ Add Row Below").clicked() {
+                                if ui_kit::menu_item(ui, icons::PLUS, "Add Row Below", None)
+                                    .clicked()
+                                {
                                     ctx_action = Some(DtpAction::AddTableRow);
                                     ui.close_menu();
                                 }
-                                if ui.button("➖ Delete Row").clicked() {
+                                if ui_kit::menu_item(ui, icons::MINUS, "Delete Row", None).clicked()
+                                {
                                     ctx_action = Some(DtpAction::DelTableRow);
                                     ui.close_menu();
                                 }
-                                if ui.button("➕ Add Column Right").clicked() {
+                                if ui_kit::menu_item(ui, icons::PLUS, "Add Column Right", None)
+                                    .clicked()
+                                {
                                     ctx_action = Some(DtpAction::AddTableCol);
                                     ui.close_menu();
                                 }
-                                if ui.button("➖ Delete Column").clicked() {
+                                if ui_kit::menu_item(ui, icons::MINUS, "Delete Column", None)
+                                    .clicked()
+                                {
                                     ctx_action = Some(DtpAction::DelTableCol);
                                     ui.close_menu();
                                 }
@@ -5312,25 +5443,30 @@ impl OxidePublisherApp {
                     }
                 } else {
                     // Canvas empty context menu
-                    if ui.button("📄 Paste\t\tCtrl+V").clicked() {
+                    if ui_kit::menu_item(ui, icons::PASTE, "Paste", Some("Ctrl+V")).clicked() {
                         ctx_action = Some(DtpAction::Paste);
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui.button("⛶ Fit Page to Window\tCtrl+0").clicked() {
+                    if ui_kit::menu_item(ui, icons::FIT_PAGE, "Fit Page to Window", Some("Ctrl+0"))
+                        .clicked()
+                    {
                         self.first_frame_fit = true;
                         ui.close_menu();
                     }
-                    if ui.button("1:1 Zoom (100%)\t\tCtrl+1").clicked() {
+                    if ui_kit::menu_item(ui, icons::SEARCH, "1:1 Zoom (100%)", Some("Ctrl+1"))
+                        .clicked()
+                    {
                         self.viewport.zoom = 1.0_f32;
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui.button("💾 Save Project\t\tCtrl+S").clicked() {
+                    if ui_kit::menu_item(ui, icons::SAVE, "Save Project", Some("Ctrl+S")).clicked()
+                    {
                         self.save_project();
                         ui.close_menu();
                     }
-                    if ui.button("📑 Export PDF\t\tCtrl+E").clicked() {
+                    if ui_kit::menu_item(ui, icons::PDF, "Export PDF", Some("Ctrl+E")).clicked() {
                         self.export_pdf_to_file(true);
                         ui.close_menu();
                     }
@@ -5435,22 +5571,27 @@ impl OxidePublisherApp {
                 egui::pos2(canvas_rect.min.x + ruler_thickness, canvas_rect.max.y),
             );
 
-            // Background fills
+            // Background fills. The paper-border token gives the ruler a crisp edge against both
+            // the light and dark pasteboard instead of blending into it.
             painter.rect_filled(top_ruler_rect, 0.0_f32, pal.ruler_bg);
             painter.line_segment(
                 [top_ruler_rect.left_bottom(), top_ruler_rect.right_bottom()],
-                egui::Stroke::new(1.0_f32, pal.border),
+                egui::Stroke::new(1.0_f32, pal.paper_border),
             );
 
             painter.rect_filled(left_ruler_rect, 0.0_f32, pal.ruler_bg);
             painter.line_segment(
                 [left_ruler_rect.right_top(), left_ruler_rect.right_bottom()],
-                egui::Stroke::new(1.0_f32, pal.border),
+                egui::Stroke::new(1.0_f32, pal.paper_border),
             );
 
-            // Corner junction square with unit indicator
-            painter.rect_filled(corner_rect, 0.0_f32, pal.deck_bg);
-            painter.rect_stroke(corner_rect, 0.0_f32, egui::Stroke::new(1.0_f32, pal.border));
+            // Corner junction square with unit indicator (acts as the unit-cycle button)
+            painter.rect_filled(corner_rect, 0.0_f32, pal.surface);
+            painter.rect_stroke(
+                corner_rect,
+                0.0_f32,
+                egui::Stroke::new(1.0_f32, pal.paper_border),
+            );
 
             let unit_label = match self.doc.unit_system {
                 UnitSystem::Inches => "in",
@@ -5461,7 +5602,7 @@ impl OxidePublisherApp {
                 corner_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 unit_label,
-                egui::FontId::monospace(9.5_f32),
+                egui::FontId::monospace(TYPE_CAPTION),
                 pal.accent,
             );
 
@@ -5548,13 +5689,14 @@ impl OxidePublisherApp {
             while cur_major_x <= doc_x_max + major_step_pt {
                 let sx = doc_zero_screen.x + cur_major_x * self.viewport.zoom;
                 if sx >= top_ruler_rect.left() && sx <= top_ruler_rect.right() {
-                    // Major tick
+                    // Major tick: stronger text ink keeps the measuring marks readable on both
+                    // ruler backgrounds; subdivisions stay lighter.
                     painter.line_segment(
                         [
                             egui::pos2(sx, top_ruler_rect.bottom() - 11.0_f32),
                             egui::pos2(sx, top_ruler_rect.bottom()),
                         ],
-                        egui::Stroke::new(1.0_f32, pal.ruler_tick),
+                        egui::Stroke::new(1.0_f32, pal.text_muted),
                     );
 
                     let val = (cur_major_x / unit_factor).round() as i32;
@@ -5562,7 +5704,7 @@ impl OxidePublisherApp {
                         egui::pos2(sx + 2.5_f32, top_ruler_rect.top() + 1.0_f32),
                         egui::Align2::LEFT_TOP,
                         format!("{}", val),
-                        egui::FontId::monospace(8.5_f32),
+                        egui::FontId::monospace(TYPE_CAPTION),
                         pal.text_muted,
                     );
                 }
@@ -5605,13 +5747,13 @@ impl OxidePublisherApp {
             while cur_major_y <= doc_y_max + major_step_pt {
                 let sy = doc_zero_screen.y + cur_major_y * self.viewport.zoom;
                 if sy >= left_ruler_rect.top() && sy <= left_ruler_rect.bottom() {
-                    // Major tick
+                    // Major tick (same stronger ink as the top ruler)
                     painter.line_segment(
                         [
                             egui::pos2(left_ruler_rect.right() - 11.0_f32, sy),
                             egui::pos2(left_ruler_rect.right(), sy),
                         ],
-                        egui::Stroke::new(1.0_f32, pal.ruler_tick),
+                        egui::Stroke::new(1.0_f32, pal.text_muted),
                     );
 
                     let val = (cur_major_y / unit_factor).round() as i32;
@@ -5619,7 +5761,8 @@ impl OxidePublisherApp {
                         egui::pos2(left_ruler_rect.left() + 2.0_f32, sy - 1.0_f32),
                         egui::Align2::LEFT_BOTTOM,
                         format!("{}", val),
-                        egui::FontId::monospace(8.0_f32),
+                        // Compact data label: 4-digit values still fit the 20px vertical band.
+                        egui::FontId::monospace(9.0_f32),
                         pal.text_muted,
                     );
                 }
@@ -5900,11 +6043,21 @@ impl OxidePublisherApp {
                     let badge_pos = hover + egui::vec2(18.0_f32, 18.0_f32);
                     let badge_rect =
                         egui::Rect::from_min_size(badge_pos, egui::vec2(220.0_f32, 48.0_f32));
-                    painter.rect_filled(badge_rect, 4.0_f32, egui::Color32::from_black_alpha(240));
+                    // Use the shared card surface + soft shadow so the picker reads as a floating
+                    // tool panel in both light and dark modes.
+                    let badge_shadow = badge_rect
+                        .translate(egui::vec2(0.0_f32, 2.0_f32))
+                        .expand(1.5_f32);
+                    painter.rect_filled(
+                        badge_shadow,
+                        RADIUS_MD,
+                        egui::Color32::from_black_alpha(if self.dark_mode { 110 } else { 38 }),
+                    );
+                    painter.rect_filled(badge_rect, RADIUS_MD, pal.surface);
                     painter.rect_stroke(
                         badge_rect,
-                        4.0_f32,
-                        egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
+                        RADIUS_MD,
+                        egui::Stroke::new(1.0_f32, pal.border),
                     );
 
                     // Live Color Swatch Square
@@ -5912,11 +6065,21 @@ impl OxidePublisherApp {
                         badge_pos + egui::vec2(8.0, 8.0),
                         egui::vec2(32.0, 32.0),
                     );
-                    painter.rect_filled(swatch_rect, 3.0_f32, c_egui);
+                    // Soft keyline + adaptive muted ring keep the sample visible whether it matches
+                    // the surface (white on light, black on dark) or any other color.
+                    let swatch_shadow = swatch_rect
+                        .translate(egui::vec2(0.0_f32, 1.0_f32))
+                        .expand(1.0_f32);
+                    painter.rect_filled(
+                        swatch_shadow,
+                        RADIUS_SM,
+                        egui::Color32::from_black_alpha(if self.dark_mode { 120 } else { 45 }),
+                    );
+                    painter.rect_filled(swatch_rect, RADIUS_SM, c_egui);
                     painter.rect_stroke(
                         swatch_rect,
-                        3.0_f32,
-                        egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
+                        RADIUS_SM,
+                        egui::Stroke::new(1.0_f32, pal.text_muted),
                     );
 
                     // Color HEX & Origin / Target label
@@ -5925,7 +6088,7 @@ impl OxidePublisherApp {
                         egui::Align2::LEFT_TOP,
                         hex.clone(),
                         egui::FontId::monospace(13.5_f32),
-                        egui::Color32::WHITE,
+                        pal.text_main,
                     );
                     let tip = match self.eyedropper_target {
                         Some(EyedropperTarget::TextColor) => "Click: Set Text Color",
@@ -5945,8 +6108,8 @@ impl OxidePublisherApp {
                         badge_pos + egui::vec2(48.0, 24.0),
                         egui::Align2::LEFT_TOP,
                         &short_tip,
-                        egui::FontId::proportional(10.5_f32),
-                        egui::Color32::from_rgb(210, 230, 255),
+                        egui::FontId::proportional(TYPE_CAPTION),
+                        pal.text_muted,
                     );
 
                     // Click detection: strictly on canvas click, preventing button-click leak from outside
@@ -6976,6 +7139,110 @@ impl TextMeasurer for EguiTextMeasurer<'_> {
 }
 
 // ============================================================================
+// 8a. CANVAS CHROME TOKENS (selection, marquee, crop overlay)
+// ============================================================================
+
+/// Visual tokens for canvas selection chrome, derived from the studio palette so light/dark
+/// parity stays auditable. Hit-testing geometry lives in `selected_handle_at` and is unchanged.
+#[derive(Clone, Copy, Debug)]
+struct SelectionChrome {
+    outline: egui::Color32,
+    outline_width: f32,
+    handle_fill: egui::Color32,
+    handle_border: egui::Color32,
+    handle_radius: f32,
+    handle_stroke: f32,
+    marquee_fill: egui::Color32,
+    marquee_stroke: egui::Stroke,
+    marquee_rounding: f32,
+}
+
+/// Muted chrome ink for content drawn directly on the document paper (white in both themes).
+/// Dark-theme `text_muted` is tuned for dark panels, so on paper we use `text_disabled`, which
+/// keeps locked labels/outlines legible; light theme uses `text_muted` as before.
+fn on_paper_muted(pal: &StudioPalette, dark_mode: bool) -> egui::Color32 {
+    if dark_mode {
+        pal.text_disabled
+    } else {
+        pal.text_muted
+    }
+}
+
+fn selection_chrome(pal: &StudioPalette, editable: bool, dark_mode: bool) -> SelectionChrome {
+    // Selection chrome is painted over the white page in both themes. Dark-mode `selection_box`
+    // is a light blue tuned for dark panels (low contrast on paper), so the outline uses the
+    // stronger `handle_border` ink there; light mode keeps the classic `selection_box` blue.
+    let outline = if editable {
+        if dark_mode {
+            pal.handle_border
+        } else {
+            pal.selection_box
+        }
+    } else {
+        on_paper_muted(pal, dark_mode)
+    };
+    SelectionChrome {
+        outline,
+        outline_width: if editable { 1.5_f32 } else { 1.2_f32 },
+        handle_fill: pal.surface,
+        handle_border: pal.handle_border,
+        // Visual handles are round and a touch larger than the old 9px squares; the 14px
+        // hit radius in `selected_handle_at` is intentionally unchanged.
+        handle_radius: 5.0_f32,
+        handle_stroke: 1.6_f32,
+        marquee_fill: pal.accent.gamma_multiply(0.12_f32),
+        marquee_stroke: egui::Stroke::new(1.5_f32, outline),
+        marquee_rounding: RADIUS_SM,
+    }
+}
+
+/// Visual tokens for the crop-mode aperture: dimmed full-image context wash and heavy
+/// bracket/T-bar affordances. The document paper is white in both themes, so brackets use the
+/// strong handle ink rather than theme-dependent text colors.
+#[derive(Clone, Copy, Debug)]
+struct CropChrome {
+    dim: egui::Color32,
+    bracket: egui::Color32,
+    bracket_width: f32,
+    arm: f32,
+}
+
+fn crop_chrome(pal: &StudioPalette) -> CropChrome {
+    CropChrome {
+        dim: egui::Color32::from_rgba_unmultiplied(
+            pal.paper_fill.r(),
+            pal.paper_fill.g(),
+            pal.paper_fill.b(),
+            90,
+        ),
+        bracket: pal.handle_border,
+        bracket_width: 3.0_f32,
+        arm: 14.0_f32,
+    }
+}
+
+/// Paint the shell of a floating canvas callout (inline editor cards and similar overlays):
+/// soft shadow, paper surface and an accent ring. Used for rotated-frame/table edit cards so
+/// they sit calmly above the pasteboard without hard-coded white RGBA values.
+fn paint_canvas_callout(
+    painter: &egui::Painter,
+    pal: &StudioPalette,
+    dark_mode: bool,
+    rect: egui::Rect,
+    rounding: f32,
+    ring: egui::Color32,
+) {
+    let shadow = rect.translate(egui::vec2(0.0_f32, 2.0_f32)).expand(1.5_f32);
+    painter.rect_filled(
+        shadow,
+        rounding,
+        egui::Color32::from_black_alpha(if dark_mode { 110 } else { 38 }),
+    );
+    painter.rect_filled(rect, rounding, pal.paper_fill);
+    painter.rect_stroke(rect, rounding, egui::Stroke::new(1.2_f32, ring));
+}
+
+// ============================================================================
 // 8b. SHARED TEXT-LAYOUT INTEGRATION (canvas rendering helpers)
 // ============================================================================
 
@@ -7753,7 +8020,7 @@ mod tests {
         let full = picture_full_rect(rect, &ImageCrop::default(), false, false);
         let rotation = 90.0_f32;
         let c0 = rect.center();
-        // LeftCentre bracket of the 90°-rotated frame is at world (50, 0); drag it down 10pt.
+        // LeftCentre bracket of the 90Â°-rotated frame is at world (50, 0); drag it down 10pt.
         let update = crop_drag_update(
             rect,
             rotation,
@@ -7828,7 +8095,7 @@ mod tests {
         // Moving the cursor by a known world angle adds exactly that delta.
         let r = 36.0_f32;
         let press_top = egui::pos2(0.0, -r);
-        let cur_right = egui::pos2(r, 0.0); // +90° around the up-vector
+        let cur_right = egui::pos2(r, 0.0); // +90Â° around the up-vector
         assert!(approx(
             rotation_stalk_result(0.0, center, press_top, cur_right, false),
             90.0,
@@ -7839,7 +8106,7 @@ mod tests {
             80.0,
             1e-3
         ));
-        // Shift snaps to 15° steps.
+        // Shift snaps to 15Â° steps.
         let cur_slight = egui::pos2(10.0, -36.0);
         assert!(approx(
             rotation_stalk_result(0.0, center, press_top, cur_slight, true),
@@ -7883,7 +8150,7 @@ mod tests {
         assert!(pos_near(a, start, 2.0), "start {a:?} vs {start:?}");
         assert!(pos_near(b, end, 2.0), "end {b:?} vs {end:?}");
 
-        // ArrowLeft draws its head at the local top-left, so the extra 180° puts it at the end.
+        // ArrowLeft draws its head at the local top-left, so the extra 180Â° puts it at the end.
         let left_arrow = drag_creation_geometry_for_kind(Some(ShapeKind::ArrowLeft), start, end);
         let (tip, tail) = rendered_line_endpoints(&left_arrow);
         assert!(pos_near(tip, end, 2.0), "left-arrow tip {tip:?} vs {end:?}");
@@ -8093,6 +8360,55 @@ mod tests {
         );
         assert_eq!(text_vertical_shift(VerticalAlign::Center, 40.0, 100.0), 0.0);
         assert_eq!(text_vertical_shift(VerticalAlign::Bottom, 40.0, 100.0), 0.0);
+    }
+
+    #[test]
+    fn selection_and_crop_chrome_use_palette_tokens_and_soft_marquee() {
+        for (pal, dark_mode) in [(PALETTE_LIGHT, false), (PALETTE_DARK, true)] {
+            let editable = selection_chrome(&pal, true, dark_mode);
+            // Chrome is painted on white paper: light mode uses selection_box, dark mode uses the
+            // stronger handle_border so the outline stays readable against the page.
+            let expected_outline = if dark_mode {
+                pal.handle_border
+            } else {
+                pal.selection_box
+            };
+            assert_eq!(editable.outline, expected_outline);
+            assert_eq!(editable.outline_width, 1.5_f32);
+            assert_eq!(editable.handle_fill, pal.surface);
+            assert_eq!(editable.handle_border, pal.handle_border);
+            assert!(editable.handle_radius >= 4.5_f32);
+            assert!(editable.handle_stroke > 1.0_f32);
+            // Marquee: soft accent wash, 1.5px outline and token rounding (no hard-coded RGB).
+            assert_eq!(editable.marquee_stroke.width, 1.5_f32);
+            assert_eq!(editable.marquee_stroke.color, expected_outline);
+            assert_eq!(editable.marquee_rounding, RADIUS_SM);
+            assert!(editable.marquee_fill.a() > 0 && editable.marquee_fill.a() < 60);
+
+            let locked = selection_chrome(&pal, false, dark_mode);
+            assert_eq!(locked.outline, on_paper_muted(&pal, dark_mode));
+            assert_eq!(
+                locked.outline,
+                if dark_mode {
+                    pal.text_disabled
+                } else {
+                    pal.text_muted
+                }
+            );
+            assert!(locked.outline_width < editable.outline_width);
+
+            let crop = crop_chrome(&pal);
+            assert_eq!(crop.bracket, pal.handle_border);
+            assert_eq!(crop.bracket_width, 3.0_f32);
+            assert_eq!(crop.arm, 14.0_f32);
+            assert_eq!(crop.dim.a(), 90);
+            // `from_rgba_unmultiplied` premultiplies in linear space: the paper wash keeps equal
+            // RGB channels and stays a translucent version of the paper fill in both themes.
+            assert_eq!(crop.dim.r(), crop.dim.g());
+            assert_eq!(crop.dim.g(), crop.dim.b());
+            assert!(crop.dim.r() > 0);
+            assert_ne!(crop.bracket, crop.dim);
+        }
     }
 
     #[test]
@@ -8501,7 +8817,7 @@ mod tests {
             Some((1, 1))
         );
 
-        // 90° rotated: local cell (0,0) centre (25,25) maps to world (75,25).
+        // 90Â° rotated: local cell (0,0) centre (25,25) maps to world (75,25).
         let rotated = make_table(90.0);
         assert_eq!(
             table_cell_at_doc_pt(&rotated, egui::pos2(75.0, 25.0)),

@@ -1,18 +1,23 @@
-//! Workflow dialogs: recovery, job progress, data merge and spread preview (v1.3).
+//! Workflow dialogs: recovery, job progress, data merge and spread preview (v1.3/v1.4).
 //!
 //! `OxidePublisherApp::render_workflow_windows` is called unconditionally once per frame from
 //! `ui_update`, after the regular modal dialogs. It draws, in order:
 //!
-//! 1. the mandatory auto-save recovery prompt (no close button; Recover / Discard only),
+//! 1. the mandatory auto-save recovery prompt (no close affordance; Recover / Discard only),
 //! 2. the non-modal background-job progress window (title, stage, progress, elapsed, Cancel),
 //! 3. the data-merge / CSV batch-export dialog,
 //! 4. the facing-page spread preview (two pages side by side at 96 DPI, cached by content hash).
 //!
-//! The module never builds PDFs/print jobs itself: exports are started through the app methods
-//! added by state-persistence, and page previews use the shared `NativePageRasterizer` so master
-//! page content is included exactly like the printed output.
+//! The windows use the shared v1.4 design system (`crate::ui_kit`, `crate::icons` and
+//! `crate::theme::tokens`) for framing, typography, buttons, badges and cards. The module never
+//! builds PDFs/print jobs itself: exports are started through the app methods added by
+//! state-persistence, and page previews use the shared `NativePageRasterizer` so master page
+//! content is included exactly like the printed output.
 
+use crate::theme::tokens::*;
+use crate::ui_kit::BadgeTone;
 use crate::*;
+use crate::{icons, ui_kit};
 use eframe::egui;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -38,6 +43,18 @@ const MERGE_PREVIEW_MAX_COLS: usize = 6;
 const MERGE_PREVIEW_CELL_CHARS: usize = 22;
 const MERGE_PREVIEW_HEADER_CHARS: usize = 22;
 
+/// Dialog widths requested by the design pass (spread preview adapts down on small screens).
+const RECOVERY_DIALOG_WIDTH: f32 = 620.0;
+const DATA_MERGE_DIALOG_WIDTH: f32 = 760.0;
+const SPREAD_DIALOG_MIN_WIDTH: f32 = 640.0;
+const SPREAD_DIALOG_MAX_WIDTH: f32 = 1040.0;
+const SPREAD_DIALOG_SCREEN_MARGIN: f32 = 80.0;
+const JOB_WINDOW_WIDTH: f32 = 380.0;
+/// Bottom-right job window offset: clears the status bar and sits a comfortable margin in.
+const JOB_WINDOW_BOTTOM_OFFSET: f32 = 44.0;
+/// Recovery summary scroll cap so a long session summary cannot grow the prompt off screen.
+const RECOVERY_SUMMARY_MAX_HEIGHT: f32 = 180.0;
+
 /// Cached page textures for the spread preview. Keyed by page index so shifting pages (reorder,
 /// insert, delete) cannot show a stale page; the stored content hash invalidates the texture when
 /// the page, master page, layers, CSV data or page numbering change.
@@ -47,13 +64,25 @@ struct SpreadPreviewCache {
 }
 
 /// Navigation state for the spread preview, clamped so an out-of-range index (e.g. after pages
-/// were deleted while the preview was open) can never panic or show an empty spread.
+/// were deleted while the preview was open) can never panic or show an empty spread. Prev/Next
+/// are edge-disabled (non-wrapping) by design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SpreadNavState {
     pair_idx: usize,
     pair_count: usize,
     can_prev: bool,
     can_next: bool,
+}
+
+/// One side of the spread preview: a "Left page"/"Right page" card with a page-number badge,
+/// optional custom label and either the cached page texture or a Blank placeholder.
+struct SpreadPageView<'a> {
+    side: &'a str,
+    icon: &'a str,
+    badge: &'a str,
+    custom_label: Option<&'a str>,
+    texture: Option<&'a egui::TextureHandle>,
+    is_blank: bool,
 }
 
 // ============================================================================
@@ -110,21 +139,33 @@ fn spread_nav_state(pair_count: usize, requested: usize) -> SpreadNavState {
     }
 }
 
-/// Caption above one side of a spread: `"Page N"` (plus a custom page label when it is not the
-/// default) for a real page, or `"Blank"` for a padding side.
-fn spread_page_caption(page: Option<(usize, &str)>) -> String {
+/// Badge label for one side of a spread: `"Page N"` for a real page or `"Blank"` for padding.
+fn spread_page_badge(page: Option<(usize, &str)>) -> String {
     match page {
         None => "Blank".to_string(),
-        Some((page_idx, label)) => {
-            let page_no = page_idx + 1;
-            let default_label = format!("Page {}", page_no);
-            let label = label.trim();
-            if label.is_empty() || label.eq_ignore_ascii_case(&default_label) {
-                default_label
-            } else {
-                format!("{} · {}", default_label, truncate_chars(label, 28))
-            }
-        }
+        Some((page_idx, _)) => format!("Page {}", page_idx + 1),
+    }
+}
+
+/// Custom page label when it differs from the default `"Page N"`, truncated for the card header.
+/// `None` means the badge alone is enough (default/empty label or a Blank side).
+fn spread_page_custom_label(page: Option<(usize, &str)>) -> Option<String> {
+    let (page_idx, label) = page?;
+    let label = label.trim();
+    let default_label = format!("Page {}", page_idx + 1);
+    if label.is_empty() || label.eq_ignore_ascii_case(&default_label) {
+        None
+    } else {
+        Some(truncate_chars(label, 28))
+    }
+}
+
+/// Short page-span summary for the spread header: `"Pages a–b"`, `"Page a"` or empty.
+fn spread_page_span(left: Option<usize>, right: Option<usize>) -> String {
+    match (left, right) {
+        (Some(left), Some(right)) => format!("Pages {}–{}", left + 1, right + 1),
+        (Some(left), None) => format!("Page {}", left + 1),
+        _ => String::new(),
     }
 }
 
@@ -182,9 +223,39 @@ fn job_stage_label(stage: &str) -> String {
     }
 }
 
+/// Window-title icon for a job kind. The text badge still comes from `JobKind::label()`.
+fn job_kind_icon(kind: JobKind) -> &'static str {
+    match kind {
+        JobKind::PdfExport => icons::PDF,
+        JobKind::Print => icons::PRINT,
+        JobKind::BackgroundRemoval => icons::MAGIC,
+        JobKind::BatchMerge => icons::EXPORT,
+    }
+}
+
+/// Label for the data-merge primary action: `"Export 1 PDF"` / `"Export N PDFs"`.
+fn merge_export_button_label(row_count: usize) -> String {
+    if row_count == 1 {
+        "Export 1 PDF".to_string()
+    } else {
+        format!("Export {} PDFs", row_count)
+    }
+}
+
+/// Table header cell style for the CSV preview (semibold caption, muted).
+fn table_header_text(pal: &StudioPalette, text: &str) -> egui::RichText {
+    egui::RichText::new(text)
+        .size(TYPE_CAPTION)
+        .font(semibold_font(TYPE_CAPTION))
+        .color(pal.text_muted)
+}
+
 /// Display size for each page of the spread preview, fitted to the current screen so the two
-/// pages, captions and navigation row stay on-screen on small displays. Falls back to a
-/// portrait-like aspect when the page dimensions are invalid.
+/// page cards, header and footer stay on-screen on small displays. Falls back to a portrait-like
+/// aspect when the page dimensions are invalid.
+///
+/// The width cap reserves room for the page-card padding and the gap between cards so the pair
+/// fits inside the ~1040 px dialog content area on wide screens.
 fn spread_preview_page_size(screen: egui::Vec2, page_dim: egui::Vec2) -> egui::Vec2 {
     let aspect =
         if page_dim.x.is_finite() && page_dim.y.is_finite() && page_dim.x > 0.0 && page_dim.y > 0.0
@@ -203,9 +274,10 @@ fn spread_preview_page_size(screen: egui::Vec2, page_dim: egui::Vec2) -> egui::V
     } else {
         720.0_f32
     };
-    // Leave room for the title bar, captions, navigation row and the bottom-right job window.
+    // Leave room for the title bar, page-card headers, footer and the bottom-right job window.
     let max_h = (screen_h - 280.0_f32).clamp(200.0_f32, 560.0_f32);
-    let max_w = (((screen_w - 120.0_f32) * 0.5_f32) - 24.0_f32).clamp(140.0_f32, 480.0_f32);
+    // Reserve card padding + gap; see `render_spread_preview` for the matching row width.
+    let max_w = (((screen_w - 160.0_f32) * 0.5_f32) - 24.0_f32).clamp(140.0_f32, 440.0_f32);
     let h = max_h.min(max_w / aspect).max(120.0_f32);
     let w = (h * aspect).max(90.0_f32);
     egui::vec2(w, h)
@@ -365,7 +437,7 @@ fn clear_spread_cache(ctx: &egui::Context) {
 // ============================================================================
 
 impl OxidePublisherApp {
-    /// Draws the v1.3 workflow windows. Called unconditionally once per frame from `ui_update`
+    /// Draws the v1.4 workflow windows. Called unconditionally once per frame from `ui_update`
     /// after the regular dialogs. Closed windows cost nothing (no state is touched) and all
     /// actions are routed through the app's existing methods/fields.
     pub fn render_workflow_windows(&mut self, ctx: &egui::Context) {
@@ -394,87 +466,81 @@ impl OxidePublisherApp {
     }
 }
 
-/// Mandatory auto-save recovery prompt. Deliberately has **no** `.open(&mut ...)` close handle,
-/// so there is no title-bar X; Escape is ignored by `ui_update::cancel_top_dialog`. The only ways
-/// out are Recover (success clears the flag) and Discard (explicitly deletes the auto-save).
+/// Mandatory auto-save recovery prompt. Uses `dialog_window_modal` so there is **no title-bar
+/// close button** (an inert X would be a dead affordance); `ui_update::cancel_top_dialog` ignores
+/// Escape while the prompt is open. The only ways out are Recover (success clears the flag) and
+/// Discard (explicitly deletes the auto-save).
 fn render_recovery_prompt(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
-    egui::Window::new("Recover Unsaved Work?")
-        .id(egui::Id::new(RECOVERY_WINDOW_ID))
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
-        .collapsible(false)
-        .resizable(false)
-        .default_width(480.0_f32)
-        .show(ctx, |ui| {
-            ui.add_space(4.0_f32);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("⚠").size(30.0_f32).color(egui::Color32::from_rgb(217, 119, 6)));
-                ui.add_space(8.0_f32);
-                ui.vertical(|ui| {
+    // Owned copy so the window closure can borrow `app` mutably for the actions.
+    let summary = app.recovery_summary.trim().to_string();
+    let _ = ui_kit::dialog_window_modal(
+        ctx,
+        RECOVERY_WINDOW_ID,
+        icons::WARNING,
+        "Recover Unsaved Work?",
+        RECOVERY_DIALOG_WIDTH,
+        false,
+        |ui| {
+            ui.label(
+                ui_kit::text_title("Unsaved work from your last session was found.")
+                    .color(pal.text_main),
+            );
+            ui.add_space(SPACE_1);
+            ui.add(
+                egui::Label::new(ui_kit::text_muted_body(
+                    &pal,
+                    "Recover restores the auto-saved tabs and pages. Discard permanently deletes the auto-save and starts with the current workspace.",
+                ))
+                .wrap(true),
+            );
+
+            ui_kit::section_rule(ui);
+
+            // Summary card. The app exposes the recovery summary as text (tab/page counts and
+            // active tab); there is no structured tab list API, so the summary is the list.
+            ui_kit::card(ui, &pal, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("Unsaved work from your last session was found.")
-                            .font(semibold_font(13.5_f32))
+                        ui_kit::text_section(format!("{}  Auto-save summary", icons::INFO))
                             .color(pal.text_main),
                     );
-                    ui.add_space(3.0_f32);
-                    ui.label(
-                        egui::RichText::new(
-                            "Recover restores the auto-saved tabs and pages. Discard permanently deletes the auto-save and starts with the current workspace. This prompt must be answered — it has no close button and Escape is ignored.",
-                        )
-                        .size(11.0_f32)
-                        .color(pal.text_muted),
-                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui_kit::badge(ui, &pal, "Recovery required", BadgeTone::Warning);
+                    });
                 });
-            });
-            ui.add_space(10.0_f32);
-            ui.separator();
-            ui.add_space(6.0_f32);
-
-            let summary = app.recovery_summary.trim().to_string();
-            // A long session summary (many tabs/pages) must not grow the mandatory prompt off
-            // screen; scroll it within a bounded region instead.
-            egui::ScrollArea::vertical()
-                .id_source("oxide_recovery_summary_scroll")
-                .max_height(170.0_f32)
-                .show(ui, |ui| {
-                    egui::Frame::none()
-                        .fill(pal.badge_bg)
-                        .stroke(egui::Stroke::new(1.0_f32, pal.border))
-                        .rounding(egui::Rounding::same(4.0_f32))
-                        .inner_margin(egui::Margin::same(9.0_f32))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            if summary.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Auto-saved session data is available for recovery.",
-                                    )
-                                    .size(11.0_f32)
-                                    .color(pal.text_muted),
-                                );
-                            } else {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&summary)
-                                            .size(11.5_f32)
-                                            .color(pal.text_main),
-                                    )
+                ui.add_space(SPACE_2);
+                egui::ScrollArea::vertical()
+                    .id_source("oxide_recovery_summary_scroll")
+                    .max_height(RECOVERY_SUMMARY_MAX_HEIGHT)
+                    .show(ui, |ui| {
+                        if summary.is_empty() {
+                            ui.label(ui_kit::text_muted_body(
+                                &pal,
+                                "Auto-saved session data is available for recovery.",
+                            ));
+                        } else {
+                            ui.add(
+                                egui::Label::new(ui_kit::text_body(&summary).color(pal.text_main))
                                     .wrap(true),
-                                );
-                            }
-                        });
-                });
+                            );
+                        }
+                    });
+            });
 
-            ui.add_space(12.0_f32);
-            ui.horizontal(|ui| {
-                let recover_btn = egui::Button::new(
-                    egui::RichText::new("Recover")
-                        .font(semibold_font(12.0_f32))
-                        .color(egui::Color32::WHITE),
-                )
-                .fill(pal.accent)
-                .min_size(egui::vec2(120.0_f32, 30.0_f32));
-                if ui
-                    .add(recover_btn)
+            ui.add_space(SPACE_2);
+            ui.add(
+                egui::Label::new(ui_kit::text_muted_body(
+                    &pal,
+                    "This prompt must be answered — choose Recover or Discard. Escape and window close requests are ignored.",
+                ))
+                .wrap(true),
+            );
+
+            ui_kit::dialog_footer(ui, |ui| {
+                // Right-to-left footer: add the primary action first so it sits on the right.
+                let recover = ui_kit::primary_button(ui, &pal, Some(icons::CHECK), "Recover");
+                if recover
                     .on_hover_text("Restore the auto-saved tabs and pages into the workspace")
                     .clicked()
                 {
@@ -485,14 +551,12 @@ fn render_recovery_prompt(app: &mut OxidePublisherApp, ctx: &egui::Context, pal:
                         app.recovery_summary.clear();
                     }
                 }
-
-                ui.add_space(8.0_f32);
-
-                let discard_btn = egui::Button::new(egui::RichText::new("Discard").size(12.0_f32))
-                    .min_size(egui::vec2(110.0_f32, 30.0_f32));
-                if ui
-                    .add(discard_btn)
-                    .on_hover_text("Permanently delete the auto-save and continue with the current workspace")
+                ui.add_space(SPACE_2);
+                let discard = ui_kit::danger_button(ui, &pal, Some(icons::TRASH), "Discard");
+                if discard
+                    .on_hover_text(
+                        "Permanently delete the auto-save and continue with the current workspace",
+                    )
                     .clicked()
                 {
                     app.clear_autosave();
@@ -501,12 +565,16 @@ fn render_recovery_prompt(app: &mut OxidePublisherApp, ctx: &egui::Context, pal:
                     app.notify("Auto-save discarded");
                 }
             });
-        });
+        },
+    );
+    // `dialog_window_modal` has no close button; only Recover/Discard clear
+    // `show_recovery_prompt`. Nothing else to write back here.
 }
 
 /// Non-modal background-job progress window, anchored bottom-right so it stays out of the way of
 /// the document and dialogs. It is drawn every frame while `active_job` is `Some`; there is no
-/// close handle, so progress stays visible until the worker finishes or is cancelled.
+/// close handle (and it is not a `dialog_window`, which would centre it and add a close button),
+/// so progress stays visible until the worker finishes or is cancelled.
 fn render_job_progress(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
     let Some(job) = app.active_job.clone() else {
         return;
@@ -518,6 +586,9 @@ fn render_job_progress(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
     ctx.request_repaint_after(JOB_REPAINT_INTERVAL);
 
     let window_title = job_window_title(&job.title);
+    let title = egui::RichText::new(format!("{}  {}", job_kind_icon(job.kind), window_title))
+        .size(TYPE_TITLE)
+        .font(semibold_font(TYPE_TITLE));
     // `JobKind::label()` is the single source of truth for the badge text (jobs.rs).
     let kind_label = job.kind.label();
     let stage_label = job_stage_label(&job.stage);
@@ -530,37 +601,37 @@ fn render_job_progress(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
         .map(|flag| flag.load(Ordering::Relaxed))
         .unwrap_or(false);
 
-    egui::Window::new(window_title)
+    // Same frame/padding/rounding language as `ui_kit::dialog_window`, but anchored, non-modal
+    // and without `.open` so it can never be dismissed while a job is running.
+    let frame = egui::Frame::window(&ctx.style())
+        .inner_margin(egui::Margin::same(SPACE_3))
+        .rounding(egui::Rounding::same(RADIUS_LG));
+
+    egui::Window::new(title)
         .id(egui::Id::new(JOB_WINDOW_ID))
-        .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0_f32, -44.0_f32))
+        .anchor(
+            egui::Align2::RIGHT_BOTTOM,
+            egui::vec2(-SPACE_4, -JOB_WINDOW_BOTTOM_OFFSET),
+        )
         .collapsible(false)
         .resizable(false)
-        .default_width(360.0_f32)
+        .default_width(JOB_WINDOW_WIDTH)
+        .frame(frame)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(kind_label)
-                        .font(semibold_font(11.0_f32))
-                        .color(pal.accent),
-                );
+                ui_kit::badge(ui, &pal, kind_label, BadgeTone::Accent);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("Elapsed {}", elapsed_text))
-                            .size(10.5_f32)
-                            .color(pal.text_muted),
-                    );
+                    ui.label(ui_kit::text_muted_body(
+                        &pal,
+                        format!("{}  Elapsed {}", icons::CLOCK, elapsed_text),
+                    ));
                 });
             });
-            ui.add_space(4.0_f32);
+            ui.add_space(SPACE_2);
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&stage_label)
-                        .size(11.5_f32)
-                        .color(pal.text_main),
-                )
-                .wrap(true),
+                egui::Label::new(ui_kit::text_body(&stage_label).color(pal.text_main)).wrap(true),
             );
-            ui.add_space(6.0_f32);
+            ui.add_space(SPACE_2);
 
             if let Some(fraction) = progress_fraction {
                 ui.add(
@@ -572,15 +643,11 @@ fn render_job_progress(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
             } else {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(
-                        egui::RichText::new("Working… (indeterminate)")
-                            .size(11.0_f32)
-                            .color(pal.text_muted),
-                    );
+                    ui.label(ui_kit::text_muted_body(&pal, "Working… (indeterminate)"));
                 });
             }
 
-            ui.add_space(8.0_f32);
+            ui.add_space(SPACE_3);
             ui.horizontal(|ui| {
                 if job.cancellable {
                     let cancel_label = if cancelling {
@@ -588,37 +655,38 @@ fn render_job_progress(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
                     } else {
                         "Cancel"
                     };
-                    let cancel_btn =
-                        egui::Button::new(egui::RichText::new(cancel_label).size(11.5_f32))
-                            .min_size(egui::vec2(78.0_f32, 26.0_f32));
-                    if ui
-                        .add_enabled(!cancelling, cancel_btn)
-                        .on_hover_text("Stop the job after the current page, sheet or CSV row")
-                        .clicked()
-                    {
+                    let cancel = ui
+                        .add_enabled_ui(!cancelling, |ui| {
+                            ui_kit::secondary_button(ui, &pal, Some(icons::STOP), cancel_label)
+                        })
+                        .inner;
+                    let cancel = if cancelling {
+                        cancel.on_disabled_hover_text(
+                            "Cancellation requested — finishing the current step",
+                        )
+                    } else {
+                        cancel
+                            .on_hover_text("Stop the job after the current page, sheet or CSV row")
+                    };
+                    if cancel.clicked() {
                         app.cancel_active_job();
                     }
                 } else {
-                    ui.label(
-                        egui::RichText::new("This job runs to completion and cannot be cancelled.")
-                            .size(10.0_f32)
-                            .color(pal.text_muted),
+                    ui.add(
+                        egui::Label::new(ui_kit::text_muted_body(
+                            &pal,
+                            "This job runs to completion and cannot be cancelled.",
+                        ))
+                        .wrap(true),
                     );
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new("Runs in the background — progress stays visible.")
-                            .size(10.0_f32)
-                            .color(pal.text_muted),
-                    );
-                });
             });
         });
 }
 
-/// Data merge / CSV batch-export dialog. Shows the loaded CSV columns/rows (first few),
-/// where the PDFs will be written and the current PDF settings. "Export one PDF per row" starts
-/// the background batch job through `start_csv_batch_export()` and closes the dialog.
+/// Data merge / CSV batch-export dialog. Shows the loaded CSV columns/rows (first few), where the
+/// PDFs will be written and the current PDF settings. `Export N PDFs` starts the background batch
+/// job through `start_csv_batch_export()` and closes the dialog once the job is active.
 fn render_data_merge_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
     let row_count = app.doc.csv_rows.len();
     let header_count = app.doc.csv_headers.len();
@@ -681,273 +749,271 @@ fn render_data_merge_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pa
         app.export_crop_marks,
         total_units,
     );
+    let export_label = merge_export_button_label(row_count);
 
     let mut open = true;
     let mut export_clicked = false;
     let mut load_clicked = false;
 
-    egui::Window::new("Data Merge & Batch Export")
-        .id(egui::Id::new(DATA_MERGE_WINDOW_ID))
-        .open(&mut open)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
-        .collapsible(false)
-        .resizable(false)
-        .default_width(720.0_f32)
-        .show(ctx, |ui| {
-            ui.label(
-                egui::RichText::new("Generate one PDF per CSV row")
-                    .font(semibold_font(13.0_f32))
-                    .color(pal.text_main),
-            );
-            ui.add_space(2.0_f32);
+    let _ = ui_kit::dialog_window(
+        ctx,
+        DATA_MERGE_WINDOW_ID,
+        icons::CSV,
+        "Data Merge & Batch Export",
+        DATA_MERGE_DIALOG_WIDTH,
+        false,
+        &mut open,
+        |ui| {
+            ui.label(ui_kit::text_section("Generate one PDF per CSV row").color(pal.text_main));
+            ui.add_space(SPACE_1);
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(
-                        "Each data row is applied to the document's {#column} tokens and exported with the current PDF settings. The batch runs in the background; progress and Cancel appear in the job window.",
-                    )
-                    .size(11.0_f32)
-                    .color(pal.text_muted),
-                )
+                egui::Label::new(ui_kit::text_muted_body(
+                    &pal,
+                    "Each data row is applied to the document's {#column} tokens and exported with the current PDF settings. The batch runs in the background; progress and Cancel appear in the job window.",
+                ))
                 .wrap(true),
             );
 
-            ui.add_space(9.0_f32);
-            ui.separator();
-            ui.add_space(6.0_f32);
+            ui.add_space(SPACE_3);
 
             // ---- CSV data preview -------------------------------------------------------
             if row_count == 0 {
-                egui::Frame::none()
-                    .fill(pal.badge_bg)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
-                    .rounding(egui::Rounding::same(4.0_f32))
-                    .inner_margin(egui::Margin::same(10.0_f32))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            egui::RichText::new("No CSV data loaded")
-                                .font(semibold_font(12.0_f32))
-                                .color(pal.text_main),
+                ui_kit::card(ui, &pal, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui_kit::empty_state(
+                        ui,
+                        &pal,
+                        icons::CSV,
+                        "No CSV data loaded",
+                        "Load a CSV file: the first row becomes the column headers and each following row becomes one merged PDF.",
+                    );
+                    ui.vertical_centered(|ui| {
+                        let load = ui_kit::secondary_button(
+                            ui,
+                            &pal,
+                            Some(icons::OPEN),
+                            "Load CSV File...",
                         );
-                        ui.add_space(3.0_f32);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(
-                                    "Load a CSV file first: the first row becomes the column headers and every following row is one merged PDF. Load CSV data from the File menu (Load CSV Data Merge) or with the button below.",
-                                )
-                                .size(11.0_f32)
-                                .color(pal.text_muted),
+                        if load
+                            .on_hover_text(
+                                "Choose a .csv file; its first row supplies {#column} names",
                             )
-                            .wrap(true),
-                        );
-                        ui.add_space(6.0_f32);
-                        if ui
-                            .button("Load CSV File...")
-                            .on_hover_text("Choose a .csv file; its first row supplies {#column} names")
                             .clicked()
                         {
                             load_clicked = true;
                         }
                     });
-            } else {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("CSV Data")
-                            .font(semibold_font(11.5_f32))
-                            .color(pal.text_main),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{} column(s) · {} data row(s)",
-                            total_cols, row_count
-                        ))
-                        .size(10.5_f32)
-                        .color(pal.text_muted),
-                    );
                 });
-                if let Some(path) = source_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("Source: {}", path))
-                                .size(10.0_f32)
-                                .color(pal.text_muted),
-                        )
-                        .wrap(true),
-                    );
-                }
-                ui.add_space(5.0_f32);
-                egui::Frame::none()
-                    .fill(pal.deck_bg)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
-                    .rounding(egui::Rounding::same(4.0_f32))
-                    .inner_margin(egui::Margin::same(8.0_f32))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        egui::ScrollArea::horizontal()
-                            .id_source("oxide_merge_preview_scroll")
-                            .show(ui, |ui| {
-                                egui::Grid::new("oxide_merge_preview_grid")
-                                    .striped(true)
-                                    .spacing([14.0_f32, 4.0_f32])
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            egui::RichText::new("#")
-                                                .font(semibold_font(10.0_f32))
-                                                .color(pal.text_muted),
-                                        );
-                                        for header in &headers {
-                                            ui.label(
-                                                egui::RichText::new(header)
-                                                    .font(semibold_font(10.5_f32))
-                                                    .color(pal.text_main),
-                                            );
-                                        }
-                                        ui.end_row();
-
-                                        for (row_idx, row) in preview_rows.iter().enumerate() {
-                                            ui.label(
-                                                egui::RichText::new((row_idx + 1).to_string())
-                                                    .size(10.0_f32)
-                                                    .color(pal.text_muted),
-                                            );
-                                            for col_idx in 0..preview_cols {
-                                                let cell = row.get(col_idx).map(String::as_str).unwrap_or("");
-                                                if cell.is_empty() {
-                                                    ui.label(
-                                                        egui::RichText::new("—")
-                                                            .size(10.5_f32)
-                                                            .color(pal.text_muted),
-                                                    );
-                                                } else {
-                                                    ui.label(
-                                                        egui::RichText::new(cell)
-                                                            .size(10.5_f32)
-                                                            .color(pal.text_main),
-                                                    );
-                                                }
+            } else {
+                ui_kit::card(ui, &pal, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            ui_kit::text_section(format!("{}  CSV Data", icons::CSV))
+                                .color(pal.text_main),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui_kit::badge(
+                                ui,
+                                &pal,
+                                &format!("{} rows", row_count),
+                                BadgeTone::Accent,
+                            );
+                            ui.add_space(SPACE_1);
+                            ui_kit::badge(
+                                ui,
+                                &pal,
+                                &format!("{} columns", total_cols),
+                                BadgeTone::Neutral,
+                            );
+                        });
+                    });
+                    if let Some(path) = source_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                    {
+                        ui.add_space(SPACE_1);
+                        ui.add(
+                            egui::Label::new(ui_kit::text_muted_body(
+                                &pal,
+                                format!("{}  Source: {}", icons::PAGE, path),
+                            ))
+                            .wrap(true),
+                        );
+                    }
+                    ui.add_space(SPACE_2);
+                    egui::Frame::none()
+                        .fill(pal.input_bg)
+                        .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                        .rounding(egui::Rounding::same(RADIUS_SM))
+                        .inner_margin(egui::Margin::same(SPACE_2))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::ScrollArea::horizontal()
+                                .id_source("oxide_merge_preview_scroll")
+                                .show(ui, |ui| {
+                                    egui::Grid::new("oxide_merge_preview_grid")
+                                        .striped(true)
+                                        .spacing([SPACE_3, SPACE_1])
+                                        .show(ui, |ui| {
+                                            ui.label(table_header_text(&pal, "#"));
+                                            for header in &headers {
+                                                ui.label(table_header_text(&pal, header));
                                             }
                                             ui.end_row();
-                                        }
-                                    });
-                            });
-                    });
-                if hidden_rows > 0 || hidden_cols > 0 {
-                    let mut notes = Vec::new();
-                    if hidden_rows > 0 {
-                        notes.push(format!(
-                            "showing the first {} of {} rows",
-                            preview_rows.len(),
-                            row_count
+
+                                            for (row_idx, row) in preview_rows.iter().enumerate() {
+                                                ui.label(ui_kit::text_muted(
+                                                    &pal,
+                                                    (row_idx + 1).to_string(),
+                                                ));
+                                                for col_idx in 0..preview_cols {
+                                                    let cell = row
+                                                        .get(col_idx)
+                                                        .map(String::as_str)
+                                                        .unwrap_or("");
+                                                    if cell.is_empty() {
+                                                        ui.label(ui_kit::text_muted(&pal, "—"));
+                                                    } else {
+                                                        ui.label(
+                                                            ui_kit::text_caption(cell)
+                                                                .color(pal.text_main),
+                                                        );
+                                                    }
+                                                }
+                                                ui.end_row();
+                                            }
+                                        });
+                                });
+                        });
+                    if hidden_rows > 0 || hidden_cols > 0 {
+                        let mut notes = Vec::new();
+                        if hidden_rows > 0 {
+                            notes.push(format!(
+                                "showing the first {} of {} rows",
+                                preview_rows.len(),
+                                row_count
+                            ));
+                        }
+                        if hidden_cols > 0 {
+                            notes.push(format!(
+                                "the first {} of {} columns",
+                                preview_cols, total_cols
+                            ));
+                        }
+                        ui.add_space(SPACE_1);
+                        ui.label(ui_kit::text_muted(
+                            &pal,
+                            format!("Preview: {}.", notes.join("; ")),
                         ));
                     }
-                    if hidden_cols > 0 {
-                        notes.push(format!(
-                            "the first {} of {} columns",
-                            preview_cols,
-                            total_cols
-                        ));
-                    }
-                    ui.label(
-                        egui::RichText::new(format!("Preview: {}.", notes.join("; ")))
-                            .size(10.0_f32)
-                            .color(pal.text_muted),
-                    );
-                }
+                });
             }
 
             // ---- Output folder ----------------------------------------------------------
-            ui.add_space(8.0_f32);
-            ui.label(
-                egui::RichText::new("Output Folder")
-                    .font(semibold_font(11.5_f32))
-                    .color(pal.text_main),
-            );
-            match &output_hint {
-                Some(folder) => {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(folder).monospace().size(10.5_f32).color(pal.text_main),
-                        )
-                        .wrap(true),
-                    );
-                    ui.label(
-                        egui::RichText::new(
-                            "One PDF per data row is written here (a _merge folder beside the CSV, or a Documents/oxide_merge_<timestamp> folder when the CSV has no source path). The folder is created if needed; failures are reported when the job finishes.",
-                        )
-                        .size(10.0_f32)
-                        .color(pal.text_muted),
-                    );
+            ui.add_space(SPACE_3);
+            ui_kit::card(ui, &pal, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    ui_kit::text_section(format!("{}  Output Folder", icons::FOLDER))
+                        .color(pal.text_main),
+                );
+                ui.add_space(SPACE_1);
+                match &output_hint {
+                    Some(folder) => {
+                        egui::Frame::none()
+                            .fill(pal.input_bg)
+                            .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                            .rounding(egui::Rounding::same(RADIUS_SM))
+                            .inner_margin(egui::Margin::symmetric(SPACE_2, SPACE_1))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(folder)
+                                            .monospace()
+                                            .size(TYPE_SMALL)
+                                            .color(pal.text_main),
+                                    )
+                                    .wrap(true),
+                                );
+                            });
+                        ui.add_space(SPACE_1);
+                        ui.add(
+                            egui::Label::new(ui_kit::text_muted_body(
+                                &pal,
+                                "One PDF per data row is written here (a _merge folder beside the CSV, or a Documents/oxide_merge_<timestamp> folder when the CSV has no source path). The folder is created if needed; failures are reported when the job finishes.",
+                            ))
+                            .wrap(true),
+                        );
+                    }
+                    None => {
+                        ui.add(
+                            egui::Label::new(ui_kit::text_muted_body(
+                                &pal,
+                                "Once a CSV is loaded, PDFs are written to a _merge folder beside the CSV (or a Documents/oxide_merge_<timestamp> folder when the CSV has no source path).",
+                            ))
+                            .wrap(true),
+                        );
+                    }
                 }
-                None => {
-                    ui.label(
-                        egui::RichText::new(
-                            "Once a CSV is loaded, PDFs are written to a _merge folder beside the CSV (or a Documents/oxide_merge_<timestamp> folder when the CSV has no source path).",
-                        )
-                        .size(10.5_f32)
-                        .color(pal.text_muted),
-                    );
-                }
-            }
+            });
 
             // ---- Current PDF settings ---------------------------------------------------
-            ui.add_space(8.0_f32);
-            ui.label(
-                egui::RichText::new("Current PDF Settings")
-                    .font(semibold_font(11.5_f32))
-                    .color(pal.text_main),
-            );
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&settings_summary)
-                        .size(10.5_f32)
+            ui.add_space(SPACE_3);
+            ui_kit::card(ui, &pal, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    ui_kit::text_section(format!("{}  Current PDF Settings", icons::PDF))
                         .color(pal.text_main),
-                )
-                .wrap(true),
-            );
-            ui.label(
-                egui::RichText::new("Change these in Print & Multi-Up Layout Setup before starting the batch.")
-                    .size(10.0_f32)
-                    .color(pal.text_muted),
-            );
+                );
+                ui.add_space(SPACE_1);
+                ui.add(
+                    egui::Label::new(ui_kit::text_body(&settings_summary).color(pal.text_main))
+                        .wrap(true),
+                );
+                ui.add_space(SPACE_1);
+                ui.add(
+                    egui::Label::new(ui_kit::text_muted_body(
+                        &pal,
+                        "Change these in Print & Multi-Up Layout Setup before starting the batch.",
+                    ))
+                    .wrap(true),
+                );
+            });
 
-            ui.add_space(10.0_f32);
-            ui.separator();
-            ui.add_space(6.0_f32);
-            ui.horizontal(|ui| {
-                let export_btn = egui::Button::new(
-                    egui::RichText::new("Export one PDF per row")
-                        .font(semibold_font(12.0_f32))
-                        .color(egui::Color32::WHITE),
-                )
-                .fill(pal.accent)
-                .min_size(egui::vec2(190.0_f32, 30.0_f32));
-                let export_resp = ui.add_enabled(can_export, export_btn);
-                if export_resp.clicked() {
+            ui_kit::dialog_footer(ui, |ui| {
+                // Right-to-left footer: primary first (right side), then Cancel.
+                let export = ui
+                    .add_enabled_ui(can_export, |ui| {
+                        ui_kit::primary_button(ui, &pal, Some(icons::EXPORT), &export_label)
+                    })
+                    .inner;
+                let export = if can_export {
+                    export.on_hover_text("Start the background batch: one PDF per CSV row")
+                } else if job_running {
+                    export.on_disabled_hover_text(
+                        "A background job is already running — wait for it to finish or cancel it first",
+                    )
+                } else {
+                    export
+                        .on_disabled_hover_text("Load a CSV file with at least one data row first")
+                };
+                if export.clicked() {
                     export_clicked = true;
                 }
-                if !can_export {
-                    if job_running {
-                        export_resp.on_hover_text(
-                            "A background job is already running — wait for it to finish or cancel it first",
-                        );
-                    } else {
-                        export_resp.on_hover_text("Load a CSV file with at least one data row first");
-                    }
+                ui.add_space(SPACE_2);
+                let cancel = ui_kit::secondary_button(ui, &pal, None, "Cancel");
+                if cancel
+                    .on_hover_text("Close this dialog without exporting")
+                    .clicked()
+                {
+                    app.show_data_merge_dialog = false;
                 }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let cancel_btn = egui::Button::new(egui::RichText::new("Cancel").size(12.0_f32))
-                        .min_size(egui::vec2(80.0_f32, 30.0_f32));
-                    if ui
-                        .add(cancel_btn)
-                        .on_hover_text("Close this dialog without exporting")
-                        .clicked()
-                    {
-                        app.show_data_merge_dialog = false;
-                    }
-                });
             });
-        });
+        },
+    );
 
     if !open {
         app.show_data_merge_dialog = false;
@@ -970,6 +1036,7 @@ fn render_data_merge_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pa
 /// Facing-page spread preview. Computes the page pairs with `imposition::spread_pairs`, clamps the
 /// navigation index, rasterizes both visible pages at 96 DPI through the shared page rasterizer
 /// (master page included) and caches the textures in egui temp data keyed by page content hash.
+/// Prev/Next are edge-disabled (non-wrapping); opening/closing stays on `show_spread_preview`.
 fn render_spread_preview(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
     let page_count = app.doc.pages.len();
     let pairs = imposition::spread_pairs(page_count);
@@ -1000,148 +1067,159 @@ fn render_spread_preview(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     }
     prune_spread_cache(ctx, &keep);
 
-    // Page captions are owned strings so the window closure can borrow `app` mutably.
-    let (left_caption, right_caption) = {
-        let caption_for = |idx: Option<usize>| -> String {
+    // Page labels are owned strings so the window closure can borrow `app` mutably.
+    let (left_badge, left_custom, right_badge, right_custom) = {
+        let info = |idx: Option<usize>| -> (String, Option<String>) {
             let label = idx
                 .and_then(|i| app.doc.pages.get(i))
                 .map(|page| page.label.as_str())
                 .unwrap_or("");
-            spread_page_caption(idx.map(|i| (i, label)))
+            let page = idx.map(|i| (i, label));
+            (spread_page_badge(page), spread_page_custom_label(page))
         };
-        (caption_for(left_idx), caption_for(right_idx))
+        let (left_badge, left_custom) = info(left_idx);
+        let (right_badge, right_custom) = info(right_idx);
+        (left_badge, left_custom, right_badge, right_custom)
     };
+    let page_span = spread_page_span(left_idx, right_idx);
+
+    // Keep the requested ~1040 px dialog on normal displays, but shrink it on small screens so
+    // the two page cards (and the spread canvas) never overflow the viewport.
+    let dialog_width = (ctx.screen_rect().width() - SPREAD_DIALOG_SCREEN_MARGIN)
+        .clamp(SPREAD_DIALOG_MIN_WIDTH, SPREAD_DIALOG_MAX_WIDTH);
 
     let mut open = true;
-    egui::Window::new("Spread Preview")
-        .id(egui::Id::new(SPREAD_PREVIEW_WINDOW_ID))
-        .open(&mut open)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, -18.0_f32))
-        .collapsible(false)
-        .resizable(false)
-        .default_width((page_size.x * 2.0_f32 + 64.0_f32).max(360.0_f32))
-        .show(ctx, |ui| {
+    let mut close_clicked = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        SPREAD_PREVIEW_WINDOW_ID,
+        icons::SPREAD,
+        "Spread Preview",
+        dialog_width,
+        true,
+        &mut open,
+        |ui| {
             if pairs.is_empty() {
-                ui.label(
-                    egui::RichText::new("No pages to preview. Add or restore a page first.")
-                        .size(11.5_f32)
-                        .color(pal.text_muted),
+                ui_kit::empty_state(
+                    ui,
+                    &pal,
+                    icons::SPREAD,
+                    "No pages to preview",
+                    "Add or restore a page, then open Spread Preview again.",
                 );
-                ui.add_space(8.0_f32);
+            } else {
+                // Header: page indicator badge + span, with the 96 DPI/master note on the right.
                 ui.horizontal(|ui| {
+                    ui_kit::badge(
+                        ui,
+                        &pal,
+                        &format!("Spread {} of {}", nav.pair_idx + 1, nav.pair_count),
+                        BadgeTone::Accent,
+                    );
+                    if !page_span.is_empty() {
+                        ui.add_space(SPACE_2);
+                        ui.label(ui_kit::text_muted_body(&pal, page_span.as_str()));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("Close").size(11.5_f32))
-                                    .min_size(egui::vec2(72.0_f32, 26.0_f32)),
-                            )
-                            .clicked()
-                        {
-                            app.show_spread_preview = false;
-                        }
+                        ui.label(ui_kit::text_muted(
+                            &pal,
+                            format!("{}  96 DPI preview · master page included", icons::INFO),
+                        ));
                     });
                 });
-                return;
+                ui.add_space(SPACE_3);
+
+                // Centre the two page cards in the dialog content width. `card` adds SPACE_3
+                // padding on each side plus the 1 px border; budget for both when centring.
+                let card_extra = SPACE_3 * 2.0_f32 + 2.0_f32;
+                let row_width = page_size.x * 2.0_f32 + card_extra * 2.0_f32 + SPACE_3;
+                let pad = ((ui.available_width() - row_width) * 0.5_f32).max(0.0_f32);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(pad);
+                    draw_spread_card(
+                        ui,
+                        &pal,
+                        page_size,
+                        &SpreadPageView {
+                            side: "Left page",
+                            icon: icons::PAGE,
+                            badge: &left_badge,
+                            custom_label: left_custom.as_deref(),
+                            texture: left_tex.as_ref(),
+                            is_blank: left_idx.is_none(),
+                        },
+                    );
+                    ui.add_space(SPACE_3);
+                    draw_spread_card(
+                        ui,
+                        &pal,
+                        page_size,
+                        &SpreadPageView {
+                            side: "Right page",
+                            icon: icons::PAGE,
+                            badge: &right_badge,
+                            custom_label: right_custom.as_deref(),
+                            texture: right_tex.as_ref(),
+                            is_blank: right_idx.is_none(),
+                        },
+                    );
+                });
+
+                #[cfg(not(target_os = "windows"))]
+                {
+                    ui.add_space(SPACE_2);
+                    ui.add(
+                        egui::Label::new(ui_kit::text_muted_body(
+                            &pal,
+                            "Page previews use the Windows GDI+ rasterizer and are not available on this platform.",
+                        ))
+                        .wrap(true),
+                    );
+                }
             }
 
-            // Two facing pages side by side, each under its own caption.
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(page_size.x);
-                    ui.label(
-                        egui::RichText::new(format!("Left  ·  {}", left_caption))
-                            .font(semibold_font(11.5_f32))
-                            .color(pal.text_main),
-                    );
-                    ui.add_space(4.0_f32);
-                    draw_spread_page(ui, pal, page_size, left_tex.as_ref(), left_idx.is_none());
-                });
-                ui.add_space(16.0_f32);
-                ui.vertical(|ui| {
-                    ui.set_width(page_size.x);
-                    ui.label(
-                        egui::RichText::new(format!("Right  ·  {}", right_caption))
-                            .font(semibold_font(11.5_f32))
-                            .color(pal.text_main),
-                    );
-                    ui.add_space(4.0_f32);
-                    draw_spread_page(ui, pal, page_size, right_tex.as_ref(), right_idx.is_none());
-                });
-            });
-
-            #[cfg(not(target_os = "windows"))]
-            {
-                ui.add_space(4.0_f32);
-                ui.label(
-                    egui::RichText::new(
-                        "Page previews use the Windows GDI+ rasterizer and are not available on this platform.",
-                    )
-                    .size(10.5_f32)
-                    .color(pal.text_muted),
-                );
-            }
-
-            ui.add_space(10.0_f32);
-            ui.separator();
-            ui.add_space(6.0_f32);
-            ui.horizontal(|ui| {
-                let prev_btn = egui::Button::new(egui::RichText::new("◀ Prev").size(11.5_f32))
-                    .min_size(egui::vec2(72.0_f32, 26.0_f32));
-                if ui
-                    .add_enabled(nav.can_prev, prev_btn)
-                    .on_hover_text("Previous two-page spread")
-                    .clicked()
-                {
-                    app.spread_preview_idx = nav.pair_idx.saturating_sub(1);
+            ui_kit::dialog_footer(ui, |ui| {
+                // Right-to-left footer: Close is rightmost; Next sits left of it, then Prev, so
+                // the visual order is [Prev] [Next] [Close]. Prev/Next stay edge-disabled.
+                let close = ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close");
+                if close.on_hover_text("Close the spread preview").clicked() {
+                    close_clicked = true;
                 }
-
-                // Keep the navigation summary short; the full labels sit above each page.
-                let page_span = match (left_idx, right_idx) {
-                    (Some(left), Some(right)) => format!("Pages {}–{}", left + 1, right + 1),
-                    (Some(left), None) => format!("Page {}", left + 1),
-                    _ => String::new(),
-                };
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Spread {} of {}  ·  {}",
-                        nav.pair_idx + 1,
-                        nav.pair_count,
-                        page_span
-                    ))
-                    .size(10.5_f32)
-                    .color(pal.text_muted),
-                );
-
-                let next_btn = egui::Button::new(egui::RichText::new("Next ▶").size(11.5_f32))
-                    .min_size(egui::vec2(72.0_f32, 26.0_f32));
-                if ui
-                    .add_enabled(nav.can_next, next_btn)
-                    .on_hover_text("Next two-page spread")
-                    .clicked()
-                {
-                    app.spread_preview_idx = nav.pair_idx + 1;
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close_btn = egui::Button::new(egui::RichText::new("Close").size(11.5_f32))
-                        .min_size(egui::vec2(72.0_f32, 26.0_f32));
-                    if ui
-                        .add(close_btn)
-                        .on_hover_text("Close the spread preview")
-                        .clicked()
-                    {
-                        app.show_spread_preview = false;
+                if !pairs.is_empty() {
+                    ui.add_space(SPACE_2);
+                    let next = ui
+                        .add_enabled_ui(nav.can_next, |ui| {
+                            ui_kit::secondary_button(ui, &pal, Some(icons::ARROW_RIGHT), "Next")
+                        })
+                        .inner;
+                    let next = if nav.can_next {
+                        next.on_hover_text("Next two-page spread")
+                    } else {
+                        next.on_disabled_hover_text("Last spread")
+                    };
+                    if next.clicked() {
+                        app.spread_preview_idx = nav.pair_idx + 1;
                     }
-                    ui.label(
-                        egui::RichText::new("96 DPI preview · master page included")
-                            .size(10.0_f32)
-                            .color(pal.text_muted),
-                    );
-                });
+                    ui.add_space(SPACE_1);
+                    let prev = ui
+                        .add_enabled_ui(nav.can_prev, |ui| {
+                            ui_kit::secondary_button(ui, &pal, Some(icons::ARROW_LEFT), "Prev")
+                        })
+                        .inner;
+                    let prev = if nav.can_prev {
+                        prev.on_hover_text("Previous two-page spread")
+                    } else {
+                        prev.on_disabled_hover_text("First spread")
+                    };
+                    if prev.clicked() {
+                        app.spread_preview_idx = nav.pair_idx.saturating_sub(1);
+                    }
+                }
             });
-        });
+        },
+    );
 
-    if !open {
+    if !open || close_clicked {
         app.show_spread_preview = false;
     }
     if !app.show_spread_preview {
@@ -1149,27 +1227,75 @@ fn render_spread_preview(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     }
 }
 
+/// Draws one side of the spread as a ui_kit card: "Left page"/"Right page" heading, page-number
+/// badge (or `Blank`), optional custom page label, and the paper preview.
+fn draw_spread_card(
+    ui: &mut egui::Ui,
+    pal: &StudioPalette,
+    page_size: egui::Vec2,
+    view: &SpreadPageView<'_>,
+) {
+    ui_kit::card(ui, pal, |ui| {
+        // Constrain the whole card body to the page width. `ui.set_width` alone does not stop a
+        // `horizontal` row containing a right-to-left layout from claiming the parent's full
+        // available width (which made each spread card ~940 px wide instead of ~440 px).
+        ui.allocate_ui_with_layout(
+            egui::vec2(page_size.x, 0.0_f32),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(page_size.x);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{}  {}", view.icon, view.side))
+                            .size(TYPE_SECTION)
+                            .font(semibold_font(TYPE_SECTION))
+                            .color(pal.text_main),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui_kit::badge(
+                            ui,
+                            pal,
+                            view.badge,
+                            if view.is_blank {
+                                BadgeTone::Neutral
+                            } else {
+                                BadgeTone::Accent
+                            },
+                        );
+                    });
+                });
+                if let Some(label) = view.custom_label {
+                    ui.add_space(SPACE_1);
+                    ui.add(egui::Label::new(ui_kit::text_muted_body(pal, label)).wrap(true));
+                }
+                ui.add_space(SPACE_2);
+                draw_spread_page(ui, pal, page_size, view.texture, view.is_blank);
+            },
+        );
+    });
+}
+
 /// Draws one page of the spread: a paper frame with drop shadow and either the rasterized page
-/// texture, a "Blank" placeholder for padding sides, or an "unavailable" hint when rasterization
-/// failed (e.g. GDI+ could not start).
+/// texture, a "Blank" placeholder for padding sides, or a "Preview unavailable" hint when
+/// rasterization failed (e.g. GDI+ could not start).
 fn draw_spread_page(
     ui: &mut egui::Ui,
-    pal: StudioPalette,
+    pal: &StudioPalette,
     page_size: egui::Vec2,
     texture: Option<&egui::TextureHandle>,
     is_blank: bool,
 ) {
     let (rect, _response) = ui.allocate_exact_size(page_size, egui::Sense::hover());
-    let painter = ui.painter_at(rect.expand(4.0_f32));
+    let painter = ui.painter_at(rect.expand(SPACE_1));
     painter.rect_filled(
         rect.translate(egui::vec2(2.0_f32, 3.0_f32)),
-        2.0_f32,
+        RADIUS_SM,
         egui::Color32::from_black_alpha(36),
     );
-    painter.rect_filled(rect, 2.0_f32, pal.paper_fill);
+    painter.rect_filled(rect, RADIUS_SM, pal.paper_fill);
     painter.rect_stroke(
         rect,
-        2.0_f32,
+        RADIUS_SM,
         egui::Stroke::new(
             1.0_f32,
             if is_blank {
@@ -1181,15 +1307,15 @@ fn draw_spread_page(
     );
     if is_blank {
         painter.rect_stroke(
-            rect.shrink(10.0_f32),
-            2.0_f32,
+            rect.shrink(SPACE_3),
+            RADIUS_SM,
             egui::Stroke::new(1.0_f32, pal.border),
         );
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             "Blank",
-            egui::FontId::proportional(13.0_f32),
+            egui::FontId::proportional(TYPE_LABEL),
             pal.text_muted,
         );
     } else if let Some(tex) = texture {
@@ -1204,7 +1330,7 @@ fn draw_spread_page(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             "Preview unavailable",
-            egui::FontId::proportional(11.0_f32),
+            egui::FontId::proportional(TYPE_CAPTION),
             pal.text_muted,
         );
     }
@@ -1276,20 +1402,37 @@ mod tests {
         assert_eq!(single.pair_idx, 0);
         assert!(!single.can_prev);
         assert!(!single.can_next);
+
+        // Edge-disabled (non-wrapping) navigation is intentional: the last pair cannot advance.
+        assert!(!spread_nav_state(2, 1).can_next);
+        assert!(spread_nav_state(2, 1).can_prev);
     }
 
     #[test]
-    fn spread_page_captions_show_page_numbers_or_blank() {
-        assert_eq!(spread_page_caption(None), "Blank");
-        assert_eq!(spread_page_caption(Some((0, ""))), "Page 1");
-        assert_eq!(spread_page_caption(Some((0, "Page 1"))), "Page 1");
-        assert_eq!(spread_page_caption(Some((2, "  page 3  "))), "Page 3");
-        assert_eq!(spread_page_caption(Some((1, "Cover"))), "Page 2 · Cover");
-        // Custom labels are truncated to keep the caption compact.
+    fn spread_page_labels_show_page_numbers_or_blank() {
+        assert_eq!(spread_page_badge(None), "Blank");
+        assert_eq!(spread_page_badge(Some((0, ""))), "Page 1");
+        assert_eq!(spread_page_badge(Some((2, "  page 3  "))), "Page 3");
+
+        // The default "Page N" and empty labels need no extra custom-label row.
+        assert_eq!(spread_page_custom_label(None), None);
+        assert_eq!(spread_page_custom_label(Some((0, ""))), None);
+        assert_eq!(spread_page_custom_label(Some((0, "Page 1"))), None);
+        assert_eq!(spread_page_custom_label(Some((2, "  page 3  "))), None);
+        assert_eq!(
+            spread_page_custom_label(Some((1, "Cover"))).as_deref(),
+            Some("Cover")
+        );
+
+        // Custom labels are truncated to keep the card header compact.
         let long = "A very long custom page label that should be shortened for the caption";
-        let caption = spread_page_caption(Some((4, long)));
-        assert!(caption.starts_with("Page 5 · "));
-        assert!(caption.ends_with('…'));
+        let custom = spread_page_custom_label(Some((4, long))).expect("custom label");
+        assert!(custom.ends_with('…'));
+        assert!(custom.chars().count() <= 28);
+
+        assert_eq!(spread_page_span(Some(0), Some(1)), "Pages 1–2");
+        assert_eq!(spread_page_span(Some(2), None), "Page 3");
+        assert_eq!(spread_page_span(None, None), "");
     }
 
     #[test]
@@ -1321,7 +1464,7 @@ mod tests {
     }
 
     #[test]
-    fn job_title_and_stage_have_safe_defaults() {
+    fn job_title_stage_and_icons_have_safe_values() {
         assert_eq!(job_window_title("Exporting PDF"), "Exporting PDF");
         assert_eq!(job_window_title("  Exporting PDF  "), "Exporting PDF");
         assert_eq!(job_window_title(""), "Background Job");
@@ -1333,28 +1476,54 @@ mod tests {
         );
         assert_eq!(job_stage_label(""), "Working…");
         assert_eq!(job_stage_label("  "), "Working…");
+
+        // Every job kind maps to a non-empty semantic icon for the progress window title.
+        for kind in [
+            JobKind::PdfExport,
+            JobKind::Print,
+            JobKind::BackgroundRemoval,
+            JobKind::BatchMerge,
+        ] {
+            assert!(!job_kind_icon(kind).is_empty());
+        }
+    }
+
+    #[test]
+    fn merge_export_label_matches_row_count() {
+        assert_eq!(merge_export_button_label(0), "Export 0 PDFs");
+        assert_eq!(merge_export_button_label(1), "Export 1 PDF");
+        assert_eq!(merge_export_button_label(2), "Export 2 PDFs");
+        assert_eq!(merge_export_button_label(12), "Export 12 PDFs");
     }
 
     #[test]
     fn spread_preview_page_size_fits_screen_and_keeps_page_aspect() {
         let screen = egui::vec2(1920.0_f32, 1080.0_f32);
         let a4 = egui::vec2(595.28_f32, 841.89_f32);
-        let size = spread_preview_page_size(screen, a4);
-        assert!(size.x > 0.0 && size.y > 0.0);
-        assert!(size.y <= 560.0_f32 + 0.01_f32);
-        assert!(size.x <= 480.0_f32 + 0.01_f32);
+        let portrait = spread_preview_page_size(screen, a4);
+        assert!(portrait.x > 0.0 && portrait.y > 0.0);
+        assert!(portrait.y <= 560.0_f32 + 0.01_f32);
+        assert!(portrait.x <= 440.0_f32 + 0.01_f32);
         let expected_aspect = a4.x / a4.y;
-        assert!((size.x / size.y - expected_aspect).abs() < 0.01_f32);
+        assert!((portrait.x / portrait.y - expected_aspect).abs() < 0.01_f32);
 
-        // Landscape pages stay landscape and still fit.
+        // Landscape pages stay landscape and still fit inside the pair budget.
         let landscape = egui::vec2(841.89_f32, 595.28_f32);
-        let size = spread_preview_page_size(screen, landscape);
-        assert!(size.x > size.y);
-        assert!(size.y <= 560.0_f32 + 0.01_f32);
+        let wide = spread_preview_page_size(screen, landscape);
+        assert!(wide.x > wide.y);
+        assert!(wide.y <= 560.0_f32 + 0.01_f32);
+        assert!(wide.x <= 440.0_f32 + 0.01_f32);
+
+        // The two cards + gap fit inside the 1040 px dialog content width on a wide screen.
+        let card_extra = SPACE_3 * 2.0_f32 + 2.0_f32;
+        assert!(
+            wide.x * 2.0_f32 + card_extra * 2.0_f32 + SPACE_3
+                <= SPREAD_DIALOG_MAX_WIDTH - SPACE_4 * 2.0_f32 + 0.01_f32
+        );
 
         // Small screens shrink the preview.
         let small = spread_preview_page_size(egui::vec2(1024.0_f32, 600.0_f32), a4);
-        assert!(small.y < size.y);
+        assert!(small.y < portrait.y);
 
         // Invalid page dimensions fall back to a portrait-like aspect and a usable size.
         let fallback = spread_preview_page_size(screen, egui::vec2(0.0_f32, 0.0_f32));

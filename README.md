@@ -1,12 +1,18 @@
-# Oxide Studio Publisher Pro 1.3
+# Oxide Studio Publisher Pro 1.4
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
 
-Version 1.3 adds a production-workflow layer: background jobs with progress/cancel, PDF export
-options and a saddle-stitch booklet layout, a shared text-layout core, page rename/reorder,
-multi-selection inspector edits, startup autosave recovery, CSV batch export, a read-only spread
-preview, printer diagnostics, and CI/release/installer tooling.
+Version 1.4 "Clarity" is a design-system pass: one Phosphor icon language, a contrast-tested
+light/dark palette, a 4 pt spacing/type scale, calmer tool rail and inspector surfaces, a
+two-row contextual toolbar with an overflow menu, consistent dialogs and buttons, an improved
+empty state, and unified menus. The workflow features from 1.3 remain: background jobs with
+progress/cancel, PDF options and saddle-stitch booklet layout, shared text layout, page
+rename/reorder, multi-selection inspector edits, startup autosave recovery, CSV batch export,
+spread preview, printer diagnostics, CI and release/installer tooling.
+
+See [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) for tokens, components, accessibility targets
+and the HIG/Fluent rationale.
 
 ## Features
 
@@ -20,6 +26,10 @@ preview, printer diagnostics, and CI/release/installer tooling.
   whole selection with one undo step (groups keep primary-only editing; see limitations).
 - Marquee selection is strict: an object is selected only when it is fully enclosed by the
   dragging frame; groups are selected only when all editable members are enclosed.
+- v1.4 visual system: one Phosphor icon family, contrast-tested light/dark semantic palette,
+  4 pt spacing/type tokens, tooltips + focus rings + keyboard-activatable icon buttons, two-row
+  contextual toolbar with a "More" overflow menu, icon section headers, and consistent dialog
+  framing/button hierarchy (see [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)).
 - On-demand preflight: overset text, missing/low-DPI images, hairlines, bleed, master content
   checked per page after token expansion.
 - N-up/step-and-repeat, sheet imposition, and a 2-up saddle-stitch **Booklet** layout mode with
@@ -52,12 +62,14 @@ preview, printer diagnostics, and CI/release/installer tooling.
   symlink that `ort` creates in `target/`; `scripts/build-release.ps1` excludes them.
 - Inference currently runs on ONNX Runtime's CPU provider (DirectML is a linked runtime
   dependency; background removal does not require a GPU).
+- UI icons are bundled at build time via `egui-phosphor` 0.5 (MIT/Apache-2.0; Phosphor Icons
+  MIT). The icon font is embedded in the executable; no runtime download is needed.
 
 ## Build, test, diagnostics, release
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 179 unit tests at the time of writing
+cargo test                              # 189 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release

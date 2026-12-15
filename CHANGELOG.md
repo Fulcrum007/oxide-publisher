@@ -1,5 +1,65 @@
 # Changelog
 
+## [1.4.0] — "Clarity" design pass (2026-12-15)
+
+### Design system
+- Added a compact design system in `theme.rs`/`ui_kit.rs`: a 4 pt spacing rhythm, three corner
+  radii, a seven-step type scale, semantic light/dark palette tokens (surfaces, accent-soft,
+  on-accent ink, success/warning/danger, focus ring, disabled text) and contrast-tested text
+  targets (WCAG 4.5:1 for secondary/semantic text, 7:1 for primary text).
+- Bundled the Phosphor icon font (`egui-phosphor` for egui 0.27) and replaced the mixed
+  emoji/Unicode tool rail, toolbar and dialog iconography with one consistent stroke family.
+  Added a semantic `icons` module so icon choices are centralised.
+- Added shared UI components: borderless icon buttons with hover/active/focus states and
+  keyboard activation (Enter/Space), accessible labels and tooltips; primary/secondary/ghost/
+  danger buttons; toolbar buttons; cards; inspector sections; badges; empty states; consistent
+  dialog framing and right-aligned footer actions.
+- Unified global egui visuals: neutral surfaces, soft selection fills, consistent control
+  heights (28 pt), 8 px item spacing, floating scrollbars, calmer window chrome/shadows and a
+  readable light/dark palette. Fixed dark mode's accent-on-accent contrast by using a dedicated
+  on-accent ink token.
+
+### Chrome and workflow
+- Left tool rail now uses one coherent icon set; active tools use a restrained soft-accent chip
+  instead of a saturated block.
+- Contextual toolbar keeps its two-row structure, uses icon buttons and badges, and moves
+  low-frequency trailing actions (opacity, front/back, lock, duplicate, delete) into a "More"
+  overflow menu so row two fits at 1400 px without a third wrapped row.
+- Sidebar tabs now use icon + label, equal-height soft-accent tabs; Inspector/Light/Dark toggles
+  use icon buttons with tooltips.
+- Properties inspector uses consistent icon section headers, readable typography, a clean empty
+  state when nothing is selected, aligned field grids and shared primary/secondary buttons.
+- Recovery, background-job progress, Data Merge & Batch Export and Spread Preview share the new
+  dialog framing, typography, cards, badges and button hierarchy while preserving their
+  mandatory/non-modal behavior and data-merge/spread semantics.
+- Canvas context menus use the unified icon set; selection outline/handles, marquee, crop
+  overlay, rulers and inline editor were tuned to the new tokens without changing hit-testing,
+  crop, marquee or grid geometry.
+- Menus use icon + label rows with shortcuts; primary actions have one accent treatment per
+  surface.
+
+### Integration fixes found during live verification
+- Spread Preview cards are now width-constrained (`allocate_ui_with_layout`) so a right-aligned
+  header row can no longer stretch each 440 px card to ~940 px and push the dialog off-screen.
+- Page deck quick actions are compact icon buttons with tooltips, and header actions use the same
+  icon-button hit targets, so the 316 px sidebar no longer squeezes "Delete" into a vertical
+  one-character column; the tree of page actions is unchanged.
+- Menu rows and kit buttons disable label wrapping (menus size to their longest row; wrapping
+  rows move whole buttons instead of shrinking a label).
+- Long status-bar notifications are truncated to the available width (full text in tooltip) so
+  they cannot collide with the cursor readout/zoom controls; primary inspector sections
+  (Transform, Text & Typography, Fill, Image Source, Table) default open.
+- Added a headless regression test for fixed-width cards with right-aligned header rows.
+
+### Verification
+- 189 tests: palette contrast targets, installed design tokens, icon glyph integrity, UI-kit
+  headless layout (including fixed-width cards), workflow helper tests, plus all existing
+  canvas/model/PDF/print/state tests.
+- Live-verified at 1900×1000, 1400×900 and 125% UI scale in light and dark mode: tool rail,
+  menus, topbar rows, More overflow menu, inspector sections/empty state, pages/layers/print
+  decks, Print Setup (light/dark, scrolled actions), mandatory recovery prompt and restore,
+  data merge empty/populated/export job progress, spread preview, and canvas selection chrome.
+
 ## [1.3.0] — Production Workflow release (2026-12-15)
 
 ### Background jobs and responsiveness

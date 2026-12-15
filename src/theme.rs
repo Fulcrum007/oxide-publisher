@@ -31,14 +31,27 @@ pub struct StudioPalette {
     pub text_muted: egui::Color32,
     pub badge_bg: egui::Color32,
     pub border: egui::Color32,
+    // v1.4 design tokens: semantic surfaces and states used by the shared UI kit. Keeping these
+    // on the palette (rather than scattering RGB literals) makes light/dark parity auditable.
+    pub surface: egui::Color32,
+    pub surface_hover: egui::Color32,
+    pub surface_active: egui::Color32,
+    pub input_bg: egui::Color32,
+    pub accent_soft: egui::Color32,
+    pub on_accent: egui::Color32,
+    pub success: egui::Color32,
+    pub warning: egui::Color32,
+    pub danger: egui::Color32,
+    pub focus_ring: egui::Color32,
+    pub text_disabled: egui::Color32,
 }
 
 pub const PALETTE_LIGHT: StudioPalette = StudioPalette {
-    panel_bg: egui::Color32::from_rgb(248, 250, 252), // Modern clean slate-50
+    panel_bg: egui::Color32::from_rgb(246, 248, 251), // Quiet slate-50 workspace
     deck_bg: egui::Color32::from_rgb(255, 255, 255),  // Pure white cards & panes
     ribbon_bg: egui::Color32::from_rgb(255, 255, 255), // Clean control surfaces
     ribbon_border: egui::Color32::from_rgb(226, 232, 240), // Refined slate-200 border
-    canvas_bg: egui::Color32::from_rgb(226, 232, 240), // Slate-200 pasteboard (high contrast against white page)
+    canvas_bg: egui::Color32::from_rgb(229, 233, 240), // Slate pasteboard (high contrast against white page)
     paper_fill: egui::Color32::WHITE,                  // Pure white paper
     paper_border: egui::Color32::from_rgb(203, 213, 225), // Crisp slate-300 outline
     margin_guide: egui::Color32::from_rgb(8, 145, 178), // Process Cyan
@@ -52,40 +65,109 @@ pub const PALETTE_LIGHT: StudioPalette = StudioPalette {
     snap_line: egui::Color32::from_rgb(225, 29, 72),   // Rose snap line
     selection_box: egui::Color32::from_rgb(37, 99, 235), // Blue
     handle_border: egui::Color32::from_rgb(29, 78, 216),
-    accent: egui::Color32::from_rgb(37, 99, 235), // Electric Blue
+    accent: egui::Color32::from_rgb(37, 99, 235), // Royal blue: 5.2:1 against white
     accent_hover: egui::Color32::from_rgb(29, 78, 216),
     text_main: egui::Color32::from_rgb(15, 23, 42), // Slate-900 (ultra-crisp legibility)
-    text_muted: egui::Color32::from_rgb(100, 116, 139), // Slate-500
+    text_muted: egui::Color32::from_rgb(95, 107, 124), // 4.6:1 on white, 4.3:1 on panel
     badge_bg: egui::Color32::from_rgb(241, 245, 249),
-    border: egui::Color32::from_rgb(226, 232, 240), // Slate-200 hairline
+    border: egui::Color32::from_rgb(222, 228, 236), // Hairline border
+    surface: egui::Color32::from_rgb(255, 255, 255),
+    surface_hover: egui::Color32::from_rgb(240, 244, 249),
+    surface_active: egui::Color32::from_rgb(231, 240, 254),
+    input_bg: egui::Color32::WHITE,
+    accent_soft: egui::Color32::from_rgb(234, 242, 255),
+    on_accent: egui::Color32::WHITE,
+    success: egui::Color32::from_rgb(21, 128, 61),
+    warning: egui::Color32::from_rgb(180, 83, 9),
+    danger: egui::Color32::from_rgb(220, 38, 38),
+    focus_ring: egui::Color32::from_rgb(37, 99, 235),
+    text_disabled: egui::Color32::from_rgb(148, 163, 184),
 };
 
 pub const PALETTE_DARK: StudioPalette = StudioPalette {
-    panel_bg: egui::Color32::from_rgb(24, 26, 31), // Sleek charcoal slate (Linear aesthetic)
-    deck_bg: egui::Color32::from_rgb(18, 20, 24),  // Deep contrasted backdrop
-    ribbon_bg: egui::Color32::from_rgb(30, 33, 40), // Elevated control surfaces
-    ribbon_border: egui::Color32::from_rgb(46, 51, 62), // Refined hairline border
-    canvas_bg: egui::Color32::from_rgb(14, 15, 18), // Immersive dark pasteboard
+    panel_bg: egui::Color32::from_rgb(25, 28, 35), // Neutral charcoal workspace
+    deck_bg: egui::Color32::from_rgb(18, 20, 25),  // Deep contrasted canvas surround
+    ribbon_bg: egui::Color32::from_rgb(31, 35, 43), // Elevated control surfaces
+    ribbon_border: egui::Color32::from_rgb(48, 54, 66), // Hairline border
+    canvas_bg: egui::Color32::from_rgb(13, 15, 19), // Immersive dark pasteboard
     paper_fill: egui::Color32::WHITE,              // Pure white paper
-    paper_border: egui::Color32::from_rgb(70, 77, 92), // Subtle shadow outline
+    paper_border: egui::Color32::from_rgb(72, 80, 95), // Subtle shadow outline
     margin_guide: egui::Color32::from_rgb(6, 182, 212), // Clean Cyan
     column_guide: egui::Color32::from_rgb(14, 165, 233), // Soft Sky Blue
     center_guide: egui::Color32::from_rgb(236, 72, 153), // Precision Pink
     baseline_guide: egui::Color32::from_rgb(51, 65, 85), // Deep Slate
     bleed_guide: egui::Color32::from_rgb(239, 68, 68), // Red Bleed
-    user_guide: egui::Color32::from_rgb(59, 130, 246), // Precision Royal Blue
-    ruler_bg: egui::Color32::from_rgb(20, 22, 27), // Dark ruler
-    ruler_tick: egui::Color32::from_rgb(100, 116, 139), // Slate-400 ticks
-    snap_line: egui::Color32::from_rgb(244, 63, 94), // Vivid Rose snap line
-    selection_box: egui::Color32::from_rgb(59, 130, 246), // Electric Blue
-    handle_border: egui::Color32::from_rgb(29, 78, 216),
-    accent: egui::Color32::from_rgb(59, 130, 246), // Electric Blue accent
-    accent_hover: egui::Color32::from_rgb(96, 165, 250),
-    text_main: egui::Color32::from_rgb(248, 250, 252), // Crisp anti-aliased legibility
-    text_muted: egui::Color32::from_rgb(148, 163, 184), // Slate-400
-    badge_bg: egui::Color32::from_rgb(36, 40, 50),
-    border: egui::Color32::from_rgb(42, 47, 58), // Hairline border
+    user_guide: egui::Color32::from_rgb(96, 155, 255), // Precision Royal Blue
+    ruler_bg: egui::Color32::from_rgb(21, 24, 30), // Dark ruler
+    ruler_tick: egui::Color32::from_rgb(110, 124, 145), // Slate ticks
+    snap_line: egui::Color32::from_rgb(251, 113, 133), // Vivid Rose snap line
+    selection_box: egui::Color32::from_rgb(110, 162, 255), // Bright selection outline
+    handle_border: egui::Color32::from_rgb(37, 99, 235),
+    accent: egui::Color32::from_rgb(110, 162, 255), // Accent text/icons on dark: 6.6:1
+    accent_hover: egui::Color32::from_rgb(138, 181, 255),
+    text_main: egui::Color32::from_rgb(241, 245, 249), // Crisp anti-aliased legibility
+    text_muted: egui::Color32::from_rgb(160, 172, 188), // 6.2:1 on panel
+    badge_bg: egui::Color32::from_rgb(37, 42, 52),
+    border: egui::Color32::from_rgb(45, 51, 63), // Hairline border
+    surface: egui::Color32::from_rgb(34, 39, 48),
+    surface_hover: egui::Color32::from_rgb(43, 49, 60),
+    surface_active: egui::Color32::from_rgb(31, 51, 81),
+    input_bg: egui::Color32::from_rgb(20, 23, 29),
+    accent_soft: egui::Color32::from_rgb(31, 51, 81),
+    on_accent: egui::Color32::from_rgb(11, 18, 32), // Dark ink on the bright dark-mode accent
+    success: egui::Color32::from_rgb(74, 222, 128),
+    warning: egui::Color32::from_rgb(251, 191, 36),
+    danger: egui::Color32::from_rgb(248, 113, 113),
+    focus_ring: egui::Color32::from_rgb(138, 181, 255),
+    text_disabled: egui::Color32::from_rgb(105, 117, 136),
 };
+
+// ============================================================================
+// DESIGN TOKENS
+// ============================================================================
+// A small, fixed scale shared by panels, kits and dialogs. Using a consistent 4pt rhythm and
+// three control heights is what makes dense pro tools feel calm instead of merely cramped.
+
+pub mod tokens {
+    /// 4pt spacing steps.
+    pub const SPACE_1: f32 = 4.0;
+    pub const SPACE_2: f32 = 8.0;
+    pub const SPACE_3: f32 = 12.0;
+    pub const SPACE_4: f32 = 16.0;
+    pub const SPACE_5: f32 = 24.0;
+
+    /// Corner radii.
+    pub const RADIUS_SM: f32 = 5.0;
+    pub const RADIUS_MD: f32 = 7.0;
+    pub const RADIUS_LG: f32 = 10.0;
+    pub const RADIUS_PILL: f32 = 999.0;
+
+    /// Control heights (logical points).
+    pub const ROW_COMPACT: f32 = 24.0;
+    pub const ROW_DEFAULT: f32 = 28.0;
+    pub const ROW_TOOLBAR: f32 = 26.0;
+    pub const ROW_LARGE: f32 = 34.0;
+    pub const ICON_BUTTON: f32 = 28.0;
+    pub const ICON_SM: f32 = 14.0;
+    pub const ICON_MD: f32 = 16.0;
+    pub const ICON_LG: f32 = 18.0;
+
+    /// Type scale. Captions are never smaller than 10.5pt; body copy targets 12.5pt.
+    pub const TYPE_CAPTION: f32 = 10.5;
+    pub const TYPE_SMALL: f32 = 11.0;
+    pub const TYPE_BODY: f32 = 12.5;
+    pub const TYPE_LABEL: f32 = 12.0;
+    pub const TYPE_SECTION: f32 = 13.0;
+    pub const TYPE_TITLE: f32 = 15.0;
+    pub const TYPE_DISPLAY: f32 = 18.0;
+
+    /// Standard panel/metric sizes.
+    pub const SIDEBAR_WIDTH: f32 = 316.0;
+    pub const TOOL_RAIL_WIDTH: f32 = 48.0;
+    pub const TOPBAR_HEIGHT: f32 = 34.0;
+    pub const STATUS_HEIGHT: f32 = 24.0;
+    pub const DIALOG_PADDING: f32 = 20.0;
+}
 
 #[inline]
 pub(crate) fn semibold_family() -> egui::FontFamily {
@@ -1448,11 +1530,23 @@ pub fn setup_cleartype_fonts(
         }
     }
 
+    // Bundle the Phosphor icon font as a fallback in the proportional family. Some UI strings mix
+    // icons and text in one label; without this fallback the icon codepoints would render as tofu.
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    // Sections/titles/buttons use the custom semibold family and document families, so append the
+    // icon fallback to every family too; otherwise icons inside semibold labels would be dropped.
+    for keys in fonts.families.values_mut() {
+        if !keys.iter().any(|k| k == "phosphor") {
+            keys.push("phosphor".into());
+        }
+    }
+
     ctx.set_fonts(fonts.clone());
     system_font_list.sort_by_key(|a| a.to_lowercase());
     (fonts, valid_families, system_font_list)
 }
 pub fn apply_studio_theme(ctx: &egui::Context, dark_mode: bool) {
+    use tokens::*;
     let pal = if dark_mode {
         PALETTE_DARK
     } else {
@@ -1463,84 +1557,112 @@ pub fn apply_studio_theme(ctx: &egui::Context, dark_mode: bool) {
     } else {
         egui::Visuals::light()
     };
+    let shadow_alpha: u8 = if dark_mode { 150 } else { 42 };
     visuals.panel_fill = pal.panel_bg;
     visuals.window_fill = pal.deck_bg;
-    visuals.window_rounding = egui::Rounding::same(8.0_f32);
-    visuals.window_shadow.spread = if dark_mode { 8.0_f32 } else { 4.0_f32 };
-    visuals.window_shadow.blur = if dark_mode { 16.0_f32 } else { 12.0_f32 };
-    visuals.window_shadow.color = egui::Color32::from_black_alpha(if dark_mode { 110 } else { 35 });
-    visuals.extreme_bg_color = if dark_mode {
-        egui::Color32::from_rgb(15, 17, 21)
-    } else {
-        egui::Color32::WHITE
+    visuals.faint_bg_color = pal.surface;
+    visuals.extreme_bg_color = pal.input_bg;
+    visuals.code_bg_color = pal.surface;
+    visuals.hyperlink_color = pal.accent;
+    visuals.warn_fg_color = pal.warning;
+    visuals.error_fg_color = pal.danger;
+    visuals.window_rounding = egui::Rounding::same(RADIUS_LG);
+    visuals.menu_rounding = egui::Rounding::same(RADIUS_MD);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, pal.border);
+    visuals.window_shadow = egui::epaint::Shadow {
+        offset: egui::vec2(0.0_f32, 6.0_f32),
+        blur: 24.0_f32,
+        spread: 0.0_f32,
+        color: egui::Color32::from_black_alpha(shadow_alpha),
     };
+    visuals.popup_shadow = egui::epaint::Shadow {
+        offset: egui::vec2(0.0_f32, 4.0_f32),
+        blur: 16.0_f32,
+        spread: 0.0_f32,
+        color: egui::Color32::from_black_alpha(shadow_alpha.saturating_sub(24)),
+    };
+    visuals.indent_has_left_vline = false;
+    visuals.collapsing_header_frame = false;
+    visuals.striped = false;
+    visuals.slider_trailing_fill = true;
 
-    // Inactive widgets (buttons, dropdowns, inputs). Button backgrounds are drawn with
-    // `weak_bg_fill` in egui, so set both fills to keep buttons/inputs consistent.
-    visuals.widgets.inactive.bg_fill = pal.ribbon_bg;
-    visuals.widgets.inactive.weak_bg_fill = pal.ribbon_bg;
+    let rounding = egui::Rounding::same(RADIUS_MD);
+    visuals.widgets.inactive.bg_fill = pal.surface;
+    visuals.widgets.inactive.weak_bg_fill = pal.surface;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, pal.border);
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_main);
-    visuals.widgets.inactive.rounding = egui::Rounding::same(5.0_f32);
+    visuals.widgets.inactive.rounding = rounding;
+    visuals.widgets.inactive.expansion = 0.0_f32;
 
-    // Hovered widgets
-    visuals.widgets.hovered.bg_fill = if dark_mode {
-        egui::Color32::from_rgb(40, 44, 54)
-    } else {
-        egui::Color32::from_rgb(241, 245, 249)
-    };
-    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, pal.accent_hover);
+    visuals.widgets.hovered.bg_fill = pal.surface_hover;
+    visuals.widgets.hovered.weak_bg_fill = pal.surface_hover;
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, pal.accent);
     visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_main);
-    visuals.widgets.hovered.rounding = egui::Rounding::same(5.0_f32);
+    visuals.widgets.hovered.rounding = rounding;
+    visuals.widgets.hovered.expansion = 0.0_f32;
 
-    // Active widgets
-    visuals.widgets.active.bg_fill = if dark_mode {
-        egui::Color32::from_rgb(30, 58, 98)
-    } else {
-        egui::Color32::from_rgb(224, 238, 255)
-    };
-    visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.2_f32, pal.accent);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(
-        1.0_f32,
-        if dark_mode {
-            egui::Color32::WHITE
-        } else {
-            pal.accent
-        },
-    );
-    visuals.widgets.active.rounding = egui::Rounding::same(5.0_f32);
+    visuals.widgets.active.bg_fill = pal.surface_active;
+    visuals.widgets.active.weak_bg_fill = pal.surface_active;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, pal.accent);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, pal.accent);
+    visuals.widgets.active.rounding = rounding;
+    visuals.widgets.active.expansion = 0.0_f32;
 
-    // Open menus & combo-boxes
-    visuals.widgets.open.bg_fill = if dark_mode {
-        egui::Color32::from_rgb(32, 35, 43)
-    } else {
-        egui::Color32::from_rgb(248, 250, 252)
-    };
-    visuals.widgets.open.weak_bg_fill = visuals.widgets.open.bg_fill;
+    visuals.widgets.open.bg_fill = pal.surface;
+    visuals.widgets.open.weak_bg_fill = pal.surface;
     visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, pal.accent);
-    visuals.widgets.open.rounding = egui::Rounding::same(5.0_f32);
+    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_main);
+    visuals.widgets.open.rounding = rounding;
+    visuals.widgets.open.expansion = 0.0_f32;
 
-    // Non-interactive labels & group panels
     visuals.widgets.noninteractive.bg_fill = pal.panel_bg;
     visuals.widgets.noninteractive.weak_bg_fill = pal.panel_bg;
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, pal.border);
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, pal.text_muted);
-    visuals.widgets.noninteractive.rounding = egui::Rounding::same(5.0_f32);
+    visuals.widgets.noninteractive.rounding = rounding;
+    visuals.widgets.noninteractive.expansion = 0.0_f32;
 
-    visuals.selection.bg_fill = pal
-        .accent
-        .gamma_multiply(if dark_mode { 0.35 } else { 0.25 });
+    visuals.selection.bg_fill = pal.accent_soft;
     visuals.selection.stroke = egui::Stroke::new(1.0_f32, pal.accent);
 
     ctx.set_visuals(visuals);
 
     ctx.style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(6.0, 5.0);
-        s.spacing.button_padding = egui::vec2(8.0, 4.0);
-        s.spacing.menu_margin = egui::Margin::symmetric(6.0, 6.0);
-        s.spacing.window_margin = egui::Margin::symmetric(12.0, 12.0);
+        // 8pt rhythm, 28pt controls, three radii. Dense but never cramped.
+        s.spacing.item_spacing = egui::vec2(SPACE_2, SPACE_1 + 2.0_f32);
+        s.spacing.button_padding = egui::vec2(10.0_f32, 5.0_f32);
+        s.spacing.interact_size = egui::vec2(30.0_f32, ROW_DEFAULT);
+        s.spacing.menu_margin = egui::Margin::symmetric(8.0, 6.0);
+        s.spacing.window_margin = egui::Margin::symmetric(16.0, 14.0);
+        s.spacing.indent = 16.0_f32;
+        s.spacing.combo_width = 156.0_f32;
+        s.spacing.icon_width = 16.0_f32;
+        s.spacing.icon_width_inner = 10.0_f32;
+        s.spacing.scroll.floating = true;
+        s.spacing.scroll.bar_width = 8.0_f32;
+        s.spacing.scroll.floating_width = 5.0_f32;
+        s.spacing.scroll.bar_inner_margin = 3.0_f32;
+        s.spacing.scroll.bar_outer_margin = 3.0_f32;
+        s.spacing.scroll.handle_min_length = 32.0_f32;
+
+        s.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::proportional(TYPE_DISPLAY),
+        );
+        s.text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(TYPE_BODY));
+        s.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::proportional(TYPE_LABEL),
+        );
+        s.text_styles.insert(
+            egui::TextStyle::Small,
+            egui::FontId::proportional(TYPE_CAPTION),
+        );
+        s.text_styles.insert(
+            egui::TextStyle::Monospace,
+            egui::FontId::monospace(11.5_f32),
+        );
     });
 }
 
@@ -1969,6 +2091,93 @@ mod tests {
                 );
                 // Index past the collection end must be rejected, not panic.
                 assert!(!is_valid_font(&bytes, 99));
+            }
+        }
+    }
+
+    fn srgb_channel_to_linear(value: u8) -> f32 {
+        let c = value as f32 / 255.0_f32;
+        if c <= 0.04045_f32 {
+            c / 12.92_f32
+        } else {
+            ((c + 0.055_f32) / 1.055_f32).powf(2.4_f32)
+        }
+    }
+
+    fn relative_luminance(color: egui::Color32) -> f32 {
+        0.2126_f32 * srgb_channel_to_linear(color.r())
+            + 0.7152_f32 * srgb_channel_to_linear(color.g())
+            + 0.0722_f32 * srgb_channel_to_linear(color.b())
+    }
+
+    fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f32 {
+        let (la, lb) = (relative_luminance(a), relative_luminance(b));
+        (la.max(lb) + 0.05_f32) / (la.min(lb) + 0.05_f32)
+    }
+
+    #[test]
+    fn apply_studio_theme_installs_the_design_tokens() {
+        let ctx = egui::Context::default();
+        apply_studio_theme(&ctx, false);
+        let style = ctx.style();
+        assert!((style.spacing.item_spacing.x - tokens::SPACE_2).abs() < 0.01_f32);
+        assert!((style.spacing.button_padding.x - 10.0_f32).abs() < 0.01_f32);
+        assert_eq!(
+            style
+                .text_styles
+                .get(&egui::TextStyle::Body)
+                .map(|f| f.size),
+            Some(tokens::TYPE_BODY)
+        );
+        assert_eq!(
+            style
+                .text_styles
+                .get(&egui::TextStyle::Heading)
+                .map(|f| f.size),
+            Some(tokens::TYPE_DISPLAY)
+        );
+        assert!(style.visuals.window_rounding.nw >= tokens::RADIUS_LG);
+        assert!((style.spacing.interact_size.y - tokens::ROW_DEFAULT).abs() < 0.01_f32);
+    }
+
+    #[test]
+    fn light_and_dark_palettes_meet_text_contrast_targets() {
+        for (name, pal) in [("light", PALETTE_LIGHT), ("dark", PALETTE_DARK)] {
+            let text_on_panel = contrast_ratio(pal.text_main, pal.panel_bg);
+            assert!(
+                text_on_panel >= 7.0_f32,
+                "{name}: primary text contrast {text_on_panel:.2} < 7.0"
+            );
+            let muted_on_panel = contrast_ratio(pal.text_muted, pal.panel_bg);
+            assert!(
+                muted_on_panel >= 4.5_f32,
+                "{name}: muted text contrast {muted_on_panel:.2} < 4.5"
+            );
+            let muted_on_surface = contrast_ratio(pal.text_muted, pal.surface);
+            assert!(
+                muted_on_surface >= 4.5_f32,
+                "{name}: muted text on card contrast {muted_on_surface:.2} < 4.5"
+            );
+            let accent_on_panel = contrast_ratio(pal.accent, pal.panel_bg);
+            assert!(
+                accent_on_panel >= 4.5_f32,
+                "{name}: accent text contrast {accent_on_panel:.2} < 4.5"
+            );
+            let on_accent = contrast_ratio(pal.on_accent, pal.accent);
+            assert!(
+                on_accent >= 4.5_f32,
+                "{name}: primary button label contrast {on_accent:.2} < 4.5"
+            );
+            for (tone, color) in [
+                ("success", pal.success),
+                ("warning", pal.warning),
+                ("danger", pal.danger),
+            ] {
+                let ratio = contrast_ratio(color, pal.surface);
+                assert!(
+                    ratio >= 4.5_f32,
+                    "{name}: {tone} text contrast {ratio:.2} < 4.5"
+                );
             }
         }
     }
