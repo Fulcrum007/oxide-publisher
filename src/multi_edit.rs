@@ -229,6 +229,11 @@ mod tests {
                 padding_pt: [4.0; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         }
     }

@@ -1,5 +1,5 @@
-//! Workflow dialogs: recovery, job progress, data merge, spread preview, find & replace and the
-//! snippets/templates library (v1.3–v1.5).
+//! Workflow dialogs: recovery, job progress, data merge, spread preview, find & replace, the
+//! snippets/templates library and spellcheck (v1.3–v1.6).
 //!
 //! `OxidePublisherApp::render_workflow_windows` is called unconditionally once per frame from
 //! `ui_update`, after the regular modal dialogs. It draws, in order:
@@ -9,7 +9,8 @@
 //! 3. the data-merge / CSV batch-export dialog,
 //! 4. the facing-page spread preview (two pages side by side at 96 DPI, cached by content hash),
 //! 5. the Find & Replace dialog (v1.5),
-//! 6. the Snippets & Templates library dialog (v1.5).
+//! 6. the Snippets & Templates library dialog (v1.5),
+//! 7. the Spellcheck dialog (v1.6).
 //!
 //! The windows use the shared design system (`crate::ui_kit`, `crate::icons` and
 //! `crate::theme::tokens`) for framing, typography, buttons, badges and cards. The module never
@@ -19,6 +20,7 @@
 
 use crate::find_replace::{FindHit, FindTarget};
 use crate::library;
+use crate::spellcheck::{SpellIssue, SpellTarget};
 use crate::theme::tokens::*;
 use crate::ui_kit::BadgeTone;
 use crate::*;
@@ -33,6 +35,7 @@ const DATA_MERGE_WINDOW_ID: &str = "oxide_data_merge_dialog";
 const SPREAD_PREVIEW_WINDOW_ID: &str = "oxide_spread_preview";
 const FIND_REPLACE_WINDOW_ID: &str = "oxide_find_replace_dialog";
 const LIBRARY_WINDOW_ID: &str = "oxide_library_dialog";
+const SPELLCHECK_WINDOW_ID: &str = "oxide_spellcheck_dialog";
 
 /// egui temp-data key for the spread-preview texture cache.
 const SPREAD_CACHE_TEMP_ID: &str = "oxide_spread_preview_cache";
@@ -74,6 +77,15 @@ const LIBRARY_DIALOG_WIDTH: f32 = 760.0;
 const LIBRARY_LIST_MAX_HEIGHT: f32 = 150.0;
 const LIBRARY_SAVE_BUTTON_RESERVE: f32 = 210.0;
 const LIBRARY_SAVE_FIELD_MIN_WIDTH: f32 = 140.0;
+
+/// v1.6 Spellcheck dialog: width 720 matches the Find dialog; the issue-list scroll cap keeps the
+/// whole dialog inside a 900 px-high window even with 8 suggestions and a two-line status.
+const SPELLCHECK_DIALOG_WIDTH: f32 = 720.0;
+const SPELLCHECK_ISSUES_MAX_HEIGHT: f32 = 200.0;
+const SPELLCHECK_SUGGESTION_COMBO_WIDTH: f32 = 360.0;
+/// Long words/contexts are truncated in a row (full text is in the row tooltip).
+const SPELLCHECK_WORD_CHARS: usize = 40;
+const SPELLCHECK_CONTEXT_CHARS: usize = 90;
 
 /// Cached page textures for the spread preview. Keyed by page index so shifting pages (reorder,
 /// insert, delete) cannot show a stale page; the stored content hash invalidates the texture when
@@ -124,6 +136,37 @@ enum FindDialogAction {
     FindPrevious,
     Replace,
     ReplaceAll,
+}
+
+/// One rendered row in the Spellcheck issue list. Owned so row clicks can call
+/// `spellcheck_jump_to` after the dialog closure without holding a borrow into `app.spell_issues`.
+struct SpellIssueRow {
+    index: usize,
+    icon: &'static str,
+    tag: String,
+    word: String,
+    context: String,
+    tooltip: String,
+    selected: bool,
+}
+
+/// Owned snapshot of the selected issue's fields needed by the Suggestions card (word, location
+/// tag and the suggestion list). Avoids borrowing `app.spell_issues` across the window closure.
+struct SpellSelectedIssue {
+    tag: String,
+    word: String,
+    suggestions: Vec<String>,
+}
+
+/// Deferred action from the Spellcheck dialog. Applied after the window closure so button handlers
+/// never hold a borrow into `app.spell_issues`/`app.spell_status`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpellDialogAction {
+    Rescan,
+    Change,
+    ChangeAll,
+    Ignore,
+    IgnoreAll,
 }
 
 // ============================================================================
@@ -386,9 +429,10 @@ fn data_merge_settings_summary(
     parts.join("  ·  ")
 }
 
-/// Tag shown for one Find & Replace hit: `"Page N"` or `"Master"`, with `" · Table r,c"` for
-/// table cells. Row/column numbers are 1-based for operators (matching the table inspector).
-fn find_hit_tag(page_index: usize, is_master: bool, table_cell: Option<(usize, usize)>) -> String {
+/// Tag shown for a located item in Find & Replace or Spellcheck: `"Page N"` or `"Master"`, with
+/// `" · Table r,c"` for table cells. Row/column numbers are 1-based for operators (matching the
+/// table inspector).
+fn location_tag(page_index: usize, is_master: bool, table_cell: Option<(usize, usize)>) -> String {
     let base = if is_master {
         "Master".to_string()
     } else {
@@ -438,11 +482,12 @@ fn page_count_label(count: usize) -> String {
     }
 }
 
-/// True when a find/library status reads as a problem, so the status line can use the warning
-/// tone/icon. The app's statuses are plain human-readable strings; errors contain words such as
-/// `failed`, `Error:`, `No matches`, `Enter text`, `no longer valid`, `no current`, or
-/// `select one or more`. Success messages (`Saved …`, `Inserted …`, `Deleted …`, `Match x of y`)
-/// stay neutral.
+/// True when a find/library/spellcheck status reads as a problem, so the status line can use the
+/// warning tone/icon. The app's statuses are plain human-readable strings; warning messages contain
+/// words such as `failed`, `Error:`, `No matches`, `Enter text`, `no longer valid`, `no current`,
+/// `unavailable`, `stale`, `rescanning`, or `select one or more`. Success/info messages
+/// (`No spelling issues found.`, `Saved …`, `Inserted …`, `Changed …`, `Match x of y`,
+/// `Issue x of y`) stay neutral.
 fn status_warning_tone(status: &str) -> bool {
     let lower = status.to_ascii_lowercase();
     lower.starts_with("error")
@@ -453,6 +498,10 @@ fn status_warning_tone(status: &str) -> bool {
         || lower.contains("invalid")
         || lower.contains("missing")
         || lower.contains("empty")
+        || lower.contains("unavailable")
+        || lower.contains("not available")
+        || lower.contains("stale")
+        || lower.contains("rescanning")
         || lower.contains("no matches")
         || lower.contains("no current")
         || lower.contains("no longer valid")
@@ -460,6 +509,33 @@ fn status_warning_tone(status: &str) -> bool {
         || lower.contains("no objects")
         || lower.contains("select one or more")
         || lower.contains("select at least")
+}
+
+/// `"0 issues"` / `"1 issue"` / `"N issues"` badge label for the Spellcheck header.
+fn spell_issue_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 issue".to_string()
+    } else {
+        format!("{} issues", count)
+    }
+}
+
+/// Clamps the selected issue index into `0..issue_count` (0 when there are no issues).
+fn clamp_spell_issue_index(issue_count: usize, requested: usize) -> usize {
+    if issue_count == 0 {
+        0
+    } else {
+        requested.min(issue_count - 1)
+    }
+}
+
+/// Clamps the selected suggestion index into `0..suggestion_count` (0 when there are none).
+fn clamp_spell_suggestion_index(suggestion_count: usize, requested: usize) -> usize {
+    if suggestion_count == 0 {
+        0
+    } else {
+        requested.min(suggestion_count - 1)
+    }
 }
 
 // ============================================================================
@@ -587,6 +663,10 @@ impl OxidePublisherApp {
         // 6) Snippets & Templates library dialog (v1.5).
         if self.show_library_dialog {
             render_library_dialog(self, ctx, pal);
+        }
+        // 7) Spellcheck dialog (v1.6).
+        if self.show_spellcheck_dialog {
+            render_spellcheck_dialog(self, ctx, pal);
         }
     }
 }
@@ -1467,7 +1547,7 @@ fn find_result_row(index: usize, hit: &FindHit, selected_index: usize) -> FindRe
         FindTarget::TextFrame => None,
         FindTarget::TableCell { row, col } => Some((*row, *col)),
     };
-    let tag = find_hit_tag(hit.page_index, hit.is_master, table_cell);
+    let tag = location_tag(hit.page_index, hit.is_master, table_cell);
     let preview = hit.preview.trim();
     let tooltip = if preview.is_empty() {
         tag.clone()
@@ -2076,6 +2156,445 @@ fn render_library_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     }
 }
 
+/// Builds one display row for the Spellcheck issue list from a spell issue.
+fn spell_issue_row(index: usize, issue: &SpellIssue, selected_index: usize) -> SpellIssueRow {
+    let table_cell = match &issue.target {
+        SpellTarget::TextFrame => None,
+        SpellTarget::TableCell { row, col } => Some((*row, *col)),
+    };
+    let tag = location_tag(issue.page_index, issue.is_master, table_cell);
+    let icon = if table_cell.is_some() {
+        icons::TABLE
+    } else if issue.is_master {
+        icons::PAGES
+    } else {
+        icons::PAGE
+    };
+    let word_full = issue.word.trim();
+    let context_full = issue.context.trim();
+    let word = truncate_chars(word_full, SPELLCHECK_WORD_CHARS);
+    let context = preview_cell(context_full, SPELLCHECK_CONTEXT_CHARS);
+    let tooltip = if context_full.is_empty() {
+        format!("{}  ·  {}", tag, word_full)
+    } else {
+        format!("{}  ·  {}  ·  {}", tag, word_full, context_full)
+    };
+    SpellIssueRow {
+        index,
+        icon,
+        tag,
+        word,
+        context,
+        tooltip,
+        selected: index == selected_index,
+    }
+}
+
+/// Draws one clickable Spellcheck issue row: location icon + tag, the misspelled word in semibold
+/// error colour and the context preview, wrapped inside one button so the whole row is clickable.
+/// Selected rows use the soft accent chip, matching `ui_kit::nav_row`.
+fn draw_spell_issue_row(ui: &mut egui::Ui, pal: &StudioPalette, row: &SpellIssueRow) -> bool {
+    let tag_fmt = egui::TextFormat {
+        font_id: egui::FontId::proportional(TYPE_CAPTION),
+        color: pal.text_muted,
+        ..Default::default()
+    };
+    let icon_fmt = egui::TextFormat {
+        font_id: egui::FontId::proportional(TYPE_LABEL),
+        color: if row.selected {
+            pal.accent
+        } else {
+            pal.text_muted
+        },
+        ..Default::default()
+    };
+    let word_fmt = egui::TextFormat {
+        font_id: semibold_font(TYPE_LABEL),
+        color: pal.danger,
+        ..Default::default()
+    };
+    let context_fmt = egui::TextFormat {
+        font_id: egui::FontId::proportional(TYPE_SMALL),
+        color: pal.text_muted,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(row.icon, 0.0_f32, icon_fmt);
+    job.append("  ", 0.0_f32, tag_fmt.clone());
+    job.append(row.tag.as_str(), 0.0_f32, tag_fmt);
+    job.append("  ·  ", 0.0_f32, context_fmt.clone());
+    job.append(row.word.as_str(), 0.0_f32, word_fmt);
+    if !row.context.is_empty() {
+        job.append("  ·  ", 0.0_f32, context_fmt.clone());
+        job.append(row.context.as_str(), 0.0_f32, context_fmt);
+    }
+    let fill = if row.selected {
+        pal.accent_soft
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let stroke = if row.selected {
+        egui::Stroke::new(1.0_f32, pal.accent)
+    } else {
+        egui::Stroke::NONE
+    };
+    let button = egui::Button::new(job)
+        .wrap(true)
+        .fill(fill)
+        .stroke(stroke)
+        .rounding(egui::Rounding::same(RADIUS_MD))
+        .min_size(egui::vec2(ui.available_width(), ROW_DEFAULT));
+    ui.add(button).on_hover_text(row.tooltip.as_str()).clicked()
+}
+
+/// Spellcheck dialog (v1.6). Uses `app.spellcheck_available()` as the service gate; when
+/// available it shows the issue list and the selected issue's suggestions. State is snapshotted
+/// before the window closure and all scan/jump/replace/ignore actions are applied after it, so no
+/// handler holds a borrow into `app.spell_issues`. IDs: window `oxide_spellcheck_dialog`, issue
+/// scroll `oxide_spell_issues_scroll`, suggestion combo `oxide_spell_suggestion_combo`.
+fn render_spellcheck_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let available = app.spellcheck_available();
+    let status = app.spell_status.trim().to_string();
+    let issue_count = app.spell_issues.len();
+
+    // Defensive display clamps: app methods reset indices, but a stale/mismatched index must not
+    // highlight the wrong row or suggestion. Write the clamped values back to keep app state in
+    // sync; clicking a row still lets `spellcheck_jump_to` own the index/status update.
+    let selected_issue_index = clamp_spell_issue_index(issue_count, app.spell_index);
+    if app.spell_index != selected_issue_index {
+        app.spell_index = selected_issue_index;
+    }
+    let selected_issue: Option<SpellSelectedIssue> =
+        app.spell_issues.get(selected_issue_index).map(|issue| {
+            let table_cell = match &issue.target {
+                SpellTarget::TextFrame => None,
+                SpellTarget::TableCell { row, col } => Some((*row, *col)),
+            };
+            SpellSelectedIssue {
+                tag: location_tag(issue.page_index, issue.is_master, table_cell),
+                word: issue.word.trim().to_string(),
+                suggestions: issue.suggestions.clone(),
+            }
+        });
+    let suggestions: Vec<String> = selected_issue
+        .as_ref()
+        .map(|selected| selected.suggestions.clone())
+        .unwrap_or_default();
+    let effective_suggestion_index =
+        clamp_spell_suggestion_index(suggestions.len(), app.spell_suggestion_idx);
+    if app.spell_suggestion_idx != effective_suggestion_index {
+        app.spell_suggestion_idx = effective_suggestion_index;
+    }
+    let issue_rows: Vec<SpellIssueRow> = app
+        .spell_issues
+        .iter()
+        .enumerate()
+        .map(|(index, issue)| spell_issue_row(index, issue, selected_issue_index))
+        .collect();
+    let can_ignore = selected_issue.is_some();
+    let can_change = can_ignore && !suggestions.is_empty();
+    let no_issue_tip = if issue_count == 0 {
+        "No spelling issues to act on"
+    } else {
+        "Select an issue first"
+    };
+    let no_suggestion_tip = if issue_count == 0 {
+        "No spelling issues to act on"
+    } else {
+        "No suggestions for this word — edit the text or choose Ignore"
+    };
+
+    let mut open = true;
+    let mut close_clicked = false;
+    let mut jump_to: Option<usize> = None;
+    let mut action: Option<SpellDialogAction> = None;
+
+    let _ = ui_kit::dialog_window(
+        ctx,
+        SPELLCHECK_WINDOW_ID,
+        icons::TEXT,
+        "Spellcheck",
+        SPELLCHECK_DIALOG_WIDTH,
+        false,
+        &mut open,
+        |ui| {
+            if !available {
+                ui_kit::empty_state(
+                    ui,
+                    &pal,
+                    icons::INFO,
+                    "Windows Spell Checking is unavailable",
+                    "Spellcheck uses the built-in Windows Spell Checking service. Install the English language / spell-checking feature in Windows Settings, then reopen Spellcheck.",
+                );
+                if !status.is_empty() {
+                    ui.add_space(SPACE_2);
+                    status_line(ui, &pal, status.as_str());
+                }
+                ui_kit::dialog_footer(ui, |ui| {
+                    let close = ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close");
+                    if close.on_hover_text("Close Spellcheck").clicked() {
+                        close_clicked = true;
+                    }
+                });
+                return;
+            }
+
+            // ---- Header: count badge + Rescan / Close -----------------------------------
+            ui.horizontal(|ui| {
+                ui_kit::badge(
+                    ui,
+                    &pal,
+                    &spell_issue_count_label(issue_count),
+                    if issue_count > 0 {
+                        BadgeTone::Warning
+                    } else {
+                        BadgeTone::Success
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let close = ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close");
+                    if close.on_hover_text("Close Spellcheck").clicked() {
+                        close_clicked = true;
+                    }
+                    ui.add_space(SPACE_1);
+                    let rescan =
+                        ui_kit::secondary_button(ui, &pal, Some(icons::RESET_ROTATION), "Rescan");
+                    if rescan
+                        .on_hover_text("Check the document again and refresh the issue list")
+                        .clicked()
+                    {
+                        action = Some(SpellDialogAction::Rescan);
+                    }
+                });
+            });
+            ui.add_space(SPACE_1);
+            let status_text = if !status.is_empty() {
+                status.as_str()
+            } else if issue_count == 0 {
+                "No spelling issues found. Rescan after editing text."
+            } else {
+                "Review the issues below; click one to jump to it."
+            };
+            status_line(ui, &pal, status_text);
+
+            // ---- Issues card ------------------------------------------------------------
+            ui.add_space(SPACE_2);
+            ui_kit::card(ui, &pal, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    ui_kit::text_section(format!("{}  Issues", icons::SEARCH)).color(pal.text_main),
+                );
+                if issue_rows.is_empty() {
+                    ui_kit::empty_state(
+                        ui,
+                        &pal,
+                        icons::SUCCESS,
+                        "No spelling issues",
+                        "The document's text frames and tables match the Windows dictionary. Rescan after editing text.",
+                    );
+                } else {
+                    ui.add_space(SPACE_1);
+                    egui::ScrollArea::vertical()
+                        .id_source("oxide_spell_issues_scroll")
+                        .max_height(SPELLCHECK_ISSUES_MAX_HEIGHT)
+                        .show(ui, |ui| {
+                            for row in &issue_rows {
+                                if draw_spell_issue_row(ui, &pal, row) {
+                                    jump_to = Some(row.index);
+                                }
+                            }
+                        });
+                }
+            });
+
+            // ---- Suggestions card for the selected issue --------------------------------
+            if issue_count > 0 {
+                ui.add_space(SPACE_3);
+                ui_kit::card(ui, &pal, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        ui_kit::text_section(format!("{}  Suggestions", icons::CHECK))
+                            .color(pal.text_main),
+                    );
+                    match &selected_issue {
+                        Some(detail) => {
+                            ui.add_space(SPACE_1);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(ui_kit::text_muted_body(&pal, "Selected issue:"));
+                                ui.label(
+                                    egui::RichText::new(format!("\"{}\"", detail.word))
+                                        .size(TYPE_LABEL)
+                                        .font(semibold_font(TYPE_LABEL))
+                                        .color(pal.danger),
+                                );
+                                ui.label(ui_kit::text_muted(&pal, format!("· {}", detail.tag)));
+                            });
+                            ui.add_space(SPACE_2);
+                            if detail.suggestions.is_empty() {
+                                ui.add(
+                                    egui::Label::new(ui_kit::text_muted_body(
+                                        &pal,
+                                        "No suggestions — edit the text manually or choose Ignore.",
+                                    ))
+                                    .wrap(true),
+                                );
+                            } else {
+                                // Read the current index when drawing so a ComboBox choice is
+                                // reflected on the next frame; clamping keeps a stale index safe.
+                                let combo_idx = clamp_spell_suggestion_index(
+                                    detail.suggestions.len(),
+                                    app.spell_suggestion_idx,
+                                );
+                                egui::ComboBox::from_id_source("oxide_spell_suggestion_combo")
+                                    .selected_text(
+                                        detail
+                                            .suggestions
+                                            .get(combo_idx)
+                                            .map(String::as_str)
+                                            .unwrap_or("Choose a suggestion"),
+                                    )
+                                    .width(SPELLCHECK_SUGGESTION_COMBO_WIDTH)
+                                    .show_ui(ui, |ui| {
+                                        for (i, suggestion) in detail.suggestions.iter().enumerate()
+                                        {
+                                            ui.selectable_value(
+                                                &mut app.spell_suggestion_idx,
+                                                i,
+                                                suggestion.as_str(),
+                                            );
+                                        }
+                                    });
+                                ui.add_space(SPACE_1);
+                                ui.add(
+                                    egui::Label::new(ui_kit::text_muted_body(
+                                        &pal,
+                                        "Change replaces only this occurrence; Change All replaces every occurrence of the word. Nothing is replaced until you choose a button.",
+                                    ))
+                                    .wrap(true),
+                                );
+                            }
+                        }
+                        None => {
+                            ui.add_space(SPACE_1);
+                            ui.add(
+                                egui::Label::new(ui_kit::text_muted_body(
+                                    &pal,
+                                    "Select an issue above to see its suggestions.",
+                                ))
+                                .wrap(true),
+                            );
+                        }
+                    }
+                });
+            }
+
+            // ---- Footer actions ---------------------------------------------------------
+            ui_kit::dialog_footer(ui, |ui| {
+                // Right-to-left: Change is primary/rightmost; visual order is
+                // [Ignore All] [Ignore] [Change All] [Change].
+                let change = ui
+                    .add_enabled_ui(can_change, |ui| {
+                        ui_kit::primary_button(ui, &pal, Some(icons::CHECK), "Change")
+                    })
+                    .inner;
+                let change = if can_change {
+                    change.on_hover_text("Replace this occurrence with the selected suggestion")
+                } else {
+                    change.on_disabled_hover_text(no_suggestion_tip)
+                };
+                if change.clicked() {
+                    action = Some(SpellDialogAction::Change);
+                }
+                ui.add_space(SPACE_1);
+                let change_all = ui
+                    .add_enabled_ui(can_change, |ui| {
+                        ui_kit::secondary_button(ui, &pal, Some(icons::CHECK), "Change All")
+                    })
+                    .inner;
+                let change_all = if can_change {
+                    change_all.on_hover_text(
+                        "Replace every occurrence of this word with the selected suggestion",
+                    )
+                } else {
+                    change_all.on_disabled_hover_text(no_suggestion_tip)
+                };
+                if change_all.clicked() {
+                    action = Some(SpellDialogAction::ChangeAll);
+                }
+                ui.add_space(SPACE_2);
+                let ignore = ui
+                    .add_enabled_ui(can_ignore, |ui| {
+                        ui_kit::secondary_button(ui, &pal, None, "Ignore")
+                    })
+                    .inner;
+                let ignore = if can_ignore {
+                    ignore.on_hover_text("Skip this occurrence for this dialog session")
+                } else {
+                    ignore.on_disabled_hover_text(no_issue_tip)
+                };
+                if ignore.clicked() {
+                    action = Some(SpellDialogAction::Ignore);
+                }
+                ui.add_space(SPACE_1);
+                let ignore_all = ui
+                    .add_enabled_ui(can_ignore, |ui| {
+                        ui_kit::secondary_button(ui, &pal, None, "Ignore All")
+                    })
+                    .inner;
+                let ignore_all = if can_ignore {
+                    ignore_all.on_hover_text("Ignore this word for the rest of the dialog session")
+                } else {
+                    ignore_all.on_disabled_hover_text(no_issue_tip)
+                };
+                if ignore_all.clicked() {
+                    action = Some(SpellDialogAction::IgnoreAll);
+                }
+            });
+        },
+    );
+
+    // Apply deferred actions after the window closure. The app methods keep the dialog open and
+    // refresh issues/status/index; the next frame rereads all state.
+    if !open || close_clicked {
+        app.show_spellcheck_dialog = false;
+    }
+    if let Some(idx) = jump_to {
+        let _ = app.spellcheck_jump_to(idx);
+    }
+    match action {
+        Some(SpellDialogAction::Rescan) => {
+            let _ = app.spellcheck_scan();
+            if !app.spell_issues.is_empty() {
+                let _ = app.spellcheck_jump_to(0);
+            }
+            app.spell_suggestion_idx = 0;
+        }
+        Some(SpellDialogAction::Change) | Some(SpellDialogAction::ChangeAll) => {
+            // Resolve the suggestion from current state (a ComboBox choice may have been made
+            // earlier in this same frame); clamp defensively.
+            let suggestion = app.spell_issues.get(app.spell_index).and_then(|issue| {
+                let idx =
+                    clamp_spell_suggestion_index(issue.suggestions.len(), app.spell_suggestion_idx);
+                issue.suggestions.get(idx).cloned()
+            });
+            if let Some(suggestion) = suggestion {
+                if matches!(action, Some(SpellDialogAction::Change)) {
+                    let _ = app.spellcheck_replace_current(&suggestion);
+                } else {
+                    let _ = app.spellcheck_change_all(&suggestion);
+                }
+            }
+        }
+        Some(SpellDialogAction::Ignore) => {
+            let _ = app.spellcheck_ignore_current();
+        }
+        Some(SpellDialogAction::IgnoreAll) => {
+            let _ = app.spellcheck_ignore_all();
+        }
+        None => {}
+    }
+}
+
 // ============================================================================
 // TESTS (pure helpers only; no egui window or rasterizer is exercised)
 // ============================================================================
@@ -2324,11 +2843,11 @@ mod tests {
 
     #[test]
     fn find_hit_tags_and_labels_cover_pages_master_and_table_cells() {
-        assert_eq!(find_hit_tag(0, false, None), "Page 1");
-        assert_eq!(find_hit_tag(2, false, None), "Page 3");
-        assert_eq!(find_hit_tag(0, true, None), "Master");
-        assert_eq!(find_hit_tag(0, false, Some((0, 0))), "Page 1  ·  Table 1,1");
-        assert_eq!(find_hit_tag(4, true, Some((4, 2))), "Master  ·  Table 5,3");
+        assert_eq!(location_tag(0, false, None), "Page 1");
+        assert_eq!(location_tag(2, false, None), "Page 3");
+        assert_eq!(location_tag(0, true, None), "Master");
+        assert_eq!(location_tag(0, false, Some((0, 0))), "Page 1  ·  Table 1,1");
+        assert_eq!(location_tag(4, true, Some((4, 2))), "Master  ·  Table 5,3");
 
         assert_eq!(
             find_result_label("Page 1", "Hello world", 72),
@@ -2384,5 +2903,42 @@ mod tests {
         ));
         assert!(!status_warning_tone("Deleted template \"Brochure\"."));
         assert!(!status_warning_tone("Opened custom template \"Brochure\"."));
+
+        // v1.6 Spellcheck statuses: unavailable/stale/rescanning are warnings; info/success stay
+        // neutral.
+        assert!(status_warning_tone(
+            "Windows Spell Checking is unavailable on this system."
+        ));
+        assert!(status_warning_tone("Spellcheck is not available."));
+        assert!(status_warning_tone("Issue is stale; rescanning."));
+        assert!(status_warning_tone(
+            "No matching occurrences remain; rescanning."
+        ));
+        assert!(!status_warning_tone("No spelling issues found."));
+        assert!(!status_warning_tone("3 issue(s) found."));
+        assert!(!status_warning_tone("Issue 1 of 3 · Page 2 · \"teh\""));
+        assert!(!status_warning_tone("Changed \"teh\" to \"the\""));
+        assert!(!status_warning_tone(
+            "Changed 2 occurrence(s) of \"teh\" to \"the\""
+        ));
+    }
+
+    #[test]
+    fn spell_helpers_clamp_indices_and_label_issue_counts() {
+        assert_eq!(spell_issue_count_label(0), "0 issues");
+        assert_eq!(spell_issue_count_label(1), "1 issue");
+        assert_eq!(spell_issue_count_label(4), "4 issues");
+
+        // Issue index clamps to the list (0 when empty / single); out-of-range never panics.
+        assert_eq!(clamp_spell_issue_index(0, 0), 0);
+        assert_eq!(clamp_spell_issue_index(1, 7), 0);
+        assert_eq!(clamp_spell_issue_index(3, 1), 1);
+        assert_eq!(clamp_spell_issue_index(3, 99), 2);
+
+        // Suggestion index clamps the same way (0 when there are no suggestions).
+        assert_eq!(clamp_spell_suggestion_index(0, 5), 0);
+        assert_eq!(clamp_spell_suggestion_index(1, 9), 0);
+        assert_eq!(clamp_spell_suggestion_index(3, 1), 1);
+        assert_eq!(clamp_spell_suggestion_index(3, 99), 2);
     }
 }

@@ -30,7 +30,10 @@
 //! `replace_hit_in_document` first checks that the current slice still equals the query under the
 //! same case/whole-word options (so stale hits are rejected without changing anything).
 
-use crate::model::{DocumentPage, ElementId, ElementPayload, PublisherDocument};
+use crate::model::{
+    adjust_text_runs_for_edit, DocumentPage, ElementId, ElementPayload, PublisherDocument,
+    TextStyleRun,
+};
 
 /// Context characters shown before a match in [`preview_around`] / [`FindHit::preview`].
 pub const PREVIEW_BEFORE_CHARS: usize = 24;
@@ -436,7 +439,8 @@ fn replace_matches_in_text(
 }
 
 /// Replace all matches in a page's text frames and table cells. `is_overset` derived flags on
-/// modified text frames are reset so preflight/canvas recompute them.
+/// modified text frames are reset so preflight/canvas recompute them, and inline character-style
+/// runs are adjusted to follow the new text (`adjust_text_runs_for_edit`).
 fn replace_in_page(
     page: &mut DocumentPage,
     query: &str,
@@ -447,10 +451,15 @@ fn replace_in_page(
     for elem in page.elements.values_mut() {
         match &mut elem.payload {
             ElementPayload::TextFrame {
-                text, is_overset, ..
+                text,
+                runs,
+                is_overset,
+                ..
             } => {
+                let old_text = text.clone();
                 let replaced = replace_matches_in_text(text, query, replacement, options);
                 if replaced > 0 {
+                    adjust_text_runs_for_edit(runs, &old_text, text);
                     *is_overset = false;
                     count += replaced;
                 }
@@ -501,9 +510,11 @@ pub fn replace_all_in_document(
     count
 }
 
-/// Validate an existing hit against the current text and replace its exact span.
+/// Validate an existing hit against the current text and replace its exact span. When `runs` is
+/// supplied (text frames), inline character-style ranges are adjusted to follow the edit.
 fn validated_replace_in_text(
     text: &mut String,
+    runs: Option<&mut Vec<TextStyleRun>>,
     start: usize,
     end: usize,
     query: &str,
@@ -520,7 +531,14 @@ fn validated_replace_in_text(
     if options.whole_word && !is_whole_word_boundary(text, start, end) {
         return false;
     }
-    text.replace_range(start..end, replacement);
+    match runs {
+        Some(runs) => {
+            let old_text = text.clone();
+            text.replace_range(start..end, replacement);
+            adjust_text_runs_for_edit(runs, &old_text, text);
+        }
+        None => text.replace_range(start..end, replacement),
+    }
     true
 }
 
@@ -535,7 +553,7 @@ fn validated_replace_in_text(
 /// edit shifted the offsets), the whole-word boundary was broken by surrounding edits, or the token
 /// rule fails. Hit scope flags (`current_page_only`/`include_master`) are not re-checked: the hit
 /// itself identifies the page/master target. A replaced text frame's derived `is_overset` flag is
-/// reset.
+/// reset and its inline character-style runs are adjusted to follow the replacement.
 pub fn replace_hit_in_document(
     doc: &mut PublisherDocument,
     hit: &FindHit,
@@ -560,10 +578,21 @@ pub fn replace_hit_in_document(
         (
             FindTarget::TextFrame,
             ElementPayload::TextFrame {
-                text, is_overset, ..
+                text,
+                runs,
+                is_overset,
+                ..
             },
         ) => {
-            if !validated_replace_in_text(text, hit.start, hit.end, query, replacement, options) {
+            if !validated_replace_in_text(
+                text,
+                Some(runs),
+                hit.start,
+                hit.end,
+                query,
+                replacement,
+                options,
+            ) {
                 return false;
             }
             *is_overset = false;
@@ -576,7 +605,7 @@ pub fn replace_hit_in_document(
             else {
                 return false;
             };
-            validated_replace_in_text(cell, hit.start, hit.end, query, replacement, options)
+            validated_replace_in_text(cell, None, hit.start, hit.end, query, replacement, options)
         }
         _ => false,
     }
@@ -586,8 +615,8 @@ pub fn replace_hit_in_document(
 mod tests {
     use super::*;
     use crate::model::{
-        DocumentPage, ElementId, ElementPayload, LayoutElement, PageFormat, PublisherDocument,
-        TextStyle, VerticalAlign,
+        CharacterStyleOverrides, DocumentCharacterStyle, DocumentPage, ElementId, ElementPayload,
+        LayoutElement, PageFormat, PublisherDocument, TextStyle, TextStyleRun, VerticalAlign,
     };
 
     fn text_frame(id: ElementId, text: &str) -> LayoutElement {
@@ -611,6 +640,11 @@ mod tests {
                 padding_pt: [0.0; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         }
     }
@@ -645,6 +679,8 @@ mod tests {
                 border_width: 1.0,
                 header_fill: None,
                 alt_row_fill: None,
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
             },
         }
     }
@@ -1547,5 +1583,130 @@ mod tests {
                 (1, 1, FindTarget::TextFrame, 0),
             ]
         );
+    }
+
+    #[test]
+    fn rich_text_runs_follow_replace_all_and_replace_hit() {
+        fn text_frame_with_runs(
+            id: ElementId,
+            text: &str,
+            runs: Vec<TextStyleRun>,
+        ) -> LayoutElement {
+            let mut elem = text_frame(id, text);
+            if let ElementPayload::TextFrame {
+                runs: target_runs, ..
+            } = &mut elem.payload
+            {
+                *target_runs = runs;
+            }
+            elem
+        }
+        let runs_of = |doc: &PublisherDocument, id: ElementId| -> Vec<(usize, usize, u64)> {
+            match &doc.pages[0].elements[&id].payload {
+                ElementPayload::TextFrame { runs, .. } => runs
+                    .iter()
+                    .map(|run| (run.start, run.end, run.style_id))
+                    .collect(),
+                _ => panic!("expected text frame"),
+            }
+        };
+        let make_doc = || {
+            let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+            doc.character_styles = vec![
+                DocumentCharacterStyle {
+                    id: 1,
+                    name: "First".to_string(),
+                    overrides: CharacterStyleOverrides {
+                        bold: Some(true),
+                        ..Default::default()
+                    },
+                },
+                DocumentCharacterStyle {
+                    id: 2,
+                    name: "Second".to_string(),
+                    overrides: CharacterStyleOverrides {
+                        italic: Some(true),
+                        ..Default::default()
+                    },
+                },
+            ];
+            let elem = text_frame_with_runs(
+                1,
+                "Hello world",
+                vec![
+                    TextStyleRun {
+                        start: 0,
+                        end: 5,
+                        style_id: 1,
+                    },
+                    TextStyleRun {
+                        start: 6,
+                        end: 11,
+                        style_id: 2,
+                    },
+                ],
+            );
+            doc.pages[0].elements.insert(1, elem);
+            doc.next_element_id = 2;
+            doc
+        };
+
+        // Replace All: run over "world" expands to cover the longer replacement.
+        let mut doc = make_doc();
+        let replaced =
+            replace_all_in_document(&mut doc, "world", "big world", &FindOptions::default());
+        assert_eq!(replaced, 1);
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame { text, .. } => assert_eq!(text, "Hello big world"),
+            _ => panic!("expected text frame"),
+        }
+        assert_eq!(runs_of(&doc, 1), vec![(0, 5, 1), (6, 15, 2)]);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Replace Hit: replacing "Hello" with "Hi" shrinks the first run and shifts the second.
+        let mut doc = make_doc();
+        let hits = find_all(&doc, "Hello", &FindOptions::default());
+        assert_eq!(hits.len(), 1);
+        assert!(replace_hit_in_document(
+            &mut doc,
+            &hits[0],
+            "Hello",
+            "Hi",
+            &FindOptions::default()
+        ));
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame { text, .. } => assert_eq!(text, "Hi world"),
+            _ => panic!("expected text frame"),
+        }
+        assert_eq!(runs_of(&doc, 1), vec![(0, 2, 1), (3, 8, 2)]);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Replace Hit inside a run with the same-length replacement keeps the run in place; a
+        // stale hit after an edit fails without touching the runs.
+        let mut doc = make_doc();
+        let hits = find_all(&doc, "world", &FindOptions::default());
+        assert_eq!(hits.len(), 1);
+        let world_hit = hits[0].clone();
+        assert!(replace_hit_in_document(
+            &mut doc,
+            &world_hit,
+            "world",
+            "there",
+            &FindOptions::default()
+        ));
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame { text, .. } => assert_eq!(text, "Hello there"),
+            _ => panic!("expected text frame"),
+        }
+        assert_eq!(runs_of(&doc, 1), vec![(0, 5, 1), (6, 11, 2)]);
+        assert!(!replace_hit_in_document(
+            &mut doc,
+            &world_hit,
+            "world",
+            "there",
+            &FindOptions::default()
+        ));
+        assert_eq!(runs_of(&doc, 1), vec![(0, 5, 1), (6, 11, 2)]);
+        assert!(doc.validate_for_save().is_ok());
     }
 }

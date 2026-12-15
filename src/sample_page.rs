@@ -44,6 +44,11 @@ fn text_elem(
             padding_pt: [2.0; 4],
             vertical_align: VerticalAlign::Top,
             is_overset: false,
+            paragraph_style_id: None,
+            runs: Vec::new(),
+            hyphenate: false,
+            flow_prev: None,
+            flow_next: None,
         },
     }
 }
@@ -267,6 +272,8 @@ pub fn sample_print_test_document() -> PublisherDocument {
             border_width: 0.75,
             header_fill: Some([225, 232, 242, 255]),
             alt_row_fill: Some([247, 249, 252, 255]),
+            merged_cells: Vec::new(),
+            cell_formats: Vec::new(),
         },
     };
     // Keep the declared geometry consistent with the column/row tracks.

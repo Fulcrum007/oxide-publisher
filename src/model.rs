@@ -72,7 +72,9 @@ const MAX_BOOKLET_CREEP_PT: f32 = 72.0;
 pub const MAX_PASTED_ELEMENTS: usize = 1_000;
 /// Maximum number of named text styles kept in a document (`PublisherDocument::text_styles`).
 pub const MAX_TEXT_STYLES: usize = 128;
-/// Maximum length (in characters) of a named text style's name.
+/// Maximum number of named character styles kept in a document (`PublisherDocument::character_styles`).
+pub const MAX_CHARACTER_STYLES: usize = 64;
+/// Maximum length (in characters) of a named text/character style's name.
 pub const MAX_TEXT_STYLE_NAME_CHARS: usize = 128;
 
 // ---------------------------------------------------------------------------
@@ -340,7 +342,7 @@ pub enum VerticalAlign {
     Bottom,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TextStyle {
     pub font_family: String,
@@ -416,6 +418,59 @@ impl Default for DocumentTextStyle {
             style: TextStyle::default(),
         }
     }
+}
+
+/// Partial character formatting overrides applied on top of a text frame's base [`TextStyle`].
+///
+/// Every field is optional: `None` inherits the base value, `Some` overrides it (see
+/// [`resolve_character_style`]). Overrides deliberately cover only character-level attributes
+/// (font family/size/colour, bold/italic/underline/strikethrough); paragraph-level attributes
+/// (alignment, line height, outline, shadow, auto-shrink, columns) always come from the base style.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CharacterStyleOverrides {
+    pub font_family: Option<String>,
+    pub font_size: Option<f32>,
+    pub color: Option<[u8; 4]>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+}
+
+/// A named character style stored in a document (`PublisherDocument::character_styles`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DocumentCharacterStyle {
+    /// Positive, unique identifier within the document (`0` is only used by `Default`/legacy data
+    /// and is reassigned by `repair_loaded_document`).
+    pub id: u64,
+    pub name: String,
+    pub overrides: CharacterStyleOverrides,
+}
+
+impl Default for DocumentCharacterStyle {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: "Character Style".to_string(),
+            overrides: CharacterStyleOverrides::default(),
+        }
+    }
+}
+
+/// A styled range of text inside an `ElementPayload::TextFrame`.
+///
+/// `start..end` are UTF-8 **byte offsets** into the frame's `text` (half-open, start < end) and
+/// must fall on character boundaries. `style_id` references a positive
+/// [`DocumentCharacterStyle::id`]; `0` means "no override / base style" and is never stored in a
+/// frame's `runs` (use `apply_character_style_to_range(..., 0)` to clear a range).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct TextStyleRun {
+    pub start: usize,
+    pub end: usize,
+    pub style_id: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -1002,6 +1057,23 @@ pub enum ElementPayload {
         vertical_align: VerticalAlign,
         #[serde(default)]
         is_overset: bool,
+        /// Optional link to a paragraph style in `PublisherDocument::text_styles`. The app sets
+        /// this together with `style`; repair clears it when the referenced style is missing.
+        #[serde(default)]
+        paragraph_style_id: Option<u64>,
+        /// Inline character-style ranges (UTF-8 byte offsets into `text`); see [`TextStyleRun`].
+        #[serde(default)]
+        runs: Vec<TextStyleRun>,
+        /// Enable automatic hyphenation for this frame when the rich layout engine wraps lines.
+        #[serde(default)]
+        hyphenate: bool,
+        /// Previous frame in a threaded-text chain (same page or master page only). A frame with
+        /// `flow_prev` is a continuation: its `text`/`runs` must be empty.
+        #[serde(default)]
+        flow_prev: Option<ElementId>,
+        /// Next frame in a threaded-text chain (same page or master page only).
+        #[serde(default)]
+        flow_next: Option<ElementId>,
     },
     Shape {
         #[serde(default)]
@@ -1034,6 +1106,14 @@ pub enum ElementPayload {
         header_fill: Option<[u8; 4]>,
         #[serde(default)]
         alt_row_fill: Option<[u8; 4]>,
+        /// Merged-cell rectangles (normalized via `table_ops::normalize_merges`); covered cells
+        /// (everything except each merge's top-left origin) must have empty text and no format.
+        #[serde(default)]
+        merged_cells: Vec<crate::table_ops::MergedCell>,
+        /// Sparse per-cell formatting; only non-default entries for visible cells, unique and
+        /// sorted by `(row, col)`.
+        #[serde(default)]
+        cell_formats: Vec<crate::table_ops::TableCellFormatEntry>,
     },
     PictureFrame {
         #[serde(default)]
@@ -1525,27 +1605,49 @@ impl PreflightEngine {
                     ..
                 } = &elem.payload
                 {
-                    // Measure the *expanded* text (page/serial/CSV tokens resolved) with the shared
-                    // layout core so preflight, canvas and exporters agree on what overflows.
-                    let expanded_text = doc.format_text_for_page(text, page_index);
-                    let layout_input = crate::text_layout::TextLayoutInput {
-                        text: &expanded_text,
-                        frame_width: elem.width,
-                        frame_height: elem.height,
-                        padding_pt: *padding_pt,
-                        columns: *columns,
-                        column_gutter_pt: *column_gutter_pt,
-                        font_size: style.font_size,
-                        line_height_factor: style.line_height_factor,
-                        auto_shrink: style.auto_shrink_to_fit,
+                    // Rich/threaded/hyphenated frames use the shared rich-story resolver so
+                    // preflight, canvas and exporters agree on auto-flow and inline runs. Only the
+                    // last frame of a threaded chain can report overflow.
+                    let rich_overflow = if crate::text_story::renders_with_rich_path(elem) {
+                        Some(
+                            crate::text_story::frame_overflow(
+                                doc,
+                                &page.elements,
+                                page_index,
+                                elem_id,
+                            )
+                            .unwrap_or(false),
+                        )
+                    } else {
+                        None
                     };
-                    let layout = crate::text_layout::layout_text(
-                        &layout_input,
-                        &crate::text_layout::ApproxTextMeasurer::default(),
-                    );
+                    let overflow = match rich_overflow {
+                        Some(rich) => rich,
+                        None => {
+                            // Legacy plain frame: measure the expanded text (page/serial/CSV tokens
+                            // resolved) with the shared layout core.
+                            let expanded_text = doc.format_text_for_page(text, page_index);
+                            let layout_input = crate::text_layout::TextLayoutInput {
+                                text: &expanded_text,
+                                frame_width: elem.width,
+                                frame_height: elem.height,
+                                padding_pt: *padding_pt,
+                                columns: *columns,
+                                column_gutter_pt: *column_gutter_pt,
+                                font_size: style.font_size,
+                                line_height_factor: style.line_height_factor,
+                                auto_shrink: style.auto_shrink_to_fit,
+                            };
+                            let layout = crate::text_layout::layout_text(
+                                &layout_input,
+                                &crate::text_layout::ApproxTextMeasurer::default(),
+                            );
+                            !expanded_text.trim().is_empty() && layout.overflow
+                        }
+                    };
                     // auto_shrink is handled by the layout core: overflow is only reported when the
                     // text cannot fit even at the minimum auto-fit size.
-                    if *is_overset || (!expanded_text.trim().is_empty() && layout.overflow) {
+                    if *is_overset || overflow {
                         issues.push(PreflightIssue {
                             severity: PreflightSeverity::Error,
                             page_index,
@@ -2285,9 +2387,12 @@ pub struct PublisherDocument {
     pub csv_rows: Vec<Vec<String>>,
     #[serde(default)]
     pub author: Option<String>,
-    /// Named, reusable text styles (v1.5). Legacy files without this field load with none.
+    /// Named, reusable paragraph/text styles (v1.5). Legacy files without this field load with none.
     #[serde(default)]
     pub text_styles: Vec<DocumentTextStyle>,
+    /// Named character styles (v1.6) referenced by `TextFrame.runs`. Legacy files load with none.
+    #[serde(default)]
+    pub character_styles: Vec<DocumentCharacterStyle>,
 }
 
 impl Default for PublisherDocument {
@@ -2357,6 +2462,7 @@ impl PublisherDocument {
             csv_rows: Vec::new(),
             author: None,
             text_styles: Vec::new(),
+            character_styles: Vec::new(),
         }
     }
 }
@@ -2436,20 +2542,166 @@ impl PublisherDocument {
         id
     }
 
-    /// Delete the named text style with `id`. Returns `true` when a style was removed.
-    /// Style IDs are never reused (`next_text_style_id` is `max + 1`).
+    /// Delete the named paragraph/text style with `id`. Returns `true` when a style was removed.
+    /// Style IDs are never reused (`next_text_style_id` is `max + 1`). Any text frame whose
+    /// `paragraph_style_id` pointed at the removed style is unlinked (`None`); its explicit
+    /// `TextStyle` is left intact so the frame keeps its formatting.
     pub fn delete_text_style(&mut self, id: u64) -> bool {
-        if let Some(pos) = self.text_styles.iter().position(|item| item.id == id) {
-            self.text_styles.remove(pos);
-            true
-        } else {
-            false
+        let Some(pos) = self.text_styles.iter().position(|item| item.id == id) else {
+            return false;
+        };
+        self.text_styles.remove(pos);
+        for page in self
+            .pages
+            .iter_mut()
+            .chain(std::iter::once(&mut self.master_page))
+        {
+            for elem in page.elements.values_mut() {
+                if let ElementPayload::TextFrame {
+                    paragraph_style_id, ..
+                } = &mut elem.payload
+                {
+                    if *paragraph_style_id == Some(id) {
+                        *paragraph_style_id = None;
+                    }
+                }
+            }
         }
+        true
     }
 
     /// Look up a named text style by ID (returns the full `DocumentTextStyle`: id, name, style).
     pub fn text_style_by_id(&self, id: u64) -> Option<&DocumentTextStyle> {
         self.text_styles.iter().find(|item| item.id == id)
+    }
+
+    /// Next free ID for a character style (`max(ids) + 1`, saturating at `u64::MAX`).
+    ///
+    /// Returns `u64::MAX` if all IDs are exhausted; `upsert_character_style` detects that and
+    /// returns `0` instead of creating a duplicate ID.
+    pub fn next_character_style_id(&self) -> u64 {
+        let max_id = self
+            .character_styles
+            .iter()
+            .map(|style| style.id)
+            .max()
+            .unwrap_or(0);
+        max_id.saturating_add(1)
+    }
+
+    /// Save `overrides` as a named character style and return its ID.
+    ///
+    /// * The name is trimmed and capped at [`MAX_TEXT_STYLE_NAME_CHARS`] characters. A blank name
+    ///   falls back to `"Character Style {id}"` (using the next free ID).
+    /// * Same-name styles are updated **in place** (ID preserved) and their ID is returned; this is
+    ///   allowed even at the style cap.
+    /// * Otherwise a new style with a unique ID is appended; the list is capped at
+    ///   [`MAX_CHARACTER_STYLES`] styles and IDs never allocate `u64::MAX`.
+    /// * Overrides are cloned and sanitized (finite font size clamped to the supported range,
+    ///   non-finite size / blank font family dropped to inherit from the base style).
+    ///
+    /// Returns `0` (and changes nothing) when the list is full, the ID space is exhausted, or a
+    /// new style could not be named.
+    pub fn upsert_character_style(
+        &mut self,
+        name: &str,
+        overrides: &CharacterStyleOverrides,
+    ) -> u64 {
+        let clean_overrides = sanitize_character_overrides(overrides);
+        let trimmed = normalize_text_style_name(name);
+        let max_id = self
+            .character_styles
+            .iter()
+            .map(|item| item.id)
+            .max()
+            .unwrap_or(0);
+        let candidate_id = max_id.checked_add(1).filter(|id| *id < u64::MAX);
+        let lookup_name = if trimmed.is_empty() {
+            match candidate_id {
+                Some(id) => format!("Character Style {}", id),
+                None => return 0,
+            }
+        } else {
+            trimmed
+        };
+        if let Some(existing) = self
+            .character_styles
+            .iter_mut()
+            .find(|item| item.name == lookup_name)
+        {
+            existing.overrides = clean_overrides;
+            return existing.id;
+        }
+        if self.character_styles.len() >= MAX_CHARACTER_STYLES {
+            return 0;
+        }
+        let Some(id) = candidate_id else {
+            return 0;
+        };
+        self.character_styles.push(DocumentCharacterStyle {
+            id,
+            name: lookup_name,
+            overrides: clean_overrides,
+        });
+        id
+    }
+
+    /// Delete the character style with `id` and strip its ranges from every text frame (those
+    /// ranges fall back to the frame's base style). Returns `true` when a style was removed.
+    /// Style IDs are never reused (`next_character_style_id` is `max + 1`).
+    pub fn delete_character_style(&mut self, id: u64) -> bool {
+        let Some(pos) = self.character_styles.iter().position(|item| item.id == id) else {
+            return false;
+        };
+        self.character_styles.remove(pos);
+        for page in self
+            .pages
+            .iter_mut()
+            .chain(std::iter::once(&mut self.master_page))
+        {
+            for elem in page.elements.values_mut() {
+                if let ElementPayload::TextFrame { text, runs, .. } = &mut elem.payload {
+                    runs.retain(|run| run.style_id != id);
+                    *runs = runs_sanitized_for_text(text, runs, &|style_id| {
+                        style_id != 0 && style_id != id
+                    });
+                }
+            }
+        }
+        true
+    }
+
+    /// Look up a named character style by ID (returns the full `DocumentCharacterStyle`: id, name
+    /// and partial overrides).
+    pub fn character_style_by_id(&self, id: u64) -> Option<&DocumentCharacterStyle> {
+        self.character_styles.iter().find(|item| item.id == id)
+    }
+
+    /// Reconcile inline/paragraph style references in `elem` with this document's style lists:
+    /// a `paragraph_style_id` that does not name a document text style is dropped, and run ranges
+    /// whose character style is missing are removed (falling back to the base style). Run offsets
+    /// are snapped to character boundaries and normalized. Call after inserting an element copied
+    /// from another document (paste, snippet, custom template fragment) before saving/validating.
+    pub fn sanitize_text_style_references_in_element(&self, elem: &mut LayoutElement) {
+        let text_style_ids: BTreeSet<u64> = self.text_styles.iter().map(|style| style.id).collect();
+        let character_style_ids: BTreeSet<u64> =
+            self.character_styles.iter().map(|style| style.id).collect();
+        if let ElementPayload::TextFrame {
+            text,
+            runs,
+            paragraph_style_id,
+            ..
+        } = &mut elem.payload
+        {
+            if let Some(id) = *paragraph_style_id {
+                if !text_style_ids.contains(&id) {
+                    *paragraph_style_id = None;
+                }
+            }
+            *runs = runs_sanitized_for_text(text, runs, &|style_id| {
+                character_style_ids.contains(&style_id)
+            });
+        }
     }
 }
 
@@ -2482,6 +2734,8 @@ struct DocumentContentJson<'a> {
     author: &'a Option<String>,
     /// Named text styles are document content: adding/editing/removing one marks the document dirty.
     text_styles: &'a [DocumentTextStyle],
+    /// Named character styles are document content too (see `TextFrame.runs`).
+    character_styles: &'a [DocumentCharacterStyle],
 }
 
 impl PublisherDocument {
@@ -2509,6 +2763,7 @@ impl PublisherDocument {
             csv_rows: &self.csv_rows,
             author: &self.author,
             text_styles: &self.text_styles,
+            character_styles: &self.character_styles,
         };
         serde_json::to_string(&content).unwrap_or_default()
     }
@@ -2587,6 +2842,12 @@ impl PublisherDocument {
         for (idx, text_style) in self.text_styles.iter().enumerate() {
             let context = format!("Text style #{} ('{}')", idx + 1, text_style.name);
             check_text_style_finite(&text_style.style, &context)?;
+        }
+        for (idx, character_style) in self.character_styles.iter().enumerate() {
+            let context = format!("Character style #{} ('{}')", idx + 1, character_style.name);
+            if let Some(size) = character_style.overrides.font_size {
+                require_finite(size, &context, "overrides.font_size")?;
+            }
         }
         Ok(())
     }
@@ -2868,6 +3129,87 @@ impl PublisherDocument {
         }
     }
 
+    /// Normalize named character styles: cap the list at [`MAX_CHARACTER_STYLES`], keep the first
+    /// valid positive ID of each style and reassign duplicate/zero IDs from `max_valid_id + 1`,
+    /// trim/cap names (with a `"Character Style {id}"` fallback for blank names), and sanitize
+    /// overrides. ID-space overflow is validated by `repair_loaded_document` before this runs.
+    fn repair_character_styles(&mut self, max_valid_id: u64) {
+        if self.character_styles.len() > MAX_CHARACTER_STYLES {
+            self.character_styles.truncate(MAX_CHARACTER_STYLES);
+        }
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut next_id = max_valid_id.saturating_add(1);
+        for style in &mut self.character_styles {
+            if style.id == 0 || !seen.insert(style.id) {
+                style.id = next_id;
+                next_id = next_id.saturating_add(1);
+                seen.insert(style.id);
+            }
+        }
+        for style in &mut self.character_styles {
+            style.name = normalize_text_style_name(&style.name);
+            if style.name.is_empty() {
+                style.name = format!("Character Style {}", style.id);
+            }
+            style.overrides = sanitize_character_overrides(&style.overrides);
+        }
+    }
+
+    /// Sanitize paragraph-style links and inline runs against the repaired style lists *before*
+    /// element clamping normalizes runs. Clamping does not know which character-style ids exist, so
+    /// resolving overlaps there first could let a missing style hide valid ranges (e.g. a bad run
+    /// covering a good one would win and then be dropped).
+    fn repair_text_story_references(&mut self) {
+        let text_style_ids: HashSet<u64> = self.text_styles.iter().map(|style| style.id).collect();
+        let character_style_ids: HashSet<u64> =
+            self.character_styles.iter().map(|style| style.id).collect();
+        for page in self
+            .pages
+            .iter_mut()
+            .chain(std::iter::once(&mut self.master_page))
+        {
+            for elem in page.elements.values_mut() {
+                if let ElementPayload::TextFrame {
+                    text,
+                    runs,
+                    paragraph_style_id,
+                    ..
+                } = &mut elem.payload
+                {
+                    if let Some(style_id) = *paragraph_style_id {
+                        if !text_style_ids.contains(&style_id) {
+                            *paragraph_style_id = None;
+                        }
+                    }
+                    *runs = runs_sanitized_for_text(text, runs, &|style_id| {
+                        character_style_ids.contains(&style_id)
+                    });
+                }
+            }
+        }
+    }
+
+    /// Repair paragraph-style links, inline character runs and threaded flow chains on every page
+    /// and on the master page.
+    ///
+    /// * a `paragraph_style_id` that does not name a document text style is cleared;
+    /// * run ranges are snapped to character boundaries and normalized; ranges whose character
+    ///   style is missing are dropped;
+    /// * flow links that are dangling, cross-page/master, target a non-text element, are self-links
+    ///   or are not mutually consistent are cleared; cycles are broken by clearing the outgoing
+    ///   link of the highest-ID frame in the cycle;
+    /// * continuation frames (any frame that still has `flow_prev`) have their text and runs
+    ///   cleared: the story head owns the text.
+    fn repair_text_story(&mut self) {
+        let text_style_ids: HashSet<u64> = self.text_styles.iter().map(|style| style.id).collect();
+        let character_style_ids: HashSet<u64> =
+            self.character_styles.iter().map(|style| style.id).collect();
+        for page in &mut self.pages {
+            repair_text_story_in_page(page, &text_style_ids, &character_style_ids);
+        }
+        repair_text_story_in_page(&mut self.master_page, &text_style_ids, &character_style_ids);
+    }
+
     /// Repair a freshly deserialized document so the rest of the app can trust it.
     ///
     /// Non-finite floats are rejected (never silently written back as `null`); everything else is
@@ -2937,6 +3279,35 @@ impl PublisherDocument {
                     .to_string()
             })?;
 
+        // 2c. Named character styles: same policy as text styles (unique positive IDs, reserve one
+        //     future ID, list capped at MAX_CHARACTER_STYLES).
+        let kept_character_style_count = self.character_styles.len().min(MAX_CHARACTER_STYLES);
+        let mut seen_character_style_ids: HashSet<u64> = HashSet::new();
+        let mut max_character_style_id = 0u64;
+        let mut character_style_ids_to_reassign = 0usize;
+        for character_style in self
+            .character_styles
+            .iter()
+            .take(kept_character_style_count)
+        {
+            if character_style.id != 0 && seen_character_style_ids.insert(character_style.id) {
+                max_character_style_id = max_character_style_id.max(character_style.id);
+            } else {
+                character_style_ids_to_reassign += 1;
+            }
+        }
+        let character_style_ids_to_reserve = if kept_character_style_count == 0 {
+            0
+        } else {
+            character_style_ids_to_reassign.saturating_add(1)
+        };
+        max_character_style_id
+            .checked_add(character_style_ids_to_reserve as u64)
+            .ok_or_else(|| {
+                "Cannot repair document: character style ID space is exhausted (u64 overflow)."
+                    .to_string()
+            })?;
+
         // 3. Document-level settings.
         if self.schema_version < CURRENT_SCHEMA_VERSION {
             self.schema_version = CURRENT_SCHEMA_VERSION;
@@ -2972,15 +3343,18 @@ impl PublisherDocument {
             );
         }
 
-        // 4. Layers, text styles, pages, elements, groups and ID spaces.
+        // 4. Layers, styles, pages, elements, groups, text stories and ID spaces.
         self.repair_layers();
         self.repair_text_styles(max_text_style_id);
+        self.repair_character_styles(max_character_style_id);
+        self.repair_text_story_references();
         let repaired_next_element_id =
             self.repair_pages_and_elements(first_new_element_id, page_high_water);
         debug_assert_eq!(repaired_next_element_id, max_element_id_after + 1);
         self.next_element_id = next_element_id_after;
         let max_page_idx = self.pages.len().saturating_sub(1);
         self.active_page_idx = self.active_page_idx.min(max_page_idx);
+        self.repair_text_story();
 
         // 5. Embedded print setup (a snapshot of the live settings when the file was saved).
         if let Some(setup) = self.print_setup.as_mut() {
@@ -3150,6 +3524,70 @@ impl PublisherDocument {
             );
         }
 
+        // Named character styles: bounded list, positive unique IDs, trimmed names, sanitized
+        // overrides (font size finite/in range; font family trimmed and non-empty when present).
+        if self.character_styles.len() > MAX_CHARACTER_STYLES {
+            return Err(format!(
+                "Document has {} named character styles; the maximum is {}.",
+                self.character_styles.len(),
+                MAX_CHARACTER_STYLES
+            ));
+        }
+        let mut character_style_ids: HashSet<u64> = HashSet::new();
+        let mut max_character_style_id = 0u64;
+        for (idx, character_style) in self.character_styles.iter().enumerate() {
+            let context = format!("Character style #{} ('{}')", idx + 1, character_style.name);
+            if character_style.id == 0 {
+                return Err(format!(
+                    "{}: id 0 is reserved; character styles need a positive id.",
+                    context
+                ));
+            }
+            if !character_style_ids.insert(character_style.id) {
+                return Err(format!(
+                    "{}: duplicate character style ID {}.",
+                    context, character_style.id
+                ));
+            }
+            max_character_style_id = max_character_style_id.max(character_style.id);
+            if character_style.name.is_empty()
+                || character_style.name.trim() != character_style.name
+            {
+                return Err(format!("{}: name must be non-empty and trimmed.", context));
+            }
+            if character_style.name.chars().count() > MAX_TEXT_STYLE_NAME_CHARS {
+                return Err(format!(
+                    "{}: name is longer than {} characters.",
+                    context, MAX_TEXT_STYLE_NAME_CHARS
+                ));
+            }
+            validate_character_overrides(&character_style.overrides, &context)?;
+        }
+        if max_character_style_id == u64::MAX {
+            return Err(
+                "Character style ID space is exhausted (u64 overflow); cannot allocate another style ID."
+                    .to_string(),
+            );
+        }
+
+        // Text stories: paragraph-style links, run style references, and threaded flow chains
+        // (same page/master, mutually consistent, acyclic, continuation frames empty). Run range
+        // structure was already validated per element by `validate_element_payload`.
+        for (idx, page) in self.pages.iter().enumerate() {
+            validate_text_story_in_page(
+                page,
+                &format!("Page {}", idx + 1),
+                &text_style_ids,
+                &character_style_ids,
+            )?;
+        }
+        validate_text_story_in_page(
+            &self.master_page,
+            "Master page",
+            &text_style_ids,
+            &character_style_ids,
+        )?;
+
         Ok(())
     }
 
@@ -3215,6 +3653,298 @@ fn check_text_style_finite(style: &TextStyle, context: &str) -> Result<(), Strin
     require_finite(style.line_height_factor, context, "text line_height_factor")?;
     require_finite(style.outline_width, context, "text outline_width")?;
     check_shadow_finite(&style.shadow, context, "text shadow ")?;
+    Ok(())
+}
+
+/// Validate that a character-style override set is already sanitized (what repair produces).
+fn validate_character_overrides(
+    overrides: &CharacterStyleOverrides,
+    context: &str,
+) -> Result<(), String> {
+    if let Some(family) = &overrides.font_family {
+        if family.is_empty() || family.trim() != family {
+            return Err(format!(
+                "{}: font_family override must be non-empty and trimmed.",
+                context
+            ));
+        }
+    }
+    if let Some(size) = overrides.font_size {
+        if !size.is_finite() || !(MIN_FONT_SIZE_PT..=MAX_FONT_SIZE_PT).contains(&size) {
+            return Err(format!(
+                "{}: font_size override {} is outside {}..={} pt.",
+                context, size, MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Repair paragraph-style links, inline runs, and flow chains within one page (or the master page).
+///
+/// * flow links must reference a text frame in the same container and be mutually consistent;
+///   invalid links are cleared, cycles are broken by clearing the outgoing link of the highest-ID
+///   frame in each cycle;
+/// * frames that still have `flow_prev` are continuations: their text and runs are cleared;
+/// * `paragraph_style_id` is cleared if it does not name a document text style;
+/// * runs are snapped to character boundaries and normalized; ranges whose character style is
+///   missing (or id 0 / empty / out of range) are dropped.
+fn repair_text_story_in_page(
+    page: &mut DocumentPage,
+    text_style_ids: &HashSet<u64>,
+    character_style_ids: &HashSet<u64>,
+) {
+    // Snapshot flow links of every text frame (BTreeMap order is deterministic).
+    let mut links: BTreeMap<ElementId, (Option<ElementId>, Option<ElementId>)> = BTreeMap::new();
+    for (&id, elem) in &page.elements {
+        if let ElementPayload::TextFrame {
+            flow_prev,
+            flow_next,
+            ..
+        } = &elem.payload
+        {
+            links.insert(id, (*flow_prev, *flow_next));
+        }
+    }
+    // Keep only mutually consistent links between two existing text frames in this container.
+    let mut kept_prev: BTreeMap<ElementId, ElementId> = BTreeMap::new();
+    let mut kept_next: BTreeMap<ElementId, ElementId> = BTreeMap::new();
+    for (&id, &(prev, next)) in &links {
+        if let Some(prev_id) = prev {
+            if prev_id != id
+                && links
+                    .get(&prev_id)
+                    .is_some_and(|(_, prev_next)| *prev_next == Some(id))
+            {
+                kept_prev.insert(id, prev_id);
+            }
+        }
+        if let Some(next_id) = next {
+            if next_id != id
+                && links
+                    .get(&next_id)
+                    .is_some_and(|(next_prev, _)| *next_prev == Some(id))
+            {
+                kept_next.insert(id, next_id);
+            }
+        }
+    }
+    // Break cycles: walk each chain; when a node repeats within the current walk, remove the
+    // outgoing link of the highest-ID frame in the cycle (and the matching incoming link).
+    let mut visited: HashSet<ElementId> = HashSet::new();
+    for &start in links.keys() {
+        if visited.contains(&start) {
+            continue;
+        }
+        let mut path: Vec<ElementId> = Vec::new();
+        let mut positions: std::collections::HashMap<ElementId, usize> =
+            std::collections::HashMap::new();
+        let mut cursor = Some(start);
+        let mut cycle: Option<Vec<ElementId>> = None;
+        while let Some(id) = cursor {
+            if let Some(&pos) = positions.get(&id) {
+                cycle = Some(path[pos..].to_vec());
+                break;
+            }
+            if visited.contains(&id) {
+                break;
+            }
+            positions.insert(id, path.len());
+            path.push(id);
+            cursor = kept_next.get(&id).copied();
+        }
+        for id in &path {
+            visited.insert(*id);
+        }
+        if let Some(cycle) = cycle {
+            if let Some(&break_from) = cycle.iter().max() {
+                if let Some(target) = kept_next.remove(&break_from) {
+                    kept_prev.remove(&target);
+                }
+            }
+        }
+    }
+    // Apply links; clear text/runs of continuation frames (any frame that still has flow_prev).
+    for (&id, elem) in page.elements.iter_mut() {
+        if let ElementPayload::TextFrame {
+            text,
+            runs,
+            is_overset,
+            flow_prev,
+            flow_next,
+            ..
+        } = &mut elem.payload
+        {
+            *flow_prev = kept_prev.get(&id).copied();
+            *flow_next = kept_next.get(&id).copied();
+            if flow_prev.is_some() {
+                text.clear();
+                runs.clear();
+                *is_overset = false;
+            }
+        }
+    }
+    // Paragraph links and runs (after continuation text was cleared).
+    for elem in page.elements.values_mut() {
+        if let ElementPayload::TextFrame {
+            text,
+            runs,
+            paragraph_style_id,
+            ..
+        } = &mut elem.payload
+        {
+            if let Some(style_id) = *paragraph_style_id {
+                if !text_style_ids.contains(&style_id) {
+                    *paragraph_style_id = None;
+                }
+            }
+            *runs = runs_sanitized_for_text(text, runs, &|style_id| {
+                character_style_ids.contains(&style_id)
+            });
+        }
+    }
+}
+
+/// Validate paragraph-style links, run style references, flow link consistency and cycles for one
+/// page (or the master page). Run range structure is validated per element beforehand.
+fn validate_text_story_in_page(
+    page: &DocumentPage,
+    label: &str,
+    text_style_ids: &HashSet<u64>,
+    character_style_ids: &HashSet<u64>,
+) -> Result<(), String> {
+    struct FrameCheck<'a> {
+        flow_prev: Option<ElementId>,
+        flow_next: Option<ElementId>,
+        text: &'a str,
+        runs: &'a [TextStyleRun],
+        paragraph_style_id: Option<u64>,
+    }
+    let mut frames: BTreeMap<ElementId, FrameCheck<'_>> = BTreeMap::new();
+    for (&id, elem) in &page.elements {
+        if let ElementPayload::TextFrame {
+            text,
+            runs,
+            paragraph_style_id,
+            flow_prev,
+            flow_next,
+            ..
+        } = &elem.payload
+        {
+            frames.insert(
+                id,
+                FrameCheck {
+                    flow_prev: *flow_prev,
+                    flow_next: *flow_next,
+                    text,
+                    runs,
+                    paragraph_style_id: *paragraph_style_id,
+                },
+            );
+        }
+    }
+    for (&id, frame) in &frames {
+        let name = page
+            .elements
+            .get(&id)
+            .map(|elem| elem.name.as_str())
+            .unwrap_or("");
+        let context = format!("{} text frame #{} ('{}')", label, id, name);
+        if let Some(style_id) = frame.paragraph_style_id {
+            if !text_style_ids.contains(&style_id) {
+                return Err(format!(
+                    "{}: paragraph_style_id {} does not reference a document text style.",
+                    context, style_id
+                ));
+            }
+        }
+        for (idx, run) in frame.runs.iter().enumerate() {
+            if !character_style_ids.contains(&run.style_id) {
+                return Err(format!(
+                    "{}: run {} references missing character style {}.",
+                    context,
+                    idx + 1,
+                    run.style_id
+                ));
+            }
+        }
+        if let Some(prev_id) = frame.flow_prev {
+            if prev_id == id {
+                return Err(format!("{}: flow_prev links to itself.", context));
+            }
+            let Some(prev) = frames.get(&prev_id) else {
+                return Err(format!(
+                    "{}: flow_prev {} does not reference a text frame on the same page/master.",
+                    context, prev_id
+                ));
+            };
+            if prev.flow_next != Some(id) {
+                return Err(format!(
+                    "{}: flow_prev {} is not mutually consistent (its flow_next is {:?}).",
+                    context, prev_id, prev.flow_next
+                ));
+            }
+        }
+        if let Some(next_id) = frame.flow_next {
+            if next_id == id {
+                return Err(format!("{}: flow_next links to itself.", context));
+            }
+            let Some(next) = frames.get(&next_id) else {
+                return Err(format!(
+                    "{}: flow_next {} does not reference a text frame on the same page/master.",
+                    context, next_id
+                ));
+            };
+            if next.flow_prev != Some(id) {
+                return Err(format!(
+                    "{}: flow_next {} is not mutually consistent (its flow_prev is {:?}).",
+                    context, next_id, next.flow_prev
+                ));
+            }
+        }
+    }
+    // Cycle detection: validated mutually-consistent links form disjoint paths or cycles.
+    let mut visited: HashSet<ElementId> = HashSet::new();
+    for &start in frames.keys() {
+        if visited.contains(&start) {
+            continue;
+        }
+        let mut path: Vec<ElementId> = Vec::new();
+        let mut on_path: HashSet<ElementId> = HashSet::new();
+        let mut cursor = Some(start);
+        while let Some(id) = cursor {
+            if on_path.contains(&id) {
+                return Err(format!(
+                    "{}: text flow chain starting at text frame #{} forms a cycle.",
+                    label, start
+                ));
+            }
+            if visited.contains(&id) {
+                break;
+            }
+            on_path.insert(id);
+            path.push(id);
+            cursor = frames.get(&id).and_then(|frame| frame.flow_next);
+        }
+        for id in path {
+            visited.insert(id);
+        }
+    }
+    // Continuation frames never own text: the story head holds the content. Checked after link
+    // consistency and cycle detection so a cyclic continuation chain reports the cycle first.
+    for (&id, frame) in &frames {
+        if frame.flow_prev.is_some() && (!frame.text.is_empty() || !frame.runs.is_empty()) {
+            let name = page
+                .elements
+                .get(&id)
+                .map(|elem| elem.name.as_str())
+                .unwrap_or("");
+            return Err(format!(
+                "{} text frame #{} ('{}'): continuation frame (flow_prev {:?}) must have empty text and runs.",
+                label, id, name, frame.flow_prev
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -3329,6 +4059,367 @@ fn normalize_text_style_name(raw: &str) -> String {
     capped
 }
 
+/// Sanitize a character-style override set: trim and drop an empty font family, clamp a finite
+/// font size into `MIN_FONT_SIZE_PT..=MAX_FONT_SIZE_PT`, and drop a non-finite font size (so it
+/// inherits from the base style instead of poisoning it). Colours and boolean flags are valid as-is.
+fn sanitize_character_overrides(overrides: &CharacterStyleOverrides) -> CharacterStyleOverrides {
+    let font_family = overrides
+        .font_family
+        .as_deref()
+        .map(str::trim)
+        .filter(|family| !family.is_empty())
+        .map(str::to_string);
+    let font_size = overrides.font_size.and_then(|size| {
+        if size.is_finite() {
+            Some(size.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT))
+        } else {
+            None
+        }
+    });
+    CharacterStyleOverrides {
+        font_family,
+        font_size,
+        color: overrides.color,
+        bold: overrides.bold,
+        italic: overrides.italic,
+        underline: overrides.underline,
+        strikethrough: overrides.strikethrough,
+    }
+}
+
+/// Resolve a character style on top of a base text style.
+///
+/// Every `Some` override replaces the matching field of `base`; `None` fields inherit from `base`.
+/// Paragraph-level fields not present in [`CharacterStyleOverrides`] (alignment, line height,
+/// outline, shadow, auto-shrink, and everything else) always come from `base`. Both the overrides
+/// and the result are sanitized: a non-finite override size is ignored, sizes are clamped to the
+/// supported range, a blank font family falls back to `"Segoe UI"`, and non-finite base floats are
+/// clamped like everywhere else in the model.
+pub fn resolve_character_style(base: &TextStyle, overrides: &CharacterStyleOverrides) -> TextStyle {
+    let mut resolved = base.clone();
+    clamp_text_style(&mut resolved);
+    let clean = sanitize_character_overrides(overrides);
+    if let Some(family) = clean.font_family {
+        resolved.font_family = family;
+    }
+    if let Some(size) = clean.font_size {
+        resolved.font_size = size;
+    }
+    if let Some(color) = clean.color {
+        resolved.color = color;
+    }
+    if let Some(bold) = clean.bold {
+        resolved.bold = bold;
+    }
+    if let Some(italic) = clean.italic {
+        resolved.italic = italic;
+    }
+    if let Some(underline) = clean.underline {
+        resolved.underline = underline;
+    }
+    if let Some(strikethrough) = clean.strikethrough {
+        resolved.strikethrough = strikethrough;
+    }
+    clamp_text_style(&mut resolved);
+    resolved
+}
+
+/// Largest character boundary in `text` at or before `index` (clamped to `text.len()`).
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut idx = index.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// Merge touching (or overlapping) runs that carry the same style id. Input must be sorted by
+/// start. Empty runs and style id `0` are dropped.
+fn merge_adjacent_runs(sorted: Vec<TextStyleRun>) -> Vec<TextStyleRun> {
+    let mut merged: Vec<TextStyleRun> = Vec::with_capacity(sorted.len());
+    for run in sorted {
+        if run.start >= run.end || run.style_id == 0 {
+            continue;
+        }
+        if let Some(last) = merged.last_mut() {
+            if last.style_id == run.style_id && last.end >= run.start {
+                last.end = last.end.max(run.end);
+                continue;
+            }
+        }
+        merged.push(run);
+    }
+    merged
+}
+
+/// Normalize character runs against a field of `text_len` bytes.
+///
+/// * style id `0` and ids for which `style_exists(id)` is `false` are dropped;
+/// * offsets are clipped to `0..=text_len` and empty/reversed runs are dropped (callers that have
+///   the text should snap to character boundaries first; [`runs_sanitized_for_text`] does that);
+/// * runs are processed in input order and overlapping runs are resolved **last-wins**: the
+///   overlapping part of earlier runs is trimmed or split;
+/// * the result is sorted, non-overlapping, and touching runs with the same style id are merged.
+///
+/// This function only knows `text_len`, so it cannot detect mid-character offsets; the model's
+/// repair/validation passes use [`runs_sanitized_for_text`] with the real text.
+pub fn character_runs_sanitized(
+    runs: &[TextStyleRun],
+    text_len: usize,
+    style_exists: &impl Fn(u64) -> bool,
+) -> Vec<TextStyleRun> {
+    let mut accepted: Vec<TextStyleRun> = Vec::new();
+    for run in runs {
+        if run.style_id == 0 || !style_exists(run.style_id) {
+            continue;
+        }
+        let start = run.start.min(text_len);
+        let end = run.end.min(text_len);
+        if start >= end {
+            continue;
+        }
+        let mut next: Vec<TextStyleRun> = Vec::with_capacity(accepted.len() + 2);
+        for existing in accepted.drain(..) {
+            if existing.end <= start || existing.start >= end {
+                next.push(existing);
+            } else {
+                if existing.start < start {
+                    next.push(TextStyleRun {
+                        start: existing.start,
+                        end: start,
+                        style_id: existing.style_id,
+                    });
+                }
+                if existing.end > end {
+                    next.push(TextStyleRun {
+                        start: end,
+                        end: existing.end,
+                        style_id: existing.style_id,
+                    });
+                }
+            }
+        }
+        next.push(TextStyleRun {
+            start,
+            end,
+            style_id: run.style_id,
+        });
+        next.sort_by_key(|item| (item.start, item.end));
+        accepted = merge_adjacent_runs(next);
+    }
+    accepted
+}
+
+/// Snap runs to character boundaries of `text`, then normalize them with
+/// [`character_runs_sanitized`], keeping only style ids accepted by `style_exists`.
+fn runs_sanitized_for_text(
+    text: &str,
+    runs: &[TextStyleRun],
+    style_exists: &impl Fn(u64) -> bool,
+) -> Vec<TextStyleRun> {
+    let mut snapped: Vec<TextStyleRun> = Vec::with_capacity(runs.len());
+    for run in runs {
+        let start = floor_char_boundary(text, run.start);
+        let end = floor_char_boundary(text, run.end);
+        if start < end {
+            snapped.push(TextStyleRun {
+                start,
+                end,
+                style_id: run.style_id,
+            });
+        }
+    }
+    character_runs_sanitized(&snapped, text.len(), style_exists)
+}
+
+/// Apply a character style to `start..end` (UTF-8 byte offsets, half-open) inside a field of
+/// `text_len` bytes.
+///
+/// `style_id == 0` clears the range (those characters fall back to the base style); any other id
+/// sets the range. Existing runs are split at the range boundaries and overwritten inside it;
+/// touching runs with the same style are merged. Offsets are clipped to `0..=text_len`.
+///
+/// This function only knows `text_len`, so callers must pass character-boundary offsets (rich
+/// layout/editing code derives them from the field text). An empty range only normalizes `runs`.
+pub fn apply_character_style_to_range(
+    runs: &mut Vec<TextStyleRun>,
+    text_len: usize,
+    start: usize,
+    end: usize,
+    style_id: u64,
+) {
+    let start = start.min(text_len);
+    let end = end.min(text_len);
+    let current = character_runs_sanitized(runs, text_len, &|id| id != 0);
+    if start >= end {
+        *runs = current;
+        return;
+    }
+    let mut next: Vec<TextStyleRun> = Vec::with_capacity(current.len() + 2);
+    for run in current {
+        if run.end <= start || run.start >= end {
+            next.push(run);
+        } else {
+            if run.start < start {
+                next.push(TextStyleRun {
+                    start: run.start,
+                    end: start,
+                    style_id: run.style_id,
+                });
+            }
+            if run.end > end {
+                next.push(TextStyleRun {
+                    start: end,
+                    end: run.end,
+                    style_id: run.style_id,
+                });
+            }
+        }
+    }
+    if style_id != 0 {
+        next.push(TextStyleRun {
+            start,
+            end,
+            style_id,
+        });
+    }
+    next.sort_by_key(|run| (run.start, run.end));
+    *runs = merge_adjacent_runs(next);
+}
+
+/// Common prefix/suffix diff of `old_text` -> `new_text` at character boundaries. Returns
+/// `(prefix_len, old_edit_end, new_edit_end)` where `old_text[..prefix_len] ==
+/// new_text[..prefix_len]`, `old_text[old_edit_end..] == new_text[new_edit_end..]`, and all three
+/// offsets are character boundaries.
+fn common_edit_span(old_text: &str, new_text: &str) -> (usize, usize, usize) {
+    let old_bytes = old_text.as_bytes();
+    let new_bytes = new_text.as_bytes();
+    let mut prefix = old_bytes
+        .iter()
+        .zip(new_bytes.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while prefix > 0 && !(old_text.is_char_boundary(prefix) && new_text.is_char_boundary(prefix)) {
+        prefix -= 1;
+    }
+    let max_suffix = old_bytes.len().min(new_bytes.len()).saturating_sub(prefix);
+    let mut suffix = 0usize;
+    while suffix < max_suffix
+        && old_bytes[old_bytes.len() - 1 - suffix] == new_bytes[new_bytes.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    while suffix > 0
+        && !(old_text.is_char_boundary(old_bytes.len() - suffix)
+            && new_text.is_char_boundary(new_bytes.len() - suffix))
+    {
+        suffix -= 1;
+    }
+    (prefix, old_bytes.len() - suffix, new_bytes.len() - suffix)
+}
+
+/// Adjust character runs after `old_text` was edited into `new_text` (insertion, deletion or
+/// replacement), using a common prefix/suffix diff at character boundaries.
+///
+/// * runs before the edit keep their offsets; runs after it shift by the length delta;
+/// * an insertion strictly inside a run, or exactly at its start (`start <= insert_at < end`),
+///   extends the run so typed text keeps the style of the character to its right; an insertion at
+///   the end of a run does not extend it (the next run or the base style takes over);
+/// * a run spanning the whole edited region keeps its style over the replacement;
+/// * runs only partially overlapping the edited region are clipped to their untouched part, and
+///   runs entirely inside the edited region are dropped;
+/// * the result is snapped to character boundaries of `new_text` and normalized (sorted,
+///   non-overlapping, touching same-style runs merged, style id 0 dropped).
+pub fn adjust_text_runs_for_edit(runs: &mut Vec<TextStyleRun>, old_text: &str, new_text: &str) {
+    let old_len = old_text.len();
+    let new_len = new_text.len();
+    let (prefix, old_edit_end, new_edit_end) = common_edit_span(old_text, new_text);
+    let insertion = prefix == old_edit_end;
+    let shift = |pos: usize| new_edit_end + (pos - old_edit_end);
+    let mut mapped: Vec<TextStyleRun> = Vec::with_capacity(runs.len());
+    for run in runs.iter() {
+        let start = run.start.min(old_len);
+        let end = run.end.min(old_len);
+        if start >= end {
+            continue;
+        }
+        let (new_start, new_end) = if insertion {
+            if end <= prefix {
+                (start, end)
+            } else if start > prefix {
+                (shift(start), shift(end))
+            } else {
+                (start, shift(end))
+            }
+        } else if end <= prefix {
+            (start, end)
+        } else if start >= old_edit_end {
+            (shift(start), shift(end))
+        } else if start <= prefix && end >= old_edit_end {
+            (start, shift(end))
+        } else if start <= prefix {
+            (start, prefix)
+        } else {
+            (new_edit_end, shift(end))
+        };
+        let new_start = new_start.min(new_len);
+        let new_end = new_end.min(new_len);
+        if new_start < new_end {
+            mapped.push(TextStyleRun {
+                start: new_start,
+                end: new_end,
+                style_id: run.style_id,
+            });
+        }
+    }
+    *runs = runs_sanitized_for_text(new_text, &mapped, &|id| id != 0);
+}
+
+/// Resolve inline character runs into contiguous, non-overlapping `(start, end, TextStyle)` ranges
+/// covering the whole of `text` (UTF-8 byte offsets, half-open).
+///
+/// Runs are first snapped to character boundaries and normalized (sorted, last-wins on overlap,
+/// style id `0` and offsets outside the text dropped). Ranges whose `style_id` is not present in
+/// `styles` are dropped (the text falls back to `base`). Uncovered text uses `base`; covered ranges
+/// use [`resolve_character_style`] with the matching style's overrides (the first style with that
+/// id wins if `styles` contains duplicate ids). The returned ranges are contiguous and cover
+/// `0..text.len()`; an empty `text` yields an empty vector. The caller's rich layout merges these
+/// resolved ranges with its own paragraph/base handling.
+pub fn resolve_text_runs(
+    text: &str,
+    base: &TextStyle,
+    runs: &[TextStyleRun],
+    styles: &[DocumentCharacterStyle],
+) -> Vec<(usize, usize, TextStyle)> {
+    let len = text.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut base_style = base.clone();
+    clamp_text_style(&mut base_style);
+    let lookup = |id: u64| styles.iter().find(|style| style.id == id);
+    let clean_runs = runs_sanitized_for_text(text, runs, &|id| id != 0 && lookup(id).is_some());
+    let mut resolved: Vec<(usize, usize, TextStyle)> = Vec::new();
+    let mut cursor = 0usize;
+    for run in clean_runs {
+        if run.start > cursor {
+            resolved.push((cursor, run.start, base_style.clone()));
+        }
+        let style = match lookup(run.style_id) {
+            Some(character_style) => {
+                resolve_character_style(&base_style, &character_style.overrides)
+            }
+            None => base_style.clone(),
+        };
+        resolved.push((run.start, run.end, style));
+        cursor = run.end;
+    }
+    if cursor < len {
+        resolved.push((cursor, len, base_style));
+    }
+    resolved
+}
+
 /// Apply a reusable [`TextStyle`] to a text frame element. Returns `true` when `elem` is a
 /// `TextFrame` (its whole `TextStyle` — font, colour, alignment, decoration, outline, shadow and
 /// auto-shrink — is replaced with a sanitized copy); returns `false` and leaves `elem` untouched
@@ -3357,6 +4448,8 @@ fn clamp_table_payload(
     row_heights: &mut Vec<f32>,
     cell_padding_pt: &mut f32,
     border_width: &mut f32,
+    merged_cells: &mut Vec<crate::table_ops::MergedCell>,
+    cell_formats: &mut Vec<crate::table_ops::TableCellFormatEntry>,
     elem_width: f32,
     elem_height: f32,
 ) {
@@ -3417,6 +4510,193 @@ fn clamp_table_payload(
 
     *cell_padding_pt = clamp_num(*cell_padding_pt, 0.0, MAX_TABLE_PADDING_PT);
     *border_width = clamp_num(*border_width, 0.0, MAX_TABLE_BORDER_PT);
+
+    // Merged cells and per-cell formats depend on the final grid dimensions, so they are
+    // normalized after rows/cols/cells have been reconciled.
+    normalize_table_merges_and_formats(rows_n, cols_n, cells, merged_cells, cell_formats);
+}
+
+/// Cells hidden by merged-cell rectangles: every cell inside a merge except its top-left origin.
+fn table_merge_covered_cells(
+    rows: usize,
+    cols: usize,
+    merges: &[crate::table_ops::MergedCell],
+) -> HashSet<(usize, usize)> {
+    let mut covered: HashSet<(usize, usize)> = HashSet::new();
+    for merge in merges {
+        let row_end = merge.row.saturating_add(merge.row_span).min(rows);
+        let col_end = merge.col.saturating_add(merge.col_span).min(cols);
+        for row in merge.row..row_end {
+            for col in merge.col..col_end {
+                if row != merge.row || col != merge.col {
+                    covered.insert((row, col));
+                }
+            }
+        }
+    }
+    covered
+}
+
+/// Normalize table merges and sparse cell formats after rows/cols/cells have been clamped:
+///
+/// * merges are normalized with `table_ops::normalize_merges` (out-of-bounds dropped, spans
+///   clamped, 1x1 dropped, overlaps resolved largest-area-wins, sorted);
+/// * text in covered cells is cleared (each merge's top-left origin keeps its text);
+/// * formats for covered or out-of-bounds cells are dropped; non-default entries are deduplicated
+///   by `(row, col)` (last wins) and sorted by `(row, col)`; default entries are never stored.
+fn normalize_table_merges_and_formats(
+    rows: usize,
+    cols: usize,
+    cells: &mut [Vec<String>],
+    merged_cells: &mut Vec<crate::table_ops::MergedCell>,
+    cell_formats: &mut Vec<crate::table_ops::TableCellFormatEntry>,
+) {
+    *merged_cells = crate::table_ops::normalize_merges(rows, cols, merged_cells);
+    let covered = table_merge_covered_cells(rows, cols, merged_cells);
+    for &(row, col) in &covered {
+        if let Some(cell) = cells
+            .get_mut(row)
+            .and_then(|row_cells| row_cells.get_mut(col))
+        {
+            cell.clear();
+        }
+    }
+    let mut by_cell: BTreeMap<(usize, usize), crate::table_ops::TableCellFormat> = BTreeMap::new();
+    for entry in cell_formats.iter() {
+        if entry.row < rows && entry.col < cols && !covered.contains(&(entry.row, entry.col)) {
+            by_cell.insert((entry.row, entry.col), entry.format.clone());
+        }
+    }
+    cell_formats.clear();
+    for ((row, col), format) in by_cell {
+        if !crate::table_ops::format_is_default(&format) {
+            cell_formats.push(crate::table_ops::TableCellFormatEntry { row, col, format });
+        }
+    }
+}
+
+/// Validate normalized table merges and sparse cell formats (what `repair_loaded_document`
+/// guarantees): merges are in bounds, non-1x1, non-overlapping, sorted and equal to
+/// `normalize_merges` output; covered cells are empty; formats are in bounds, non-default, on
+/// visible cells only, unique and sorted by `(row, col)`.
+fn validate_table_merges_and_formats(
+    rows: usize,
+    cols: usize,
+    cells: &[Vec<String>],
+    merged_cells: &[crate::table_ops::MergedCell],
+    cell_formats: &[crate::table_ops::TableCellFormatEntry],
+    context: &str,
+) -> Result<(), String> {
+    let mut previous_merge: Option<(usize, usize, usize, usize)> = None;
+    for (idx, merge) in merged_cells.iter().enumerate() {
+        let number = idx + 1;
+        if merge.row >= rows || merge.col >= cols {
+            return Err(format!(
+                "{}: merged cell #{} origin ({}, {}) is outside the {}x{} table.",
+                context, number, merge.row, merge.col, rows, cols
+            ));
+        }
+        if merge.row_span == 0 || merge.col_span == 0 {
+            return Err(format!(
+                "{}: merged cell #{} has a zero span ({}x{}).",
+                context, number, merge.row_span, merge.col_span
+            ));
+        }
+        if merge.row_span == 1 && merge.col_span == 1 {
+            return Err(format!(
+                "{}: merged cell #{} is 1x1; 1x1 merges must not be stored.",
+                context, number
+            ));
+        }
+        if merge.row.saturating_add(merge.row_span) > rows
+            || merge.col.saturating_add(merge.col_span) > cols
+        {
+            return Err(format!(
+                "{}: merged cell #{} ({}x{} at ({}, {})) extends outside the {}x{} table.",
+                context, number, merge.row_span, merge.col_span, merge.row, merge.col, rows, cols
+            ));
+        }
+        let key = (merge.row, merge.col, merge.row_span, merge.col_span);
+        if previous_merge.is_some_and(|previous| previous >= key) {
+            return Err(format!(
+                "{}: merged cells are not strictly sorted by (row, col, row_span, col_span) at #{}.",
+                context, number
+            ));
+        }
+        previous_merge = Some(key);
+    }
+    for (idx, first) in merged_cells.iter().enumerate() {
+        for second in merged_cells.iter().skip(idx + 1) {
+            let overlaps = first.row < second.row.saturating_add(second.row_span)
+                && second.row < first.row.saturating_add(first.row_span)
+                && first.col < second.col.saturating_add(second.col_span)
+                && second.col < first.col.saturating_add(first.col_span);
+            if overlaps {
+                return Err(format!(
+                    "{}: merged cells overlap at ({}, {}) and ({}, {}).",
+                    context, first.row, first.col, second.row, second.col
+                ));
+            }
+        }
+    }
+    if crate::table_ops::normalize_merges(rows, cols, merged_cells).as_slice() != merged_cells {
+        return Err(format!(
+            "{}: merged cells are not normalized (expected normalize_merges output).",
+            context
+        ));
+    }
+    let covered = table_merge_covered_cells(rows, cols, merged_cells);
+    for &(row, col) in &covered {
+        if cells
+            .get(row)
+            .and_then(|row_cells| row_cells.get(col))
+            .is_some_and(|text| !text.is_empty())
+        {
+            return Err(format!(
+                "{}: merged-away cell ({}, {}) must be empty; the merge top-left keeps the text.",
+                context, row, col
+            ));
+        }
+    }
+    let mut previous_cell: Option<(usize, usize)> = None;
+    for (idx, entry) in cell_formats.iter().enumerate() {
+        let number = idx + 1;
+        if entry.row >= rows || entry.col >= cols {
+            return Err(format!(
+                "{}: cell format #{} targets ({}, {}) outside the {}x{} table.",
+                context, number, entry.row, entry.col, rows, cols
+            ));
+        }
+        if crate::table_ops::format_is_default(&entry.format) {
+            return Err(format!(
+                "{}: cell format #{} at ({}, {}) is the default format and must not be stored.",
+                context, number, entry.row, entry.col
+            ));
+        }
+        if covered.contains(&(entry.row, entry.col)) {
+            return Err(format!(
+                "{}: cell format #{} targets ({}, {}), which is covered by a merged cell.",
+                context, number, entry.row, entry.col
+            ));
+        }
+        let key = (entry.row, entry.col);
+        if let Some(previous) = previous_cell {
+            if previous == key {
+                return Err(format!(
+                    "{}: duplicate cell format entry for ({}, {}).",
+                    context, entry.row, entry.col
+                ));
+            }
+            if previous > key {
+                return Err(format!(
+                    "{}: cell formats are not sorted by (row, col) at #{}.",
+                    context, number
+                ));
+            }
+        }
+        previous_cell = Some(key);
+    }
+    Ok(())
 }
 
 fn clamp_element(elem: &mut LayoutElement) {
@@ -3434,6 +4714,8 @@ fn clamp_element(elem: &mut LayoutElement) {
             columns,
             column_gutter_pt,
             padding_pt,
+            text,
+            runs,
             ..
         } => {
             *columns = (*columns).clamp(1, MAX_TEXT_COLUMNS);
@@ -3442,6 +4724,10 @@ fn clamp_element(elem: &mut LayoutElement) {
                 *pad = clamp_num(*pad, 0.0, MAX_TEXT_PADDING_PT);
             }
             clamp_text_style(style);
+            // Structural run cleanup: snap to character boundaries, clip, resolve overlaps
+            // (last-wins), merge touching same-style runs. Doc-level repair/validation additionally
+            // checks that style ids exist and enforces flow-chain invariants.
+            *runs = runs_sanitized_for_text(text, runs, &|id| id != 0);
         }
         ElementPayload::Shape {
             kind,
@@ -3466,6 +4752,8 @@ fn clamp_element(elem: &mut LayoutElement) {
             row_heights,
             cell_padding_pt,
             border_width,
+            merged_cells,
+            cell_formats,
             ..
         } => {
             clamp_table_payload(
@@ -3476,6 +4764,8 @@ fn clamp_element(elem: &mut LayoutElement) {
                 row_heights,
                 cell_padding_pt,
                 border_width,
+                merged_cells,
+                cell_formats,
                 elem_width,
                 elem_height,
             );
@@ -3514,12 +4804,49 @@ fn clamp_element(elem: &mut LayoutElement) {
 /// Structural payload invariants shared by `validate_for_save` and paste sanitization.
 fn validate_element_payload(elem: &LayoutElement, context: &str) -> Result<(), String> {
     match &elem.payload {
-        ElementPayload::TextFrame { columns, .. } => {
+        ElementPayload::TextFrame {
+            columns,
+            text,
+            runs,
+            ..
+        } => {
             if *columns == 0 || *columns > MAX_TEXT_COLUMNS {
                 return Err(format!(
                     "{}: text columns {} outside 1..={}.",
                     context, columns, MAX_TEXT_COLUMNS
                 ));
+            }
+            let mut last_end = 0usize;
+            for (idx, run) in runs.iter().enumerate() {
+                let run_number = idx + 1;
+                if run.style_id == 0 {
+                    return Err(format!(
+                        "{}: text run {} uses reserved style id 0.",
+                        context, run_number
+                    ));
+                }
+                if run.start >= run.end {
+                    return Err(format!(
+                        "{}: text run {} has an empty or reversed range {}..{}.",
+                        context, run_number, run.start, run.end
+                    ));
+                }
+                if run.end > text.len()
+                    || !text.is_char_boundary(run.start)
+                    || !text.is_char_boundary(run.end)
+                {
+                    return Err(format!(
+                        "{}: text run {} range {}..{} is outside the text or splits a character.",
+                        context, run_number, run.start, run.end
+                    ));
+                }
+                if run.start < last_end {
+                    return Err(format!(
+                        "{}: text runs are unsorted or overlapping at run {} ({}..{}).",
+                        context, run_number, run.start, run.end
+                    ));
+                }
+                last_end = run.end;
             }
         }
         ElementPayload::Table {
@@ -3528,6 +4855,8 @@ fn validate_element_payload(elem: &LayoutElement, context: &str) -> Result<(), S
             cells,
             col_widths,
             row_heights,
+            merged_cells,
+            cell_formats,
             ..
         } => {
             if *rows == 0 || *rows > MAX_TABLE_ROWS {
@@ -3589,6 +4918,14 @@ fn validate_element_payload(elem: &LayoutElement, context: &str) -> Result<(), S
                     context
                 ));
             }
+            validate_table_merges_and_formats(
+                *rows,
+                *cols,
+                cells,
+                merged_cells,
+                cell_formats,
+                context,
+            )?;
         }
         ElementPayload::PictureFrame { crop, .. } => {
             let valid_crop = |v: f32| v.is_finite() && (0.0..=0.9001_f32).contains(&v);
@@ -3664,9 +5001,18 @@ fn sanitize_pasted_element_with_context(
     check_pasted_table_limits(&elem, context)?;
     clamp_element(&mut elem);
     // `is_overset` is derived state; preflight recomputes it from the current document, so never
-    // trust the clipboard value.
-    if let ElementPayload::TextFrame { is_overset, .. } = &mut elem.payload {
+    // trust the clipboard value. Threaded flow links refer to element IDs of the source document,
+    // and pasted elements receive fresh IDs, so links are cleared rather than left dangling.
+    if let ElementPayload::TextFrame {
+        is_overset,
+        flow_prev,
+        flow_next,
+        ..
+    } = &mut elem.payload
+    {
         *is_overset = false;
+        *flow_prev = None;
+        *flow_next = None;
     }
     validate_element_payload(&elem, context)?;
     Ok(elem)
@@ -3679,7 +5025,10 @@ fn sanitize_pasted_element_with_context(
 /// and axis sums, table rows/cols/cells/tracks up to 512x512, effective DPI >= 1, ...). Returns
 /// `Err` for values that cannot be repaired safely: non-finite floats, or table grids exceeding
 /// the 512x512 cap (rather than silently truncating data). IDs/names/positions are left to the
-/// caller; `is_overset` is reset.
+/// caller; `is_overset` is reset and threaded flow links are cleared (elements receive fresh IDs);
+/// inline run ranges are normalized structurally and paragraph-style links are left for
+/// [`PublisherDocument::sanitize_text_style_references_in_element`] (callers that have the target
+/// document should reconcile style references before inserting/saving).
 pub fn sanitize_pasted_element(elem: LayoutElement) -> Result<LayoutElement, String> {
     let context = paste_context(&elem);
     sanitize_pasted_element_with_context(elem, &context)
@@ -3755,6 +5104,11 @@ impl PublisherDocument {
                 elem.id,
                 pasted_name_preview(&elem.name)
             );
+            // Drop paragraph/character-style references this document does not define *before*
+            // structural clamping resolves run overlaps: a missing style must not win an overlap
+            // and hide a valid range that should be kept.
+            let mut elem = elem;
+            self.sanitize_text_style_references_in_element(&mut elem);
             let mut elem = sanitize_pasted_element_with_context(elem, &context)?;
             if !self.layers.iter().any(|layer| layer.id == elem.layer_id) {
                 let fallback = self
@@ -3924,6 +5278,11 @@ impl PublisherDocument {
                 padding_pt: [4.0_f32; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
 
@@ -3990,6 +5349,11 @@ impl PublisherDocument {
                 padding_pt: [2.0_f32; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
 
@@ -4032,6 +5396,8 @@ impl PublisherDocument {
                 border_width: 1.0_f32,
                 header_fill: Some([220, 235, 252, 255]),
                 alt_row_fill: Some([248, 250, 254, 255]),
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
             },
         };
 
@@ -4094,6 +5460,11 @@ impl PublisherDocument {
                 padding_pt: [0.0_f32; 4],
                 vertical_align: VerticalAlign::Center,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
         master.elements.insert(master_footer.id, master_footer);
@@ -4167,6 +5538,7 @@ impl PublisherDocument {
             csv_rows: Vec::new(),
             author: Some("Dan Borja".to_string()),
             text_styles: Vec::new(),
+            character_styles: Vec::new(),
         }
     }
 
@@ -4199,6 +5571,11 @@ impl PublisherDocument {
                 padding_pt: [4.0_f32; 4],
                 vertical_align: VerticalAlign::Center,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
 
@@ -4296,6 +5673,11 @@ impl PublisherDocument {
                 padding_pt: [4.0_f32; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
 
@@ -4343,6 +5725,8 @@ impl PublisherDocument {
                 border_width: 1.0_f32,
                 header_fill: Some([0, 102, 204, 255]),
                 alt_row_fill: Some([245, 248, 255, 255]),
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
             },
         };
 
@@ -4412,6 +5796,7 @@ impl PublisherDocument {
             csv_rows: Vec::new(),
             author: Some("Dan Borja".to_string()),
             text_styles: Vec::new(),
+            character_styles: Vec::new(),
         }
     }
 
@@ -4475,6 +5860,11 @@ impl PublisherDocument {
                 padding_pt: [0.0_f32; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
 
@@ -4502,6 +5892,11 @@ impl PublisherDocument {
                 padding_pt: [0.0_f32; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
 
@@ -4560,6 +5955,7 @@ impl PublisherDocument {
             csv_rows: Vec::new(),
             author: Some("Dan Borja".to_string()),
             text_styles: Vec::new(),
+            character_styles: Vec::new(),
         }
     }
 
@@ -4656,6 +6052,11 @@ impl PublisherDocument {
                     padding_pt: [2.0_f32; 4],
                     vertical_align: VerticalAlign::Center,
                     is_overset: false,
+                    paragraph_style_id: None,
+                    runs: Vec::new(),
+                    hyphenate: false,
+                    flow_prev: None,
+                    flow_next: None,
                 },
             };
 
@@ -4685,6 +6086,11 @@ impl PublisherDocument {
                     padding_pt: [0.0_f32; 4],
                     vertical_align: VerticalAlign::Center,
                     is_overset: false,
+                    paragraph_style_id: None,
+                    runs: Vec::new(),
+                    hyphenate: false,
+                    flow_prev: None,
+                    flow_next: None,
                 },
             };
 
@@ -4742,6 +6148,11 @@ impl PublisherDocument {
                     padding_pt: [1.0_f32; 4],
                     vertical_align: VerticalAlign::Center,
                     is_overset: false,
+                    paragraph_style_id: None,
+                    runs: Vec::new(),
+                    hyphenate: false,
+                    flow_prev: None,
+                    flow_next: None,
                 },
             };
 
@@ -4771,6 +6182,11 @@ impl PublisherDocument {
                     padding_pt: [1.0_f32; 4],
                     vertical_align: VerticalAlign::Center,
                     is_overset: false,
+                    paragraph_style_id: None,
+                    runs: Vec::new(),
+                    hyphenate: false,
+                    flow_prev: None,
+                    flow_next: None,
                 },
             };
 
@@ -4800,6 +6216,11 @@ impl PublisherDocument {
                     padding_pt: [0.0_f32; 4],
                     vertical_align: VerticalAlign::Center,
                     is_overset: false,
+                    paragraph_style_id: None,
+                    runs: Vec::new(),
+                    hyphenate: false,
+                    flow_prev: None,
+                    flow_next: None,
                 },
             };
 
@@ -4864,6 +6285,11 @@ impl PublisherDocument {
                     padding_pt: [2.0_f32; 4],
                     vertical_align: VerticalAlign::Center,
                     is_overset: false,
+                    paragraph_style_id: None,
+                    runs: Vec::new(),
+                    hyphenate: false,
+                    flow_prev: None,
+                    flow_next: None,
                 },
             };
 
@@ -4936,6 +6362,7 @@ impl PublisherDocument {
             csv_rows: Vec::new(),
             author: Some("Dan Borja".to_string()),
             text_styles: Vec::new(),
+            character_styles: Vec::new(),
         }
     }
 }
@@ -4988,6 +6415,11 @@ mod tests {
                 padding_pt: [0.0; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         }
     }
@@ -5055,6 +6487,8 @@ mod tests {
                 border_width: 1.0,
                 header_fill: None,
                 alt_row_fill: None,
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
             },
         }
     }
@@ -5322,6 +6756,11 @@ mod tests {
                 padding_pt,
                 vertical_align,
                 is_overset,
+                paragraph_style_id,
+                runs,
+                hyphenate,
+                flow_prev,
+                flow_next,
             } => {
                 assert_eq!(text, "legacy");
                 assert_eq!(columns, 1);
@@ -5331,6 +6770,11 @@ mod tests {
                 assert!(!is_overset);
                 assert_eq!(style.font_size, 14.0);
                 assert_eq!(style.font_family, "Segoe UI");
+                assert_eq!(paragraph_style_id, None);
+                assert!(runs.is_empty());
+                assert!(!hyphenate);
+                assert_eq!(flow_prev, None);
+                assert_eq!(flow_next, None);
             }
             _ => panic!("expected TextFrame"),
         }
@@ -8349,6 +9793,2679 @@ mod tests {
         assert!(err.contains("Text style"), "unexpected error: {err}");
         doc.text_styles[0].id = u64::MAX - 1;
         assert!(doc.validate_for_save().is_ok());
+    }
+
+    // ------------------------------------------------------------------
+    // v1.6 rich text model: character styles, inline runs, threaded flow
+    // ------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_frame_extras(
+        elem: &mut LayoutElement,
+        paragraph_style_id: Option<u64>,
+        runs: Vec<TextStyleRun>,
+        hyphenate: bool,
+        flow_prev: Option<ElementId>,
+        flow_next: Option<ElementId>,
+    ) {
+        if let ElementPayload::TextFrame {
+            paragraph_style_id: link,
+            runs: target_runs,
+            hyphenate: target_hyphenate,
+            flow_prev: target_prev,
+            flow_next: target_next,
+            ..
+        } = &mut elem.payload
+        {
+            *link = paragraph_style_id;
+            *target_runs = runs;
+            *target_hyphenate = hyphenate;
+            *target_prev = flow_prev;
+            *target_next = flow_next;
+        }
+    }
+
+    fn set_frame_flow(
+        elem: &mut LayoutElement,
+        flow_prev: Option<ElementId>,
+        flow_next: Option<ElementId>,
+    ) {
+        if let ElementPayload::TextFrame {
+            flow_prev: target_prev,
+            flow_next: target_next,
+            ..
+        } = &mut elem.payload
+        {
+            *target_prev = flow_prev;
+            *target_next = flow_next;
+        }
+    }
+
+    fn runs_shape(runs: &[TextStyleRun]) -> Vec<(usize, usize, u64)> {
+        runs.iter()
+            .map(|run| (run.start, run.end, run.style_id))
+            .collect()
+    }
+
+    fn frame_runs(elem: &LayoutElement) -> &[TextStyleRun] {
+        match &elem.payload {
+            ElementPayload::TextFrame { runs, .. } => runs,
+            _ => panic!("expected text frame"),
+        }
+    }
+
+    fn flow_of(doc: &PublisherDocument, id: ElementId) -> (Option<ElementId>, Option<ElementId>) {
+        match &doc.pages[0].elements[&id].payload {
+            ElementPayload::TextFrame {
+                flow_prev,
+                flow_next,
+                ..
+            } => (*flow_prev, *flow_next),
+            _ => panic!("expected text frame"),
+        }
+    }
+
+    fn text_of(doc: &PublisherDocument, id: ElementId) -> String {
+        match &doc.pages[0].elements[&id].payload {
+            ElementPayload::TextFrame { text, .. } => text.clone(),
+            _ => panic!("expected text frame"),
+        }
+    }
+
+    fn paragraph_of(doc: &PublisherDocument, id: ElementId) -> Option<u64> {
+        match &doc.pages[0].elements[&id].payload {
+            ElementPayload::TextFrame {
+                paragraph_style_id, ..
+            } => *paragraph_style_id,
+            _ => panic!("expected text frame"),
+        }
+    }
+
+    fn paragraph_of_master(doc: &PublisherDocument, id: ElementId) -> Option<u64> {
+        match &doc.master_page.elements[&id].payload {
+            ElementPayload::TextFrame {
+                paragraph_style_id, ..
+            } => *paragraph_style_id,
+            _ => panic!("expected text frame"),
+        }
+    }
+
+    fn char_style(
+        id: u64,
+        name: &str,
+        overrides: CharacterStyleOverrides,
+    ) -> DocumentCharacterStyle {
+        DocumentCharacterStyle {
+            id,
+            name: name.to_string(),
+            overrides,
+        }
+    }
+
+    /// Keep `next_element_id` ahead of manually inserted test elements so save validation passes.
+    fn sync_next_element_id(doc: &mut PublisherDocument) {
+        let max = doc
+            .pages
+            .iter()
+            .chain(std::iter::once(&doc.master_page))
+            .flat_map(|page| page.elements.keys().copied())
+            .max()
+            .unwrap_or(0);
+        doc.next_element_id = doc.next_element_id.max(max.saturating_add(1));
+    }
+
+    #[test]
+    fn v16_legacy_documents_load_without_new_text_fields() {
+        // Strip every v1.6 field from a serialized v1.5-style document.
+        let mut doc = blank_doc();
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "legacy text", 200.0, 80.0));
+        doc.text_styles = vec![DocumentTextStyle {
+            id: 1,
+            name: "Body".to_string(),
+            style: TextStyle::default(),
+        }];
+        let mut value = serde_json::to_value(&doc).unwrap();
+        value.as_object_mut().unwrap().remove("character_styles");
+        let elements = value["pages"][0]["elements"].as_object_mut().unwrap();
+        for (_, elem) in elements.iter_mut() {
+            if let Some(payload) = elem.get_mut("payload").and_then(|p| p.get_mut("TextFrame")) {
+                let obj = payload.as_object_mut().unwrap();
+                for key in [
+                    "paragraph_style_id",
+                    "runs",
+                    "hyphenate",
+                    "flow_prev",
+                    "flow_next",
+                ] {
+                    obj.remove(key);
+                }
+            }
+        }
+        let mut loaded: PublisherDocument = serde_json::from_value(value).unwrap();
+        assert!(loaded.character_styles.is_empty());
+        match &loaded.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame {
+                text,
+                paragraph_style_id,
+                runs,
+                hyphenate,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(text, "legacy text");
+                assert!(paragraph_style_id.is_none());
+                assert!(runs.is_empty());
+                assert!(!*hyphenate);
+                assert!(flow_prev.is_none());
+                assert!(flow_next.is_none());
+            }
+            _ => panic!("expected text frame"),
+        }
+        loaded.repair_loaded_document().unwrap();
+        assert!(loaded.validate_for_save().is_ok());
+        // The v1.5 paragraph style is intact and a document that adds the link stays valid.
+        assert_eq!(loaded.text_styles.len(), 1);
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut loaded.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            *paragraph_style_id = Some(1);
+        }
+        assert!(loaded.validate_for_save().is_ok());
+
+        // Older v1.5 files with `text_styles` but no character styles keep loading unchanged.
+        let legacy_v15 = serde_json::json!({
+            "text_styles": [{"id": 3, "name": "Heading", "style": {"font_size": 20.0}}],
+            "pages": [{"id": 1, "name": "Page 1", "elements": {"1": {
+                "id": 1, "name": "Text 1", "x": 0.0, "y": 0.0, "width": 100.0, "height": 50.0,
+                "payload": {"TextFrame": {"text": "Hello", "style": {"font_size": 20.0}}}
+            }}}],
+            "master_page": {"id": 0, "name": "Master", "elements": {}}
+        });
+        let mut loaded: PublisherDocument = serde_json::from_value(legacy_v15).unwrap();
+        assert_eq!(loaded.text_styles.len(), 1);
+        assert!(loaded.character_styles.is_empty());
+        loaded.repair_loaded_document().unwrap();
+        assert!(loaded.validate_for_save().is_ok());
+        assert_eq!(loaded.next_character_style_id(), 1);
+        assert_eq!(loaded.next_text_style_id(), 4);
+    }
+
+    #[test]
+    fn v16_roundtrip_and_content_json_include_text_story_fields() {
+        let mut doc = blank_doc();
+        let paragraph_id = doc.upsert_text_style("Body", &heading_style());
+        let strong_id = doc.upsert_character_style(
+            "Strong",
+            &CharacterStyleOverrides {
+                font_family: Some("Georgia".to_string()),
+                font_size: Some(18.0),
+                color: Some([200, 10, 10, 255]),
+                bold: Some(true),
+                underline: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!((paragraph_id, strong_id), (1, 1));
+        let mut head = text_element(1, "Hello world", 200.0, 80.0);
+        set_frame_extras(
+            &mut head,
+            Some(paragraph_id),
+            vec![TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: strong_id,
+            }],
+            true,
+            None,
+            Some(2),
+        );
+        doc.pages[0].elements.insert(1, head);
+        let mut cont = text_element(2, "", 150.0, 60.0);
+        set_frame_extras(
+            &mut cont,
+            Some(paragraph_id),
+            Vec::new(),
+            true,
+            Some(1),
+            Some(3),
+        );
+        doc.pages[0].elements.insert(2, cont);
+        let mut tail = text_element(3, "", 180.0, 50.0);
+        set_frame_extras(&mut tail, None, Vec::new(), true, Some(2), None);
+        doc.pages[0].elements.insert(3, tail);
+        // Master-page chain (same rules, separate container).
+        let mut master_head = text_element(10, "Master story", 200.0, 60.0);
+        set_frame_extras(
+            &mut master_head,
+            None,
+            vec![TextStyleRun {
+                start: 0,
+                end: 6,
+                style_id: strong_id,
+            }],
+            false,
+            None,
+            Some(11),
+        );
+        doc.master_page.elements.insert(10, master_head);
+        let mut master_cont = text_element(11, "", 200.0, 60.0);
+        set_frame_extras(&mut master_cont, None, Vec::new(), false, Some(10), None);
+        doc.master_page.elements.insert(11, master_cont);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Round-trip through serde preserves every new field.
+        let json = serde_json::to_string(&doc).unwrap();
+        let mut loaded: PublisherDocument = serde_json::from_str(&json).unwrap();
+        loaded.repair_loaded_document().unwrap();
+        assert!(loaded.validate_for_save().is_ok());
+        let original = serde_json::to_value(&doc).unwrap();
+        let roundtripped = serde_json::to_value(&loaded).unwrap();
+        for key in ["text_styles", "character_styles", "pages", "master_page"] {
+            assert_eq!(
+                roundtripped[key], original[key],
+                "round-trip mismatch for {key}"
+            );
+        }
+        assert_eq!(loaded.character_styles[0].name, "Strong");
+        assert_eq!(
+            loaded.character_styles[0].overrides.font_family.as_deref(),
+            Some("Georgia")
+        );
+
+        // content_json includes character_styles and every new TextFrame field.
+        let settings = PrintSetupSettings::default();
+        let baseline = doc.content_json(&settings);
+        let value: serde_json::Value = serde_json::from_str(&baseline).unwrap();
+        assert_eq!(value["character_styles"][0]["name"], "Strong");
+        assert_eq!(value["character_styles"][0]["overrides"]["bold"], true);
+        let head_payload = &value["pages"][0]["elements"]["1"]["payload"]["TextFrame"];
+        assert_eq!(
+            head_payload["paragraph_style_id"],
+            serde_json::json!(paragraph_id)
+        );
+        assert_eq!(
+            head_payload["runs"],
+            serde_json::json!([{ "start": 0, "end": 5, "style_id": strong_id }])
+        );
+        assert_eq!(head_payload["hyphenate"], true);
+        assert_eq!(head_payload["flow_next"], 2);
+        assert!(head_payload["flow_prev"].is_null());
+        let master_payload = &value["master_page"]["elements"]["10"]["payload"]["TextFrame"];
+        assert_eq!(master_payload["flow_next"], 11);
+        assert_eq!(
+            master_payload["runs"],
+            serde_json::json!([{ "start": 0, "end": 6, "style_id": strong_id }])
+        );
+
+        // Each new content field dirties the baseline.
+        let mut variants: Vec<(String, PublisherDocument)> = Vec::new();
+        let mut changed = doc.clone();
+        if let ElementPayload::TextFrame { runs, .. } =
+            &mut changed.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            runs[0].end = 4;
+        }
+        variants.push(("runs".to_string(), changed));
+        let mut changed = doc.clone();
+        if let ElementPayload::TextFrame { hyphenate, .. } =
+            &mut changed.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            *hyphenate = false;
+        }
+        variants.push(("hyphenate".to_string(), changed));
+        let mut changed = doc.clone();
+        if let ElementPayload::TextFrame { flow_next, .. } =
+            &mut changed.pages[0].elements.get_mut(&2).unwrap().payload
+        {
+            *flow_next = None;
+        }
+        variants.push(("flow".to_string(), changed));
+        let mut changed = doc.clone();
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut changed.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            *paragraph_style_id = None;
+        }
+        variants.push(("paragraph link".to_string(), changed));
+        let mut changed = doc.clone();
+        changed.upsert_character_style(
+            "Strong",
+            &CharacterStyleOverrides {
+                bold: Some(false),
+                ..Default::default()
+            },
+        );
+        variants.push(("character style update".to_string(), changed));
+        let mut changed = doc.clone();
+        changed.upsert_character_style("New", &CharacterStyleOverrides::default());
+        variants.push(("character style add".to_string(), changed));
+        for (label, variant) in variants {
+            assert_ne!(
+                variant.content_json(&settings),
+                baseline,
+                "{label} must dirty the content baseline"
+            );
+        }
+    }
+
+    #[test]
+    fn v16_character_style_helpers_upsert_update_delete_and_limits() {
+        let mut doc = blank_doc();
+        assert!(doc.character_styles.is_empty());
+        assert_eq!(doc.next_character_style_id(), 1);
+        assert!(doc.character_style_by_id(1).is_none());
+        assert!(!doc.delete_character_style(1));
+        assert_eq!(DocumentCharacterStyle::default().name, "Character Style");
+        assert_eq!(DocumentCharacterStyle::default().id, 0);
+        assert_eq!(
+            CharacterStyleOverrides::default(),
+            CharacterStyleOverrides::default()
+        );
+
+        let first = doc.upsert_character_style(
+            "  Strong  ",
+            &CharacterStyleOverrides {
+                font_family: Some("  Georgia  ".to_string()),
+                font_size: Some(99_999.0),
+                color: Some([200, 10, 10, 255]),
+                bold: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(first, 1);
+        let stored = doc.character_style_by_id(1).unwrap();
+        assert_eq!(stored.name, "Strong");
+        assert_eq!(stored.overrides.font_family.as_deref(), Some("Georgia"));
+        assert_eq!(stored.overrides.font_size, Some(MAX_FONT_SIZE_PT));
+        assert_eq!(stored.overrides.color, Some([200, 10, 10, 255]));
+        assert_eq!(stored.overrides.bold, Some(true));
+        assert_eq!(stored.overrides.italic, None);
+        assert_eq!(doc.next_character_style_id(), 2);
+
+        // Same name (after trimming) updates in place; out-of-range/blank values are sanitized.
+        let updated = doc.upsert_character_style(
+            "Strong",
+            &CharacterStyleOverrides {
+                font_family: Some("   ".to_string()),
+                font_size: Some(0.0),
+                italic: Some(true),
+                bold: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(updated, 1);
+        assert_eq!(doc.character_styles.len(), 1);
+        let stored = doc.character_style_by_id(1).unwrap();
+        assert_eq!(stored.name, "Strong");
+        assert_eq!(stored.overrides.font_family, None);
+        assert_eq!(stored.overrides.font_size, Some(MIN_FONT_SIZE_PT));
+        assert_eq!(stored.overrides.bold, Some(false));
+        assert_eq!(stored.overrides.italic, Some(true));
+        assert_eq!(stored.overrides.color, None);
+        assert_eq!(doc.next_character_style_id(), 2);
+
+        // Non-finite override size is dropped (inherit base) and stored docs stay valid.
+        let second = doc.upsert_character_style(
+            "Emphasis",
+            &CharacterStyleOverrides {
+                font_size: Some(f32::NAN),
+                underline: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(second, 2);
+        assert_eq!(
+            doc.character_style_by_id(2).unwrap().overrides.font_size,
+            None
+        );
+        assert_eq!(
+            doc.character_style_by_id(2).unwrap().overrides.underline,
+            Some(true)
+        );
+
+        // Blank names fall back to "Character Style {id}"; long names are capped and update in place.
+        let blank_named = doc.upsert_character_style("  \t ", &CharacterStyleOverrides::default());
+        assert_eq!(blank_named, 3);
+        assert_eq!(
+            doc.character_style_by_id(3).unwrap().name,
+            "Character Style 3"
+        );
+        let long_name = "C".repeat(MAX_TEXT_STYLE_NAME_CHARS + 40);
+        let long_id = doc.upsert_character_style(&long_name, &CharacterStyleOverrides::default());
+        assert_eq!(long_id, 4);
+        assert_eq!(
+            doc.character_style_by_id(4).unwrap().name.chars().count(),
+            MAX_TEXT_STYLE_NAME_CHARS
+        );
+        assert_eq!(
+            doc.upsert_character_style(
+                &long_name,
+                &CharacterStyleOverrides {
+                    italic: Some(true),
+                    ..Default::default()
+                }
+            ),
+            4
+        );
+        assert_eq!(doc.character_styles.len(), 4);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Deleting a character style strips its ranges from frames and leaves other runs intact.
+        let mut frame = text_element(1, "Hello strong world", 300.0, 80.0);
+        set_frame_extras(
+            &mut frame,
+            None,
+            vec![
+                TextStyleRun {
+                    start: 0,
+                    end: 5,
+                    style_id: 2,
+                },
+                TextStyleRun {
+                    start: 6,
+                    end: 12,
+                    style_id: 3,
+                },
+                TextStyleRun {
+                    start: 13,
+                    end: 18,
+                    style_id: 2,
+                },
+            ],
+            false,
+            None,
+            None,
+        );
+        doc.pages[0].elements.insert(1, frame);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+        assert!(doc.delete_character_style(2));
+        assert!(!doc.delete_character_style(2));
+        assert!(doc.character_style_by_id(2).is_none());
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&1])),
+            vec![(6, 12, 3)]
+        );
+        assert_eq!(text_of(&doc, 1), "Hello strong world");
+        assert!(doc.validate_for_save().is_ok());
+        assert_eq!(doc.next_character_style_id(), 5, "IDs are not reused");
+        let recreated = doc.upsert_character_style("Emphasis", &CharacterStyleOverrides::default());
+        assert_eq!(recreated, 5);
+
+        // Cap at MAX_CHARACTER_STYLES; existing names can still be updated at the cap.
+        let mut doc = blank_doc();
+        for index in 0..MAX_CHARACTER_STYLES {
+            let id = doc.upsert_character_style(
+                &format!("Style {index}"),
+                &CharacterStyleOverrides::default(),
+            );
+            assert_eq!(id, index as u64 + 1);
+        }
+        assert_eq!(doc.character_styles.len(), MAX_CHARACTER_STYLES);
+        assert_eq!(
+            doc.upsert_character_style("One Too Many", &CharacterStyleOverrides::default()),
+            0
+        );
+        assert_eq!(doc.character_styles.len(), MAX_CHARACTER_STYLES);
+        let updated = doc.upsert_character_style(
+            "Style 0",
+            &CharacterStyleOverrides {
+                bold: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(updated, 1);
+        assert_eq!(
+            doc.character_style_by_id(1).unwrap().overrides.bold,
+            Some(true)
+        );
+        assert_eq!(
+            doc.next_character_style_id(),
+            MAX_CHARACTER_STYLES as u64 + 1
+        );
+        assert!(doc.validate_for_save().is_ok());
+
+        // Exhausted ID space: next_character_style_id saturates, new allocations are refused, but
+        // updating an existing same-name style still works.
+        let mut doc = blank_doc();
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: u64::MAX - 1,
+            name: "Last".to_string(),
+            overrides: CharacterStyleOverrides::default(),
+        });
+        assert_eq!(doc.next_character_style_id(), u64::MAX);
+        assert_eq!(
+            doc.upsert_character_style("Overflow", &CharacterStyleOverrides::default()),
+            0
+        );
+        assert_eq!(doc.character_styles.len(), 1);
+        assert_eq!(
+            doc.upsert_character_style(
+                "Last",
+                &CharacterStyleOverrides {
+                    italic: Some(true),
+                    ..Default::default()
+                }
+            ),
+            u64::MAX - 1
+        );
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn v16_character_style_repair_and_validation() {
+        let mut doc = blank_doc();
+        doc.character_styles = vec![
+            char_style(
+                5,
+                "  Strong  ",
+                CharacterStyleOverrides {
+                    font_family: Some("  ".to_string()),
+                    font_size: Some(0.0),
+                    bold: Some(true),
+                    ..Default::default()
+                },
+            ),
+            char_style(5, "Dup", CharacterStyleOverrides::default()),
+            char_style(0, " \t ", CharacterStyleOverrides::default()),
+            char_style(
+                7,
+                "",
+                CharacterStyleOverrides {
+                    font_size: Some(99_999.0),
+                    italic: Some(true),
+                    ..Default::default()
+                },
+            ),
+            char_style(7, "  Em  ", CharacterStyleOverrides::default()),
+        ];
+        doc.repair_loaded_document().unwrap();
+        let ids: Vec<u64> = doc.character_styles.iter().map(|style| style.id).collect();
+        assert_eq!(ids, vec![5, 8, 9, 7, 10]);
+        let names: Vec<&str> = doc
+            .character_styles
+            .iter()
+            .map(|style| style.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "Strong",
+                "Dup",
+                "Character Style 9",
+                "Character Style 7",
+                "Em"
+            ]
+        );
+        let first = &doc.character_styles[0].overrides;
+        assert_eq!(first.font_family, None);
+        assert_eq!(first.font_size, Some(MIN_FONT_SIZE_PT));
+        assert_eq!(first.bold, Some(true));
+        let fourth = &doc.character_styles[3].overrides;
+        assert_eq!(fourth.font_size, Some(MAX_FONT_SIZE_PT));
+        assert_eq!(fourth.italic, Some(true));
+        assert_eq!(doc.next_character_style_id(), 11);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Repair is idempotent.
+        let normalized = serde_json::to_value(&doc.character_styles).unwrap();
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(
+            serde_json::to_value(&doc.character_styles).unwrap(),
+            normalized
+        );
+
+        // List cap.
+        let mut doc = blank_doc();
+        doc.character_styles = (0..MAX_CHARACTER_STYLES + 16)
+            .map(|index| {
+                let name = if index % 2 == 0 {
+                    format!("  S{index}  ")
+                } else {
+                    String::new()
+                };
+                char_style(index as u64 + 1, &name, CharacterStyleOverrides::default())
+            })
+            .collect();
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(doc.character_styles.len(), MAX_CHARACTER_STYLES);
+        assert_eq!(doc.character_styles[0].name, "S0");
+        assert_eq!(doc.character_styles[1].name, "Character Style 2");
+        let unique: HashSet<u64> = doc.character_styles.iter().map(|style| style.id).collect();
+        assert_eq!(unique.len(), MAX_CHARACTER_STYLES);
+        assert!(doc.validate_for_save().is_ok());
+        assert_eq!(
+            doc.upsert_character_style("Full", &CharacterStyleOverrides::default()),
+            0
+        );
+
+        // Style ID exhaustion is reported as a u64 overflow before mutating.
+        for bad_ids in [vec![u64::MAX], vec![u64::MAX - 1, u64::MAX - 1]] {
+            let mut doc = blank_doc();
+            doc.character_styles = bad_ids
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| char_style(id, &format!("S{index}"), Default::default()))
+                .collect();
+            let err = doc.repair_loaded_document().unwrap_err();
+            assert!(err.contains("overflow"), "unexpected error: {err}");
+            assert!(err.contains("character style"), "unexpected error: {err}");
+        }
+        let mut doc = blank_doc();
+        doc.character_styles = vec![char_style(u64::MAX - 1, "Last", Default::default())];
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(doc.next_character_style_id(), u64::MAX);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Non-finite override floats are rejected on load and before save.
+        let mut doc = blank_doc();
+        doc.character_styles = vec![char_style(
+            1,
+            "Bad",
+            CharacterStyleOverrides {
+                font_size: Some(f32::INFINITY),
+                ..Default::default()
+            },
+        )];
+        let err = doc.repair_loaded_document().unwrap_err();
+        assert!(
+            err.contains("Character style #1"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            err.contains("overrides.font_size"),
+            "unexpected error: {err}"
+        );
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(
+            err.contains("overrides.font_size"),
+            "unexpected error: {err}"
+        );
+
+        // Validation rejects broken invariants.
+        let with_styles = |styles: Vec<DocumentCharacterStyle>| {
+            let mut doc = blank_doc();
+            doc.character_styles = styles;
+            doc
+        };
+        let err = with_styles(vec![char_style(0, "A", Default::default())])
+            .validate_for_save()
+            .unwrap_err();
+        assert!(err.contains("id 0"), "unexpected error: {err}");
+        let err = with_styles(vec![
+            char_style(1, "A", Default::default()),
+            char_style(1, "B", Default::default()),
+        ])
+        .validate_for_save()
+        .unwrap_err();
+        assert!(
+            err.contains("duplicate character style ID 1"),
+            "unexpected error: {err}"
+        );
+        let err = with_styles(vec![char_style(1, "", Default::default())])
+            .validate_for_save()
+            .unwrap_err();
+        assert!(err.contains("non-empty"), "unexpected error: {err}");
+        let err = with_styles(vec![char_style(1, " A ", Default::default())])
+            .validate_for_save()
+            .unwrap_err();
+        assert!(err.contains("trimmed"), "unexpected error: {err}");
+        let long_name = "C".repeat(MAX_TEXT_STYLE_NAME_CHARS + 1);
+        let err = with_styles(vec![char_style(1, &long_name, Default::default())])
+            .validate_for_save()
+            .unwrap_err();
+        assert!(err.contains("longer than"), "unexpected error: {err}");
+        let err = with_styles(vec![char_style(
+            1,
+            "A",
+            CharacterStyleOverrides {
+                font_size: Some(0.5),
+                ..Default::default()
+            },
+        )])
+        .validate_for_save()
+        .unwrap_err();
+        assert!(
+            err.contains("font_size override"),
+            "unexpected error: {err}"
+        );
+        for family in ["", " Georgia "] {
+            let err = with_styles(vec![char_style(
+                1,
+                "A",
+                CharacterStyleOverrides {
+                    font_family: Some(family.to_string()),
+                    ..Default::default()
+                },
+            )])
+            .validate_for_save()
+            .unwrap_err();
+            assert!(err.contains("font_family"), "unexpected error: {err}");
+        }
+        let many: Vec<DocumentCharacterStyle> = (0..MAX_CHARACTER_STYLES + 1)
+            .map(|index| char_style(index as u64 + 1, &format!("S{index}"), Default::default()))
+            .collect();
+        let err = with_styles(many).validate_for_save().unwrap_err();
+        assert!(err.contains("character styles"), "unexpected error: {err}");
+        let err = with_styles(vec![char_style(u64::MAX, "Last", Default::default())])
+            .validate_for_save()
+            .unwrap_err();
+        assert!(err.contains("exhausted"), "unexpected error: {err}");
+        assert!(err.contains("Character style"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn v16_resolve_character_style_applies_partial_overrides() {
+        let base = TextStyle {
+            font_family: "Segoe UI".to_string(),
+            font_size: 14.0,
+            line_height_factor: 1.5,
+            color: [10, 20, 30, 255],
+            align: HorizontalAlign::Center,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            outline_width: 2.0,
+            outline_color: [1, 2, 3, 255],
+            shadow: ShadowEffect {
+                enabled: true,
+                offset_x: 2.0,
+                offset_y: 3.0,
+                blur: 4.0,
+                color: [0, 0, 0, 80],
+            },
+            auto_shrink_to_fit: true,
+        };
+        let overrides = CharacterStyleOverrides {
+            font_family: Some("Georgia".to_string()),
+            font_size: Some(20.0),
+            color: Some([200, 10, 10, 255]),
+            bold: Some(true),
+            italic: Some(true),
+            underline: Some(true),
+            strikethrough: Some(true),
+        };
+        let resolved = resolve_character_style(&base, &overrides);
+        assert_eq!(resolved.font_family, "Georgia");
+        assert_eq!(resolved.font_size, 20.0);
+        assert_eq!(resolved.color, [200, 10, 10, 255]);
+        assert!(resolved.bold && resolved.italic && resolved.underline && resolved.strikethrough);
+        // Paragraph-level fields not present in CharacterStyleOverrides inherit the base style.
+        assert_eq!(resolved.align, HorizontalAlign::Center);
+        assert_eq!(resolved.line_height_factor, 1.5);
+        assert_eq!(resolved.outline_width, 2.0);
+        assert_eq!(resolved.outline_color, [1, 2, 3, 255]);
+        assert!(resolved.shadow.enabled);
+        assert_eq!(resolved.shadow.offset_x, 2.0);
+        assert!(resolved.auto_shrink_to_fit);
+
+        // None overrides inherit; Some(false) switches a base flag off.
+        let base_bold = TextStyle {
+            bold: true,
+            italic: true,
+            ..base.clone()
+        };
+        let resolved = resolve_character_style(
+            &base_bold,
+            &CharacterStyleOverrides {
+                bold: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(!resolved.bold);
+        assert!(resolved.italic);
+        let inherited = resolve_character_style(&base, &CharacterStyleOverrides::default());
+        assert_eq!(
+            serde_json::to_value(&inherited).unwrap(),
+            serde_json::to_value(&base).unwrap()
+        );
+
+        // Sanitization: blank family ignored, out-of-range clamped, non-finite override ignored,
+        // dirty base values clamped.
+        let resolved = resolve_character_style(
+            &base,
+            &CharacterStyleOverrides {
+                font_family: Some("   ".to_string()),
+                font_size: Some(0.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(resolved.font_family, "Segoe UI");
+        assert_eq!(resolved.font_size, MIN_FONT_SIZE_PT);
+        let resolved = resolve_character_style(
+            &base,
+            &CharacterStyleOverrides {
+                font_size: Some(f32::NAN),
+                ..Default::default()
+            },
+        );
+        assert_eq!(resolved.font_size, 14.0);
+        let resolved = resolve_character_style(
+            &base,
+            &CharacterStyleOverrides {
+                font_size: Some(1.0e9),
+                ..Default::default()
+            },
+        );
+        assert_eq!(resolved.font_size, MAX_FONT_SIZE_PT);
+        let dirty_base = TextStyle {
+            font_family: "   ".to_string(),
+            font_size: f32::NAN,
+            line_height_factor: 99.0,
+            ..base.clone()
+        };
+        let resolved = resolve_character_style(&dirty_base, &CharacterStyleOverrides::default());
+        assert_eq!(resolved.font_family, "Segoe UI");
+        assert_eq!(resolved.font_size, MIN_FONT_SIZE_PT);
+        assert_eq!(resolved.line_height_factor, MAX_LINE_HEIGHT_FACTOR);
+    }
+
+    #[test]
+    fn v16_character_runs_sanitized_normalizes_overlaps_and_bounds() {
+        let exists = |id: u64| id == 1 || id == 2 || id == 3;
+        assert!(character_runs_sanitized(&[], 10, &exists).is_empty());
+        let runs = vec![
+            TextStyleRun {
+                start: 10,
+                end: 20,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 2,
+            },
+            TextStyleRun {
+                start: 5,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 8,
+                end: 3,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 0,
+                end: 4,
+                style_id: 0,
+            },
+            TextStyleRun {
+                start: 0,
+                end: 4,
+                style_id: 9,
+            },
+        ];
+        assert_eq!(
+            runs_shape(&character_runs_sanitized(&runs, 12, &exists)),
+            vec![(0, 5, 2), (10, 12, 1)]
+        );
+
+        // Last-wins overlap: the later run trims the earlier one.
+        let runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 10,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 5,
+                end: 15,
+                style_id: 2,
+            },
+        ];
+        assert_eq!(
+            runs_shape(&character_runs_sanitized(&runs, 20, &exists)),
+            vec![(0, 5, 1), (5, 15, 2)]
+        );
+
+        // A nested run splits the middle run and leaves the base style on both sides.
+        let runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 20,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 5,
+                end: 10,
+                style_id: 2,
+            },
+            TextStyleRun {
+                start: 12,
+                end: 15,
+                style_id: 3,
+            },
+        ];
+        assert_eq!(
+            runs_shape(&character_runs_sanitized(&runs, 20, &exists)),
+            vec![(0, 5, 1), (5, 10, 2), (10, 12, 1), (12, 15, 3), (15, 20, 1)]
+        );
+
+        // Later identical range replaces the earlier one.
+        let runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 2,
+            },
+        ];
+        assert_eq!(
+            runs_shape(&character_runs_sanitized(&runs, 5, &exists)),
+            vec![(0, 5, 2)]
+        );
+
+        // Touching same-style runs merge.
+        let runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 5,
+                end: 10,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 10,
+                end: 12,
+                style_id: 1,
+            },
+        ];
+        assert_eq!(
+            runs_shape(&character_runs_sanitized(&runs, 12, &exists)),
+            vec![(0, 12, 1)]
+        );
+    }
+
+    #[test]
+    fn v16_apply_character_style_to_range_splits_overwrites_and_clears() {
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 20,
+            style_id: 1,
+        }];
+        apply_character_style_to_range(&mut runs, 20, 5, 12, 2);
+        assert_eq!(runs_shape(&runs), vec![(0, 5, 1), (5, 12, 2), (12, 20, 1)]);
+        // Overwriting inside an existing run splits both sides.
+        apply_character_style_to_range(&mut runs, 20, 8, 16, 3);
+        assert_eq!(
+            runs_shape(&runs),
+            vec![(0, 5, 1), (5, 8, 2), (8, 16, 3), (16, 20, 1)]
+        );
+        // Setting the surrounding style merges all touching runs.
+        apply_character_style_to_range(&mut runs, 20, 5, 16, 1);
+        assert_eq!(runs_shape(&runs), vec![(0, 20, 1)]);
+        // Clearing a range removes only the middle; style id 0 is never stored.
+        apply_character_style_to_range(&mut runs, 20, 8, 16, 0);
+        assert_eq!(runs_shape(&runs), vec![(0, 8, 1), (16, 20, 1)]);
+        apply_character_style_to_range(&mut runs, 20, 0, 20, 0);
+        assert!(runs.is_empty());
+
+        // Ranges are clipped to text_len; empty/reversed ranges only normalize.
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 20,
+            style_id: 1,
+        }];
+        apply_character_style_to_range(&mut runs, 20, 15, 999, 2);
+        assert_eq!(runs_shape(&runs), vec![(0, 15, 1), (15, 20, 2)]);
+        apply_character_style_to_range(&mut runs, 20, 10, 5, 3);
+        assert_eq!(runs_shape(&runs), vec![(0, 15, 1), (15, 20, 2)]);
+
+        // Existing unsorted/overlapping runs are normalized before the edit.
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 10,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 5,
+                end: 15,
+                style_id: 2,
+            },
+        ];
+        apply_character_style_to_range(&mut runs, 15, 12, 15, 1);
+        assert_eq!(runs_shape(&runs), vec![(0, 5, 1), (5, 12, 2), (12, 15, 1)]);
+    }
+
+    #[test]
+    fn v16_adjust_text_runs_for_edit_handles_insertions_deletions_and_replacements() {
+        let shape = |runs: &[TextStyleRun]| runs_shape(runs);
+
+        // --- Insertions ---
+        let old = "Hello world";
+        let new = "Hello big world"; // insert "big " at byte 6
+                                     // Insertion after the first run shifts the second run right; the inserted text before it
+                                     // is not covered.
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 6,
+                end: 11,
+                style_id: 2,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, old, new);
+        assert_eq!(shape(&runs), vec![(0, 5, 1), (6, 15, 2)]);
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 6,
+                end: 11,
+                style_id: 2,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, old, "HelloX world"); // insert "X" at byte 5
+        assert_eq!(shape(&runs), vec![(0, 5, 1), (7, 12, 2)]);
+
+        // Insertion inside a run extends it.
+        let new_inside = "HeXXllo world"; // insert "XX" at byte 2
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 5,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, old, new_inside);
+        assert_eq!(shape(&runs), vec![(0, 7, 1)]);
+
+        // Insertion at the run start extends it (typed text takes the style to its right).
+        let new_at_start = "Hello big world"; // insert "big " at byte 6
+        let mut runs = vec![TextStyleRun {
+            start: 6,
+            end: 11,
+            style_id: 2,
+        }];
+        adjust_text_runs_for_edit(&mut runs, old, new_at_start);
+        assert_eq!(shape(&runs), vec![(6, 15, 2)]);
+
+        // Insertion at the run end does not extend it.
+        let new_at_end = "HelloX world"; // insert "X" at byte 5
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 5,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, old, new_at_end);
+        assert_eq!(shape(&runs), vec![(0, 5, 1)]);
+
+        // Insertion at the very start shifts a run that starts after the insertion point right.
+        let mut runs = vec![TextStyleRun {
+            start: 1,
+            end: 3,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "abc", "xabc");
+        assert_eq!(shape(&runs), vec![(2, 4, 1)]);
+        // A run starting exactly at the insertion point (byte 0) expands to include the new text.
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 3,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "abc", "xabc");
+        assert_eq!(shape(&runs), vec![(0, 4, 1)]);
+
+        // Insertion inside a run covering the whole text expands it.
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 11,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, old, new);
+        assert_eq!(shape(&runs), vec![(0, 15, 1)]);
+
+        // --- Deletions ---
+        // Delete a whole run at the end.
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 6,
+                end: 11,
+                style_id: 2,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "Hello ");
+        assert_eq!(shape(&runs), vec![(0, 5, 1)]);
+
+        // Delete a prefix: remaining run shifts left.
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 6,
+                end: 11,
+                style_id: 2,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "world");
+        assert_eq!(shape(&runs), vec![(0, 5, 2)]);
+
+        // Delete inside a run: run shrinks.
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 5,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "Helo world");
+        assert_eq!(shape(&runs), vec![(0, 4, 1)]);
+
+        // Delete a middle run between two same-style runs: they merge.
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 3,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 3,
+                end: 6,
+                style_id: 2,
+            },
+            TextStyleRun {
+                start: 6,
+                end: 9,
+                style_id: 1,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, "AAABBBCCC", "AAACCC");
+        assert_eq!(shape(&runs), vec![(0, 6, 1)]);
+
+        // Delete spanning partial runs: earlier run clips to its prefix, later run clips to its suffix.
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 4,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 5,
+                end: 9,
+                style_id: 2,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, "AAABBBCCC", "AACC");
+        assert_eq!(shape(&runs), vec![(0, 2, 1), (2, 4, 2)]);
+
+        // Runs entirely inside the deleted region are dropped; a spanning run keeps the style over
+        // the surviving text.
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 2,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 3,
+                end: 5,
+                style_id: 2,
+            },
+            TextStyleRun {
+                start: 6,
+                end: 9,
+                style_id: 3,
+            },
+            TextStyleRun {
+                start: 0,
+                end: 9,
+                style_id: 3,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, "AAABBBCCC", "AAACCC");
+        assert_eq!(shape(&runs), vec![(0, 6, 3)]);
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 9,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "AAABBBCCC", "AAACCC");
+        assert_eq!(shape(&runs), vec![(0, 6, 1)]);
+
+        // --- Replacements ---
+        // Same-length replacement: a run covering the whole replaced range keeps its style.
+        let mut runs = vec![TextStyleRun {
+            start: 6,
+            end: 11,
+            style_id: 2,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "Hello there");
+        assert_eq!(shape(&runs), vec![(6, 11, 2)]);
+
+        // Longer replacement: the run expands to cover the inserted text.
+        let mut runs = vec![TextStyleRun {
+            start: 6,
+            end: 11,
+            style_id: 2,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "Hello big world");
+        assert_eq!(shape(&runs), vec![(6, 15, 2)]);
+
+        // Shorter replacement: "Hello world" -> "Hi" shares the prefix "H", so the first run is
+        // clipped to that unchanged prefix, the second run (inside the replaced range) is dropped,
+        // and a run spanning the whole original text keeps its style over the replacement.
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 6,
+                end: 11,
+                style_id: 2,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "Hi");
+        assert_eq!(shape(&runs), vec![(0, 1, 1)]);
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 11,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "Hi");
+        assert_eq!(shape(&runs), vec![(0, 2, 1)]);
+        // With no common prefix/suffix the runs covering only the replaced text are fully dropped.
+        let mut runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 6,
+                end: 11,
+                style_id: 2,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "Bye");
+        assert!(runs.is_empty());
+
+        // Partial overlaps are clipped to the untouched parts.
+        let mut runs = vec![TextStyleRun {
+            start: 0,
+            end: 8,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "Hello there");
+        assert_eq!(shape(&runs), vec![(0, 6, 1)]);
+        let mut runs = vec![TextStyleRun {
+            start: 9,
+            end: 14,
+            style_id: 3,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "Hello world!!!", "Hello there!!!");
+        assert_eq!(shape(&runs), vec![(11, 14, 3)]);
+
+        // Replacement inside a run with a length change ("aa bb cc" -> "aa BBBB cc").
+        let mut runs = vec![TextStyleRun {
+            start: 3,
+            end: 5,
+            style_id: 2,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "aa bb cc", "aa BBBB cc");
+        assert_eq!(shape(&runs), vec![(3, 7, 2)]);
+        // The common prefix/suffix diff treats "aa bb cc" -> "aa bbbb cc" as inserting "bb" at
+        // the end of the run; insertion at a run's end does not extend it.
+        let mut runs = vec![TextStyleRun {
+            start: 3,
+            end: 5,
+            style_id: 2,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "aa bb cc", "aa bbbb cc");
+        assert_eq!(shape(&runs), vec![(3, 5, 2)]);
+
+        // Unicode: insert at a character boundary inside a run.
+        let old = "αβγδε";
+        let new = "αXβγδε"; // α 0..2, X 2..3, β 3..5, γ 5..7, δ 7..9, ε 9..11
+        let mut runs = vec![TextStyleRun {
+            start: 2,
+            end: 6,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, old, new);
+        assert_eq!(shape(&runs), vec![(2, 7, 1)]);
+        assert_eq!(&new[2..7], "Xβγ");
+
+        // Unicode: replace an emoji with another multi-byte character.
+        let old = "aé😀b";
+        let new = "aé★b";
+        let mut runs = vec![TextStyleRun {
+            start: 1,
+            end: 7,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, old, new);
+        assert_eq!(shape(&runs), vec![(1, 6, 1)]);
+        assert_eq!(&new[1..6], "é★");
+
+        // Mid-character run boundaries are snapped to character boundaries.
+        let mut runs = vec![TextStyleRun {
+            start: 1,
+            end: 3,
+            style_id: 1,
+        }];
+        adjust_text_runs_for_edit(&mut runs, "αβ", "xαβ");
+        assert_eq!(shape(&runs), vec![(1, 3, 1)]);
+
+        // No text change still normalizes (last-wins overlaps, adjacent same-style merge).
+        let mut runs = vec![
+            TextStyleRun {
+                start: 6,
+                end: 11,
+                style_id: 2,
+            },
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 3,
+                end: 8,
+                style_id: 2,
+            },
+        ];
+        adjust_text_runs_for_edit(&mut runs, "Hello world", "Hello world");
+        assert_eq!(shape(&runs), vec![(0, 3, 1), (3, 11, 2)]);
+    }
+
+    #[test]
+    fn v16_resolve_text_runs_covers_text_with_base_and_styles() {
+        let base = TextStyle {
+            font_size: 14.0,
+            color: [10, 20, 30, 255],
+            align: HorizontalAlign::Center,
+            line_height_factor: 1.4,
+            ..Default::default()
+        };
+        let styles = vec![
+            char_style(
+                1,
+                "Strong",
+                CharacterStyleOverrides {
+                    bold: Some(true),
+                    color: Some([200, 10, 10, 255]),
+                    font_family: Some("Georgia".to_string()),
+                    ..Default::default()
+                },
+            ),
+            char_style(
+                2,
+                "Italic",
+                CharacterStyleOverrides {
+                    italic: Some(true),
+                    font_size: Some(20.0),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let text = "Hello world";
+        let runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 6,
+                end: 11,
+                style_id: 2,
+            },
+        ];
+        let resolved = resolve_text_runs(text, &base, &runs, &styles);
+        assert_eq!(resolved.len(), 3);
+        assert_eq!((resolved[0].0, resolved[0].1), (0, 5));
+        assert!(resolved[0].2.bold);
+        assert_eq!(resolved[0].2.color, [200, 10, 10, 255]);
+        assert_eq!(resolved[0].2.font_family, "Georgia");
+        assert_eq!(resolved[0].2.align, HorizontalAlign::Center);
+        assert_eq!((resolved[1].0, resolved[1].1), (5, 6));
+        assert!(!resolved[1].2.bold);
+        assert_eq!(resolved[1].2.color, [10, 20, 30, 255]);
+        assert_eq!(resolved[1].2.font_size, 14.0);
+        assert_eq!(resolved[1].2.font_family, "Segoe UI");
+        assert_eq!((resolved[2].0, resolved[2].1), (6, 11));
+        assert!(resolved[2].2.italic);
+        assert_eq!(resolved[2].2.font_size, 20.0);
+        assert_eq!(resolved[2].2.line_height_factor, 1.4);
+        let mut cursor = 0usize;
+        for (start, end, _) in &resolved {
+            assert_eq!(*start, cursor);
+            cursor = *end;
+        }
+        assert_eq!(cursor, text.len());
+
+        // Overlaps are last-wins; missing styles fall back to base; out-of-bounds is clipped.
+        let runs = vec![
+            TextStyleRun {
+                start: 0,
+                end: 8,
+                style_id: 1,
+            },
+            TextStyleRun {
+                start: 4,
+                end: 11,
+                style_id: 2,
+            },
+            TextStyleRun {
+                start: 0,
+                end: 3,
+                style_id: 42,
+            },
+            TextStyleRun {
+                start: 0,
+                end: 99,
+                style_id: 1,
+            },
+        ];
+        let resolved = resolve_text_runs(text, &base, &runs, &styles);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!((resolved[0].0, resolved[0].1), (0, 11));
+        assert!(resolved[0].2.bold);
+        assert!(!resolved[0].2.italic);
+
+        // Missing and duplicate style ids: first definition wins; missing ranges use the base style.
+        let duplicate_styles = vec![
+            char_style(
+                1,
+                "First",
+                CharacterStyleOverrides {
+                    bold: Some(true),
+                    ..Default::default()
+                },
+            ),
+            char_style(
+                1,
+                "Second",
+                CharacterStyleOverrides {
+                    italic: Some(true),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let resolved = resolve_text_runs(
+            "abc",
+            &base,
+            &[
+                TextStyleRun {
+                    start: 0,
+                    end: 2,
+                    style_id: 1,
+                },
+                TextStyleRun {
+                    start: 2,
+                    end: 3,
+                    style_id: 7,
+                },
+            ],
+            &duplicate_styles,
+        );
+        assert_eq!(resolved.len(), 2);
+        assert!(resolved[0].2.bold);
+        assert!(!resolved[0].2.italic);
+        assert!(!resolved[1].2.bold);
+        assert_eq!(resolved[1].2.font_size, base.font_size);
+
+        // Mid-character run offsets snap to character boundaries.
+        let greek = "αβγ";
+        let resolved = resolve_text_runs(
+            greek,
+            &base,
+            &[TextStyleRun {
+                start: 1,
+                end: 5,
+                style_id: 2,
+            }],
+            &styles,
+        );
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|(start, end, _)| (*start, *end))
+                .collect::<Vec<_>>(),
+            vec![(0, 4), (4, 6)]
+        );
+        assert!(resolved[0].2.italic);
+
+        // Empty text yields no ranges; no runs yields one base range.
+        assert!(resolve_text_runs("", &base, &runs, &styles).is_empty());
+        let resolved = resolve_text_runs("abc", &base, &[], &styles);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!((resolved[0].0, resolved[0].1), (0, 3));
+        assert_eq!(resolved[0].2.font_size, 14.0);
+    }
+
+    #[test]
+    fn v16_repair_normalizes_runs_and_clears_missing_refs() {
+        let mut doc = blank_doc();
+        let text_style_id = doc.upsert_text_style("Body", &TextStyle::default());
+        let emph_id = doc.upsert_character_style(
+            "Emphasis",
+            &CharacterStyleOverrides {
+                italic: Some(true),
+                ..Default::default()
+            },
+        );
+        let strong_id = doc.upsert_character_style(
+            "Strong",
+            &CharacterStyleOverrides {
+                bold: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!((text_style_id, emph_id, strong_id), (1, 1, 2));
+
+        // Frame A: overlapping / unsorted / out-of-bounds / missing-style / empty runs + valid link.
+        let mut frame_a = text_element(1, "Hello world", 200.0, 80.0);
+        set_frame_extras(
+            &mut frame_a,
+            Some(text_style_id),
+            vec![
+                TextStyleRun {
+                    start: 6,
+                    end: 11,
+                    style_id: strong_id,
+                },
+                TextStyleRun {
+                    start: 0,
+                    end: 5,
+                    style_id: emph_id,
+                },
+                TextStyleRun {
+                    start: 3,
+                    end: 8,
+                    style_id: strong_id,
+                },
+                TextStyleRun {
+                    start: 0,
+                    end: 100,
+                    style_id: 999,
+                },
+                TextStyleRun {
+                    start: 0,
+                    end: 2,
+                    style_id: emph_id,
+                },
+                TextStyleRun {
+                    start: 4,
+                    end: 4,
+                    style_id: emph_id,
+                },
+            ],
+            false,
+            None,
+            None,
+        );
+        doc.pages[0].elements.insert(1, frame_a);
+        // Frame B: mid-character run offsets on a multi-byte text.
+        let mut frame_b = text_element(2, "αβγ", 200.0, 80.0);
+        set_frame_extras(
+            &mut frame_b,
+            Some(999),
+            vec![TextStyleRun {
+                start: 1,
+                end: 5,
+                style_id: strong_id,
+            }],
+            false,
+            None,
+            None,
+        );
+        doc.pages[0].elements.insert(2, frame_b);
+        // Frame C: only missing-style runs.
+        let mut frame_c = text_element(3, "Hello", 200.0, 80.0);
+        set_frame_extras(
+            &mut frame_c,
+            Some(0),
+            vec![TextStyleRun {
+                start: 0,
+                end: 4,
+                style_id: 999,
+            }],
+            false,
+            None,
+            None,
+        );
+        doc.pages[0].elements.insert(3, frame_c);
+        // Master frame with a missing paragraph link.
+        let mut master_frame = text_element(10, "Master text", 200.0, 60.0);
+        set_frame_extras(
+            &mut master_frame,
+            Some(999),
+            vec![TextStyleRun {
+                start: 0,
+                end: 6,
+                style_id: emph_id,
+            }],
+            false,
+            None,
+            None,
+        );
+        doc.master_page.elements.insert(10, master_frame);
+
+        // Broken runs are rejected before repair.
+        assert!(doc.validate_for_save().is_err());
+        doc.repair_loaded_document().unwrap();
+        assert!(doc.validate_for_save().is_ok());
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&1])),
+            vec![(0, 3, emph_id), (3, 11, strong_id)]
+        );
+        assert_eq!(
+            runs_shape(frame_runs(&doc.pages[0].elements[&2])),
+            vec![(0, 4, strong_id)]
+        );
+        assert!(frame_runs(&doc.pages[0].elements[&3]).is_empty());
+        assert_eq!(paragraph_of(&doc, 1), Some(text_style_id));
+        assert_eq!(paragraph_of(&doc, 2), None);
+        assert_eq!(paragraph_of(&doc, 3), None);
+        assert_eq!(paragraph_of_master(&doc, 10), None);
+        assert_eq!(
+            runs_shape(frame_runs(&doc.master_page.elements[&10])),
+            vec![(0, 6, emph_id)]
+        );
+
+        // Repair is idempotent.
+        let snapshot = serde_json::to_value(&doc.pages).unwrap();
+        let master_snapshot = serde_json::to_value(&doc.master_page).unwrap();
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(serde_json::to_value(&doc.pages).unwrap(), snapshot);
+        assert_eq!(
+            serde_json::to_value(&doc.master_page).unwrap(),
+            master_snapshot
+        );
+    }
+
+    #[test]
+    fn v16_flow_chains_validate_repair_and_break_cycles() {
+        // Valid chain on a page: head (text) -> continuation -> continuation, different sizes.
+        let mut doc = blank_doc();
+        let mut head = text_element(1, "Hello flow", 200.0, 80.0);
+        set_frame_flow(&mut head, None, Some(2));
+        let mut cont = text_element(2, "", 150.0, 40.0);
+        set_frame_flow(&mut cont, Some(1), Some(3));
+        let mut tail = text_element(3, "", 180.0, 60.0);
+        set_frame_flow(&mut tail, Some(2), None);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[0].elements.insert(2, cont);
+        doc.pages[0].elements.insert(3, tail);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+        doc.repair_loaded_document().unwrap();
+        assert!(doc.validate_for_save().is_ok());
+        assert_eq!(flow_of(&doc, 1), (None, Some(2)));
+        assert_eq!(flow_of(&doc, 2), (Some(1), Some(3)));
+        assert_eq!(flow_of(&doc, 3), (Some(2), None));
+
+        // Master page chain uses the same rules in its own container.
+        let mut master_head = text_element(10, "Master head", 200.0, 80.0);
+        set_frame_flow(&mut master_head, None, Some(11));
+        doc.master_page.elements.insert(10, master_head);
+        let mut master_cont = text_element(11, "", 200.0, 40.0);
+        set_frame_flow(&mut master_cont, Some(10), None);
+        doc.master_page.elements.insert(11, master_cont);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+        doc.repair_loaded_document().unwrap();
+        assert!(doc.validate_for_save().is_ok());
+        match &doc.master_page.elements[&10].payload {
+            ElementPayload::TextFrame {
+                flow_prev,
+                flow_next,
+                ..
+            } => assert_eq!((*flow_prev, *flow_next), (None, Some(11))),
+            _ => panic!("expected text frame"),
+        }
+        match &doc.master_page.elements[&11].payload {
+            ElementPayload::TextFrame {
+                flow_prev,
+                flow_next,
+                ..
+            } => assert_eq!((*flow_prev, *flow_next), (Some(10), None)),
+            _ => panic!("expected text frame"),
+        }
+
+        // Repair clears invalid links and continuation text/runs; unlinked frames keep their text.
+        let mut doc = doc_with_pages(2);
+        doc.character_styles = vec![char_style(
+            1,
+            "Em",
+            CharacterStyleOverrides {
+                bold: Some(true),
+                ..Default::default()
+            },
+        )];
+        let mut head = text_element(1, "Hello flow", 200.0, 80.0);
+        set_frame_extras(&mut head, None, Vec::new(), false, None, Some(2));
+        doc.pages[0].elements.insert(1, head);
+        let mut cont = text_element(2, "stray text", 150.0, 40.0);
+        set_frame_extras(
+            &mut cont,
+            None,
+            vec![TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            }],
+            false,
+            Some(1),
+            None,
+        );
+        doc.pages[0].elements.insert(2, cont);
+        // Dangling prev.
+        let mut dangling = text_element(3, "keep me", 150.0, 40.0);
+        set_frame_flow(&mut dangling, Some(99), None);
+        doc.pages[0].elements.insert(3, dangling);
+        // Target is a non-text element.
+        doc.pages[0]
+            .elements
+            .insert(4, rectangle_element(4, 0.0, 0.0, 10.0, 10.0, 0.0));
+        let mut to_shape = text_element(5, "point at shape", 150.0, 40.0);
+        set_frame_flow(&mut to_shape, Some(4), None);
+        doc.pages[0].elements.insert(5, to_shape);
+        // Self link.
+        let mut selfish = text_element(6, "self", 150.0, 40.0);
+        set_frame_flow(&mut selfish, Some(6), Some(6));
+        doc.pages[0].elements.insert(6, selfish);
+        // One-sided link (7.next = 8 but 8.prev = None).
+        let mut one_sided = text_element(7, "one sided", 150.0, 40.0);
+        set_frame_flow(&mut one_sided, None, Some(8));
+        doc.pages[0].elements.insert(7, one_sided);
+        let mut one_sided_target = text_element(8, "target text", 150.0, 40.0);
+        set_frame_flow(&mut one_sided_target, None, None);
+        doc.pages[0].elements.insert(8, one_sided_target);
+        // Cross-container link: page-0 frame 9 <-> page-1 frame 20.
+        let mut cross = text_element(9, "cross", 150.0, 40.0);
+        set_frame_flow(&mut cross, None, Some(20));
+        doc.pages[0].elements.insert(9, cross);
+        let mut other_page = text_element(20, "other page text", 150.0, 40.0);
+        set_frame_flow(&mut other_page, Some(9), None);
+        doc.pages[1].elements.insert(20, other_page);
+        assert!(doc.validate_for_save().is_err());
+
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(flow_of(&doc, 1), (None, Some(2)));
+        assert_eq!(flow_of(&doc, 2), (Some(1), None));
+        assert_eq!(text_of(&doc, 2), "", "continuation text is cleared");
+        assert!(
+            frame_runs(&doc.pages[0].elements[&2]).is_empty(),
+            "continuation runs are cleared"
+        );
+        assert_eq!(text_of(&doc, 1), "Hello flow");
+        assert_eq!(flow_of(&doc, 3), (None, None));
+        assert_eq!(text_of(&doc, 3), "keep me");
+        assert_eq!(flow_of(&doc, 5), (None, None));
+        assert_eq!(text_of(&doc, 5), "point at shape");
+        assert_eq!(flow_of(&doc, 6), (None, None));
+        assert_eq!(text_of(&doc, 6), "self");
+        assert_eq!(flow_of(&doc, 7), (None, None));
+        assert_eq!(flow_of(&doc, 8), (None, None));
+        assert_eq!(text_of(&doc, 8), "target text");
+        assert_eq!(flow_of(&doc, 9), (None, None));
+        match &doc.pages[1].elements[&20].payload {
+            ElementPayload::TextFrame {
+                text,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(*flow_prev, None);
+                assert_eq!(*flow_next, None);
+                assert_eq!(text, "other page text");
+            }
+            _ => panic!("expected text frame"),
+        }
+        assert!(doc.validate_for_save().is_ok());
+
+        // Cycle: 1 -> 2 -> 3 -> 1. Repair breaks the outgoing edge of the highest-ID frame (3),
+        // leaving 1 as the head and 2/3 as continuations whose stray text is cleared.
+        let mut doc = blank_doc();
+        for id in [1u64, 2, 3] {
+            let text = if id == 1 { "cycle head" } else { "cycle stray" };
+            doc.pages[0]
+                .elements
+                .insert(id, text_element(id, text, 150.0, 40.0));
+        }
+        set_frame_flow(doc.pages[0].elements.get_mut(&1).unwrap(), Some(3), Some(2));
+        set_frame_flow(doc.pages[0].elements.get_mut(&2).unwrap(), Some(1), Some(3));
+        set_frame_flow(doc.pages[0].elements.get_mut(&3).unwrap(), Some(2), Some(1));
+        sync_next_element_id(&mut doc);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("cycle"), "unexpected error: {err}");
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(flow_of(&doc, 1), (None, Some(2)));
+        assert_eq!(flow_of(&doc, 2), (Some(1), Some(3)));
+        assert_eq!(flow_of(&doc, 3), (Some(2), None));
+        assert_eq!(text_of(&doc, 1), "cycle head");
+        assert_eq!(text_of(&doc, 2), "");
+        assert_eq!(text_of(&doc, 3), "");
+        assert!(doc.validate_for_save().is_ok());
+
+        // Validation errors before repair: non-empty continuation, inconsistent link, self link,
+        // dangling / non-text / cross-page links.
+        let mut doc = blank_doc();
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "head", 100.0, 40.0));
+        let mut cont = text_element(2, "should be empty", 100.0, 40.0);
+        set_frame_flow(&mut cont, Some(1), None);
+        set_frame_flow(doc.pages[0].elements.get_mut(&1).unwrap(), None, Some(2));
+        doc.pages[0].elements.insert(2, cont);
+        sync_next_element_id(&mut doc);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("empty text"), "unexpected error: {err}");
+
+        let mut doc = blank_doc();
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "head", 100.0, 40.0));
+        doc.pages[0]
+            .elements
+            .insert(2, text_element(2, "", 100.0, 40.0));
+        set_frame_flow(doc.pages[0].elements.get_mut(&1).unwrap(), None, Some(2));
+        sync_next_element_id(&mut doc);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(
+            err.contains("mutually consistent"),
+            "unexpected error: {err}"
+        );
+
+        let mut doc = blank_doc();
+        let mut selfish = text_element(1, "self", 100.0, 40.0);
+        set_frame_flow(&mut selfish, Some(1), Some(1));
+        doc.pages[0].elements.insert(1, selfish);
+        sync_next_element_id(&mut doc);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("itself"), "unexpected error: {err}");
+
+        let mut doc = doc_with_pages(2);
+        let mut dangling = text_element(1, "dangling", 100.0, 40.0);
+        set_frame_flow(&mut dangling, Some(99), None);
+        doc.pages[0].elements.insert(1, dangling);
+        doc.pages[0]
+            .elements
+            .insert(2, rectangle_element(2, 0.0, 0.0, 10.0, 10.0, 0.0));
+        let mut to_shape = text_element(3, "shape target", 100.0, 40.0);
+        set_frame_flow(&mut to_shape, Some(2), None);
+        doc.pages[0].elements.insert(3, to_shape);
+        doc.pages[1]
+            .elements
+            .insert(20, text_element(20, "other page", 100.0, 40.0));
+        let mut cross = text_element(4, "cross", 100.0, 40.0);
+        set_frame_flow(&mut cross, None, Some(20));
+        doc.pages[0].elements.insert(4, cross);
+        sync_next_element_id(&mut doc);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("same page/master"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn v16_paragraph_style_links_repair_validate_and_delete() {
+        let mut doc = blank_doc();
+        let body_id = doc.upsert_text_style("Body", &heading_style());
+        let mut frame = text_element(1, "Body text", 200.0, 60.0);
+        set_frame_extras(&mut frame, Some(body_id), Vec::new(), false, None, None);
+        doc.pages[0].elements.insert(1, frame);
+        let mut master_frame = text_element(10, "Master text", 200.0, 60.0);
+        set_frame_extras(
+            &mut master_frame,
+            Some(body_id),
+            Vec::new(),
+            false,
+            None,
+            None,
+        );
+        doc.master_page.elements.insert(10, master_frame);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_ok());
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(paragraph_of(&doc, 1), Some(body_id));
+        assert_eq!(paragraph_of_master(&doc, 10), Some(body_id));
+
+        // Missing/zero links: validation rejects, repair clears (page and master).
+        let mut doc = blank_doc();
+        let mut bad = text_element(1, "Bad link", 200.0, 60.0);
+        set_frame_extras(&mut bad, Some(42), Vec::new(), false, None, None);
+        doc.pages[0].elements.insert(1, bad);
+        let mut zero = text_element(2, "Zero link", 200.0, 60.0);
+        set_frame_extras(&mut zero, Some(0), Vec::new(), false, None, None);
+        doc.pages[0].elements.insert(2, zero);
+        let mut master_bad = text_element(10, "Master bad", 200.0, 60.0);
+        set_frame_extras(&mut master_bad, Some(42), Vec::new(), false, None, None);
+        doc.master_page.elements.insert(10, master_bad);
+        sync_next_element_id(&mut doc);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("paragraph_style_id"), "unexpected: {err}");
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(paragraph_of(&doc, 1), None);
+        assert_eq!(paragraph_of(&doc, 2), None);
+        assert_eq!(paragraph_of_master(&doc, 10), None);
+        assert!(doc.validate_for_save().is_ok());
+
+        // Deleting a paragraph style unlinks frames on pages and master; explicit TextStyle stays.
+        let mut doc = blank_doc();
+        let style_id = doc.upsert_text_style("Body", &heading_style());
+        let mut frame = text_element(1, "Body text", 200.0, 60.0);
+        if let ElementPayload::TextFrame { style, .. } = &mut frame.payload {
+            *style = heading_style(); // the app applies the paragraph style and sets the link
+        }
+        set_frame_extras(&mut frame, Some(style_id), Vec::new(), false, None, None);
+        doc.pages[0].elements.insert(1, frame);
+        let mut master_frame = text_element(10, "Master text", 200.0, 60.0);
+        set_frame_extras(
+            &mut master_frame,
+            Some(style_id),
+            Vec::new(),
+            false,
+            None,
+            None,
+        );
+        doc.master_page.elements.insert(10, master_frame);
+        sync_next_element_id(&mut doc);
+        assert!(doc.delete_text_style(style_id));
+        assert!(!doc.delete_text_style(style_id));
+        assert_eq!(paragraph_of(&doc, 1), None);
+        assert_eq!(paragraph_of_master(&doc, 10), None);
+        assert!(doc.validate_for_save().is_ok());
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame { style, .. } => assert_eq!(style.font_size, 24.0),
+            _ => panic!("expected text frame"),
+        }
+    }
+
+    #[test]
+    fn v16_paste_sanitizers_normalize_runs_and_reconcile_style_refs() {
+        let mut target = blank_doc();
+        let body_id = target.upsert_text_style("Body", &TextStyle::default());
+        let emph_id = target.upsert_character_style(
+            "Emphasis",
+            &CharacterStyleOverrides {
+                italic: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!((body_id, emph_id), (1, 1));
+
+        // Pasted JSON: valid style refs + stale flow links. Flow links are cleared; refs kept.
+        let mut pasted = text_element(77, "Hello world", 200.0, 80.0);
+        set_frame_extras(
+            &mut pasted,
+            Some(body_id),
+            vec![TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: emph_id,
+            }],
+            true,
+            Some(1),
+            Some(2),
+        );
+        let raw = serde_json::to_string(&pasted).unwrap();
+        let parsed = target.parse_pasted_elements_json(&raw).unwrap().unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed[0].id, 77,
+            "IDs are left untouched for the caller to reassign"
+        );
+        match &parsed[0].payload {
+            ElementPayload::TextFrame {
+                paragraph_style_id,
+                runs,
+                hyphenate,
+                flow_prev,
+                flow_next,
+                ..
+            } => {
+                assert_eq!(*paragraph_style_id, Some(body_id));
+                assert_eq!(runs_shape(runs), vec![(0, 5, emph_id)]);
+                assert!(*hyphenate);
+                assert_eq!(*flow_prev, None);
+                assert_eq!(*flow_next, None);
+            }
+            _ => panic!("expected text frame"),
+        }
+
+        // Foreign style references are dropped; known ranges remain.
+        let mut foreign = text_element(78, "Hello world", 200.0, 80.0);
+        set_frame_extras(
+            &mut foreign,
+            Some(999),
+            vec![
+                TextStyleRun {
+                    start: 0,
+                    end: 5,
+                    style_id: 999,
+                },
+                TextStyleRun {
+                    start: 6,
+                    end: 11,
+                    style_id: emph_id,
+                },
+            ],
+            false,
+            None,
+            None,
+        );
+        let parsed = target
+            .parse_pasted_elements_json(&serde_json::to_string(&foreign).unwrap())
+            .unwrap()
+            .unwrap();
+        match &parsed[0].payload {
+            ElementPayload::TextFrame {
+                paragraph_style_id,
+                runs,
+                ..
+            } => {
+                assert_eq!(*paragraph_style_id, None);
+                assert_eq!(runs_shape(runs), vec![(6, 11, emph_id)]);
+            }
+            _ => panic!("expected text frame"),
+        }
+
+        // A missing style must not win an overlap over a valid style: references are reconciled
+        // before structural clamping resolves overlapping ranges.
+        let mut overlap = text_element(79, "Hello world", 200.0, 80.0);
+        set_frame_extras(
+            &mut overlap,
+            None,
+            vec![
+                TextStyleRun {
+                    start: 0,
+                    end: 5,
+                    style_id: emph_id,
+                },
+                TextStyleRun {
+                    start: 0,
+                    end: 5,
+                    style_id: 999,
+                },
+            ],
+            false,
+            None,
+            None,
+        );
+        let parsed = target
+            .parse_pasted_elements_json(&serde_json::to_string(&overlap).unwrap())
+            .unwrap()
+            .unwrap();
+        match &parsed[0].payload {
+            ElementPayload::TextFrame { runs, .. } => {
+                assert_eq!(runs_shape(runs), vec![(0, 5, emph_id)]);
+            }
+            _ => panic!("expected text frame"),
+        }
+
+        // Standalone sanitizer normalizes unsorted/overlapping/mid-character runs and clears flow
+        // links, but cannot know target-document styles.
+        let mut raw_frame = text_element(0, "αβ", 100.0, 40.0);
+        set_frame_extras(
+            &mut raw_frame,
+            Some(5),
+            vec![
+                TextStyleRun {
+                    start: 3,
+                    end: 4,
+                    style_id: 2,
+                },
+                TextStyleRun {
+                    start: 1,
+                    end: 3,
+                    style_id: 1,
+                },
+                TextStyleRun {
+                    start: 0,
+                    end: 2,
+                    style_id: 2,
+                },
+            ],
+            false,
+            Some(7),
+            Some(8),
+        );
+        let mut clean = sanitize_pasted_element(raw_frame).unwrap();
+        match &clean.payload {
+            ElementPayload::TextFrame {
+                runs,
+                flow_prev,
+                flow_next,
+                paragraph_style_id,
+                ..
+            } => {
+                // "αβ" is 4 bytes (boundaries 0, 2, 4): 3..4 -> 2..4, 1..3 -> 0..2; last-wins
+                // leaves both halves with style 2, which then merge.
+                assert_eq!(runs_shape(runs), vec![(0, 4, 2)]);
+                assert_eq!(*flow_prev, None);
+                assert_eq!(*flow_next, None);
+                assert_eq!(*paragraph_style_id, Some(5));
+            }
+            _ => panic!("expected text frame"),
+        }
+
+        // Reconcile against the target document before inserting: unknown paragraph/character
+        // references are dropped so the saved document stays valid.
+        clean.id = 50;
+        target.sanitize_text_style_references_in_element(&mut clean);
+        match &clean.payload {
+            ElementPayload::TextFrame {
+                runs,
+                paragraph_style_id,
+                ..
+            } => {
+                assert_eq!(*paragraph_style_id, None);
+                assert!(runs.is_empty());
+            }
+            _ => panic!("expected text frame"),
+        }
+        target.next_element_id = 51;
+        target.pages[0].elements.insert(50, clean);
+        assert!(target.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn v16_templates_initialize_character_styles_and_validate() {
+        for (label, mut doc) in [
+            ("blank", blank_doc()),
+            ("brochure", PublisherDocument::create_brochure_template()),
+            ("tent card", PublisherDocument::create_tent_card_flyer()),
+            (
+                "business card",
+                PublisherDocument::create_business_card_matrix(),
+            ),
+            ("decal", PublisherDocument::create_decal_template()),
+        ] {
+            assert!(
+                doc.character_styles.is_empty(),
+                "{label}: character styles must start empty"
+            );
+            assert_eq!(doc.next_character_style_id(), 1, "{label}");
+            doc.repair_loaded_document().unwrap();
+            assert!(
+                doc.validate_for_save().is_ok(),
+                "{label}: template must validate after repair"
+            );
+            let value: serde_json::Value =
+                serde_json::from_str(&doc.content_json(&PrintSetupSettings::default())).unwrap();
+            assert_eq!(
+                value["character_styles"],
+                serde_json::json!([]),
+                "{label}: content_json must include character_styles"
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // v1.6 table model additions: merged cells + per-cell formats
+    // ------------------------------------------------------------------
+
+    fn merge(
+        row: usize,
+        col: usize,
+        row_span: usize,
+        col_span: usize,
+    ) -> crate::table_ops::MergedCell {
+        crate::table_ops::MergedCell {
+            row,
+            col,
+            row_span,
+            col_span,
+        }
+    }
+
+    fn cell_format(
+        row: usize,
+        col: usize,
+        format: crate::table_ops::TableCellFormat,
+    ) -> crate::table_ops::TableCellFormatEntry {
+        crate::table_ops::TableCellFormatEntry { row, col, format }
+    }
+
+    fn bold_format() -> crate::table_ops::TableCellFormat {
+        crate::table_ops::TableCellFormat {
+            bold: true,
+            ..Default::default()
+        }
+    }
+
+    fn italic_format() -> crate::table_ops::TableCellFormat {
+        crate::table_ops::TableCellFormat {
+            italic: true,
+            ..Default::default()
+        }
+    }
+
+    fn underline_format() -> crate::table_ops::TableCellFormat {
+        crate::table_ops::TableCellFormat {
+            underline: true,
+            ..Default::default()
+        }
+    }
+
+    /// Build a one-table document whose cells are `r{row}c{col}`; cells covered by the normalized
+    /// merges are cleared (so the document is valid apart from the supplied raw merges/formats).
+    fn table_doc(
+        rows: usize,
+        cols: usize,
+        merges: Vec<crate::table_ops::MergedCell>,
+        formats: Vec<crate::table_ops::TableCellFormatEntry>,
+    ) -> PublisherDocument {
+        let mut cells: Vec<Vec<String>> = (0..rows)
+            .map(|row| (0..cols).map(|col| format!("r{row}c{col}")).collect())
+            .collect();
+        let normalized = crate::table_ops::normalize_merges(rows, cols, &merges);
+        for (row, col) in table_merge_covered_cells(rows, cols, &normalized) {
+            cells[row][col].clear();
+        }
+        let mut elem = table_element(1, rows, cols, cells, vec![50.0; cols], vec![20.0; rows]);
+        if let ElementPayload::Table {
+            merged_cells,
+            cell_formats,
+            ..
+        } = &mut elem.payload
+        {
+            *merged_cells = merges;
+            *cell_formats = formats;
+        }
+        let mut doc = blank_doc();
+        doc.pages[0].elements.insert(1, elem);
+        sync_next_element_id(&mut doc);
+        doc
+    }
+
+    #[test]
+    fn v16_legacy_table_payload_without_merge_or_format_fields_loads() {
+        let legacy = serde_json::json!({
+            "Table": {
+                "rows": 2,
+                "cols": 2,
+                "cells": [["a", "b"], ["c", "d"]],
+                "col_widths": [50.0, 50.0],
+                "row_heights": [20.0, 20.0]
+            }
+        });
+        let payload: ElementPayload = serde_json::from_value(legacy).unwrap();
+        match payload {
+            ElementPayload::Table {
+                merged_cells,
+                cell_formats,
+                rows,
+                cols,
+                ..
+            } => {
+                assert_eq!((rows, cols), (2, 2));
+                assert!(merged_cells.is_empty());
+                assert!(cell_formats.is_empty());
+            }
+            _ => panic!("expected table"),
+        }
+
+        // A whole legacy document (table without the new fields) loads, repairs and validates.
+        let legacy_doc = serde_json::json!({
+            "pages": [{"id": 1, "name": "Page 1", "elements": {"1": {
+                "id": 1, "name": "Table 1", "x": 0.0, "y": 0.0, "width": 100.0, "height": 40.0,
+                "payload": {"Table": {
+                    "rows": 2, "cols": 2,
+                    "cells": [["a", "b"], ["c", "d"]],
+                    "col_widths": [50.0, 50.0],
+                    "row_heights": [20.0, 20.0]
+                }}
+            }}}],
+            "master_page": {"id": 0, "name": "Master", "elements": {}}
+        });
+        let mut doc: PublisherDocument = serde_json::from_value(legacy_doc).unwrap();
+        doc.repair_loaded_document().unwrap();
+        assert!(doc.validate_for_save().is_ok());
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::Table {
+                merged_cells,
+                cell_formats,
+                cells,
+                ..
+            } => {
+                assert!(merged_cells.is_empty());
+                assert!(cell_formats.is_empty());
+                assert_eq!(cells[0][0], "a");
+            }
+            _ => panic!("expected table"),
+        }
+    }
+
+    #[test]
+    fn v16_table_merges_and_formats_roundtrip_and_content_json() {
+        let doc = table_doc(
+            3,
+            3,
+            vec![merge(0, 0, 2, 3), merge(2, 0, 1, 2)],
+            vec![
+                cell_format(0, 0, bold_format()),
+                cell_format(2, 2, italic_format()),
+            ],
+        );
+        assert!(doc.validate_for_save().is_ok());
+
+        let json = serde_json::to_string(&doc).unwrap();
+        let mut loaded: PublisherDocument = serde_json::from_str(&json).unwrap();
+        loaded.repair_loaded_document().unwrap();
+        assert!(loaded.validate_for_save().is_ok());
+        let original = serde_json::to_value(&doc).unwrap();
+        let roundtripped = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(roundtripped["pages"], original["pages"]);
+        match &loaded.pages[0].elements[&1].payload {
+            ElementPayload::Table {
+                merged_cells,
+                cell_formats,
+                ..
+            } => {
+                assert_eq!(merged_cells, &vec![merge(0, 0, 2, 3), merge(2, 0, 1, 2)]);
+                assert_eq!(
+                    cell_formats,
+                    &vec![
+                        cell_format(0, 0, bold_format()),
+                        cell_format(2, 2, italic_format())
+                    ]
+                );
+            }
+            _ => panic!("expected table"),
+        }
+
+        // content_json includes merged_cells and cell_formats; changing either dirties it.
+        let settings = PrintSetupSettings::default();
+        let baseline = doc.content_json(&settings);
+        let value: serde_json::Value = serde_json::from_str(&baseline).unwrap();
+        let payload = &value["pages"][0]["elements"]["1"]["payload"]["Table"];
+        assert_eq!(
+            payload["merged_cells"],
+            serde_json::json!([
+                {"row": 0, "col": 0, "row_span": 2, "col_span": 3},
+                {"row": 2, "col": 0, "row_span": 1, "col_span": 2}
+            ])
+        );
+        assert_eq!(payload["cell_formats"][0]["row"], 0);
+        assert_eq!(payload["cell_formats"][0]["col"], 0);
+        assert_eq!(payload["cell_formats"][0]["format"]["bold"], true);
+        assert_eq!(payload["cell_formats"][1]["row"], 2);
+        assert_eq!(payload["cell_formats"][1]["col"], 2);
+        assert_eq!(payload["cell_formats"][1]["format"]["italic"], true);
+
+        let mut changed = doc.clone();
+        if let ElementPayload::Table { merged_cells, .. } =
+            &mut changed.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            merged_cells.clear();
+        }
+        assert_ne!(changed.content_json(&settings), baseline);
+        let mut changed = doc.clone();
+        if let ElementPayload::Table { cell_formats, .. } =
+            &mut changed.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            cell_formats.clear();
+        }
+        assert_ne!(changed.content_json(&settings), baseline);
+    }
+
+    #[test]
+    fn v16_repair_normalizes_table_merges_formats_and_clears_covered_cells() {
+        let mut doc = blank_doc();
+        let cells: Vec<Vec<String>> = (0..3)
+            .map(|row| (0..3).map(|col| format!("r{row}c{col}")).collect())
+            .collect();
+        let mut elem = table_element(1, 3, 3, cells, vec![50.0; 3], vec![20.0; 3]);
+        if let ElementPayload::Table {
+            merged_cells,
+            cell_formats,
+            ..
+        } = &mut elem.payload
+        {
+            *merged_cells = vec![
+                merge(0, 0, 2, 2),
+                merge(0, 0, 2, 3), // larger area wins over the 2x2 above
+                merge(2, 2, 5, 5), // clamps to 1x1 -> dropped
+                merge(1, 1, 1, 1), // 1x1 -> dropped
+                merge(2, 0, 1, 2),
+            ];
+            *cell_formats = vec![
+                cell_format(2, 2, bold_format()),
+                cell_format(0, 0, bold_format()),
+                cell_format(0, 1, italic_format()), // covered -> dropped
+                cell_format(1, 1, underline_format()), // covered -> dropped
+                cell_format(1, 2, italic_format()), // covered -> dropped
+                cell_format(2, 0, crate::table_ops::TableCellFormat::default()), // default -> dropped
+                cell_format(2, 2, italic_format()), // duplicate last-wins
+                cell_format(9, 9, bold_format()),   // out of bounds -> dropped
+            ];
+        }
+        doc.pages[0].elements.insert(1, elem);
+        sync_next_element_id(&mut doc);
+        assert!(doc.validate_for_save().is_err());
+        doc.repair_loaded_document().unwrap();
+        assert!(doc.validate_for_save().is_ok());
+        match &doc.pages[0].elements[&1].payload {
+            ElementPayload::Table {
+                merged_cells,
+                cell_formats,
+                cells,
+                ..
+            } => {
+                assert_eq!(merged_cells, &vec![merge(0, 0, 2, 3), merge(2, 0, 1, 2)]);
+                assert_eq!(
+                    cell_formats,
+                    &vec![
+                        cell_format(0, 0, bold_format()),
+                        cell_format(2, 2, italic_format())
+                    ]
+                );
+                let expected = [["r0c0", "", ""], ["", "", ""], ["r2c0", "", "r2c2"]];
+                for (row, expected_row) in expected.iter().enumerate() {
+                    for (col, expected_text) in expected_row.iter().enumerate() {
+                        assert_eq!(
+                            cells[row][col], *expected_text,
+                            "cell ({row}, {col}) after merge repair"
+                        );
+                    }
+                }
+            }
+            _ => panic!("expected table"),
+        }
+
+        // Repair is idempotent.
+        let snapshot = serde_json::to_value(&doc.pages).unwrap();
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(serde_json::to_value(&doc.pages).unwrap(), snapshot);
+    }
+
+    #[test]
+    fn v16_table_merge_and_format_validation_rejects_broken_data() {
+        // Baseline: a valid merge/format table passes.
+        let valid = table_doc(
+            3,
+            3,
+            vec![merge(0, 0, 2, 2)],
+            vec![
+                cell_format(0, 0, bold_format()),
+                cell_format(2, 2, italic_format()),
+            ],
+        );
+        assert!(valid.validate_for_save().is_ok());
+
+        // Overlapping merges.
+        let doc = table_doc(3, 3, vec![merge(0, 0, 2, 2), merge(1, 1, 2, 2)], vec![]);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("overlap"), "unexpected error: {err}");
+
+        // Origin outside the table.
+        let doc = table_doc(3, 3, vec![merge(3, 0, 2, 2)], vec![]);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("outside"), "unexpected error: {err}");
+
+        // Merge extending past the table edge.
+        let doc = table_doc(3, 3, vec![merge(1, 1, 3, 2)], vec![]);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("extends outside"), "unexpected error: {err}");
+
+        // Stored 1x1 merge.
+        let doc = table_doc(3, 3, vec![merge(1, 1, 1, 1)], vec![]);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("1x1"), "unexpected error: {err}");
+
+        // Non-overlapping merges stored unsorted.
+        let doc = table_doc(3, 3, vec![merge(2, 0, 1, 2), merge(0, 0, 2, 2)], vec![]);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("sorted"), "unexpected error: {err}");
+
+        // Covered cell still contains text.
+        let mut doc = table_doc(3, 3, vec![merge(0, 0, 2, 2)], vec![]);
+        if let ElementPayload::Table { cells, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            cells[0][1] = "stray".to_string();
+        }
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("must be empty"), "unexpected error: {err}");
+
+        // Format entry outside the table.
+        let doc = table_doc(3, 3, vec![], vec![cell_format(5, 0, bold_format())]);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("outside"), "unexpected error: {err}");
+
+        // Stored default format entry.
+        let doc = table_doc(
+            3,
+            3,
+            vec![],
+            vec![cell_format(
+                1,
+                1,
+                crate::table_ops::TableCellFormat::default(),
+            )],
+        );
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("default format"), "unexpected error: {err}");
+
+        // Duplicate format entries.
+        let doc = table_doc(
+            3,
+            3,
+            vec![],
+            vec![
+                cell_format(1, 1, bold_format()),
+                cell_format(1, 1, italic_format()),
+            ],
+        );
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("duplicate"), "unexpected error: {err}");
+
+        // Unsorted format entries.
+        let doc = table_doc(
+            3,
+            3,
+            vec![],
+            vec![
+                cell_format(2, 2, italic_format()),
+                cell_format(0, 0, bold_format()),
+            ],
+        );
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("not sorted"), "unexpected error: {err}");
+
+        // Format targeting a merged-away (covered) cell.
+        let doc = table_doc(
+            3,
+            3,
+            vec![merge(0, 0, 2, 2)],
+            vec![cell_format(0, 1, bold_format())],
+        );
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(
+            err.contains("covered by a merged cell"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn v16_sanitize_pasted_table_normalizes_merges_and_formats() {
+        let make_table = |rows: usize, cols: usize| {
+            let cells: Vec<Vec<String>> = (0..rows)
+                .map(|row| {
+                    (0..cols)
+                        .map(|col| format!("r{row}c{col}"))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let mut elem = table_element(1, rows, cols, cells, vec![50.0; cols], vec![20.0; rows]);
+            if let ElementPayload::Table {
+                merged_cells,
+                cell_formats,
+                ..
+            } = &mut elem.payload
+            {
+                *merged_cells = vec![merge(0, 0, 2, 2), merge(1, 1, 1, 1)];
+                *cell_formats = vec![
+                    cell_format(1, 1, bold_format()), // covered -> dropped
+                    cell_format(5, 5, bold_format()), // out of range -> dropped
+                    cell_format(0, 0, crate::table_ops::TableCellFormat::default()), // overwritten below
+                    cell_format(0, 0, italic_format()), // origin -> kept
+                ];
+            }
+            elem
+        };
+        let raw = make_table(2, 2);
+        let clean = sanitize_pasted_element(raw.clone()).unwrap();
+        let check = |payload: &ElementPayload| match payload {
+            ElementPayload::Table {
+                merged_cells,
+                cell_formats,
+                cells,
+                ..
+            } => {
+                assert_eq!(merged_cells, &vec![merge(0, 0, 2, 2)]);
+                assert_eq!(cell_formats, &vec![cell_format(0, 0, italic_format())]);
+                let expected = [["r0c0", ""], ["", ""]];
+                for (row, expected_row) in expected.iter().enumerate() {
+                    for (col, expected_text) in expected_row.iter().enumerate() {
+                        assert_eq!(cells[row][col], *expected_text);
+                    }
+                }
+            }
+            _ => panic!("expected table"),
+        };
+        check(&clean.payload);
+
+        // The document-aware paste parser normalizes too (and reconciles text-style refs).
+        let target = blank_doc();
+        let parsed = target
+            .parse_pasted_elements_json(&serde_json::to_string(&raw).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.len(), 1);
+        check(&parsed[0].payload);
     }
 }
 

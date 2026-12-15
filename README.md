@@ -1,21 +1,21 @@
-# Oxide Studio Publisher Pro 1.5.0
+# Oxide Studio Publisher Pro 1.6.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
 
-Version 1.5 "Productivity" adds document-wide **Find & Replace** (text frames, table cells,
-master page, token-safe replacements), named **Text Styles**, **Select All by type** shortcuts,
-**CSV import into tables**, and a local **Snippets & Custom Templates** library. Version 1.4.2
-added multi-selection resizing: select several pictures/objects and drag the combined selection
-handles to scale all of them together (proportional by default for locked pictures; hold Shift
-for free scaling; one undo step). Version 1.4.1 fixed thin line/arrow/dimension-line creation
-and selection. Version 1.4 "Clarity" is a design-system pass: one Phosphor icon language, a
-contrast-tested light/dark palette, a 4 pt spacing/type scale, calmer surfaces, a two-row
-contextual toolbar, consistent dialogs/buttons, an improved empty state, and unified menus. The
-workflow features from 1.3 remain: background jobs with progress/cancel, PDF options and
-saddle-stitch booklet layout, shared text layout, page rename/reorder, multi-selection
-inspector edits, startup autosave recovery, CSV batch export, spread preview, printer
-diagnostics, CI and release/installer tooling.
+Version 1.6 "Typography & Tables" adds a real **rich-text engine** with threaded/auto-flowing
+text frames, linked paragraph styles, character styles and inline style runs, English
+hyphenation, and offline **Windows spellcheck** (the built-in Windows Spell Checking service, no
+bundled dictionary). It also upgrades tables with **clipboard TSV/CSV paste**, **multi-cell
+formatting**, **merge/split cells**, and **auto-fit rows/columns**. Version 1.5 "Productivity"
+added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
+tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
+resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
+introduced the design system (Phosphor icons, contrast-tested light/dark palette, 4 pt spacing,
+two-row contextual toolbar, unified dialogs and menus). Background jobs with progress/cancel,
+PDF options and saddle-stitch booklet layout, shared text layout, page rename/reorder,
+multi-selection inspector edits, startup autosave recovery, CSV batch export, spread preview,
+printer diagnostics, and CI/release tooling remain.
 
 See [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) for tokens, components, accessibility targets
 and the HIG/Fluent rationale.
@@ -34,15 +34,36 @@ and the HIG/Fluent rationale.
   all pages and the master; Match case, Whole words, Current page only and Include master page
   options; result list with click-to-jump; Find Next/Previous; Replace and Replace All (one undo
   step each). `{#token}` placeholders are protected from partial edits.
-- **Text Styles**: save the primary text frame's typography as a named document style, apply it
-  to every selected text frame, update by saving under the same name, or delete it. Styles travel
-  with the document, templates and packaged projects.
+- **Threaded text frames**: select two or more text frames (top-to-bottom, left-to-right) and
+  choose Text Flow → Thread Selected Frames. Text flows automatically from the head frame through
+  each continuation frame; only the final frame can report overset. Unlink breaks the chain and
+  keeps the story text in the head frame. Flow links are repaired/validated on load and save.
+- **Linked paragraph styles & character styles**: save the primary text frame's typography as a
+  named paragraph style, apply it to selected story heads, update linked frames by saving under
+  the same name, or detach/delete it. Add starter character styles (Strong, Emphasis, Underline,
+  Accent, Strong Accent), capture a selection's formatting as a new character style, and
+  apply/clear inline style runs to selected text. Character runs follow typing, replacements and
+  pasted content, stay aligned to UTF-8 character boundaries, and travel in `.oxpub`/templates.
+- **Hyphenation**: optional English hyphenation per story (embedded en-US Knuth–Liang patterns,
+  offline). Soft hyphens in text are always honoured. Canvas, preflight and both export paths use
+  the same rich/threaded layout engine.
+- **Spellcheck**: Edit → Spellcheck… (`F7`) scans text frames, table cells and the master page
+  with the offline **Windows Spell Checking** service (no bundled dictionary). Jump to an issue,
+  pick a suggestion, then Change / Change All / Ignore / Ignore All; Change All only rewrites
+  occurrences the scanner flagged, so URLs, paths and `{#tokens}` are left untouched. The dialog
+  reports clearly when the Windows language/spell-checking service is unavailable.
 - **Select All submenu**: All Objects (`Ctrl+A`), Images (`Ctrl+Shift+I`), Text Frames
   (`Ctrl+Shift+T`), Shapes, Tables, Same Type as Primary and Active Layer; group-safe and
   restricted to editable objects. Select all images, then drag the combined handles to resize the
   whole set.
-- **Table CSV import**: replace the selected table with a CSV file (header row included), growing
-  rows/columns up to 512×512 while preserving the frame size, track weights and table styling.
+- **Table CSV import & clipboard paste**: replace the selected table with a CSV file, or paste a
+  TSV/CSV grid from the clipboard starting at the active cell. Both grow rows/columns (up to
+  512×512), keep the frame/track geometry and reset overlapping merges/formats.
+- **Table upgrades**: Shift+drag across cells to select a range; merge and split cells; format
+  multiple cells at once (bold, italic, underline, fill, text colour, left/centre/right
+  alignment, clear formatting); auto-fit columns to their content and rows to wrapped text.
+  Merged cells, per-cell formats and merged-cell editing/rendering work on canvas and in raster
+  and vector PDF export.
 - **Snippets & Custom Templates** (File/Insert → Templates & Snippets…): save the current
   selection as a reusable snippet (relative positions, groups and fresh IDs on insert), save the
   current document as a named template (also listed under File → New from Template), and delete
@@ -112,6 +133,10 @@ cargo run --release --bin oxide-diag -- version     # console diagnostics binary
 
 # Headless export of a saved project (honours saved Print Setup, including N-up/Booklet).
 .\target\release\oxide-diag.exe export-pdf --input project.oxpub --output out.pdf --dpi 300 --pages 1-3,5
+
+# Offline Windows spellcheck on text, a UTF-8 text file, or a saved project (same scanner as F7).
+.\target\release\oxide-diag.exe spellcheck "This is teh test."
+.\target\release\oxide-diag.exe spellcheck-project --input project.oxpub
 ```
 
 Release packaging:
@@ -151,9 +176,13 @@ configured. Without a certificate the artifacts are unsigned.
   `templates/<name>.oxpub` (64 MiB cap). Names are sanitized for Windows filenames and cannot
   escape those folders; corrupt entries are skipped in listings. Snippets keep image file paths
   as absolute/local paths, so moving the referenced images requires re-linking.
-- Named text styles live in the document (`text_styles`, `serde(default)` for older files);
-  `validate_for_save`/repair bound the list to 128 unique styles. They are frame-level snapshots,
-  not linked paragraph/character styles.
+- Linked paragraph styles live in `text_styles` (128-style cap); character styles live in
+  `character_styles` (64-style cap); text frames carry `paragraph_style_id`, inline `runs`,
+  `hyphenate`, and `flow_prev`/`flow_next`; tables carry normalized `merged_cells` and
+  `cell_formats`. All new fields use `serde(default)`, so pre-1.6 documents load unchanged.
+  Repair/validation clip runs to UTF-8 boundaries, resolve overlapping runs last-wins, break flow
+  cycles/bad links, normalize merges and drop invalid formats; old style references are unlinked
+  on delete and reconciled when pasting snippets or elements from another document.
 - Packaging copies images into `<stem>_assets` with collision-free names and fails on missing
   sources; it does not retarget the live document.
 
@@ -182,45 +211,67 @@ configured. Without a certificate the artifacts are unsigned.
 
 ## Known limitations
 
-- **Shared layout, not pixel-identical WYSIWYG.** Canvas, preflight, raster GDI+ and vector
-  exporters now share `text_layout` line-breaking, explicit newlines, sequential columns, min/max
-  auto-shrink, line-height and alignment/justify rules. Each uses different font metrics (egui,
-  approx, GDI+, base-14), so line breaks and fitted sizes can differ near boundaries. Table cell
-  text and the inline text editor still use their own layout. Raster justified decorations are
-  drawn per word; vector uses base-14 substitutes, and unsupported WinAnsi glyphs become `?`.
-  There is no full shared text-flow engine (linked frames, inline style runs, hyphenation).
-- **v1.5 productivity scope.** These are deliberately frame-level/lightweight implementations:
-  - **Text Styles** are named snapshots of a text frame's whole `TextStyle` (font, size, color,
-    line height, alignment, bold/italic/underline/strike, outline, shadow, auto-shrink). They are
-    not linked paragraph/character styles, do not style inline runs or table cells, and editing a
-    frame after applying a style does not update the preset (save over the same name to update;
-    rename = save under a new name and delete the old one). Applying replaces the text frame's
-    whole style while preserving its text, columns, padding, geometry and overset state.
+- **Shared layout, not pixel-identical WYSIWYG.** Canvas, preflight and both PDF exporters share
+  the rich/threaded story engine for frames with character runs, hyphenation or flow links, and
+  the legacy `text_layout` core for plain single frames. Each backend uses different font metrics
+  (egui, approx, GDI+, base-14), so line breaks and fitted sizes can differ near boundaries. Raster
+  rich text is drawn span-by-span, so measured-versus-rendered word gaps can be wider than on
+  canvas; vector export substitutes base-14 fonts and turns unsupported WinAnsi glyphs into `?`.
+  Table cell text is single-line (clipped) and uses its own wrapping estimate for auto-fit.
+- **Typography & table scope (v1.6).** These are intentionally focused implementations:
+  - **Paragraph styles** are linked to story heads through `paragraph_style_id`. Saving a style
+    updates linked frames; continuation frames always follow their head frame, so applying a
+    paragraph style to a continuation is not offered (select the head). Style definitions are
+    whole-`TextStyle` snapshots (no inheritance, next-style or nested styles), and deleting a
+    style unlinks its frames. **Character styles** override the seven character fields (family,
+    size, colour, bold, italic, underline, strikethrough) and are stored as UTF-8 byte-range runs
+    on the story head; runs follow typing, Find/Replace and spellcheck edits. A text selection
+    remains usable for Inspector Apply/Capture after the inline editor closes; changing another
+    selection or the text clears/invalidates it. There is no character-style editor for existing
+    styles beyond capture/delete, and runs are repaired (clipped/last-wins) rather than rejected.
+  - **Threaded frames** link only within one page (or the master page) and follow selection order
+    top-to-bottom then left-to-right; the story lives on the head frame. A continuation frame must
+    have empty text/runs. Unlink breaks links; **deleting the head frame discards the story text**
+    (Undo restores it) — unlink first if you want to keep the text. Linked frames do not flow
+    across page boundaries automatically.
+  - **Hyphenation** is English (en-US embedded patterns) only; dictionary breaks apply to
+    all-alphabetic words of at least 5 characters with at least 2 characters on each side, and
+    soft hyphens (U+00AD) are always honoured. It is a paragraph/story switch, not per-word
+    exception management; auto-shrink applies to single-frame rich stories only.
+  - **Spellcheck** requires the Windows Spell Checking service and an English language pack; it is
+    offline and uses no bundled dictionary. Non-ASCII words (including curly-apostrophe
+    contractions) are intentionally not submitted because the underlying wrapper slices
+    suggestions with UTF-16 indices. URL/e-mail/path/bare-domain and `{#token}` protection is
+    heuristic. Change All rewrites only the occurrences present in the issue list (so protected
+    spans are preserved); Ignore/Ignore All and suggestions are session-only and not persisted.
+  - **Table upgrades**: merges are rectangular, non-nested, resolved largest-area-wins, and
+    overlapping/normalized on load/save; covered cells keep empty text and lose their formats.
+    Pasting/importing or adding/deleting rows/columns adjusts or clears merges/formats as needed;
+    Auto-fit columns/rows use the 11 pt/1.25 line-height estimate and the 0.55-em char-width
+    estimate, so treat results as a starting point. Cell formatting covers bold/italic/underline,
+    text colour, fill and horizontal alignment (no per-cell font, border, padding or vertical
+    alignment), applies to selected visible cells, and is rendered on canvas plus raster/vector
+    PDF. Merged-cell editing maps clicks to the top-left cell; sequential Tab/Enter navigation
+    still walks row-major physical cells.
   - **Find & Replace** is literal (no regex/wildcards) and scans text-frame text and table cells
     only — not element names, layer names, CSV headers, CSV data outside tokens, or metadata.
     `{#token}` placeholders are protected from partial edits; a query that is exactly the full
     token may replace it deliberately. `Current page only` excludes the master page. Results do
     not auto-refresh while typing (Enter/Find buttons refresh); at most 10,000 hits are listed;
     Replace All does one pass per field and does not rescan its own output.
-  - **Table CSV import** replaces the selected table's contents/row-column counts (header row
-    becomes row 1), preserves the frame size and existing table styling, and re-weights tracks
-    with a 4 pt minimum. It is not a merge/append, has no cell merge/split or multi-cell
-    formatting/paste-TSV, no header auto-styling, caps at 512×512, and reads UTF-8 text up to
-    32 MiB. Existing toolbar Add/Delete Row/Column controls still apply.
+  - **Snippets/custom templates** are local-only (no sharing/cloud, thumbnails or categories).
+    Snippets store relative positions and group IDs, assign fresh IDs on insert at page centre,
+    and keep picture paths as-is (absolute/local images still need to exist). Templates are full
+    document snapshots and include paragraph/character styles; previews are not generated.
   - **Select All by type** operates on the active page (or master page in master view), includes
     only visible/unlocked editable objects, and expands groups so a group is never partially
     selected (so selecting all images may also include non-image members of a group that contains
     images). `Same Type` compares payload type and, for shapes, the shape kind.
-  - **Snippets/custom templates** are local-only (no sharing/cloud, thumbnails or categories).
-    Snippets store relative positions and group IDs, assign fresh IDs on insert at page centre,
-    and keep picture paths as-is (absolute/local images still need to exist). Templates are full
-    document snapshots and include named styles; previews are not generated. The Library dialog
-    re-lists/validates files each frame (not cached for very large libraries).
-  - **Still external/backlog after v1.5:** PDF/IDML/DOCX/RTF import, CMYK/ICC/PDF-X/embedded
-    fonts, linked text frames/inline style runs/hyphenation, spellcheck, comments/review,
-    versioned undo history, command palette/custom shortcuts, batch background removal/batch
-    relink, per-row merge image tokens, multi-selection rotation, alt-drag duplicate/step-and-
-    repeat, and editable group-level numeric transforms in the inspector.
+  - **Still external/backlog after v1.6:** PDF/IDML/DOCX/RTF import (editable import was
+    deliberately dropped in favour of native text/table work), CMYK/ICC/PDF-X/embedded fonts,
+    comments/review, versioned undo history, command palette/custom shortcuts, batch background
+    removal/batch relink, per-row merge image tokens, multi-selection rotation, alt-drag
+    duplicate/step-and-repeat, and editable group-level numeric transforms in the inspector.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.
@@ -236,10 +287,11 @@ configured. Without a certificate the artifacts are unsigned.
   group's relative layout. Canvas drags and Arrange still transform the whole group.
 - **Spread Preview is read-only**; editing is still single-page.
 - **Preflight** flags unassigned/missing/unreadable picture frames, so placeholder templates show
-  errors until filled. Master text is checked per page; non-text master issues once. Overset uses
-  a 0.55-em approximate measurer for preflight and the shared 5 pt auto-shrink floor; a frame
-  shorter than one line overflows non-empty text. Auto-shrink frames that cannot fit even at 5 pt
-  are now reported.
+  errors until filled. Master text is checked per page; non-text master issues once. Rich/threaded
+  frames are preflighted with the same story engine as canvas/export (only the final frame of a
+  chain can report overset); plain frames use the 0.55-em approximate measurer. A frame shorter
+  than one line overflows non-empty text, and auto-shrink frames that cannot fit even at 5 pt are
+  reported.
 - **Background removal** runs asynchronously on CPU; cancel is checked between load/resize/
   inference/composite/save (in-flight inference is not interruptible), and the generated PNG is
   re-probed before use. It takes the first ONNX output, caches a failed runtime init, and a cancel

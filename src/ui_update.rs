@@ -122,6 +122,7 @@ struct DialogFlags {
     spread_preview: bool,
     find_replace: bool,
     library: bool,
+    spellcheck: bool,
 }
 
 fn any_dialog_flag(flags: &DialogFlags) -> bool {
@@ -142,12 +143,127 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.spread_preview
         || flags.find_replace
         || flags.library
+        || flags.spellcheck
 }
 
 /// Drag-and-drop payload for reordering page thumbnails in the Pages deck.
 #[derive(Clone, Copy, Debug)]
 struct PageDragPayload {
     from: usize,
+}
+
+/// A deferred table/Cell-selection command. Applies to the current table cell selection and is
+/// executed after the sidebar pass, once the element/page borrow has ended.
+#[derive(Clone, Copy, Debug)]
+enum TableCellCommand {
+    ToggleBold,
+    ToggleItalic,
+    ToggleUnderline,
+    Fill([u8; 4]),
+    ClearFill,
+    TextColor([u8; 4]),
+    Align(crate::table_ops::TableCellAlign),
+    ClearFormatting,
+}
+
+/// Read-only text-flow status for the primary TextFrame in the Properties inspector.
+struct TextFlowInfo {
+    is_continuation: bool,
+    has_next: bool,
+    chain_len: usize,
+    head_name: String,
+    selected_text_count: usize,
+    selected_editable_text_count: usize,
+    selected_linked_count: usize,
+}
+
+/// Inspect the current page's text frames to derive the story role and selection counts used by
+/// the Text Flow section (head = follow `flow_prev` via `text_story::story_chain`).
+fn text_flow_info(
+    page: &DocumentPage,
+    primary_id: ElementId,
+    selected_ids: &std::collections::BTreeSet<ElementId>,
+) -> Option<TextFlowInfo> {
+    let primary = page.elements.get(&primary_id)?;
+    let ElementPayload::TextFrame {
+        flow_prev,
+        flow_next,
+        ..
+    } = &primary.payload
+    else {
+        return None;
+    };
+    let (head_id, chain) = crate::text_story::story_chain(&page.elements, primary_id);
+    let head_name = page
+        .elements
+        .get(&head_id)
+        .map(|elem| elem.name.clone())
+        .unwrap_or_else(|| "Text frame".to_string());
+    let mut ids: Vec<ElementId> = selected_ids.iter().copied().collect();
+    if !ids.contains(&primary_id) {
+        ids.push(primary_id);
+    }
+    let mut selected_text_count = 0usize;
+    let mut selected_editable_text_count = 0usize;
+    let mut selected_linked_count = 0usize;
+    for id in ids {
+        if let Some(elem) = page.elements.get(&id) {
+            if let ElementPayload::TextFrame {
+                flow_prev,
+                flow_next,
+                ..
+            } = &elem.payload
+            {
+                selected_text_count += 1;
+                if elem.visible && !elem.locked {
+                    selected_editable_text_count += 1;
+                }
+                if flow_prev.is_some() || flow_next.is_some() {
+                    selected_linked_count += 1;
+                }
+            }
+        }
+    }
+    Some(TextFlowInfo {
+        is_continuation: flow_prev.is_some(),
+        has_next: flow_next.is_some(),
+        chain_len: chain.len(),
+        head_name,
+        selected_text_count,
+        selected_editable_text_count,
+        selected_linked_count,
+    })
+}
+
+/// Compact one-line summary of a character style's overrides for the inspector list.
+fn character_style_summary(overrides: &CharacterStyleOverrides) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if overrides.bold == Some(true) {
+        parts.push("Bold".to_string());
+    }
+    if overrides.italic == Some(true) {
+        parts.push("Italic".to_string());
+    }
+    if overrides.underline == Some(true) {
+        parts.push("Underline".to_string());
+    }
+    if overrides.strikethrough == Some(true) {
+        parts.push("Strike".to_string());
+    }
+    if let Some(size) = overrides.font_size {
+        parts.push(format!("{} pt", size));
+    }
+    if overrides.color.is_some() {
+        parts.push("Color".to_string());
+    }
+    if overrides.font_family.is_some() {
+        parts.push("Font".to_string());
+    }
+    if parts.is_empty() {
+        "No overrides".to_string()
+    } else {
+        parts.join(" · ")
+    }
 }
 
 /// One settled inspector edit (topbar or Properties deck) with the pre-edit state
@@ -489,6 +605,7 @@ impl OxidePublisherApp {
             spread_preview: self.show_spread_preview,
             find_replace: self.show_find_replace_dialog,
             library: self.show_library_dialog,
+            spellcheck: self.show_spellcheck_dialog,
         }
     }
 
@@ -508,6 +625,11 @@ impl OxidePublisherApp {
             true
         } else if self.show_library_dialog {
             self.show_library_dialog = false;
+            true
+        } else if self.show_spellcheck_dialog {
+            // Keep the issue list for reopening; the dialog rescans on open.
+            self.show_spellcheck_dialog = false;
+            self.spell_status.clear();
             true
         } else if self.show_page_rename_dialog {
             self.show_page_rename_dialog = false;
@@ -1009,6 +1131,10 @@ impl eframe::App for OxidePublisherApp {
                 self.show_find_replace_dialog = true;
                 self.find_focus_requested = true;
                 self.library_status.clear();
+            }
+            // F7 opens Spellcheck from anywhere, including while typing/editing.
+            if ctx.input(|i| i.key_pressed(egui::Key::F7)) {
+                self.spellcheck_open();
             }
             if !is_typing {
                 if ctrl && ctx.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::I)) {
@@ -1572,6 +1698,10 @@ impl eframe::App for OxidePublisherApp {
                         self.library_status.clear();
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(ui, icons::CHECK, "Spellcheck...", Some("F7")).clicked() {
+                        self.spellcheck_open();
+                        ui.close_menu();
+                    }
                     ui.menu_button(format!("{}  Select All {}", icons::SELECT, icons::CHEVRON_DOWN), |ui| {
                         if ui_kit::menu_item(ui, icons::SELECT, "All Objects", Some("Ctrl+A")).clicked() {
                             self.select_all_objects();
@@ -1704,6 +1834,11 @@ impl eframe::App for OxidePublisherApp {
                                                 padding_pt: [2.0_f32; 4],
                                                 vertical_align: VerticalAlign::Center,
                                                 is_overset: false,
+                                                paragraph_style_id: None,
+                                                runs: Vec::new(),
+                                                hyphenate: false,
+                                                flow_prev: None,
+                                                flow_next: None,
                                             },
                                         };
                                         let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
@@ -2978,7 +3113,22 @@ impl eframe::App for OxidePublisherApp {
         let mut sb_apply_text_style: Option<u64> = None;
         let mut sb_delete_text_style: Option<u64> = None;
         let mut sb_save_text_style = false;
+        let mut sb_detach_paragraph_style = false;
+        let mut sb_save_character_style = false;
+        let mut sb_add_starter_character_styles = false;
+        let mut sb_apply_character_style: Option<u64> = None;
+        let mut sb_clear_character_style = false;
+        let mut sb_delete_character_style: Option<u64> = None;
+        let mut sb_thread_text_frames = false;
+        let mut sb_unlink_text_frames = false;
+        let mut sb_set_text_hyphenation: Option<bool> = None;
         let mut sb_import_table_csv = false;
+        let mut sb_paste_table_clipboard = false;
+        let mut sb_autofit_table_columns = false;
+        let mut sb_autofit_table_rows = false;
+        let mut sb_merge_table_cells = false;
+        let mut sb_split_table_cell = false;
+        let mut sb_table_cell_command: Option<TableCellCommand> = None;
         let mut sb_table_action: Option<DtpAction> = None;
         let mut clear_editing_text_id = false;
         let mut sb_lock_changed: Option<(ElementId, bool)> = None;
@@ -3033,6 +3183,59 @@ impl eframe::App for OxidePublisherApp {
                                     .iter()
                                     .map(|style| (style.id, style.name.clone()))
                                     .collect();
+                                let sb_character_style_rows: Vec<(u64, String, String)> = self
+                                    .doc
+                                    .character_styles
+                                    .iter()
+                                    .map(|style| {
+                                        (
+                                            style.id,
+                                            style.name.clone(),
+                                            character_style_summary(&style.overrides),
+                                        )
+                                    })
+                                    .collect();
+                                // A text selection stays usable for character-style actions even
+                                // after the inline editor closes on an Inspector click, as long as
+                                // its frame is still the primary selection (see
+                                // `active_text_edit_selection` in app.rs).
+                                let sb_character_sel = self.text_edit_selection.filter(|sel| {
+                                    sel.start < sel.end
+                                        && self.selected_id == Some(sel.element_id)
+                                });
+                                let (sb_text_flow, sb_paragraph_style_id) = {
+                                    let page_ref = if sb_master {
+                                        Some(&self.doc.master_page)
+                                    } else {
+                                        self.doc.pages.get(self.doc.active_page_idx)
+                                    };
+                                    match page_ref {
+                                        Some(page_ref) => {
+                                            let pstyle = self
+                                                .selected_id
+                                                .and_then(|id| page_ref.elements.get(&id))
+                                                .and_then(|elem| match &elem.payload {
+                                                    ElementPayload::TextFrame {
+                                                        paragraph_style_id,
+                                                        ..
+                                                    } => *paragraph_style_id,
+                                                    _ => None,
+                                                });
+                                            let flow = self.selected_id.and_then(|id| {
+                                                text_flow_info(page_ref, id, &self.selected_ids)
+                                            });
+                                            (flow, pstyle)
+                                        }
+                                        None => (None, None),
+                                    }
+                                };
+                                let sb_linked_style_name: Option<String> =
+                                    sb_paragraph_style_id.map(|id| {
+                                        self.doc
+                                            .text_style_by_id(id)
+                                            .map(|style| style.name.clone())
+                                            .unwrap_or_else(|| "Paragraph Style".to_string())
+                                    });
                                 let page = if sb_master { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
                                 let sb_page_id = page.id;
                                 if let Some(id) = self.selected_id {
@@ -3331,7 +3534,19 @@ impl eframe::App for OxidePublisherApp {
                                                     }
                                                 });
                                             }
-                                            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, .. } => {
+                                            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, hyphenate, .. } => {
+                                                let is_continuation = sb_text_flow.as_ref().map(|info| info.is_continuation).unwrap_or(false);
+                                                if is_continuation {
+                                                    ui.label(ui_kit::text_muted(
+                                                        &pal,
+                                                        "Continuation frame — edit the text at the story's first frame.",
+                                                    ));
+                                                    ui.label(ui_kit::text_muted(
+                                                        &pal,
+                                                        "Formatting is controlled by the head frame; move or resize this frame here or on the canvas to change where the story continues.",
+                                                    ));
+                                                    ui.add_space(SPACE_2);
+                                                } else {
                                                 let _ = ui_kit::section(ui, &pal, icons::TEXT, "Text & Typography", true, |ui| {
                                                     ui.label(ui_kit::text_label("Content:"));
                                                     ui.text_edit_multiline(text);
@@ -3468,49 +3683,222 @@ impl eframe::App for OxidePublisherApp {
                                                         if ui.add(egui::DragValue::new(&mut padding_pt[2]).speed(0.5).clamp_range(0.0..=50.0).suffix(" pt")).changed() { clear_editing_text_id = true; ui.ctx().request_repaint(); }
                                                     });
                                                 });
-                                                // Document text styles: apply/delete rows and save the primary frame's
-                                                // current typography. App calls are deferred via sb_* so we never borrow
-                                                // `self` mutably while the element/page borrow is active.
-                                                let _ = ui_kit::section(ui, &pal, icons::SWATCHES, "Text Styles", true, |ui| {
-                                                    if sb_text_style_rows.is_empty() {
+                                                }
+                                                // Text Flow: story role, threading, unlink and hyphenation.
+                                                // App calls are deferred via sb_* so we never borrow `self`
+                                                // mutably while the element/page borrow is active.
+                                                if let Some(flow) = sb_text_flow.as_ref() {
+                                                    let _ = ui_kit::section(ui, &pal, icons::LINK, "Text Flow", true, |ui| {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            let (role, tone) = if flow.is_continuation {
+                                                                ("Continuation", BadgeTone::Neutral)
+                                                            } else if flow.has_next {
+                                                                ("Head", BadgeTone::Accent)
+                                                            } else {
+                                                                ("Standalone", BadgeTone::Neutral)
+                                                            };
+                                                            let _ = ui_kit::badge(ui, &pal, role, tone);
+                                                            ui.label(ui_kit::text_muted(
+                                                                &pal,
+                                                                format!(
+                                                                    "{} frame{} · {} selected · {} linked",
+                                                                    flow.chain_len,
+                                                                    if flow.chain_len == 1 { "" } else { "s" },
+                                                                    flow.selected_text_count,
+                                                                    flow.selected_linked_count
+                                                                ),
+                                                            ));
+                                                        });
+                                                        ui.label(ui_kit::text_label(format!(
+                                                            "Head frame: {}",
+                                                            truncate_for_toolbar(&flow.head_name, 24)
+                                                        )))
+                                                        .on_hover_text(&flow.head_name);
                                                         ui.label(ui_kit::text_muted(
                                                             &pal,
-                                                            "No text styles yet. Format the primary text frame, name the style, and choose Save Current.",
+                                                            "Selected frames thread top-to-bottom, then left-to-right; continuation frames use the head frame's text & style.",
                                                         ));
-                                                    } else {
-                                                        for (style_id, style_name) in &sb_text_style_rows {
+                                                        ui.add_space(SPACE_1);
+                                                        ui.add_enabled_ui(flow.selected_editable_text_count >= 2, |ui| {
+                                                            if ui_kit::secondary_button(ui, &pal, Some(icons::LINK), "Thread Selected Frames")
+                                                                .on_hover_text("Thread the selected editable text frames top-to-bottom / left-to-right")
+                                                                .clicked()
+                                                            {
+                                                                sb_thread_text_frames = true;
+                                                            }
+                                                        });
+                                                        ui.add_enabled_ui(flow.selected_linked_count > 0, |ui| {
+                                                            if ui_kit::ghost_button(ui, &pal, Some(icons::LINK_BREAK), "Unlink")
+                                                                .on_hover_text("Break the flow links; story text remains in the head frame")
+                                                                .clicked()
+                                                            {
+                                                                sb_unlink_text_frames = true;
+                                                            }
+                                                        });
+                                                        ui.add_space(SPACE_1);
+                                                        let mut hyphenate_checked = *hyphenate;
+                                                        if ui.checkbox(&mut hyphenate_checked, "Hyphenate (English)")
+                                                            .on_hover_text("Enable automatic English hyphenation for this story")
+                                                            .changed()
+                                                        {
+                                                            sb_set_text_hyphenation = Some(hyphenate_checked);
+                                                        }
+                                                    });
+                                                }
+                                                if !is_continuation {
+                                                    // Paragraph styles: apply links selected story heads; saving
+                                                    // updates linked frames. App calls stay deferred.
+                                                    let _ = ui_kit::section(ui, &pal, icons::SWATCHES, "Paragraph Styles", true, |ui| {
+                                                        if let Some(linked_name) = &sb_linked_style_name {
                                                             ui.horizontal(|ui| {
-                                                                ui.label(ui_kit::text_label(truncate_for_toolbar(style_name, 18)))
-                                                                    .on_hover_text(style_name.as_str());
+                                                                let _ = ui_kit::badge(
+                                                                    ui,
+                                                                    &pal,
+                                                                    &format!("Linked: {}", truncate_for_toolbar(linked_name, 16)),
+                                                                    BadgeTone::Accent,
+                                                                )
+                                                                .on_hover_text(format!("Linked paragraph style: {}", linked_name));
                                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                                    if ui_kit::icon_button(ui, &pal, icons::TRASH, "Delete text style", false) {
-                                                                        sb_delete_text_style = Some(*style_id);
-                                                                    }
-                                                                    if ui_kit::ghost_button(ui, &pal, Some(icons::CHECK), "Apply")
-                                                                        .on_hover_text("Apply this style to the selected text frame(s)")
+                                                                    if ui_kit::ghost_button(ui, &pal, Some(icons::LINK_BREAK), "Detach")
+                                                                        .on_hover_text("Detach selected frames from the paragraph style; current look is kept")
                                                                         .clicked()
                                                                     {
-                                                                        sb_apply_text_style = Some(*style_id);
+                                                                        sb_detach_paragraph_style = true;
                                                                     }
                                                                 });
                                                             });
+                                                        } else {
+                                                            ui.label(ui_kit::text_muted(
+                                                                &pal,
+                                                                "Not linked to a paragraph style. Apply a style to link selected frames.",
+                                                            ));
                                                         }
-                                                    }
-                                                    ui.add_space(SPACE_1);
-                                                    ui.horizontal(|ui| {
+                                                        if sb_text_style_rows.is_empty() {
+                                                            ui.label(ui_kit::text_muted(
+                                                                &pal,
+                                                                "No paragraph styles yet. Format the primary text frame, name the style, and choose Save Current.",
+                                                            ));
+                                                        } else {
+                                                            for (style_id, style_name) in &sb_text_style_rows {
+                                                                ui.horizontal(|ui| {
+                                                                    ui.label(ui_kit::text_label(truncate_for_toolbar(style_name, 16)))
+                                                                        .on_hover_text(style_name.as_str());
+                                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                        if ui_kit::icon_button(ui, &pal, icons::TRASH, "Delete paragraph style", false) {
+                                                                            sb_delete_text_style = Some(*style_id);
+                                                                        }
+                                                                        if ui_kit::ghost_button(ui, &pal, Some(icons::CHECK), "Apply")
+                                                                            .on_hover_text("Apply this paragraph style to selected frames and link them")
+                                                                            .clicked()
+                                                                        {
+                                                                            sb_apply_text_style = Some(*style_id);
+                                                                        }
+                                                                    });
+                                                                });
+                                                            }
+                                                        }
+                                                        ui.add_space(SPACE_1);
+                                                        ui.horizontal(|ui| {
+                                                            ui.add(
+                                                                egui::TextEdit::singleline(&mut self.new_text_style_name)
+                                                                    .hint_text("New style name")
+                                                                    .desired_width(135.0_f32),
+                                                            );
+                                                            if ui_kit::secondary_button(ui, &pal, Some(icons::SAVE), "Save Current")
+                                                                .on_hover_text("Save the primary frame's typography as a paragraph style; selected and linked frames are updated")
+                                                                .clicked()
+                                                            {
+                                                                sb_save_text_style = true;
+                                                            }
+                                                        });
+                                                        ui.label(ui_kit::text_muted(
+                                                            &pal,
+                                                            "Applying links selected frames; re-saving updates linked frames. Continuation frames follow the head frame.",
+                                                        ));
+                                                    });
+
+                                                    // Character styles: inline runs in the edited text frame.
+                                                    let _ = ui_kit::section(ui, &pal, icons::FADERS, "Character Styles", true, |ui| {
+                                                        let sel_len = sb_character_sel
+                                                            .map(|sel| sel.end.saturating_sub(sel.start))
+                                                            .unwrap_or(0);
+                                                        let sel_can_apply = sb_character_sel.is_some() && sel_len > 0;
+                                                        if sb_character_sel.is_some() {
+                                                            ui.label(ui_kit::text_accent(
+                                                                &pal,
+                                                                format!("Selection: {} chars — choose a style", sel_len),
+                                                            ));
+                                                        } else {
+                                                            ui.label(ui_kit::text_muted(
+                                                                &pal,
+                                                                "Double-click text, select some, then apply a style.",
+                                                            ));
+                                                        }
+                                                        ui.add_space(SPACE_1);
                                                         ui.add(
-                                                            egui::TextEdit::singleline(&mut self.new_text_style_name)
-                                                                .hint_text("New style name")
-                                                                .desired_width(135.0_f32),
+                                                            egui::TextEdit::singleline(&mut self.new_character_style_name)
+                                                                .hint_text("Character style name")
+                                                                .desired_width(220.0_f32),
                                                         );
-                                                        if ui_kit::secondary_button(ui, &pal, Some(icons::SAVE), "Save Current")
-                                                            .on_hover_text("Save the primary text frame's current typography as a named style")
-                                                            .clicked()
-                                                        {
-                                                            sb_save_text_style = true;
+                                                        ui.add_enabled_ui(sel_can_apply, |ui| {
+                                                            if ui_kit::secondary_button(ui, &pal, Some(icons::SAVE), "Capture Selection")
+                                                                .on_hover_text("Capture the selected text's formatting as a reusable character style (blank name auto-names)")
+                                                                .clicked()
+                                                            {
+                                                                sb_save_character_style = true;
+                                                            }
+                                                        });
+                                                        if sb_character_style_rows.is_empty() {
+                                                            ui.label(ui_kit::text_muted(
+                                                                &pal,
+                                                                "No character styles yet. Select text and Capture Selection, or add starter styles.",
+                                                            ));
+                                                        } else {
+                                                            for (style_id, style_name, summary) in &sb_character_style_rows {
+                                                                ui.horizontal(|ui| {
+                                                                    ui.label(ui_kit::text_label(truncate_for_toolbar(style_name, 20)))
+                                                                        .on_hover_text(style_name.as_str());
+                                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                        if ui_kit::icon_button(ui, &pal, icons::TRASH, "Delete character style", false) {
+                                                                            sb_delete_character_style = Some(*style_id);
+                                                                        }
+                                                                    });
+                                                                });
+                                                                ui.horizontal(|ui| {
+                                                                    ui.label(ui_kit::text_muted(&pal, truncate_for_toolbar(summary, 16)))
+                                                                        .on_hover_text(summary.as_str());
+                                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                        ui.add_enabled_ui(sel_can_apply, |ui| {
+                                                                            if ui_kit::ghost_button(ui, &pal, Some(icons::CLOSE), "Clear")
+                                                                                .on_hover_text("Clear character-style runs in the selected text")
+                                                                                .clicked()
+                                                                            {
+                                                                                sb_clear_character_style = true;
+                                                                            }
+                                                                            if ui_kit::ghost_button(ui, &pal, Some(icons::CHECK), "Apply")
+                                                                                .on_hover_text("Apply this character style to the selected text")
+                                                                                .clicked()
+                                                                            {
+                                                                                sb_apply_character_style = Some(*style_id);
+                                                                            }
+                                                                        });
+                                                                    });
+                                                                });
+                                                                ui.add_space(SPACE_1);
+                                                            }
+                                                        }
+                                                        if sb_character_style_rows.len() < 5 {
+                                                            ui.horizontal(|ui| {
+                                                                if ui_kit::ghost_button(ui, &pal, Some(icons::MAGIC), "Add Starter Styles")
+                                                                    .on_hover_text("Add starter character styles: Strong, Emphasis, Underline, Accent, Strong Accent")
+                                                                    .clicked()
+                                                                {
+                                                                    sb_add_starter_character_styles = true;
+                                                                }
+                                                            });
                                                         }
                                                     });
-                                                });
+                                                }
                                             }
                                             ElementPayload::PictureFrame {
                                                 asset_name,
@@ -3648,7 +4036,7 @@ impl eframe::App for OxidePublisherApp {
                                                     }
                                                 });
                                             }
-                                            ElementPayload::Table { rows, cols, cells, col_widths, row_heights, border_color, border_width, header_fill, alt_row_fill, .. } => {
+                                            ElementPayload::Table { rows, cols, cells, col_widths, row_heights, border_color, border_width, header_fill, alt_row_fill, cell_formats, .. } => {
                                                 while cells.len() < *rows { cells.push(vec![String::new(); *cols]); }
                                                 while cells.len() > *rows { cells.pop(); }
                                                 for row in cells.iter_mut() {
@@ -3658,6 +4046,29 @@ impl eframe::App for OxidePublisherApp {
                                                 if col_widths.len() != *cols { *col_widths = vec![elem.width / (*cols as f32).max(1.0); *cols]; }
                                                 if row_heights.len() != *rows { *row_heights = vec![elem.height / (*rows as f32).max(1.0); *rows]; }
 
+                                                // Cell selection is only active when it belongs to this table.
+                                                let table_cell_range = self
+                                                    .table_cell_selection
+                                                    .filter(|sel| sel.table_id == elem.id)
+                                                    .map(|sel| sel.normalized());
+                                                let table_cell_area = table_cell_range
+                                                    .map(|(r0, c0, r1, c1)| {
+                                                        (r1.saturating_sub(r0) + 1)
+                                                            * (c1.saturating_sub(c0) + 1)
+                                                    })
+                                                    .unwrap_or(0);
+                                                let table_cell_active = table_cell_range.is_some() && table_cell_area > 0;
+                                                let table_cell_format = match table_cell_range {
+                                                    Some((r0, c0, _, _)) => {
+                                                        crate::table_ops::format_at(cell_formats, r0, c0)
+                                                    }
+                                                    None => crate::table_ops::TableCellFormat::default(),
+                                                };
+                                                let table_align = table_cell_format
+                                                    .align
+                                                    .unwrap_or(crate::table_ops::TableCellAlign::Left);
+                                                let table_fill_color = self.active_fill_color;
+                                                let table_text_color = self.active_stroke_color;
                                                 let _ = ui_kit::section(ui, &pal, icons::TABLE, "Table Grid & Cell Geometry", true, |ui| {
                                                     ui.horizontal(|ui| {
                                                         ui.label(ui_kit::text_label(format!("Dimensions: {} rows × {} cols", rows, cols)));
@@ -3683,6 +4094,112 @@ impl eframe::App for OxidePublisherApp {
                                                         {
                                                             sb_import_table_csv = true;
                                                         }
+                                                    });
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        if ui_kit::ghost_button(ui, &pal, Some(icons::PASTE), "Paste Clipboard (TSV/CSV)")
+                                                            .on_hover_text("Replace this table with TSV/CSV text from the clipboard (header row included)")
+                                                            .clicked()
+                                                        {
+                                                            sb_paste_table_clipboard = true;
+                                                        }
+                                                        if ui_kit::ghost_button(ui, &pal, Some(icons::MAGIC), "Auto-fit Columns")
+                                                            .on_hover_text("Resize columns to fit their contents")
+                                                            .clicked()
+                                                        {
+                                                            sb_autofit_table_columns = true;
+                                                        }
+                                                        if ui_kit::ghost_button(ui, &pal, Some(icons::MAGIC), "Auto-fit Rows")
+                                                            .on_hover_text("Resize rows to fit their contents")
+                                                            .clicked()
+                                                        {
+                                                            sb_autofit_table_rows = true;
+                                                        }
+                                                    });
+                                                    ui.label(ui_kit::text_muted(
+                                                        &pal,
+                                                        "Structural edits (add/delete/import) clear cell merges and formatting.",
+                                                    ));
+
+                                                    ui_kit::section_rule(ui);
+                                                    ui.label(ui_kit::text_label("Cell Selection & Formatting"));
+                                                    if let Some((r0, c0, r1, c1)) = table_cell_range {
+                                                        ui.label(ui_kit::text_label(format!(
+                                                            "Cells: rows {}–{}, cols {}–{} ({} cells)",
+                                                            r0 + 1,
+                                                            r1 + 1,
+                                                            c0 + 1,
+                                                            c1 + 1,
+                                                            table_cell_area
+                                                        )));
+                                                    } else {
+                                                        ui.label(ui_kit::text_muted(
+                                                            &pal,
+                                                            "Shift+drag across cells on the canvas to select a range.",
+                                                        ));
+                                                    }
+                                                    ui.horizontal(|ui| {
+                                                        ui.add_enabled_ui(table_cell_area > 1, |ui| {
+                                                            if ui_kit::ghost_button(ui, &pal, Some(icons::GROUP), "Merge Cells")
+                                                                .on_hover_text("Merge the selected cell range into one cell")
+                                                                .clicked()
+                                                            {
+                                                                sb_merge_table_cells = true;
+                                                            }
+                                                        });
+                                                        ui.add_enabled_ui(table_cell_active, |ui| {
+                                                            if ui_kit::ghost_button(ui, &pal, Some(icons::UNGROUP), "Split Cell")
+                                                                .on_hover_text("Split the merged cell at the selection's top-left corner")
+                                                                .clicked()
+                                                            {
+                                                                sb_split_table_cell = true;
+                                                            }
+                                                        });
+                                                    });
+                                                    ui.add_enabled_ui(table_cell_active, |ui| {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            if ui_kit::icon_button(ui, &pal, icons::TEXT_BOLD, "Toggle Bold on selected cells", table_cell_format.bold) {
+                                                                sb_table_cell_command = Some(TableCellCommand::ToggleBold);
+                                                            }
+                                                            if ui_kit::icon_button(ui, &pal, icons::TEXT_ITALIC, "Toggle Italic on selected cells", table_cell_format.italic) {
+                                                                sb_table_cell_command = Some(TableCellCommand::ToggleItalic);
+                                                            }
+                                                            if ui_kit::icon_button(ui, &pal, icons::TEXT_UNDERLINE, "Toggle Underline on selected cells", table_cell_format.underline) {
+                                                                sb_table_cell_command = Some(TableCellCommand::ToggleUnderline);
+                                                            }
+                                                            if ui_kit::ghost_button(ui, &pal, Some(icons::FILL), "Fill (Active Color)")
+                                                                .on_hover_text("Apply the active fill color to selected cells")
+                                                                .clicked()
+                                                            {
+                                                                sb_table_cell_command = Some(TableCellCommand::Fill(table_fill_color));
+                                                            }
+                                                            if ui_kit::ghost_button(ui, &pal, Some(icons::CLOSE), "Clear Fill")
+                                                                .on_hover_text("Remove the fill from selected cells")
+                                                                .clicked()
+                                                            {
+                                                                sb_table_cell_command = Some(TableCellCommand::ClearFill);
+                                                            }
+                                                            if ui_kit::ghost_button(ui, &pal, Some(icons::COLOR), "Text (Active Color)")
+                                                                .on_hover_text("Apply the active text/outline color to selected cells")
+                                                                .clicked()
+                                                            {
+                                                                sb_table_cell_command = Some(TableCellCommand::TextColor(table_text_color));
+                                                            }
+                                                            if ui_kit::icon_button(ui, &pal, icons::TEXT_LEFT, "Align selected cell text left", table_align == crate::table_ops::TableCellAlign::Left) {
+                                                                sb_table_cell_command = Some(TableCellCommand::Align(crate::table_ops::TableCellAlign::Left));
+                                                            }
+                                                            if ui_kit::icon_button(ui, &pal, icons::TEXT_CENTER, "Align selected cell text center", table_align == crate::table_ops::TableCellAlign::Center) {
+                                                                sb_table_cell_command = Some(TableCellCommand::Align(crate::table_ops::TableCellAlign::Center));
+                                                            }
+                                                            if ui_kit::icon_button(ui, &pal, icons::TEXT_RIGHT, "Align selected cell text right", table_align == crate::table_ops::TableCellAlign::Right) {
+                                                                sb_table_cell_command = Some(TableCellCommand::Align(crate::table_ops::TableCellAlign::Right));
+                                                            }
+                                                            if ui_kit::ghost_button(ui, &pal, Some(icons::CLOSE), "Clear Formatting")
+                                                                .on_hover_text("Clear cell formatting in the selection")
+                                                                .clicked()
+                                                            {
+                                                                sb_table_cell_command = Some(TableCellCommand::ClearFormatting);
+                                                            }
+                                                        });
                                                     });
 
                                                     ui_kit::section_rule(ui);
@@ -4593,8 +5110,78 @@ impl eframe::App for OxidePublisherApp {
         if sb_save_text_style {
             let _ = self.save_selected_as_text_style();
         }
+        if sb_detach_paragraph_style {
+            let _ = self.detach_selected_paragraph_style();
+        }
+        if sb_save_character_style {
+            let _ = self.save_selection_as_character_style();
+        }
+        if sb_add_starter_character_styles {
+            let _ = self.add_starter_character_styles();
+        }
+        if let Some(style_id) = sb_apply_character_style {
+            let _ = self.apply_character_style_to_text_selection(style_id);
+        }
+        if sb_clear_character_style {
+            let _ = self.clear_character_style_from_text_selection();
+        }
+        if let Some(style_id) = sb_delete_character_style {
+            let _ = self.delete_character_style(style_id);
+        }
+        if sb_thread_text_frames {
+            let _ = self.thread_selected_text_frames();
+        }
+        if sb_unlink_text_frames {
+            let _ = self.unlink_selected_text_frames();
+        }
+        if let Some(enabled) = sb_set_text_hyphenation {
+            let _ = self.set_selected_text_hyphenation(enabled);
+        }
         if sb_import_table_csv {
             let _ = self.import_csv_into_selected_table();
+        }
+        if sb_paste_table_clipboard {
+            let _ = self.paste_clipboard_into_selected_table();
+        }
+        if sb_autofit_table_columns {
+            let _ = self.auto_fit_selected_table_columns();
+        }
+        if sb_autofit_table_rows {
+            let _ = self.auto_fit_selected_table_rows();
+        }
+        if sb_merge_table_cells {
+            let _ = self.merge_selected_table_cells();
+        }
+        if sb_split_table_cell {
+            let _ = self.split_selected_table_cell();
+        }
+        if let Some(command) = sb_table_cell_command {
+            match command {
+                TableCellCommand::ToggleBold => {
+                    let _ = self.toggle_table_selection_bold();
+                }
+                TableCellCommand::ToggleItalic => {
+                    let _ = self.toggle_table_selection_italic();
+                }
+                TableCellCommand::ToggleUnderline => {
+                    let _ = self.toggle_table_selection_underline();
+                }
+                TableCellCommand::Fill(color) => {
+                    let _ = self.set_table_selection_fill(color);
+                }
+                TableCellCommand::ClearFill => {
+                    let _ = self.clear_table_selection_fill();
+                }
+                TableCellCommand::TextColor(color) => {
+                    let _ = self.set_table_selection_text_color(color);
+                }
+                TableCellCommand::Align(align) => {
+                    let _ = self.set_table_selection_align(align);
+                }
+                TableCellCommand::ClearFormatting => {
+                    let _ = self.clear_table_selection_formatting();
+                }
+            }
         }
         match sb_table_action {
             Some(DtpAction::AddTableRow) => self.table_add_row(),
@@ -7453,7 +8040,7 @@ mod ui_helper_tests {
 
     #[test]
     fn each_dialog_flag_opens_modal_state() {
-        let variants: [fn(&mut DialogFlags); 17] = [
+        let variants: [fn(&mut DialogFlags); 18] = [
             |f| f.recovery = true,
             |f| f.page_number = true,
             |f| f.insert_page = true,
@@ -7471,12 +8058,34 @@ mod ui_helper_tests {
             |f| f.spread_preview = true,
             |f| f.find_replace = true,
             |f| f.library = true,
+            |f| f.spellcheck = true,
         ];
         for set in variants {
             let mut flags = DialogFlags::default();
             set(&mut flags);
             assert!(any_dialog_flag(&flags));
         }
+    }
+
+    #[test]
+    fn character_style_summary_lists_character_overrides() {
+        assert_eq!(
+            character_style_summary(&CharacterStyleOverrides::default()),
+            "No overrides"
+        );
+        let overrides = CharacterStyleOverrides {
+            font_family: Some("Inter".to_string()),
+            font_size: Some(14.5),
+            color: Some([10, 20, 30, 255]),
+            bold: Some(true),
+            italic: Some(true),
+            underline: Some(true),
+            strikethrough: Some(true),
+        };
+        assert_eq!(
+            character_style_summary(&overrides),
+            "Bold · Italic · Underline · Strike · 14.5 pt · Color · Font"
+        );
     }
 
     #[test]

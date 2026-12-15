@@ -1,11 +1,14 @@
 use crate::imposition::BookletSide;
+use crate::rich_text::RichTextMeasurer;
+use crate::table_ops::{format_at, visible_cells, TableCellAlign};
 use crate::text_layout::{
     layout_text_with_meta, ApproxTextMeasurer, LineMeta, TextLayoutInput, TextLayoutLine,
     TextMeasurer,
 };
+use crate::text_story::{layout_story_for_frame, renders_with_rich_path, StoryFrameLayout};
 use crate::*;
 use eframe::egui;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // 5. PDF 1.7 STREAM ENGINE (DETERMINISTIC RASTER ON WINDOWS, VECTOR FALLBACK ELSEWHERE)
@@ -598,6 +601,84 @@ fn text_frame_layout_input<'a>(
     }
 }
 
+/// Normalized family name used for cache keys and fallback lookup: empty or
+/// whitespace-only names use the model's default family.
+fn normalized_text_family(family: &str) -> &str {
+    let trimmed = family.trim();
+    if trimmed.is_empty() {
+        "Segoe UI"
+    } else {
+        trimmed
+    }
+}
+
+/// GDI+ font style bits used by the raster text path: bold=1, italic=2,
+/// underline=4, strikeout=8. Measurement uses `& 3` (underline/strike are
+/// effects and do not change advances).
+fn gdi_text_style_bits(style: &TextStyle) -> i32 {
+    let mut bits = 0;
+    if style.bold {
+        bits |= 1;
+    }
+    if style.italic {
+        bits |= 2;
+    }
+    if style.underline {
+        bits |= 4;
+    }
+    if style.strikethrough {
+        bits |= 8;
+    }
+    bits
+}
+
+/// PDF origin (left x, baseline y) for a rich span. `frame_top_pdf` is the PDF
+/// y of the frame's top edge, `line_y`/`span_x` are the rich engine's
+/// absolute-in-frame coordinates and `font_size` is the span's baked size.
+fn rich_span_pdf_position(
+    frame_x: f32,
+    frame_top_pdf: f32,
+    line_y: f32,
+    span_x: f32,
+    font_size: f32,
+) -> (f32, f32) {
+    (
+        frame_x + span_x,
+        frame_top_pdf - line_y - font_size * 0.78_f32,
+    )
+}
+
+/// Elements map that owns `elem` (master map or the page map containing it).
+/// Story/flow links and `layout_story_for_frame` are map-scoped; master frames
+/// must resolve against the master map, page frames against their page. Duplicate
+/// ids across pages/master are prevented by model repair.
+fn story_elements_for_frame<'a>(
+    doc: &'a PublisherDocument,
+    elem: &LayoutElement,
+) -> &'a BTreeMap<ElementId, LayoutElement> {
+    if doc.master_page.elements.contains_key(&elem.id) {
+        return &doc.master_page.elements;
+    }
+    for page in &doc.pages {
+        if page.elements.contains_key(&elem.id) {
+            return &page.elements;
+        }
+    }
+    &doc.master_page.elements
+}
+
+/// Base-14 rich-text measurer for the vector renderer. Each span is measured
+/// with the same family/bold/italic mapping and base-14 width tables that the
+/// vector renderer draws with, so flow/justify/auto-shrink distances match.
+#[derive(Clone, Copy, Debug, Default)]
+struct Base14RichTextMeasurer;
+
+impl RichTextMeasurer for Base14RichTextMeasurer {
+    fn measure(&self, text: &str, style: &TextStyle) -> f32 {
+        Base14TextMeasurer::from_style(style).measure_width(text, style.font_size)
+    }
+}
+
 // ----------------------------------------------------------------------------
 // GDI+ measurer for raster TextFrames
 // ----------------------------------------------------------------------------
@@ -788,6 +869,77 @@ impl Drop for GdipTextMeasurer {
     }
 }
 
+/// GDI+ rich-text measurer: one cached [`GdipTextMeasurer`] per resolved
+/// family + bold/italic style, plus the owning font-family handles. Measuring
+/// a span uses the same family handle the renderer later uses for drawing, so
+/// flow/auto-shrink/justify geometry matches the raster output's font metrics.
+/// Font families are resolved with the existing Segoe UI/Arial fallback; if a
+/// family/measurer cannot be created, that style falls back to
+/// `ApproxTextMeasurer` (0.55 em) just like the plain raster measurer.
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct GdipRichTextMeasurer {
+    families: std::cell::RefCell<HashMap<String, *mut std::ffi::c_void>>,
+    styles: std::cell::RefCell<HashMap<(String, i32), Option<GdipTextMeasurer>>>,
+}
+
+#[cfg(target_os = "windows")]
+impl GdipRichTextMeasurer {
+    /// Resolve (and cache) the GDI+ family handle for a style's family name.
+    /// Returns null when no candidate family can be created; callers then skip
+    /// drawing / fall back to approximation.
+    unsafe fn family_for(&self, family_name: &str) -> *mut std::ffi::c_void {
+        let key = normalized_text_family(family_name).to_string();
+        if let Some(&family) = self.families.borrow().get(&key) {
+            return family;
+        }
+        let created =
+            NativePageRasterizer::create_font_family(&key).unwrap_or(std::ptr::null_mut());
+        *self.families.borrow_mut().entry(key).or_insert(created)
+    }
+
+    fn measure_rich(&self, text: &str, style: &TextStyle) -> f32 {
+        if text.is_empty() {
+            return 0.0_f32;
+        }
+        let family_name = normalized_text_family(&style.font_family).to_string();
+        // Underline/strikeout are effects and do not alter advances.
+        let style_bits = gdi_text_style_bits(style) & 3;
+        let key = (family_name.clone(), style_bits);
+        let mut styles = self.styles.borrow_mut();
+        if !styles.contains_key(&key) {
+            let family = unsafe { self.family_for(&family_name) };
+            let measurer = unsafe { GdipTextMeasurer::new(family, style_bits) };
+            styles.insert(key.clone(), measurer);
+        }
+        match styles.get(&key) {
+            Some(Some(measurer)) => measurer.measure_width(text, style.font_size),
+            _ => ApproxTextMeasurer::default().measure_width(text, style.font_size),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl RichTextMeasurer for GdipRichTextMeasurer {
+    fn measure(&self, text: &str, style: &TextStyle) -> f32 {
+        self.measure_rich(text, style)
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for GdipRichTextMeasurer {
+    fn drop(&mut self) {
+        // Drop per-style measurers (fonts + scratch graphics) before deleting
+        // the borrowed family handles.
+        self.styles.get_mut().clear();
+        for (_, family) in self.families.get_mut().drain() {
+            if !family.is_null() {
+                unsafe { GdipDeleteFontFamily(family) };
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub static GDI_TOKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -919,6 +1071,70 @@ fn append_vector_text_decorations(
             s_y
         ));
     }
+}
+
+/// Appends a rich/threaded frame to a PDF content stream. `rich_text` already
+/// applied padding, column placement, alignment, justification, auto-shrink and
+/// vertical alignment, so each span is emitted at `(elem.x + span.x,
+/// frame_top_pdf - line.y - 0.78 * span_font_size)` with its own effective style
+/// and span width for underline/strike. The frame is clipped like the plain
+/// vector path (frame rect); overset lines are clipped, and no overset badge is
+/// added because the plain vector path never drew one.
+fn append_rich_text_frame_pdf(
+    stream_ops: &mut String,
+    elem: &LayoutElement,
+    story: &StoryFrameLayout,
+    pdf_y: f32,
+) {
+    if story.lines.is_empty() {
+        return;
+    }
+    stream_ops.push_str(&format!(
+        "q\n{:.2} {:.2} {:.2} {:.2} re W n\n",
+        elem.x, pdf_y, elem.width, elem.height
+    ));
+    let frame_top_pdf = pdf_y + elem.height;
+    for line in &story.lines {
+        for span in &line.spans {
+            if span.text.is_empty() {
+                continue;
+            }
+            let style = &span.style;
+            let family = vector_font_family(&style.font_family);
+            let font_tag = vector_font_tag(family, style.bold, style.italic);
+            let (pos_x, baseline_y) =
+                rich_span_pdf_position(elem.x, frame_top_pdf, line.y, span.x, style.font_size);
+            let tr = style.color[0] as f32 / 255.0_f32;
+            let tg = style.color[1] as f32 / 255.0_f32;
+            let tb = style.color[2] as f32 / 255.0_f32;
+            append_vector_text_run(
+                stream_ops,
+                &span.text,
+                pos_x,
+                baseline_y,
+                font_tag,
+                style.font_size,
+                style,
+                tr,
+                tg,
+                tb,
+            );
+            // span.width is the engine's base-14 advance for this span (widened
+            // for justified whitespace spans), so decorations match the layout.
+            append_vector_text_decorations(
+                stream_ops,
+                pos_x,
+                span.width,
+                baseline_y,
+                style.font_size,
+                style,
+                tr,
+                tg,
+                tb,
+            );
+        }
+    }
+    stream_ops.push_str("Q\n");
 }
 
 pub struct NativePageRasterizer;
@@ -1181,6 +1397,124 @@ impl NativePageRasterizer {
         GdipDeletePath(path);
     }
 
+    /// Draws a rich/threaded frame from `text_story`'s resolved lines. Rich
+    /// positions already include padding, column offsets, alignment,
+    /// justification, auto-shrink and vertical alignment, so each span is drawn
+    /// at `frame_origin + (span.x, line.y)` with its own effective style.
+    ///
+    /// The frame is clipped per column exactly like the plain raster path;
+    /// overset lines below the content rect are clipped. The PDF renderer has
+    /// no overset badge (the plain path never drew one), so `story.overflow`
+    /// only affects clipping/engine output here.
+    ///
+    /// # Safety
+    /// `g` must be a live GDI+ graphics handle; `measurer` must outlive the call.
+    unsafe fn render_rich_text_frame(
+        elem: &LayoutElement,
+        story: &StoryFrameLayout,
+        measurer: &GdipRichTextMeasurer,
+        g: *mut std::ffi::c_void,
+        scale: f32,
+        opacity: f32,
+    ) {
+        if story.lines.is_empty() || g.is_null() {
+            return;
+        }
+        let ElementPayload::TextFrame {
+            style,
+            columns,
+            column_gutter_pt,
+            padding_pt,
+            ..
+        } = &elem.payload
+        else {
+            return;
+        };
+        // Same no-wrap/no-clip format as the plain rich-span drawing helper;
+        // spans are pre-wrapped and pre-positioned by rich_text.
+        let fmt = if let Some(fmt) = Self::create_string_format(0x00005000, 0) {
+            GdipSetStringFormatAlign(fmt, 0);
+            GdipSetStringFormatLineAlign(fmt, 0);
+            fmt
+        } else {
+            return;
+        };
+        // Reuse TextLayoutInput's sanitized column geometry (padding, columns,
+        // gutter, content rect) so rich clipping matches the plain renderer.
+        let geometry = TextLayoutInput {
+            text: "",
+            frame_width: elem.width,
+            frame_height: elem.height,
+            padding_pt: *padding_pt,
+            columns: *columns,
+            column_gutter_pt: *column_gutter_pt,
+            font_size: style.font_size,
+            line_height_factor: style.line_height_factor,
+            auto_shrink: false,
+        };
+        let pad = geometry.padding();
+        let col_count = geometry.resolved_columns();
+        let col_w = geometry.column_width();
+        let content_h = geometry.content_height();
+        if col_w <= 0.0_f32 || content_h <= 0.0_f32 {
+            GdipDeleteStringFormat(fmt);
+            return;
+        }
+        let ex = elem.x * scale;
+        let ey = elem.y * scale;
+        for c in 0..col_count {
+            let has_spans = story.lines.iter().any(|line| {
+                line.column == c && line.spans.iter().any(|span| !span.text.is_empty())
+            });
+            if !has_spans {
+                continue;
+            }
+            let clip_x = ex + geometry.column_x(c) * scale;
+            let clip_y = ey + pad[0] * scale;
+            let mut clip_state = 0u32;
+            if GdipSaveGraphics(g, &mut clip_state) != 0 {
+                continue;
+            }
+            if GdipSetClipRect(g, clip_x, clip_y, col_w * scale, content_h * scale, 1) != 0 {
+                GdipRestoreGraphics(g, clip_state);
+                continue;
+            }
+            for line in &story.lines {
+                if line.column != c {
+                    continue;
+                }
+                let line_top = ey + line.y * scale;
+                for span in &line.spans {
+                    if span.text.is_empty() {
+                        continue;
+                    }
+                    let family = measurer.family_for(&span.style.font_family);
+                    if family.is_null() {
+                        continue;
+                    }
+                    let bits = gdi_text_style_bits(&span.style);
+                    let font_size_px = span.style.font_size * scale;
+                    let x = ex + span.x * scale;
+                    Self::draw_text_run(
+                        g,
+                        family,
+                        fmt,
+                        bits,
+                        font_size_px,
+                        &span.text,
+                        x,
+                        line_top,
+                        &span.style,
+                        scale,
+                        opacity,
+                    );
+                }
+            }
+            GdipRestoreGraphics(g, clip_state);
+        }
+        GdipDeleteStringFormat(fmt);
+    }
+
     /// Renders all supplied elements into a GDI+ graphics context.
     ///
     /// # Safety
@@ -1227,6 +1561,30 @@ impl NativePageRasterizer {
                     GdipTranslateWorldTransform(g, cx, cy, 0);
                     GdipRotateWorldTransform(g, elem.rotation_deg, 0);
                     GdipTranslateWorldTransform(g, -cx, -cy, 0);
+                }
+
+                // Rich/threaded text: resolve the story for this frame and bypass
+                // the legacy TextFrame layout. If resolution fails (e.g. a
+                // malformed payload), fall through to the legacy path below.
+                if renders_with_rich_path(elem) {
+                    let rich_measurer = GdipRichTextMeasurer::default();
+                    let elements_map = story_elements_for_frame(doc, elem);
+                    if let Some(story) =
+                        layout_story_for_frame(doc, elements_map, item_idx, elem.id, &rich_measurer)
+                    {
+                        Self::render_rich_text_frame(
+                            elem,
+                            &story,
+                            &rich_measurer,
+                            g,
+                            scale,
+                            elem.opacity.clamp(0.0_f32, 1.0_f32),
+                        );
+                        if rotation_saved {
+                            GdipRestoreGraphics(g, elem_state);
+                        }
+                        continue;
+                    }
                 }
 
                 match &elem.payload {
@@ -2433,6 +2791,9 @@ impl NativePageRasterizer {
                         border_width,
                         header_fill,
                         alt_row_fill,
+                        merged_cells,
+                        cell_formats,
+                        ..
                     } => {
                         let op = elem.opacity.clamp(0.0_f32, 1.0_f32);
                         let with_op = |c: [u8; 4]| -> [u8; 4] {
@@ -2452,6 +2813,22 @@ impl NativePageRasterizer {
                         };
                         let sw = ew / eff_cw.iter().sum::<f32>().max(1.0_f32);
                         let sh = eh / eff_rh.iter().sum::<f32>().max(1.0_f32);
+                        let scaled_cw: Vec<f32> = eff_cw.iter().map(|w| w * sw).collect();
+                        let scaled_rh: Vec<f32> = eff_rh.iter().map(|h| h * sh).collect();
+                        let mut col_x: Vec<f32> = Vec::with_capacity(eff_cols + 1);
+                        let mut cx_acc = ex;
+                        col_x.push(cx_acc);
+                        for w in &scaled_cw {
+                            cx_acc += *w;
+                            col_x.push(cx_acc);
+                        }
+                        let mut row_y: Vec<f32> = Vec::with_capacity(eff_rows + 1);
+                        let mut cy_acc = ey;
+                        row_y.push(cy_acc);
+                        for h in &scaled_rh {
+                            cy_acc += *h;
+                            row_y.push(cy_acc);
+                        }
 
                         let pen = if *border_width > 0.0_f32 {
                             Self::create_pen(
@@ -2466,53 +2843,72 @@ impl NativePageRasterizer {
                         if let Some(fmt) = fmt {
                             GdipSetStringFormatLineAlign(fmt, 1);
                         }
-                        let text_brush =
-                            Self::create_solid_brush(Self::to_argb(with_op([30, 35, 45, 255])));
 
-                        let mut cy = ey;
-                        for (r, rh_raw) in eff_rh.iter().enumerate() {
-                            let rh = *rh_raw * sh;
-                            let mut cx = ex;
-                            for (c, cw_raw) in eff_cw.iter().enumerate() {
-                                let cw = *cw_raw * sw;
-                                let fill_opt = if r == 0 {
-                                    *header_fill
-                                } else if r % 2 == 1 {
-                                    *alt_row_fill
-                                } else {
-                                    None
-                                };
-                                if let Some(fc) = fill_opt {
-                                    if let Some(b) =
-                                        Self::create_solid_brush(Self::to_argb(with_op(fc)))
-                                    {
-                                        GdipFillRectangle(g, b, cx, cy, cw, rh);
-                                        GdipDeleteBrush(b);
-                                    }
+                        for cell in visible_cells(eff_rows, eff_cols, merged_cells) {
+                            let r = cell.row;
+                            let c = cell.col;
+                            let r_end = (r + cell.row_span).min(eff_rows);
+                            let c_end = (c + cell.col_span).min(eff_cols);
+                            if r >= r_end || c >= c_end {
+                                continue;
+                            }
+                            let cx = col_x[c];
+                            let cw = (col_x[c_end] - cx).max(1.0_f32);
+                            let cy = row_y[r];
+                            let rh = (row_y[r_end] - cy).max(1.0_f32);
+                            let format = format_at(cell_formats, r, c);
+                            let default_fill = if r == 0 {
+                                *header_fill
+                            } else if r % 2 == 1 {
+                                *alt_row_fill
+                            } else {
+                                None
+                            };
+                            if let Some(fc) = format.fill.or(default_fill) {
+                                if let Some(b) =
+                                    Self::create_solid_brush(Self::to_argb(with_op(fc)))
+                                {
+                                    GdipFillRectangle(g, b, cx, cy, cw, rh);
+                                    GdipDeleteBrush(b);
                                 }
-                                if let Some(pen) = pen {
-                                    GdipDrawRectangle(g, pen, cx, cy, cw, rh);
-                                }
-                                if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
-                                    if !txt.trim().is_empty() {
-                                        if let (Some(family), Some(fmt), Some(text_brush)) =
-                                            (family, fmt, text_brush)
+                            }
+                            if let Some(pen) = pen {
+                                GdipDrawRectangle(g, pen, cx, cy, cw, rh);
+                            }
+                            if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
+                                if !txt.trim().is_empty() {
+                                    if let (Some(family), Some(fmt)) = (family, fmt) {
+                                        let pad = cell_padding_pt * scale;
+                                        let wide: Vec<u16> = txt.encode_utf16().collect();
+                                        let rect = GDIRectF {
+                                            x: cx + pad,
+                                            y: cy + pad * 0.5_f32,
+                                            width: (cw - pad * 2.0_f32).max(4.0_f32),
+                                            height: (rh - pad).max(4.0_f32),
+                                        };
+                                        let tc = format.color.unwrap_or([30, 35, 45, 255]);
+                                        if let Some(text_brush) =
+                                            Self::create_solid_brush(Self::to_argb(with_op(tc)))
                                         {
-                                            let pad = cell_padding_pt * scale;
-                                            let wide: Vec<u16> = txt.encode_utf16().collect();
-                                            let rect = GDIRectF {
-                                                x: cx + pad,
-                                                y: cy + pad * 0.5_f32,
-                                                width: (cw - pad * 2.0_f32).max(4.0_f32),
-                                                height: (rh - pad).max(4.0_f32),
-                                            };
+                                            GdipSetStringFormatAlign(
+                                                fmt,
+                                                match format.align.unwrap_or(TableCellAlign::Left) {
+                                                    TableCellAlign::Left => 0,
+                                                    TableCellAlign::Center => 1,
+                                                    TableCellAlign::Right => 2,
+                                                },
+                                            );
+                                            let style_bits =
+                                                (if r == 0 || format.bold { 1 } else { 0 })
+                                                    | (if format.italic { 2 } else { 0 })
+                                                    | (if format.underline { 4 } else { 0 });
                                             if let Some(path) = Self::create_path() {
                                                 GdipAddPathString(
                                                     path,
                                                     wide.as_ptr(),
                                                     wide.len() as i32,
                                                     family,
-                                                    if r == 0 { 1 } else { 0 },
+                                                    style_bits,
                                                     10.0_f32 * scale,
                                                     &rect,
                                                     fmt,
@@ -2520,17 +2916,13 @@ impl NativePageRasterizer {
                                                 GdipFillPath(g, text_brush, path);
                                                 GdipDeletePath(path);
                                             }
+                                            GdipDeleteBrush(text_brush);
                                         }
                                     }
                                 }
-                                cx += cw;
                             }
-                            cy += rh;
                         }
 
-                        if let Some(brush) = text_brush {
-                            GdipDeleteBrush(brush);
-                        }
                         if let Some(fmt) = fmt {
                             GdipDeleteStringFormat(fmt);
                         }
@@ -3949,6 +4341,22 @@ impl NativePdfExport {
                 ));
             }
 
+            // Rich/threaded text: resolve the story for this frame and bypass
+            // the legacy TextFrame path. On resolution failure fall back safely.
+            if renders_with_rich_path(elem) {
+                let measurer = Base14RichTextMeasurer;
+                let elements_map = story_elements_for_frame(doc, elem);
+                if let Some(story) =
+                    layout_story_for_frame(doc, elements_map, idx, elem.id, &measurer)
+                {
+                    append_rich_text_frame_pdf(stream_ops, elem, &story, pdf_y);
+                    if is_rotated {
+                        stream_ops.push_str("Q\n");
+                    }
+                    continue;
+                }
+            }
+
             match &elem.payload {
                 ElementPayload::Shape {
                     kind,
@@ -4601,6 +5009,8 @@ impl NativePdfExport {
                     border_width,
                     header_fill,
                     alt_row_fill,
+                    merged_cells,
+                    cell_formats,
                     ..
                 } => {
                     let sw = border_width.max(0.5_f32);
@@ -4625,79 +5035,126 @@ impl NativePdfExport {
                     } else {
                         vec![elem.height / (eff_rows as f32).max(1.0); eff_rows]
                     };
+                    let col_scale = elem.width / eff_col_w.iter().sum::<f32>().max(1.0_f32);
+                    let row_scale = elem.height / eff_row_h.iter().sum::<f32>().max(1.0_f32);
+                    let scaled_w: Vec<f32> = eff_col_w.iter().map(|w| w * col_scale).collect();
+                    let scaled_h: Vec<f32> = eff_row_h.iter().map(|h| h * row_scale).collect();
+                    let mut col_x: Vec<f32> = Vec::with_capacity(eff_cols + 1);
+                    let mut cx_acc = elem.x;
+                    col_x.push(cx_acc);
+                    for w in &scaled_w {
+                        cx_acc += *w;
+                        col_x.push(cx_acc);
+                    }
+                    let mut row_top: Vec<f32> = Vec::with_capacity(eff_rows + 1);
+                    let mut ry_acc = pdf_y + elem.height;
+                    row_top.push(ry_acc);
+                    for h in &scaled_h {
+                        ry_acc -= *h;
+                        row_top.push(ry_acc);
+                    }
 
-                    let mut cur_y = pdf_y + elem.height;
-                    for r in 0..eff_rows {
-                        let cur_h = eff_row_h.get(r).copied().unwrap_or(24.0);
-                        cur_y -= cur_h;
-                        let mut cur_x = elem.x;
-                        for c in 0..eff_cols {
-                            let cur_w = eff_col_w.get(c).copied().unwrap_or(80.0);
-                            if r == 0 {
-                                if let Some(hf) = header_fill {
-                                    stream_ops.push_str(&format!(
-                                        "{:.3} {:.3} {:.3} rg\n",
-                                        hf[0] as f32 / 255.0,
-                                        hf[1] as f32 / 255.0,
-                                        hf[2] as f32 / 255.0
-                                    ));
-                                    stream_ops.push_str(&format!(
-                                        "{:.2} {:.2} {:.2} {:.2} re B\n",
-                                        cur_x, cur_y, cur_w, cur_h
-                                    ));
-                                } else {
-                                    stream_ops.push_str(&format!(
-                                        "{:.2} {:.2} {:.2} {:.2} re S\n",
-                                        cur_x, cur_y, cur_w, cur_h
-                                    ));
-                                }
-                            } else if r % 2 == 1 {
-                                if let Some(af) = alt_row_fill {
-                                    stream_ops.push_str(&format!(
-                                        "{:.3} {:.3} {:.3} rg\n",
-                                        af[0] as f32 / 255.0,
-                                        af[1] as f32 / 255.0,
-                                        af[2] as f32 / 255.0
-                                    ));
-                                    stream_ops.push_str(&format!(
-                                        "{:.2} {:.2} {:.2} {:.2} re B\n",
-                                        cur_x, cur_y, cur_w, cur_h
-                                    ));
-                                } else {
-                                    stream_ops.push_str(&format!(
-                                        "{:.2} {:.2} {:.2} {:.2} re S\n",
-                                        cur_x, cur_y, cur_w, cur_h
-                                    ));
-                                }
-                            } else {
+                    for cell in visible_cells(eff_rows, eff_cols, merged_cells) {
+                        let r = cell.row;
+                        let c = cell.col;
+                        let r_end = (r + cell.row_span).min(eff_rows);
+                        let c_end = (c + cell.col_span).min(eff_cols);
+                        if r >= r_end || c >= c_end {
+                            continue;
+                        }
+                        let cur_x = col_x[c];
+                        let right_x = col_x[c_end];
+                        let cur_w = (right_x - cur_x).max(1.0_f32);
+                        let top_y = row_top[r];
+                        let cur_y = row_top[r_end];
+                        let cur_h = (top_y - cur_y).max(1.0_f32);
+                        let fmt = format_at(cell_formats, r, c);
+                        let default_fill = if r == 0 {
+                            *header_fill
+                        } else if r % 2 == 1 {
+                            *alt_row_fill
+                        } else {
+                            None
+                        };
+                        let fill_opt = fmt.fill.or(default_fill);
+                        if let Some(fc) = fill_opt {
+                            stream_ops.push_str(&format!(
+                                "{:.3} {:.3} {:.3} rg\n",
+                                fc[0] as f32 / 255.0,
+                                fc[1] as f32 / 255.0,
+                                fc[2] as f32 / 255.0
+                            ));
+                            stream_ops.push_str(&format!(
+                                "{:.2} {:.2} {:.2} {:.2} re B\n",
+                                cur_x, cur_y, cur_w, cur_h
+                            ));
+                        } else {
+                            stream_ops.push_str(&format!(
+                                "{:.2} {:.2} {:.2} {:.2} re S\n",
+                                cur_x, cur_y, cur_w, cur_h
+                            ));
+                        }
+
+                        if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
+                            if !txt.trim().is_empty() {
+                                let s_txt = escape_pdf_string(txt);
+                                let pad = (*cell_padding_pt).max(0.0_f32);
+                                let font_size = 10.0_f32;
+                                let bold = r == 0 || fmt.bold;
+                                let italic = fmt.italic;
+                                let font_tag = match (bold, italic) {
+                                    (false, false) => "/F1",
+                                    (true, false) => "/F2",
+                                    (false, true) => "/F3",
+                                    (true, true) => "/F4",
+                                };
+                                let text_w = estimate_pdf_text_width(txt, font_size, bold);
+                                let avail_w = (cur_w - pad * 2.0_f32).max(1.0_f32);
+                                let (text_x, underline_w) = match fmt
+                                    .align
+                                    .unwrap_or(TableCellAlign::Left)
+                                {
+                                    TableCellAlign::Left => (cur_x + pad, (text_w).min(avail_w)),
+                                    TableCellAlign::Center => (
+                                        cur_x + pad + (avail_w - text_w).max(0.0_f32) * 0.5_f32,
+                                        (text_w).min(avail_w),
+                                    ),
+                                    TableCellAlign::Right => (
+                                        cur_x + pad + (avail_w - text_w).max(0.0_f32),
+                                        (text_w).min(avail_w),
+                                    ),
+                                };
+                                let baseline_y =
+                                    cur_y + (cur_h * 0.5_f32 - font_size * 0.35_f32).max(2.0_f32);
+                                let tc = fmt.color.unwrap_or([30, 35, 45, 255]);
                                 stream_ops.push_str(&format!(
-                                    "{:.2} {:.2} {:.2} {:.2} re S\n",
+                                    "q\n{:.2} {:.2} {:.2} {:.2} re W n\n",
                                     cur_x, cur_y, cur_w, cur_h
                                 ));
-                            }
-
-                            if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
-                                if !txt.trim().is_empty() {
-                                    let s_txt = escape_pdf_string(txt);
-                                    let pad = (*cell_padding_pt).max(0.0_f32);
-                                    let font_size = 10.0_f32;
-                                    let font_tag = if r == 0 { "/F2" } else { "/F1" };
-                                    // Match the raster table: cell padding, 10 pt text,
-                                    // bold header row, and clipping to the cell.
-                                    let text_x = cur_x + pad;
-                                    let baseline_y = cur_y
-                                        + (cur_h * 0.5_f32 - font_size * 0.35_f32).max(2.0_f32);
+                                stream_ops.push_str(&format!(
+                                    "BT {} {:.2} Tf {:.3} {:.3} {:.3} rg {:.2} {:.2} Td ({}) Tj ET\n",
+                                    font_tag,
+                                    font_size,
+                                    tc[0] as f32 / 255.0,
+                                    tc[1] as f32 / 255.0,
+                                    tc[2] as f32 / 255.0,
+                                    text_x,
+                                    baseline_y,
+                                    s_txt
+                                ));
+                                if fmt.underline && underline_w > 0.0_f32 {
                                     stream_ops.push_str(&format!(
-                                        "q\n{:.2} {:.2} {:.2} {:.2} re W n\n",
-                                        cur_x, cur_y, cur_w, cur_h
+                                        "{:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} 0.5 re f\n",
+                                        tc[0] as f32 / 255.0,
+                                        tc[1] as f32 / 255.0,
+                                        tc[2] as f32 / 255.0,
+                                        text_x,
+                                        baseline_y - 1.5_f32,
+                                        underline_w
                                     ));
-                                    stream_ops.push_str(&format!(
-                                            "BT {} {:.2} Tf 0.118 0.137 0.176 rg {:.2} {:.2} Td ({}) Tj ET\nQ\n",
-                                            font_tag, font_size, text_x, baseline_y, s_txt
-                                        ));
                                 }
+                                stream_ops.push_str("Q\n");
                             }
-                            cur_x += cur_w;
                         }
                     }
                 }
@@ -5463,6 +5920,11 @@ mod tests {
                 padding_pt: [2.0; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
         doc.master_page.elements.insert(elem.id, elem);
@@ -5831,6 +6293,11 @@ mod tests {
                     padding_pt: [2.0; 4],
                     vertical_align: VerticalAlign::Top,
                     is_overset: false,
+                    paragraph_style_id: None,
+                    runs: Vec::new(),
+                    hyphenate: false,
+                    flow_prev: None,
+                    flow_next: None,
                 },
             };
             doc.pages[i].elements.insert(elem.id, elem);
@@ -5872,6 +6339,11 @@ mod tests {
                 padding_pt,
                 vertical_align,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         }
     }
@@ -7340,6 +7812,853 @@ mod tests {
             count_non_white_rect(&rgb, w, h, 0, 300, 90, 200),
             0,
             "overflow lines must be clipped below the frame"
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // v1.6: rich + threaded text rendering.
+    // ---------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_frame_rich_fields(
+        elem: &mut LayoutElement,
+        runs: Vec<TextStyleRun>,
+        hyphenate: bool,
+        flow_prev: Option<ElementId>,
+        flow_next: Option<ElementId>,
+    ) {
+        if let ElementPayload::TextFrame {
+            runs: frame_runs,
+            hyphenate: frame_hyphenate,
+            flow_prev: frame_prev,
+            flow_next: frame_next,
+            ..
+        } = &mut elem.payload
+        {
+            *frame_runs = runs;
+            *frame_hyphenate = hyphenate;
+            *frame_prev = flow_prev;
+            *frame_next = flow_next;
+        }
+    }
+
+    fn rich_span_doc() -> PublisherDocument {
+        let style = TextStyle {
+            font_size: 20.0,
+            line_height_factor: 1.0,
+            ..TextStyle::default()
+        };
+        let mut doc = single_text_frame_doc(
+            PageFormat::LetterPortrait,
+            "Hello World",
+            100.0,
+            100.0,
+            200.0,
+            80.0,
+            style,
+        );
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: 1,
+            name: "Accent".to_string(),
+            overrides: CharacterStyleOverrides {
+                bold: Some(true),
+                color: Some([200, 0, 0, 255]),
+                underline: Some(true),
+                ..CharacterStyleOverrides::default()
+            },
+        });
+        if let Some(elem) = doc.pages[0].elements.get_mut(&1) {
+            if let ElementPayload::TextFrame { runs, .. } = &mut elem.payload {
+                // "World" in "Hello World" (byte offsets 6..11).
+                runs.push(TextStyleRun {
+                    start: 6,
+                    end: 11,
+                    style_id: 1,
+                });
+            }
+        }
+        doc
+    }
+
+    fn story_visible_text(story: &StoryFrameLayout) -> String {
+        story
+            .lines
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.text.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn rich_text_helpers_and_measurers_map_styles() {
+        assert_eq!(normalized_text_family(""), "Segoe UI");
+        assert_eq!(normalized_text_family("  Arial "), "Arial");
+        assert_eq!(gdi_text_style_bits(&TextStyle::default()), 0);
+        let styled = TextStyle {
+            bold: true,
+            italic: true,
+            underline: true,
+            strikethrough: true,
+            ..TextStyle::default()
+        };
+        assert_eq!(gdi_text_style_bits(&styled), 15);
+        let bold_underline = TextStyle {
+            bold: true,
+            underline: true,
+            ..TextStyle::default()
+        };
+        assert_eq!(gdi_text_style_bits(&bold_underline), 5);
+
+        let (x, y) = rich_span_pdf_position(100.0, 692.0, 0.0, 51.12, 20.0);
+        assert!((x - 151.12).abs() < 1e-3, "rich x {}", x);
+        assert!((y - 676.40).abs() < 1e-3, "rich baseline {}", y);
+        let (x, y) = rich_span_pdf_position(10.0, 700.0, 20.0, 5.0, 14.0);
+        assert!((x - 15.0).abs() < 1e-3);
+        assert!((y - 669.08).abs() < 1e-3, "second-row baseline {}", y);
+
+        // Base-14 rich measurer uses each span's family/bold/size and ignores
+        // color/underline (effect-only fields).
+        let measurer = Base14RichTextMeasurer;
+        let base = TextStyle {
+            font_size: 20.0,
+            ..TextStyle::default()
+        };
+        assert!((measurer.measure("aa", &base) - 22.24).abs() < 1e-3);
+        let mut bold_red = base.clone();
+        bold_red.bold = true;
+        bold_red.color = [200, 0, 0, 255];
+        bold_red.underline = true;
+        assert!(
+            (measurer.measure("aa", &bold_red) - 24.44).abs() < 1e-3,
+            "bold Helvetica aa"
+        );
+        let mut serif = base.clone();
+        serif.font_family = "Times New Roman".to_string();
+        assert!(
+            (measurer.measure("M", &serif) - 17.78).abs() < 1e-3,
+            "Times M at 20pt"
+        );
+        let mut mono = base.clone();
+        mono.font_family = "Consolas".to_string();
+        assert!((measurer.measure("abcd", &mono) - 48.0).abs() < 1e-3);
+
+        // Rich-path detection covers runs, hyphenation and flow links only.
+        let plain = text_frame_element(
+            1,
+            "x",
+            0.0,
+            0.0,
+            10.0,
+            10.0,
+            TextStyle::default(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        assert!(!renders_with_rich_path(&plain));
+        let mut with_run = plain.clone();
+        set_frame_rich_fields(
+            &mut with_run,
+            vec![TextStyleRun {
+                start: 0,
+                end: 1,
+                style_id: 1,
+            }],
+            false,
+            None,
+            None,
+        );
+        assert!(renders_with_rich_path(&with_run));
+        let mut with_hyphen = plain.clone();
+        set_frame_rich_fields(&mut with_hyphen, Vec::new(), true, None, None);
+        assert!(renders_with_rich_path(&with_hyphen));
+        let mut with_next = plain.clone();
+        set_frame_rich_fields(&mut with_next, Vec::new(), false, None, Some(2));
+        assert!(renders_with_rich_path(&with_next));
+        let mut with_prev = plain.clone();
+        set_frame_rich_fields(&mut with_prev, Vec::new(), false, Some(2), None);
+        assert!(renders_with_rich_path(&with_prev));
+
+        // Story resolution picks the master map for master frames and the owning
+        // page map for page frames (flow links are map-scoped).
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let master_elem = text_frame_element(
+            10,
+            "MASTER",
+            0.0,
+            0.0,
+            100.0,
+            20.0,
+            TextStyle::default(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        doc.master_page.elements.insert(10, master_elem);
+        let page_elem = text_frame_element(
+            1,
+            "PAGE",
+            0.0,
+            0.0,
+            100.0,
+            20.0,
+            TextStyle::default(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        doc.pages[0].elements.insert(1, page_elem);
+        let master_map = story_elements_for_frame(&doc, &doc.master_page.elements[&10]);
+        assert!(master_map.contains_key(&10) && !master_map.contains_key(&1));
+        let page_map = story_elements_for_frame(&doc, &doc.pages[0].elements[&1]);
+        assert!(page_map.contains_key(&1) && !page_map.contains_key(&10));
+    }
+
+    #[test]
+    fn vector_rich_spans_honor_style_and_positions() {
+        let doc = rich_span_doc();
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+
+        // "Hello" (Helvetica), " " and "World" (Helvetica-Bold red underline)
+        // are separate rich spans at base-14 positions. Frame x=100, y=100,
+        // h=80 on 792pt Letter -> frame top 692, line 0 baseline 676.40.
+        assert!(text.contains("(Hello) Tj"), "base span missing:\n{}", text);
+        assert!(
+            text.contains("( ) Tj"),
+            "whitespace span missing:\n{}",
+            text
+        );
+        assert!(text.contains("(World) Tj"), "bold span missing:\n{}", text);
+        assert!(
+            !text.contains("(Hello World) Tj"),
+            "rich frame must not fall back to whole-line legacy drawing"
+        );
+        assert!(
+            text.contains("100.00 676.40 Td"),
+            "Hello position:\n{}",
+            text
+        );
+        assert!(
+            text.contains("145.56 676.40 Td"),
+            "space position:\n{}",
+            text
+        );
+        assert!(
+            text.contains("151.12 676.40 Td"),
+            "World position:\n{}",
+            text
+        );
+        assert!(text.contains("/F1 20.00 Tf"), "base Helvetica size missing");
+        assert!(
+            text.contains("/F2 20.00 Tf"),
+            "bold run must use Helvetica-Bold:\n{}",
+            text
+        );
+        assert!(
+            text.contains("0.118 0.137 0.176 rg"),
+            "base color missing:\n{}",
+            text
+        );
+        assert!(
+            text.contains("0.784 0.000 0.000 rg"),
+            "per-span red color missing:\n{}",
+            text
+        );
+        // World is 55.54pt wide in Helvetica-Bold at 20pt (x 151.12..206.66);
+        // underline y = baseline - 0.14*20 = 673.60.
+        assert!(
+            text.contains("151.12 673.60 m 206.66 673.60 l S"),
+            "span-width underline missing:\n{}",
+            text
+        );
+    }
+
+    #[test]
+    fn vector_rich_heading_uses_baked_span_font_size() {
+        let style = TextStyle {
+            font_size: 28.0,
+            line_height_factor: 1.0,
+            ..TextStyle::default()
+        };
+        let mut doc = single_text_frame_doc(
+            PageFormat::LetterPortrait,
+            "Heading",
+            100.0,
+            100.0,
+            300.0,
+            80.0,
+            style,
+        );
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: 1,
+            name: "Heading".to_string(),
+            overrides: CharacterStyleOverrides {
+                bold: Some(true),
+                color: Some([10, 20, 30, 255]),
+                ..CharacterStyleOverrides::default()
+            },
+        });
+        if let Some(elem) = doc.pages[0].elements.get_mut(&1) {
+            if let ElementPayload::TextFrame { runs, .. } = &mut elem.payload {
+                runs.push(TextStyleRun {
+                    start: 0,
+                    end: 7,
+                    style_id: 1,
+                });
+            }
+        }
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(
+            text.contains("(Heading) Tj"),
+            "heading run missing:\n{}",
+            text
+        );
+        assert!(
+            text.contains("/F2 28.00 Tf"),
+            "heading bold size missing:\n{}",
+            text
+        );
+        assert!(
+            text.contains("100.00 670.16 Td"),
+            "heading baseline:\n{}",
+            text
+        );
+        assert!(
+            text.contains("0.039 0.078 0.118 rg"),
+            "heading color:\n{}",
+            text
+        );
+    }
+
+    #[test]
+    fn vector_threaded_rich_text_flows_tokens_and_overflow() {
+        let style = TextStyle {
+            font_size: 14.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.page_numbering.format = PageNumberFormat::Decimal;
+        doc.page_numbering.show_on_first_page = true;
+        let head_text = "one two three four five six seven eight nine ten {#page} eleven twelve";
+        let mut head = text_frame_element(
+            1,
+            head_text,
+            50.0,
+            50.0,
+            120.0,
+            18.0,
+            style.clone(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut head, Vec::new(), false, None, Some(2));
+        let mut cont = text_frame_element(
+            2,
+            "",
+            50.0,
+            100.0,
+            120.0,
+            40.0,
+            style,
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut cont, Vec::new(), false, Some(1), None);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[0].elements.insert(2, cont);
+
+        let measurer = Base14RichTextMeasurer;
+        let story1 = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &measurer)
+            .expect("head story");
+        let story2 = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 2, &measurer)
+            .expect("continuation story");
+        assert_eq!(
+            story1.lines.len(),
+            1,
+            "18pt-tall frame fits one 17.5pt line"
+        );
+        assert!(story1.has_more);
+        assert!(
+            !story1.overflow,
+            "intermediate frame must not report overset"
+        );
+        assert_eq!(
+            story2.lines.len(),
+            2,
+            "40pt-tall continuation fits two lines"
+        );
+        assert!(story2.is_continuation);
+        assert!(
+            story2.overflow,
+            "remaining 'twelve' must overset the last frame"
+        );
+        assert!(story2.has_more);
+
+        let text1 = story_visible_text(&story1);
+        let text2 = story_visible_text(&story2);
+        assert!(text1.contains("one"), "head text: {text1:?}");
+        assert!(text2.contains("five"), "continuation text: {text2:?}");
+        assert!(
+            text2.split_whitespace().any(|w| w == "1"),
+            "token should expand and land in continuation text: {text2:?}"
+        );
+        assert!(
+            !text2.contains("twelve"),
+            "overflow word must remain undrawn: {text2:?}"
+        );
+
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let pdf_text = String::from_utf8_lossy(&pdf);
+        let head_first = story1.lines[0]
+            .spans
+            .iter()
+            .find(|span| !span.text.trim().is_empty())
+            .map(|span| span.text.clone())
+            .expect("head span");
+        let head_needle = format!("({}) Tj", escape_pdf_string(&head_first));
+        assert_eq!(
+            pdf_text.matches(&head_needle).count(),
+            1,
+            "head text must appear exactly once, not duplicated in continuation:\n{}",
+            pdf_text
+        );
+        for span in story2.lines.iter().flat_map(|line| line.spans.iter()) {
+            if span.text.trim().is_empty() {
+                continue;
+            }
+            let needle = format!("({}) Tj", escape_pdf_string(&span.text));
+            assert!(
+                pdf_text.contains(&needle),
+                "continuation span {needle:?} missing from PDF:\n{}",
+                pdf_text
+            );
+        }
+        assert!(
+            pdf_text.contains("(1) Tj"),
+            "expanded #page token missing:\n{}",
+            pdf_text
+        );
+        assert!(
+            !pdf_text.contains("(twelve) Tj"),
+            "overset text must not be drawn:\n{}",
+            pdf_text
+        );
+        // Frame 1 top=742 -> baseline 731.08; frame 2 top=692 -> baseline 681.08.
+        assert!(
+            pdf_text.contains("50.00 731.08 Td"),
+            "head baseline:\n{}",
+            pdf_text
+        );
+        assert!(
+            pdf_text.contains("50.00 681.08 Td"),
+            "continuation baseline:\n{}",
+            pdf_text
+        );
+    }
+
+    #[test]
+    fn rich_empty_and_finished_stories_draw_no_placeholder() {
+        let style = TextStyle::default();
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let mut head = text_frame_element(
+            1,
+            "",
+            50.0,
+            50.0,
+            120.0,
+            40.0,
+            style.clone(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut head, Vec::new(), false, None, Some(2));
+        let mut cont = text_frame_element(
+            2,
+            "",
+            50.0,
+            100.0,
+            120.0,
+            40.0,
+            style.clone(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut cont, Vec::new(), false, Some(1), None);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[0].elements.insert(2, cont);
+        let measurer = Base14RichTextMeasurer;
+        let empty_head = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &measurer)
+            .expect("empty head");
+        let empty_cont = layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 2, &measurer)
+            .expect("empty continuation");
+        assert!(empty_head.empty_story);
+        assert!(empty_head.lines.is_empty());
+        assert!(empty_cont.is_continuation);
+        assert!(empty_cont.lines.is_empty());
+        let empty_pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&empty_pdf);
+        let empty_text = String::from_utf8_lossy(&empty_pdf);
+        assert!(
+            !empty_text.contains("Tj"),
+            "empty rich story must draw no text spans:\n{}",
+            empty_text
+        );
+        assert!(
+            !empty_text.contains("Click") && !empty_text.contains("placeholder"),
+            "PDF export must not draw an editing placeholder"
+        );
+
+        // Head fits all text; continuation gets no lines and no placeholder.
+        let mut doc2 = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let mut short_head = text_frame_element(
+            1,
+            "short",
+            50.0,
+            50.0,
+            200.0,
+            40.0,
+            style.clone(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut short_head, Vec::new(), false, None, Some(2));
+        let mut short_cont = text_frame_element(
+            2,
+            "",
+            50.0,
+            100.0,
+            200.0,
+            40.0,
+            style,
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut short_cont, Vec::new(), false, Some(1), None);
+        doc2.pages[0].elements.insert(1, short_head);
+        doc2.pages[0].elements.insert(2, short_cont);
+        let short_story2 = layout_story_for_frame(&doc2, &doc2.pages[0].elements, 0, 2, &measurer)
+            .expect("short cont");
+        assert!(short_story2.is_continuation);
+        assert!(short_story2.lines.is_empty(), "no remaining story text");
+        let short_pdf = build_vector_pdf(&doc2);
+        assert_valid_pdf(&short_pdf);
+        let short_text = String::from_utf8_lossy(&short_pdf);
+        assert_eq!(
+            short_text.matches("(short) Tj").count(),
+            1,
+            "head text once; continuation must not duplicate or invent placeholder:\n{}",
+            short_text
+        );
+        assert!(!short_text.contains("Click") && !short_text.contains("placeholder"));
+    }
+
+    #[test]
+    fn vector_rich_auto_shrink_uses_baked_span_sizes() {
+        let style = TextStyle {
+            font_size: 24.0,
+            line_height_factor: 1.0,
+            auto_shrink_to_fit: true,
+            ..TextStyle::default()
+        };
+        let mut doc = single_text_frame_doc(
+            PageFormat::LetterPortrait,
+            "Hello World",
+            100.0,
+            100.0,
+            120.0,
+            30.0,
+            style,
+        );
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: 1,
+            name: "Accent".to_string(),
+            overrides: CharacterStyleOverrides {
+                bold: Some(true),
+                color: Some([200, 0, 0, 255]),
+                ..CharacterStyleOverrides::default()
+            },
+        });
+        if let Some(elem) = doc.pages[0].elements.get_mut(&1) {
+            if let ElementPayload::TextFrame { runs, .. } = &mut elem.payload {
+                runs.push(TextStyleRun {
+                    start: 6,
+                    end: 11,
+                    style_id: 1,
+                });
+            }
+        }
+        let measurer = Base14RichTextMeasurer;
+        let story =
+            layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 1, &measurer).expect("story");
+        assert!(!story.overflow, "auto-shrink should fit the rich line");
+        assert_eq!(story.lines.len(), 1);
+        assert!(
+            story.font_size < 24.0 && story.font_size > 20.0,
+            "fitted {}",
+            story.font_size
+        );
+        for span in story.lines.iter().flat_map(|line| line.spans.iter()) {
+            if span.text.trim().is_empty() {
+                continue;
+            }
+            assert!(
+                (span.style.font_size - story.font_size).abs() < 0.01,
+                "span {:?} size {} must equal fitted {}",
+                span.text,
+                span.style.font_size,
+                story.font_size
+            );
+        }
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("(Hello) Tj") && text.contains("(World) Tj"));
+        let fitted = format!("{:.2}", story.font_size);
+        assert!(
+            text.contains(&format!("/F1 {fitted} Tf")),
+            "regular span must use fitted size {}:\n{}",
+            fitted,
+            text
+        );
+        assert!(
+            text.contains(&format!("/F2 {fitted} Tf")),
+            "bold span must use fitted size {}:\n{}",
+            fitted,
+            text
+        );
+        assert!(
+            !text.contains("/F1 24.00 Tf"),
+            "base 24pt must have been shrunk"
+        );
+    }
+
+    #[test]
+    fn vector_master_rich_frame_uses_master_story_and_page_tokens() {
+        let style = TextStyle {
+            font_size: 14.0,
+            line_height_factor: 1.0,
+            ..TextStyle::default()
+        };
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.page_numbering.format = PageNumberFormat::Decimal;
+        doc.page_numbering.show_on_first_page = true;
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: 1,
+            name: "Master Strong".to_string(),
+            overrides: CharacterStyleOverrides {
+                bold: Some(true),
+                color: Some([200, 0, 0, 255]),
+                ..CharacterStyleOverrides::default()
+            },
+        });
+        let mut master = text_frame_element(
+            10,
+            "MASTER {#page}",
+            50.0,
+            50.0,
+            300.0,
+            40.0,
+            style,
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(
+            &mut master,
+            vec![TextStyleRun {
+                start: 0,
+                end: 6,
+                style_id: 1,
+            }],
+            false,
+            None,
+            None,
+        );
+        doc.master_page.elements.insert(10, master);
+        doc.pages[0].elements.clear();
+        doc.pages[1].elements.clear();
+
+        let measurer = Base14RichTextMeasurer;
+        let page1 = layout_story_for_frame(&doc, &doc.master_page.elements, 0, 10, &measurer)
+            .expect("master story on page 1");
+        let page2 = layout_story_for_frame(&doc, &doc.master_page.elements, 1, 10, &measurer)
+            .expect("master story on page 2");
+        assert!(story_visible_text(&page1).contains("MASTER 1"));
+        assert!(story_visible_text(&page2).contains("MASTER 2"));
+        assert!(
+            layout_story_for_frame(&doc, &doc.pages[0].elements, 0, 10, &measurer).is_none(),
+            "master frame id must not resolve inside a page map"
+        );
+
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(
+            text.matches("(MASTER) Tj").count(),
+            2,
+            "master story should render once per page:\n{}",
+            text
+        );
+        assert!(text.contains("(1) Tj"), "page-1 token missing:\n{}", text);
+        assert!(text.contains("(2) Tj"), "page-2 token missing:\n{}", text);
+        assert_eq!(
+            text.matches("/F2 14.00 Tf").count(),
+            2,
+            "master rich bold run must render per page (would be /F1 on legacy fallback):\n{}",
+            text
+        );
+        assert_eq!(
+            text.matches("0.784 0.000 0.000 rg").count(),
+            2,
+            "master rich run color must render per page:\n{}",
+            text
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn gdi_rich_text_measurer_matches_plain_gdi_font_metrics() {
+        assert!(ensure_gdiplus_started());
+        let rich = GdipRichTextMeasurer::default();
+        let regular = TextStyle {
+            font_size: 20.0,
+            ..TextStyle::default()
+        };
+        let mut bold = regular.clone();
+        bold.bold = true;
+        let w_regular = rich.measure("Hello", &regular);
+        let w_bold = rich.measure("Hello", &bold);
+        assert!(w_regular > 0.0 && w_bold > 0.0);
+        assert_ne!(
+            w_bold, w_regular,
+            "bold style must use a different GDI+ font"
+        );
+        unsafe {
+            let family =
+                NativePageRasterizer::create_font_family("Segoe UI").expect("Segoe UI/Arial");
+            let direct = GdipTextMeasurer::new(family, 0).expect("direct regular measurer");
+            let direct_regular = direct.measure_width("Hello", 20.0);
+            drop(direct);
+            let direct_bold = GdipTextMeasurer::new(family, 1).expect("direct bold measurer");
+            let direct_bold_w = direct_bold.measure_width("Hello", 20.0);
+            drop(direct_bold);
+            GdipDeleteFontFamily(family);
+            assert!(
+                (w_regular - direct_regular).abs() < 0.01,
+                "rich regular {} vs direct {}",
+                w_regular,
+                direct_regular
+            );
+            assert!(
+                (w_bold - direct_bold_w).abs() < 0.01,
+                "rich bold {} vs direct {}",
+                w_bold,
+                direct_bold_w
+            );
+            // Missing family names resolve through the existing fallback path.
+            let mut missing = regular.clone();
+            missing.font_family = "No Such Export Rich Font 123".to_string();
+            assert!(rich.measure("Hello", &missing) > 0.0);
+            assert!(!rich.family_for("No Such Export Rich Font 456").is_null());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_raster_rich_text_renders_spans() {
+        let doc = rich_span_doc();
+        let (w, h, rgb) = NativePageRasterizer::render_page_layout_to_rgb(&doc, 0, 72.0)
+            .expect("raster rich page");
+        assert_eq!((w, h), (612, 792));
+        let mut red_pixels = 0usize;
+        let mut dark_pixels = 0usize;
+        for y in 100..150usize {
+            for x in 100..320usize {
+                let idx = (y * w as usize + x) * 3;
+                let (r, g, b) = (rgb[idx], rgb[idx + 1], rgb[idx + 2]);
+                if r > 150 && g < 100 && b < 100 {
+                    red_pixels += 1;
+                }
+                if r < 80 && g < 80 && b < 80 {
+                    dark_pixels += 1;
+                }
+            }
+        }
+        assert!(red_pixels > 0, "the red bold run must render in raster");
+        assert!(dark_pixels > 0, "the base dark run must render in raster");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_raster_threaded_rich_text_renders_continuation() {
+        let style = TextStyle {
+            font_size: 14.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        let mut head = text_frame_element(
+            1,
+            "one two three four five six seven eight nine ten eleven twelve",
+            50.0,
+            50.0,
+            120.0,
+            18.0,
+            style.clone(),
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut head, Vec::new(), false, None, Some(2));
+        let mut cont = text_frame_element(
+            2,
+            "",
+            50.0,
+            100.0,
+            120.0,
+            40.0,
+            style,
+            1,
+            0.0,
+            VerticalAlign::Top,
+            [0.0; 4],
+        );
+        set_frame_rich_fields(&mut cont, Vec::new(), false, Some(1), None);
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[0].elements.insert(2, cont);
+        let (w, h, rgb) = NativePageRasterizer::render_page_layout_to_rgb(&doc, 0, 72.0)
+            .expect("raster thread page");
+        assert_eq!((w, h), (612, 792));
+        assert!(
+            count_non_white_rect(&rgb, w, h, 50, 170, 50, 68) > 0,
+            "story head text must render in its frame"
+        );
+        assert!(
+            count_non_white_rect(&rgb, w, h, 50, 170, 100, 140) > 0,
+            "continuation frame must render its own story slice, not a placeholder"
         );
     }
 }

@@ -1,5 +1,94 @@
 # Changelog
 
+## [1.6.0] — Typography & Tables (2026-12-15)
+
+A native/offline text-and-table release. The v1.5 productivity tools, v1.4 design system and all
+earlier workflow features remain. 354 unit/integration tests pass; `cargo fmt --all -- --check`
+and `cargo clippy --all-targets -- -D warnings` are clean.
+
+### Rich text engine, linked frames & styles
+- **New rich-text layout core (`src/rich_text.rs`) + story resolver (`src/text_story.rs`).**
+  Frames using inline runs, hyphenation or flow links are laid out by the shared rich engine;
+  plain single frames keep the legacy `text_layout` path for backward compatibility. Canvas,
+  preflight, raster GDI+ export and vector PDF export all consume the same story layout.
+- **Threaded text frames with auto-flow**: select frames (top-to-bottom, then left-to-right) and
+  use **Text Flow → Thread Selected Frames**; text that does not fit flows to the next frame and
+  only the final frame reports overset. **Unlink** breaks the chain and keeps story text in the
+  head. Flow links are restricted to one page/master, validated on load/save and cleared on paste.
+- **Linked paragraph styles**: `text_styles` now carry a `paragraph_style_id` link. Applying a
+  style links the story head; **Save Current** under the same name updates linked frames; Detach
+  and Delete unlink/clear references. Continuation frames follow the head frame.
+- **Character styles & inline style runs**: new `character_styles` (up to 64) and UTF-8 byte-range
+  `runs` on text frames. Add starter styles (Strong, Emphasis, Underline, Accent, Strong Accent),
+  capture a selection's formatting as a named style, and Apply/Clear from the Inspector. Runs
+  override font family/size/colour/bold/italic/underline/strikethrough, follow typing and
+  Find/Replace/spellcheck edits, and are validated/repaired on load/save and paste.
+- **English hyphenation** (optional per story): embedded en-US patterns (no network), with soft
+  hyphen (U+00AD) support. Canvas, preflight, raster and vector export share hyphenation and
+  wrapping. Auto-shrink applies to single-frame rich stories.
+- **Text Flow inspector** shows head/continuation/linked counts, head frame, thread/unlink and
+  hyphenation controls; double-clicking a continuation redirects editing to the story head.
+
+### Offline Windows spellcheck
+- New **Edit → Spellcheck… (`F7`)** dialog scans text frames, table cells and the master page via
+  the built-in **Windows Spell Checking** service (`ISpellChecker`; offline, no bundled
+  dictionary). No issue list is shown when the service/language is unavailable; instead the
+  dialog explains what to install.
+- Issue list shows page/Master/table cell, misspelled word and context; clicking jumps to it and
+  selects the frame/cell. Suggestions combo, **Change**, **Change All**, **Ignore**, **Ignore
+  All**, **Rescan**, **Close**. Change replaces exactly one occurrence; Change All replaces only
+  occurrences the scanner flagged (URLs, e-mail, paths and `{#tokens}` stay untouched).
+- Own tokenizer/offset mapping, ignored-word set, per-document cache and COM per-thread guard.
+  `oxide-diag spellcheck` / `spellcheck-file` / `spellcheck-project` expose the same scanner.
+
+### Table upgrades
+- **Clipboard TSV/CSV paste** into the selected table starting at the active cell/selection:
+  quote-aware parser, grows rows/columns (512 cap), preserves outside cells, keeps the table
+  frame size, and clears overlapped merges/formats. Verified with 4×3 TSV paste.
+- **Multi-cell selection & formatting**: Shift+drag on a selected table selects a cell range
+  (including merged spans); apply bold/italic/underline, fill, text colour, left/centre/right
+  alignment, clear fill or clear formatting; toggles read the top-left cell's format.
+- **Merge/split cells**: merge a rectangular range (top-left content wins; covered cells cleared),
+  split the merged cell under the selection. Merges are normalized (largest-area-wins on
+  overlaps), validated on save and adjust on row/column deletion.
+- **Auto-fit columns/rows** using the shared text-layout measurer; updates track sizes and frame
+  dimensions. **Table CSV import** and Add/Delete Row/Column keep working with merges/formats
+  reconciled.
+- **Canvas + PDF rendering**: merged spans draw without interior borders; fills, per-cell text
+  colour, bold/italic/underline and alignment render in canvas, raster GDI+ and vector PDF (the
+  vector inspector verified `/F2` bold table/text spans and exact fill RGB). Merged-cell inline
+  editing maps clicks to the top-left cell and sizes the editor over the span.
+
+### Fixes / integration
+- Preflight now uses the rich/threaded story resolver for rich frames (only the last frame of a
+  chain reports overset) and keeps the legacy approximate path for plain frames.
+- Find/Replace and spellcheck replacements keep inline runs aligned via the model diff helper;
+  pasted/inserted snippets reconcile style references and clear flow links.
+- Inspector character-style actions retain the last text selection after the inline editor closes
+  (clicking Apply no longer drops the selection); sidebar hint height is stable so buttons don't
+  shift under the pointer.
+- Table content hashing/dirty tracking includes merges and per-cell formats; model repair cleans
+  covered-cell text/formats and rejects malformed merge/format data.
+- `Cargo.toml` adds `hyphenation` (embedded en-US) and `win-spellcheck-rs` (Windows only); the
+  release build includes both binaries as before.
+
+### Verification & known residuals
+- 354 tests (rich_text 32, model 59, table_ops 29, spellcheck 15, ui_workflow 14, ui_update 16,
+  find_replace 12, plus app/PDF/UI tests); fmt/clippy clean.
+- Live GUI verification (screenshots in `target/release/ui-verification-v160/`): threaded 3-frame
+  story with overflow, hyphenation rendering, Strong character-style run (saved JSON
+  `runs=[{start:1,end:10,style_id:1}]`), paragraph style save/link, TSV paste, auto-fit columns
+  and rows, Shift+drag cell range, merge/bold/fill/split, spellcheck dialog and Change.
+- Raster and vector PDFs of the same document were exported with `oxide-diag` and rendered with
+  PyMuPDF; vector content shows threaded continuation text, bold inline runs and table fills.
+- Known limits (see README "Known limitations"): different backend font metrics; deleting a
+  threaded story head discards its story text (Undo restores; unlink first); hyphenation is
+  en-US only; spellcheck skips non-ASCII words and its ignore list is session-only; table cell
+  text/auto-fit remains an estimate; no per-cell font/border/padding; rich raster word spacing can
+  be wider than canvas; optional versioned undo history / batch background removal was not part
+  of this release.
+- Release smoke: `oxide-diag 1.6.0`; installer silent-install/uninstall on this machine.
+
 ## [1.5.0] — Productivity pass (2026-12-15)
 
 A workflow release focused on removing repetitive typing, selecting and rebuilding. All

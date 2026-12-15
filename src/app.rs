@@ -161,9 +161,23 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             padding_pt,
             vertical_align,
             is_overset,
+            paragraph_style_id,
+            runs,
+            hyphenate,
+            flow_prev,
+            flow_next,
         } => {
             1u8.hash(h);
             text.hash(h);
+            paragraph_style_id.hash(h);
+            for run in runs {
+                run.start.hash(h);
+                run.end.hash(h);
+                run.style_id.hash(h);
+            }
+            hyphenate.hash(h);
+            flow_prev.hash(h);
+            flow_next.hash(h);
             style.font_family.hash(h);
             style.font_size.to_bits().hash(h);
             style.line_height_factor.to_bits().hash(h);
@@ -213,6 +227,8 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             border_width,
             header_fill,
             alt_row_fill,
+            merged_cells,
+            cell_formats,
         } => {
             3u8.hash(h);
             rows.hash(h);
@@ -229,6 +245,22 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             border_width.to_bits().hash(h);
             header_fill.hash(h);
             alt_row_fill.hash(h);
+            for m in merged_cells {
+                m.row.hash(h);
+                m.col.hash(h);
+                m.row_span.hash(h);
+                m.col_span.hash(h);
+            }
+            for f in cell_formats {
+                f.row.hash(h);
+                f.col.hash(h);
+                f.format.bold.hash(h);
+                f.format.italic.hash(h);
+                f.format.underline.hash(h);
+                f.format.color.hash(h);
+                f.format.fill.hash(h);
+                std::mem::discriminant(&f.format.align).hash(h);
+            }
         }
         ElementPayload::PictureFrame {
             asset_name,
@@ -718,6 +750,39 @@ pub struct ActiveDrawState {
     pub start_doc_pos: egui::Pos2,
 }
 
+/// Current text selection inside the inline text editor, in UTF-8 byte offsets of the edited
+/// story text. Used to apply character styles (v1.6). Only valid while `editing_text_id` is set
+/// and the selection belongs to that element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextEditSelection {
+    pub element_id: ElementId,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// A rectangular cell selection inside one table. `anchor` is where the drag started (or the
+/// edited cell) and `focus` is the other corner; callers normalize to a range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableCellSelection {
+    pub table_id: ElementId,
+    pub anchor_row: usize,
+    pub anchor_col: usize,
+    pub focus_row: usize,
+    pub focus_col: usize,
+}
+
+impl TableCellSelection {
+    /// Inclusive, normalized |(first_row, first_col, last_row, last_col)|.
+    pub fn normalized(&self) -> (usize, usize, usize, usize) {
+        (
+            self.anchor_row.min(self.focus_row),
+            self.anchor_col.min(self.focus_col),
+            self.anchor_row.max(self.focus_row),
+            self.anchor_col.max(self.focus_col),
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DtpAction {
     ToggleLock,
@@ -979,6 +1044,19 @@ pub struct OxidePublisherApp {
     pub library_status: String,
     // v1.5 productivity: Text Styles save/apply buffer.
     pub new_text_style_name: String,
+    // v1.6 text engine: character styles, inline selection and threading.
+    pub new_character_style_name: String,
+    pub text_edit_selection: Option<TextEditSelection>,
+    // v1.6 spellcheck dialog/state.
+    pub show_spellcheck_dialog: bool,
+    pub spell_issues: Vec<spellcheck::SpellIssue>,
+    pub spell_index: usize,
+    pub spell_ignored: std::collections::BTreeSet<String>,
+    pub spell_status: String,
+    pub spell_suggestion_idx: usize,
+    // v1.6 table upgrades: multi-cell selection.
+    pub table_cell_selection: Option<TableCellSelection>,
+    pub table_selection_dragging: bool,
     // Cached content fingerprint + JSON used by dirty tracking (interior mutability
     // because has_unsaved_changes takes &self and is called per frame by the UI).
     pub(crate) dirty_cache: std::cell::RefCell<ContentCache>,
@@ -1266,6 +1344,16 @@ impl OxidePublisherApp {
             template_name_buffer: String::new(),
             library_status: String::new(),
             new_text_style_name: String::new(),
+            new_character_style_name: String::new(),
+            text_edit_selection: None,
+            show_spellcheck_dialog: false,
+            spell_issues: Vec::new(),
+            spell_index: 0,
+            spell_ignored: std::collections::BTreeSet::new(),
+            spell_status: String::new(),
+            spell_suggestion_idx: 0,
+            table_cell_selection: None,
+            table_selection_dragging: false,
             dirty_cache: std::cell::RefCell::new(ContentCache::default()),
             print_preview_tex: None,
             page_thumbnail_cache: std::collections::HashMap::new(),
@@ -2491,6 +2579,8 @@ impl OxidePublisherApp {
                         border_width,
                         header_fill,
                         alt_row_fill,
+                        merged_cells,
+                        cell_formats,
                     } => {
                         4u8.hash(hasher);
                         rows.hash(hasher);
@@ -2507,6 +2597,22 @@ impl OxidePublisherApp {
                         border_width.to_bits().hash(hasher);
                         header_fill.hash(hasher);
                         alt_row_fill.hash(hasher);
+                        for m in merged_cells {
+                            m.row.hash(hasher);
+                            m.col.hash(hasher);
+                            m.row_span.hash(hasher);
+                            m.col_span.hash(hasher);
+                        }
+                        for f in cell_formats {
+                            f.row.hash(hasher);
+                            f.col.hash(hasher);
+                            f.format.bold.hash(hasher);
+                            f.format.italic.hash(hasher);
+                            f.format.underline.hash(hasher);
+                            f.format.color.hash(hasher);
+                            f.format.fill.hash(hasher);
+                            std::mem::discriminant(&f.format.align).hash(hasher);
+                        }
                     }
                 }
             };
@@ -3338,6 +3444,8 @@ impl OxidePublisherApp {
                             border_width: 1.0,
                             header_fill: Some([225, 235, 250, 255]),
                             alt_row_fill: Some([248, 250, 254, 255]),
+                            merged_cells: Vec::new(),
+                            cell_formats: Vec::new(),
                         },
                     };
                     let page = if self.doc.editing_master_page {
@@ -3381,6 +3489,11 @@ impl OxidePublisherApp {
                         padding_pt: [4.0; 4],
                         vertical_align: VerticalAlign::Top,
                         is_overset: false,
+                        paragraph_style_id: None,
+                        runs: Vec::new(),
+                        hyphenate: false,
+                        flow_prev: None,
+                        flow_next: None,
                     },
                 };
                 let page = if self.doc.editing_master_page {
@@ -3649,6 +3762,11 @@ impl OxidePublisherApp {
                 padding_pt: [2.0_f32; 4],
                 vertical_align: VerticalAlign::Center,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -3694,6 +3812,11 @@ impl OxidePublisherApp {
                 padding_pt: [2.0_f32; 4],
                 vertical_align: VerticalAlign::Center,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -3739,6 +3862,11 @@ impl OxidePublisherApp {
                 padding_pt: [2.0_f32; 4],
                 vertical_align: VerticalAlign::Center,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -3786,6 +3914,11 @@ impl OxidePublisherApp {
                 padding_pt: [2.0_f32; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -5056,6 +5189,22 @@ impl OxidePublisherApp {
         }
         self.selected_id = new_selected_id;
         self.selected_ids = new_selected_ids;
+        // A table cell range only belongs to the table that is still selected.
+        if self
+            .table_cell_selection
+            .map(|s| Some(s.table_id) != self.selected_id)
+            .unwrap_or(false)
+        {
+            self.table_cell_selection = None;
+            self.table_selection_dragging = false;
+        }
+        if self
+            .text_edit_selection
+            .map(|s| Some(s.element_id) != self.selected_id)
+            .unwrap_or(false)
+        {
+            self.text_edit_selection = None;
+        }
     }
 
     pub fn toggle_select_multi(&mut self, eid: ElementId) {
@@ -5911,8 +6060,11 @@ impl OxidePublisherApp {
                 if let Some(elem) = page.elements.get_mut(&id) {
                     if let ElementPayload::Table {
                         rows,
+                        cols,
                         cells,
                         row_heights,
+                        merged_cells,
+                        cell_formats,
                         ..
                     } = &mut elem.payload
                     {
@@ -5922,6 +6074,10 @@ impl OxidePublisherApp {
                             if let Some(h) = row_heights.pop() {
                                 elem.height = (elem.height - h).max(20.0);
                             }
+                            let normalized =
+                                table_ops::normalize_merges(*rows, *cols, merged_cells);
+                            *merged_cells = normalized;
+                            cell_formats.retain(|f| f.row < *rows && f.col < *cols);
                             true
                         } else {
                             false
@@ -6043,9 +6199,12 @@ impl OxidePublisherApp {
                 };
                 if let Some(elem) = page.elements.get_mut(&id) {
                     if let ElementPayload::Table {
+                        rows,
                         cols,
                         cells,
                         col_widths,
+                        merged_cells,
+                        cell_formats,
                         ..
                     } = &mut elem.payload
                     {
@@ -6057,6 +6216,10 @@ impl OxidePublisherApp {
                             if let Some(w) = col_widths.pop() {
                                 elem.width = (elem.width - w).max(40.0);
                             }
+                            let normalized =
+                                table_ops::normalize_merges(*rows, *cols, merged_cells);
+                            *merged_cells = normalized;
+                            cell_formats.retain(|f| f.row < *rows && f.col < *cols);
                             true
                         } else {
                             false
@@ -8138,6 +8301,11 @@ impl OxidePublisherApp {
                 padding_pt: [2.0_f32; 4],
                 vertical_align: VerticalAlign::Center,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
 
@@ -9071,6 +9239,8 @@ impl OxidePublisherApp {
                 border_width: 1.0_f32,
                 header_fill: Some([225, 235, 250, 255]),
                 alt_row_fill: Some([248, 250, 254, 255]),
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
             },
         };
         let page = if self.doc.editing_master_page {
@@ -9573,6 +9743,8 @@ impl OxidePublisherApp {
                     cells,
                     col_widths,
                     row_heights,
+                    merged_cells,
+                    cell_formats,
                     ..
                 } = &mut elem.payload
                 {
@@ -9581,6 +9753,8 @@ impl OxidePublisherApp {
                     *cells = grid.cells;
                     *col_widths = grid.col_widths;
                     *row_heights = grid.row_heights;
+                    *merged_cells = Vec::new();
+                    *cell_formats = Vec::new();
                 }
             }
         }
@@ -9600,11 +9774,32 @@ impl OxidePublisherApp {
     }
 
     // =========================================================================
-    // v1.5 productivity: Named Text Styles (frame-level presets)
+    // v1.6: Linked paragraph styles, character styles, inline runs, text flow
     // =========================================================================
 
-    /// Save the primary selected text frame's style as a named document text style. Saving under
-    /// an existing name updates that style in place.
+    /// Text frame IDs affected by a selection, resolved to their story heads (so applying a
+    /// paragraph style to a continuation frame styles the actual story).
+    fn selected_text_heads(&self) -> Vec<ElementId> {
+        let page = self.current_page_map();
+        let mut heads: std::collections::BTreeSet<ElementId> = std::collections::BTreeSet::new();
+        for id in self.active_selected_unlocked_ids() {
+            let is_text = page
+                .and_then(|p| p.get(&id))
+                .map(|e| matches!(e.payload, ElementPayload::TextFrame { .. }))
+                .unwrap_or(false);
+            if !is_text {
+                continue;
+            }
+            let head = page
+                .map(|p| crate::text_story::story_chain(p, id).0)
+                .unwrap_or(id);
+            heads.insert(head);
+        }
+        heads.into_iter().collect()
+    }
+
+    /// Save the primary selected text frame's style as a linked paragraph style. Saving under an
+    /// existing name updates that style in place and re-applies it to every linked frame.
     pub fn save_selected_as_text_style(&mut self) -> Option<u64> {
         let style = {
             let page = self.current_page_map();
@@ -9628,57 +9823,90 @@ impl OxidePublisherApp {
             self.notify("Select a text frame to save its style");
             return None;
         };
+        let selected_heads: std::collections::BTreeSet<ElementId> =
+            self.selected_text_heads().into_iter().collect();
         let name = self.new_text_style_name.clone();
         self.snapshot_for_undo();
         let id = self.doc.upsert_text_style(&name, &style);
+        if id == 0 {
+            self.notify("Paragraph style could not be saved (style limit reached)");
+            return None;
+        }
+        // Link the selected story heads, and propagate to every frame already linked to this style.
+        let mut linked = 0usize;
+        for page in self
+            .doc
+            .pages
+            .iter_mut()
+            .chain(std::iter::once(&mut self.doc.master_page))
+        {
+            for (&elem_id, elem) in page.elements.iter_mut() {
+                let should_apply = selected_heads.contains(&elem_id)
+                    || matches!(
+                        &elem.payload,
+                        ElementPayload::TextFrame {
+                            paragraph_style_id: Some(linked_id),
+                            ..
+                        } if *linked_id == id
+                    );
+                if should_apply && apply_text_style_to_element(elem, &style) {
+                    if let ElementPayload::TextFrame {
+                        paragraph_style_id, ..
+                    } = &mut elem.payload
+                    {
+                        *paragraph_style_id = Some(id);
+                    }
+                    linked += 1;
+                }
+            }
+        }
         let saved_name = self
             .doc
             .text_style_by_id(id)
             .map(|s| s.name.clone())
-            .unwrap_or_else(|| "Text Style".to_string());
+            .unwrap_or_else(|| "Paragraph Style".to_string());
         self.invalidate_dirty_cache();
         self.preflight_dirty = true;
         self.new_text_style_name.clear();
-        self.notify(format!("Text style saved: {}", saved_name));
+        self.notify(format!(
+            "Paragraph style saved: {} (linked {} frame(s))",
+            saved_name, linked
+        ));
         Some(id)
     }
 
-    /// Apply a named text style to every selected editable text frame (one undo step).
+    /// Apply a linked paragraph style to every selected text frame's story (one undo step).
     pub fn apply_text_style_to_selection(&mut self, style_id: u64) -> usize {
         let Some(style) = self
             .doc
             .text_style_by_id(style_id)
             .map(|s| (s.name.clone(), s.style.clone()))
         else {
-            self.notify("Text style not found");
+            self.notify("Paragraph style not found");
             return 0;
         };
-        let ids: Vec<ElementId> = {
-            let page = self.current_page_map();
-            self.active_selected_unlocked_ids()
-                .into_iter()
-                .filter(|id| {
-                    page.and_then(|p| p.get(id))
-                        .map(|e| matches!(e.payload, ElementPayload::TextFrame { .. }))
-                        .unwrap_or(false)
-                })
-                .collect()
-        };
-        if ids.is_empty() {
-            self.notify("Select one or more text frames to apply a text style");
+        let heads = self.selected_text_heads();
+        if heads.is_empty() {
+            self.notify("Select one or more text frames to apply a paragraph style");
             return 0;
         }
         self.snapshot_for_undo();
         let mut count = 0usize;
+        for page in self
+            .doc
+            .pages
+            .iter_mut()
+            .chain(std::iter::once(&mut self.doc.master_page))
         {
-            let page = if self.doc.editing_master_page {
-                &mut self.doc.master_page
-            } else {
-                &mut self.doc.pages[self.doc.active_page_idx]
-            };
-            for id in &ids {
+            for id in &heads {
                 if let Some(elem) = page.elements.get_mut(id) {
                     if apply_text_style_to_element(elem, &style.1) {
+                        if let ElementPayload::TextFrame {
+                            paragraph_style_id, ..
+                        } = &mut elem.payload
+                        {
+                            *paragraph_style_id = Some(style_id);
+                        }
                         count += 1;
                     }
                 }
@@ -9687,10 +9915,68 @@ impl OxidePublisherApp {
         self.invalidate_dirty_cache();
         self.preflight_dirty = true;
         self.notify(format!(
-            "Applied text style \"{}\" to {} text frame(s)",
+            "Applied paragraph style \"{}\" to {} frame(s)",
             style.0, count
         ));
         count
+    }
+
+    /// Detach the selected text frames from their paragraph style (keeping the current look).
+    pub fn detach_selected_paragraph_style(&mut self) -> usize {
+        let heads = self.selected_text_heads();
+        if heads.is_empty() {
+            self.notify("Select a text frame to detach its paragraph style");
+            return 0;
+        }
+        let mut targets = Vec::new();
+        // Only selected story heads are detached; continuations carry no link of their own.
+        for page in self
+            .doc
+            .pages
+            .iter()
+            .chain(std::iter::once(&self.doc.master_page))
+        {
+            for id in &heads {
+                if let Some(elem) = page.elements.get(id) {
+                    if let ElementPayload::TextFrame {
+                        paragraph_style_id: Some(_),
+                        ..
+                    } = &elem.payload
+                    {
+                        targets.push(*id);
+                    }
+                }
+            }
+        }
+        if targets.is_empty() {
+            self.notify("Selected frame has no paragraph style link");
+            return 0;
+        }
+        self.snapshot_for_undo();
+        for page in self
+            .doc
+            .pages
+            .iter_mut()
+            .chain(std::iter::once(&mut self.doc.master_page))
+        {
+            for (id, elem) in page.elements.iter_mut() {
+                if let ElementPayload::TextFrame {
+                    paragraph_style_id, ..
+                } = &mut elem.payload
+                {
+                    if targets.contains(id) {
+                        *paragraph_style_id = None;
+                    }
+                }
+            }
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Detached {} text frame(s) from their paragraph style",
+            targets.len()
+        ));
+        targets.len()
     }
 
     pub fn delete_text_style(&mut self, style_id: u64) -> bool {
@@ -9702,9 +9988,516 @@ impl OxidePublisherApp {
         if removed {
             self.invalidate_dirty_cache();
             self.preflight_dirty = true;
-            self.notify(format!("Deleted text style: {}", name));
+            self.notify(format!(
+                "Deleted paragraph style: {} (linked frames keep their current look)",
+                name
+            ));
         }
         removed
+    }
+
+    // =========================================================================
+    // v1.6: Character styles and inline runs
+    // =========================================================================
+
+    /// Current inline-editor selection as `(head_element, start, end)` when it is a valid,
+    /// non-empty byte range inside an edited TextFrame.
+    fn active_text_edit_selection(&self) -> Option<(ElementId, usize, usize)> {
+        let sel = self.text_edit_selection?;
+        // The inline editor ends as soon as the user clicks an Inspector button; keep the last
+        // selection usable for character-style actions while its frame is still the primary
+        // selection. It is cleared by selection changes, new edits, or invalid text offsets.
+        if sel.start >= sel.end || self.selected_id != Some(sel.element_id) {
+            return None;
+        }
+        let page = self.current_page_map()?;
+        let elem = page.get(&sel.element_id)?;
+        let ElementPayload::TextFrame { text, .. } = &elem.payload else {
+            return None;
+        };
+        if sel.end > text.len()
+            || !text.is_char_boundary(sel.start)
+            || !text.is_char_boundary(sel.end)
+        {
+            return None;
+        }
+        Some((sel.element_id, sel.start, sel.end))
+    }
+
+    pub fn text_edit_selection_available(&self) -> bool {
+        self.active_text_edit_selection().is_some()
+    }
+
+    fn apply_character_style_to_active_selection(&mut self, style_id: u64) -> bool {
+        let Some((elem_id, start, end)) = self.active_text_edit_selection() else {
+            self.notify("Select text inside a frame (double-click, then drag) first");
+            return false;
+        };
+        if style_id != 0 && self.doc.character_style_by_id(style_id).is_none() {
+            self.notify("Character style not found");
+            return false;
+        }
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&elem_id) else {
+            return false;
+        };
+        if let ElementPayload::TextFrame { text, runs, .. } = &mut elem.payload {
+            apply_character_style_to_range(runs, text.len(), start, end, style_id);
+        } else {
+            return false;
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        let name = if style_id == 0 {
+            "cleared".to_string()
+        } else {
+            self.doc
+                .character_style_by_id(style_id)
+                .map(|s| format!("\"{}\"", s.name))
+                .unwrap_or_default()
+        };
+        self.notify(if style_id == 0 {
+            "Cleared character style in selection".to_string()
+        } else {
+            format!("Applied character style {} to selection", name)
+        });
+        true
+    }
+
+    pub fn apply_character_style_to_text_selection(&mut self, style_id: u64) -> bool {
+        self.apply_character_style_to_active_selection(style_id)
+    }
+
+    pub fn clear_character_style_from_text_selection(&mut self) -> bool {
+        self.apply_character_style_to_active_selection(0)
+    }
+
+    /// Capture the effective formatting at the start of the selected range as a named character
+    /// style. The stored overrides are the difference from the frame's base paragraph style, so
+    /// applying the style elsewhere preserves the other frame's typography.
+    pub fn save_selection_as_character_style(&mut self) -> Option<u64> {
+        let Some((elem_id, start, _end)) = self.active_text_edit_selection() else {
+            self.notify("Select text inside a frame (double-click, then drag) first");
+            return None;
+        };
+        let page = self.current_page_map()?;
+        let ElementPayload::TextFrame {
+            text, style, runs, ..
+        } = &page.get(&elem_id)?.payload
+        else {
+            return None;
+        };
+        let base = style.clone();
+        let effective = runs
+            .iter()
+            .find(|r| r.start <= start && start < r.end)
+            .and_then(|r| self.doc.character_style_by_id(r.style_id))
+            .map(|cs| resolve_character_style(&base, &cs.overrides))
+            .unwrap_or_else(|| base.clone());
+        let _ = text;
+        let overrides = CharacterStyleOverrides {
+            font_family: (effective.font_family != base.font_family)
+                .then(|| effective.font_family.clone()),
+            font_size: (effective.font_size != base.font_size).then_some(effective.font_size),
+            color: (effective.color != base.color).then_some(effective.color),
+            bold: (effective.bold != base.bold).then_some(effective.bold),
+            italic: (effective.italic != base.italic).then_some(effective.italic),
+            underline: (effective.underline != base.underline).then_some(effective.underline),
+            strikethrough: (effective.strikethrough != base.strikethrough)
+                .then_some(effective.strikethrough),
+        };
+        if overrides == CharacterStyleOverrides::default() {
+            self.notify("No character formatting in selection — apply a character style first");
+            return None;
+        }
+        let name = self.new_character_style_name.clone();
+        self.snapshot_for_undo();
+        let id = self.doc.upsert_character_style(&name, &overrides);
+        if id == 0 {
+            self.notify("Character style could not be saved (style limit reached)");
+            return None;
+        }
+        let saved_name = self
+            .doc
+            .character_style_by_id(id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Character Style".to_string());
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.new_character_style_name.clear();
+        self.notify(format!("Character style saved: {}", saved_name));
+        Some(id)
+    }
+
+    pub fn delete_character_style(&mut self, style_id: u64) -> bool {
+        let Some(name) = self
+            .doc
+            .character_style_by_id(style_id)
+            .map(|s| s.name.clone())
+        else {
+            return false;
+        };
+        self.snapshot_for_undo();
+        let removed = self.doc.delete_character_style(style_id);
+        if removed {
+            self.invalidate_dirty_cache();
+            self.preflight_dirty = true;
+            self.notify(format!(
+                "Deleted character style: {} (ranges fall back to the base style)",
+                name
+            ));
+        }
+        removed
+    }
+
+    /// Add a small set of starter character styles (Strong, Emphasis, Underline, Accent,
+    /// Strong Accent) without overwriting existing styles of the same name.
+    pub fn add_starter_character_styles(&mut self) -> usize {
+        let starters: [(&str, CharacterStyleOverrides); 5] = [
+            (
+                "Strong",
+                CharacterStyleOverrides {
+                    bold: Some(true),
+                    ..Default::default()
+                },
+            ),
+            (
+                "Emphasis",
+                CharacterStyleOverrides {
+                    italic: Some(true),
+                    ..Default::default()
+                },
+            ),
+            (
+                "Underline",
+                CharacterStyleOverrides {
+                    underline: Some(true),
+                    ..Default::default()
+                },
+            ),
+            (
+                "Accent",
+                CharacterStyleOverrides {
+                    color: Some([204, 43, 43, 255]),
+                    ..Default::default()
+                },
+            ),
+            (
+                "Strong Accent",
+                CharacterStyleOverrides {
+                    bold: Some(true),
+                    color: Some([204, 43, 43, 255]),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let mut added = 0usize;
+        let existing: std::collections::BTreeSet<String> = self
+            .doc
+            .character_styles
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        self.snapshot_for_undo();
+        for (name, overrides) in starters {
+            if existing.contains(name) {
+                continue;
+            }
+            if self.doc.upsert_character_style(name, &overrides) != 0 {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.invalidate_dirty_cache();
+            self.preflight_dirty = true;
+            self.notify(format!("Added {} starter character style(s)", added));
+        } else {
+            self.notify("Starter character styles are already present");
+        }
+        added
+    }
+
+    // =========================================================================
+    // v1.6: Threaded text frames (auto-flow) and hyphenation
+    // =========================================================================
+
+    /// Thread the selected text frames into one story (top-to-bottom, left-to-right). Existing
+    /// text is concatenated into the first frame; continuation frames become empty flow slots and
+    /// use the first frame's base style. Also breaks any old chains touching the selection.
+    pub fn thread_selected_text_frames(&mut self) -> usize {
+        let page = self.current_page_map();
+        let Some(page) = page else {
+            return 0;
+        };
+        let mut ids: Vec<ElementId> = self
+            .active_selected_unlocked_ids()
+            .into_iter()
+            .filter(|id| {
+                page.get(id)
+                    .map(|e| matches!(e.payload, ElementPayload::TextFrame { .. }))
+                    .unwrap_or(false)
+            })
+            .collect();
+        ids.sort_by(|a, b| {
+            let ea = page.get(a);
+            let eb = page.get(b);
+            let key = |e: Option<&LayoutElement>| {
+                e.map(|e| (e.y, e.x, e.id))
+                    .unwrap_or((f32::MAX, f32::MAX, 0))
+            };
+            key(ea)
+                .partial_cmp(&key(eb))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        ids.dedup();
+        if ids.len() < 2 {
+            self.notify("Select two or more text frames to thread them");
+            return 0;
+        }
+        // Gather (id, text, runs, style, paragraph_style_id, hyphenate) for the selected frames.
+        struct Part {
+            id: ElementId,
+            text: String,
+            runs: Vec<TextStyleRun>,
+            style: TextStyle,
+            paragraph_style_id: Option<u64>,
+            hyphenate: bool,
+        }
+        let parts: Vec<Part> = ids
+            .iter()
+            .filter_map(|id| {
+                let elem = page.get(id)?;
+                if let ElementPayload::TextFrame {
+                    text,
+                    runs,
+                    style,
+                    paragraph_style_id,
+                    hyphenate,
+                    ..
+                } = &elem.payload
+                {
+                    Some(Part {
+                        id: *id,
+                        text: text.clone(),
+                        runs: runs.clone(),
+                        style: style.clone(),
+                        paragraph_style_id: *paragraph_style_id,
+                        hyphenate: *hyphenate,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if parts.len() < 2 {
+            return 0;
+        }
+        // Collect every frame whose old chain touches the selection so links stay consistent.
+        let mut old_chain_ids: std::collections::BTreeSet<ElementId> =
+            std::collections::BTreeSet::new();
+        for &id in &ids {
+            let (_, chain) = crate::text_story::story_chain(page, id);
+            old_chain_ids.extend(chain);
+        }
+        // Build the combined story text + shifted runs.
+        let mut story_text = String::new();
+        let mut story_runs: Vec<TextStyleRun> = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            if part.text.is_empty() {
+                continue;
+            }
+            if !story_text.is_empty() && !story_text.ends_with('\n') {
+                story_text.push('\n');
+            }
+            let base_offset = story_text.len();
+            for run in &part.runs {
+                let s = (run.start + base_offset).min(story_text.len() + part.text.len());
+                let e = (run.end + base_offset).min(story_text.len() + part.text.len());
+                if s < e {
+                    story_runs.push(TextStyleRun {
+                        start: s,
+                        end: e,
+                        style_id: run.style_id,
+                    });
+                }
+            }
+            story_text.push_str(&part.text);
+            let _ = i;
+        }
+        let head = parts[0].id;
+        let head_style = parts[0].style.clone();
+        let head_paragraph = parts[0].paragraph_style_id;
+        let head_hyphenate = parts[0].hyphenate;
+        let head_name = page
+            .get(&head)
+            .map(|e| e.name.clone())
+            .unwrap_or_else(|| "first frame".to_string());
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        for id in &old_chain_ids {
+            if let Some(elem) = page.elements.get_mut(id) {
+                if let ElementPayload::TextFrame {
+                    flow_prev,
+                    flow_next,
+                    ..
+                } = &mut elem.payload
+                {
+                    *flow_prev = None;
+                    *flow_next = None;
+                }
+            }
+        }
+        for (index, part) in parts.iter().enumerate() {
+            let next = parts.get(index + 1).map(|p| p.id);
+            let prev = if index == 0 {
+                None
+            } else {
+                Some(parts[index - 1].id)
+            };
+            if let Some(elem) = page.elements.get_mut(&part.id) {
+                if let ElementPayload::TextFrame {
+                    text,
+                    runs,
+                    style,
+                    paragraph_style_id,
+                    hyphenate,
+                    flow_prev,
+                    flow_next,
+                    ..
+                } = &mut elem.payload
+                {
+                    if part.id == head {
+                        *text = story_text.clone();
+                        *runs = story_runs.clone();
+                    } else {
+                        text.clear();
+                        runs.clear();
+                    }
+                    *style = head_style.clone();
+                    *paragraph_style_id = head_paragraph;
+                    *hyphenate = head_hyphenate;
+                    *flow_prev = prev;
+                    *flow_next = next;
+                }
+            }
+        }
+        self.selected_ids = parts.iter().map(|p| p.id).collect();
+        self.selected_id = Some(head);
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Threaded {} text frame(s) — text flows from '{}' through the chain",
+            parts.len(),
+            head_name
+        ));
+        parts.len()
+    }
+
+    /// Break the flow links of the selected text frames and any chain they belong to. Story text
+    /// stays on the head frame; continuation frames become empty standalone frames.
+    pub fn unlink_selected_text_frames(&mut self) -> usize {
+        let page = self.current_page_map();
+        let Some(page) = page else {
+            return 0;
+        };
+        let mut touched: std::collections::BTreeSet<ElementId> = std::collections::BTreeSet::new();
+        for id in self.active_selected_unlocked_ids() {
+            let is_text = page
+                .get(&id)
+                .map(|e| matches!(e.payload, ElementPayload::TextFrame { .. }))
+                .unwrap_or(false);
+            if !is_text {
+                continue;
+            }
+            let (_, chain) = crate::text_story::story_chain(page, id);
+            if chain.len() > 1 {
+                touched.extend(chain);
+            }
+        }
+        if touched.is_empty() {
+            self.notify("Selected text frame(s) are not part of a thread");
+            return 0;
+        }
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let mut unlinked = 0usize;
+        for id in &touched {
+            if let Some(elem) = page.elements.get_mut(id) {
+                if let ElementPayload::TextFrame {
+                    flow_prev,
+                    flow_next,
+                    ..
+                } = &mut elem.payload
+                {
+                    if flow_prev.is_some() || flow_next.is_some() {
+                        unlinked += 1;
+                    }
+                    *flow_prev = None;
+                    *flow_next = None;
+                }
+            }
+        }
+        self.editing_text_id = None;
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Unlinked {} frame(s); story text remains in the first frame",
+            unlinked
+        ));
+        unlinked
+    }
+
+    /// Toggle English automatic hyphenation on the selected text frames' stories.
+    pub fn set_selected_text_hyphenation(&mut self, enabled: bool) -> usize {
+        let heads = self.selected_text_heads();
+        if heads.is_empty() {
+            self.notify("Select a text frame to toggle hyphenation");
+            return 0;
+        }
+        self.snapshot_for_undo();
+        let mut count = 0usize;
+        for page in self
+            .doc
+            .pages
+            .iter_mut()
+            .chain(std::iter::once(&mut self.doc.master_page))
+        {
+            for elem in page.elements.values_mut() {
+                if let ElementPayload::TextFrame { hyphenate, .. } = &mut elem.payload {
+                    // Set on selected story heads and selected chain members so the checkbox
+                    // reflects the story; rendering always uses the head's flag.
+                    if heads.contains(&elem.id) || self.selected_ids.contains(&elem.id) {
+                        *hyphenate = enabled;
+                        count += 1;
+                    }
+                }
+            }
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Hyphenation {} on {} frame(s)",
+            if enabled { "enabled" } else { "disabled" },
+            count
+        ));
+        count
     }
 
     // =========================================================================
@@ -9838,13 +10631,20 @@ impl OxidePublisherApp {
             .copied()
             .zip(new_ids.iter().copied())
             .collect();
+        // Drop paragraph/character style references that don't exist in this document (snippets
+        // may come from another document or from a style that was deleted). Do this before the
+        // mutable page borrow so document character styles can be inspected.
+        let mut prepared: Vec<LayoutElement> = snippet.elements.clone();
+        for elem in &mut prepared {
+            self.doc.sanitize_text_style_references_in_element(elem);
+        }
         {
             let page = if self.doc.editing_master_page {
                 &mut self.doc.master_page
             } else {
                 &mut self.doc.pages[self.doc.active_page_idx]
             };
-            for (mut elem, &new_id) in snippet.elements.iter().cloned().zip(new_ids.iter()) {
+            for (mut elem, &new_id) in prepared.into_iter().zip(new_ids.iter()) {
                 elem.id = new_id;
                 elem.x += offset_x;
                 elem.y += offset_y;
@@ -9943,6 +10743,1060 @@ impl OxidePublisherApp {
                 false
             }
         }
+    }
+
+    // =========================================================================
+    // v1.6: Text edit snapshots (keep inline runs aligned after arbitrary edits)
+    // =========================================================================
+
+    /// Capture the text of every text frame (pages + master) before an operation that may edit
+    /// text through paths that do not update inline runs themselves (Find/Replace, spellcheck,
+    /// inspector content edits). Returns `(page_index, is_master, element_id, text)`.
+    fn text_frames_snapshot(&self) -> Vec<(usize, bool, ElementId, String)> {
+        let mut out = Vec::new();
+        for (page_index, page) in self.doc.pages.iter().enumerate() {
+            for (&id, elem) in &page.elements {
+                if let ElementPayload::TextFrame { text, .. } = &elem.payload {
+                    out.push((page_index, false, id, text.clone()));
+                }
+            }
+        }
+        for (&id, elem) in &self.doc.master_page.elements {
+            if let ElementPayload::TextFrame { text, .. } = &elem.payload {
+                out.push((0, true, id, text.clone()));
+            }
+        }
+        out
+    }
+
+    /// After text mutated, diff each changed frame and shift/replace its inline character runs.
+    /// Inline-run frames keep their styling attached to the same characters across edits.
+    fn adjust_text_runs_from_snapshot(&mut self, snapshot: &[(usize, bool, ElementId, String)]) {
+        for (page_index, is_master, id, old_text) in snapshot {
+            let new_text = {
+                let page = if *is_master {
+                    &self.doc.master_page
+                } else {
+                    match self.doc.pages.get(*page_index) {
+                        Some(p) => p,
+                        None => continue,
+                    }
+                };
+                match page.elements.get(id).map(|e| &e.payload) {
+                    Some(ElementPayload::TextFrame { text, .. }) => text.clone(),
+                    _ => continue,
+                }
+            };
+            if new_text == *old_text {
+                continue;
+            }
+            let page = if *is_master {
+                &mut self.doc.master_page
+            } else {
+                match self.doc.pages.get_mut(*page_index) {
+                    Some(p) => p,
+                    None => continue,
+                }
+            };
+            if let Some(elem) = page.elements.get_mut(id) {
+                if let ElementPayload::TextFrame { text, runs, .. } = &mut elem.payload {
+                    if !runs.is_empty() {
+                        adjust_text_runs_for_edit(runs, old_text, text);
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // v1.6: Spellcheck (offline Windows Spell Checking API via spellcheck module)
+    // =========================================================================
+
+    pub fn spellcheck_available(&self) -> bool {
+        spellcheck::available()
+    }
+
+    /// Scan the whole document for misspellings. Keeps the dialog open and resets to issue 0.
+    pub fn spellcheck_scan(&mut self) -> usize {
+        if !spellcheck::available() {
+            self.spell_issues.clear();
+            self.spell_index = 0;
+            self.spell_suggestion_idx = 0;
+            self.spell_status = "Windows Spell Checking is unavailable on this system.".to_string();
+            return 0;
+        }
+        self.spell_issues = spellcheck::check_document(&self.doc, &self.spell_ignored);
+        self.spell_index = 0;
+        self.spell_suggestion_idx = 0;
+        let n = self.spell_issues.len();
+        self.spell_status = if n == 0 {
+            "No spelling issues found.".to_string()
+        } else {
+            format!("{} issue(s) found.", n)
+        };
+        n
+    }
+
+    /// Select/jump to the issue at `idx` (and its page/table cell). Returns false if stale.
+    pub fn spellcheck_jump_to(&mut self, idx: usize) -> bool {
+        let Some(issue) = self.spell_issues.get(idx).cloned() else {
+            return false;
+        };
+        if !issue.is_master {
+            if issue.page_index >= self.doc.pages.len() {
+                return false;
+            }
+            self.doc.active_page_idx = issue.page_index;
+        } else if issue.page_index < self.doc.pages.len() {
+            self.doc.active_page_idx = issue.page_index;
+        }
+        self.doc.editing_master_page = issue.is_master;
+        self.selected_page_indices.clear();
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.clear_transient_modes();
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.just_started_text_edit = false;
+        self.just_started_table_edit = false;
+        self.select_single(Some(issue.element_id));
+        self.table_cell_selection = match issue.target {
+            spellcheck::SpellTarget::TableCell { row, col } => Some(TableCellSelection {
+                table_id: issue.element_id,
+                anchor_row: row,
+                anchor_col: col,
+                focus_row: row,
+                focus_col: col,
+            }),
+            spellcheck::SpellTarget::TextFrame => None,
+        };
+        self.spell_index = idx;
+        self.spell_suggestion_idx = 0;
+        let where_tag = if issue.is_master {
+            "Master".to_string()
+        } else {
+            format!("Page {}", issue.page_index + 1)
+        };
+        self.spell_status = format!(
+            "Issue {} of {} · {} · \"{}\"",
+            idx + 1,
+            self.spell_issues.len(),
+            where_tag,
+            issue.word
+        );
+        true
+    }
+
+    fn spell_target_to_find(target: &spellcheck::SpellTarget) -> find_replace::FindTarget {
+        match target {
+            spellcheck::SpellTarget::TextFrame => find_replace::FindTarget::TextFrame,
+            spellcheck::SpellTarget::TableCell { row, col } => {
+                find_replace::FindTarget::TableCell {
+                    row: *row,
+                    col: *col,
+                }
+            }
+        }
+    }
+
+    /// Replace the current issue with `suggestion` (one undo step). Returns false on a stale issue.
+    pub fn spellcheck_replace_current(&mut self, suggestion: &str) -> bool {
+        if suggestion.is_empty() {
+            return false;
+        }
+        let Some(issue) = self.spell_issues.get(self.spell_index).cloned() else {
+            return false;
+        };
+        let options = find_replace::FindOptions {
+            case_sensitive: true,
+            whole_word: true,
+            current_page_only: false,
+            include_master: true,
+        };
+        let hit = find_replace::FindHit {
+            page_index: issue.page_index,
+            is_master: issue.is_master,
+            element_id: issue.element_id,
+            target: Self::spell_target_to_find(&issue.target),
+            start: issue.start,
+            end: issue.end,
+            preview: issue.context.clone(),
+        };
+        let before = self.text_frames_snapshot();
+        let mut probe = self.doc.clone();
+        if !find_replace::replace_hit_in_document(
+            &mut probe,
+            &hit,
+            &issue.word,
+            suggestion,
+            &options,
+        ) {
+            self.spell_status = "Issue is stale; rescanning.".to_string();
+            self.spellcheck_scan();
+            return false;
+        }
+        self.snapshot_for_undo();
+        let replaced = find_replace::replace_hit_in_document(
+            &mut self.doc,
+            &hit,
+            &issue.word,
+            suggestion,
+            &options,
+        );
+        if !replaced {
+            return false;
+        }
+        self.adjust_text_runs_from_snapshot(&before);
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.spellcheck_scan();
+        if !self.spell_issues.is_empty() {
+            let next = self.spell_index.min(self.spell_issues.len() - 1);
+            self.spellcheck_jump_to(next);
+        }
+        self.notify(format!("Changed \"{}\" to \"{}\"", issue.word, suggestion));
+        true
+    }
+
+    /// Replace every occurrence of the current issue's word **that the spellchecker flagged**
+    /// with `suggestion`. Unlike Find & Replace this deliberately does not touch protected spans
+    /// (URLs, paths, e-mails, `{#tokens}`) because those were skipped by the scanner.
+    pub fn spellcheck_change_all(&mut self, suggestion: &str) -> usize {
+        if suggestion.is_empty() {
+            return 0;
+        }
+        let Some(issue) = self.spell_issues.get(self.spell_index).cloned() else {
+            return 0;
+        };
+        let target_word = issue.word.to_lowercase();
+        let options = find_replace::FindOptions {
+            case_sensitive: false,
+            whole_word: true,
+            current_page_only: false,
+            include_master: true,
+        };
+        let mut hits: Vec<spellcheck::SpellIssue> = self
+            .spell_issues
+            .iter()
+            .filter(|i| i.word.to_lowercase() == target_word)
+            .cloned()
+            .collect();
+        if hits.is_empty() {
+            self.spell_status = "No matching occurrences remain; rescanning.".to_string();
+            self.spellcheck_scan();
+            return 0;
+        }
+        // Replace from the end so earlier offsets in the same text field stay valid.
+        hits.sort_by(|a, b| {
+            (a.is_master, a.page_index, a.element_id, a.start)
+                .cmp(&(b.is_master, b.page_index, b.element_id, b.start))
+                .reverse()
+        });
+        let before = self.text_frames_snapshot();
+        self.snapshot_for_undo();
+        let mut count = 0usize;
+        for hit_issue in &hits {
+            let hit = find_replace::FindHit {
+                page_index: hit_issue.page_index,
+                is_master: hit_issue.is_master,
+                element_id: hit_issue.element_id,
+                target: Self::spell_target_to_find(&hit_issue.target),
+                start: hit_issue.start,
+                end: hit_issue.end,
+                preview: hit_issue.context.clone(),
+            };
+            if find_replace::replace_hit_in_document(
+                &mut self.doc,
+                &hit,
+                &hit_issue.word,
+                suggestion,
+                &options,
+            ) {
+                count += 1;
+            }
+        }
+        if count == 0 {
+            self.spell_status = "No matching occurrences remain; rescanning.".to_string();
+            self.spellcheck_scan();
+            return 0;
+        }
+        self.adjust_text_runs_from_snapshot(&before);
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.spellcheck_scan();
+        if !self.spell_issues.is_empty() {
+            let next = self.spell_index.min(self.spell_issues.len() - 1);
+            self.spellcheck_jump_to(next);
+        }
+        self.notify(format!(
+            "Changed {} occurrence(s) of \"{}\" to \"{}\"",
+            count, issue.word, suggestion
+        ));
+        count
+    }
+
+    /// Skip only this occurrence for the current dialog session (without adding a global ignore).
+    pub fn spellcheck_ignore_current(&mut self) -> bool {
+        if self.spell_index >= self.spell_issues.len() {
+            return false;
+        }
+        self.spell_issues.remove(self.spell_index);
+        self.spell_suggestion_idx = 0;
+        if self.spell_issues.is_empty() {
+            self.spell_index = 0;
+            self.spell_status = "No spelling issues found.".to_string();
+            return true;
+        }
+        let next = self.spell_index.min(self.spell_issues.len() - 1);
+        self.spellcheck_jump_to(next);
+        true
+    }
+
+    /// Add the current word to the session ignore list and rescan.
+    pub fn spellcheck_ignore_all(&mut self) -> bool {
+        let Some(issue) = self.spell_issues.get(self.spell_index).cloned() else {
+            return false;
+        };
+        self.spell_ignored.insert(issue.word.to_lowercase());
+        self.spellcheck_scan();
+        if !self.spell_issues.is_empty() {
+            let next = self.spell_index.min(self.spell_issues.len() - 1);
+            self.spellcheck_jump_to(next);
+        }
+        true
+    }
+
+    /// Open the spellcheck dialog and run a fresh scan.
+    pub fn spellcheck_open(&mut self) {
+        self.show_spellcheck_dialog = true;
+        self.spell_status.clear();
+        let _ = self.spellcheck_scan();
+        if !self.spell_issues.is_empty() {
+            self.spellcheck_jump_to(0);
+        }
+    }
+
+    // =========================================================================
+    // v1.6: Table upgrades — clipboard paste, auto-fit, merge/split, multi-cell formatting
+    // =========================================================================
+
+    fn selected_table_id(&self) -> Option<ElementId> {
+        let page = self.current_page_map()?;
+        let is_table = |id: &ElementId| {
+            page.get(id)
+                .map(|e| matches!(e.payload, ElementPayload::Table { .. }))
+                .unwrap_or(false)
+        };
+        if let Some(id) = self.selected_id {
+            if is_table(&id) {
+                return Some(id);
+            }
+        }
+        self.selected_ids.iter().copied().find(|id| is_table(id))
+    }
+
+    /// Normalized cell selection on the selected table, clamped to its current dimensions.
+    fn selected_table_cell_range(
+        &self,
+        table_id: ElementId,
+        rows: usize,
+        cols: usize,
+    ) -> Option<(usize, usize, usize, usize)> {
+        let sel = self.table_cell_selection?;
+        if sel.table_id != table_id || rows == 0 || cols == 0 {
+            return None;
+        }
+        let (mut r0, mut c0, mut r1, mut c1) = sel.normalized();
+        r0 = r0.min(rows - 1);
+        r1 = r1.min(rows - 1);
+        c0 = c0.min(cols - 1);
+        c1 = c1.min(cols - 1);
+        Some((r0.min(r1), c0.min(c1), r0.max(r1), c0.max(c1)))
+    }
+
+    /// Copy a missing cell into the range? Not needed — helper for reading the table backing data.
+    fn table_clipboard_measure(text: &str) -> f32 {
+        // Table text is rendered at 11 pt proportional; this matches the preflight approximation
+        // (0.55 em/char) used elsewhere. Auto-fit is an estimate and remains editable by hand.
+        text.chars().count() as f32 * 11.0_f32 * 0.55_f32
+    }
+
+    /// Read clipboard text and paste a TSV/CSV grid into the selected table starting at the active
+    /// cell selection (or top-left). Grows rows/columns, clears overlapped merges/formats and keeps
+    /// the frame size. Returns true when the table changed.
+    pub fn paste_clipboard_into_selected_table(&mut self) -> bool {
+        let Some(table_id) = self.selected_table_id() else {
+            self.notify("Select a table before pasting cell data");
+            return false;
+        };
+        let Some(raw) = read_windows_clipboard_text() else {
+            self.notify("Clipboard has no text table (copy cells from Word/Excel/Sheets first)");
+            return false;
+        };
+        let pasted = match table_ops::parse_table_text(&raw) {
+            Ok(rows) => rows,
+            Err(err) => {
+                self.notify(format!("Clipboard table error: {}", err));
+                return false;
+            }
+        };
+        let info = {
+            let page = self.current_page_map();
+            let Some(elem) = page.and_then(|p| p.get(&table_id)) else {
+                self.notify("Table is no longer available");
+                return false;
+            };
+            let ElementPayload::Table {
+                rows,
+                cols,
+                cells,
+                col_widths,
+                row_heights,
+                merged_cells,
+                cell_formats,
+                ..
+            } = &elem.payload
+            else {
+                return false;
+            };
+            (
+                *rows,
+                *cols,
+                cells.clone(),
+                col_widths.clone(),
+                row_heights.clone(),
+                elem.width,
+                elem.height,
+                merged_cells.clone(),
+                cell_formats.clone(),
+            )
+        };
+        let (rows, cols, cells, col_widths, row_heights, frame_w, frame_h, merges, formats) = info;
+        let start = self
+            .selected_table_cell_range(table_id, rows, cols)
+            .map(|(r0, c0, _, _)| (r0, c0))
+            .or_else(|| {
+                self.editing_table_cell
+                    .and_then(|(tid, r, c)| (tid == table_id).then_some((r, c)))
+            })
+            .unwrap_or((0, 0));
+        let (start_row, start_col) = start;
+        let result = match table_ops::paste_grid_into_table(
+            rows,
+            cols,
+            &cells,
+            &col_widths,
+            &row_heights,
+            start_row,
+            start_col,
+            &pasted,
+            frame_w,
+            frame_h,
+        ) {
+            Ok(result) => result,
+            Err(err) => {
+                self.notify(format!("Paste error: {}", err));
+                return false;
+            }
+        };
+        let end_row = (start_row + result.pasted_rows.saturating_sub(1)).min(result.rows - 1);
+        let end_col = (start_col + result.pasted_cols.saturating_sub(1)).min(result.cols - 1);
+        // Remove merges that overlap the overwritten rectangle; normalize against the new grid.
+        let mut new_merges: Vec<table_ops::MergedCell> = merges
+            .into_iter()
+            .filter(|m| {
+                let m_end_row = m.row.saturating_add(m.row_span);
+                let m_end_col = m.col.saturating_add(m.col_span);
+                !(m.row <= end_row
+                    && m_end_row > start_row
+                    && m.col <= end_col
+                    && m_end_col > start_col)
+            })
+            .collect();
+        new_merges = table_ops::normalize_merges(result.rows, result.cols, &new_merges);
+        let mut new_formats = formats;
+        let _ = table_ops::clear_format_range(
+            &mut new_formats,
+            result.rows,
+            result.cols,
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+        );
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&table_id) else {
+            return false;
+        };
+        if let ElementPayload::Table {
+            rows,
+            cols,
+            cells,
+            col_widths,
+            row_heights,
+            merged_cells,
+            cell_formats,
+            ..
+        } = &mut elem.payload
+        {
+            *rows = result.rows;
+            *cols = result.cols;
+            *cells = result.cells;
+            *col_widths = result.col_widths;
+            *row_heights = result.row_heights;
+            *merged_cells = new_merges;
+            *cell_formats = new_formats;
+        }
+        self.table_cell_selection = None;
+        self.table_selection_dragging = false;
+        self.editing_table_cell = None;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Pasted {}×{} cells into table at row {}, column {} ({}×{} now)",
+            result.pasted_rows,
+            result.pasted_cols,
+            start_row + 1,
+            start_col + 1,
+            result.rows,
+            result.cols
+        ));
+        true
+    }
+
+    /// Auto-fit the selected table's column widths to its unwrapped text and shrink the frame
+    /// width to the sum. The measurement is the same 0.55 em/char estimate used by preflight.
+    pub fn auto_fit_selected_table_columns(&mut self) -> bool {
+        let Some(table_id) = self.selected_table_id() else {
+            self.notify("Select a table to auto-fit columns");
+            return false;
+        };
+        let info = {
+            let page = self.current_page_map();
+            let Some(elem) = page.and_then(|p| p.get(&table_id)) else {
+                return false;
+            };
+            let ElementPayload::Table {
+                rows,
+                cols,
+                cells,
+                cell_padding_pt,
+                ..
+            } = &elem.payload
+            else {
+                return false;
+            };
+            (*rows, *cols, cells.clone(), *cell_padding_pt)
+        };
+        let (rows, cols, cells, padding) = info;
+        let widths = table_ops::auto_fit_columns(
+            &cells,
+            rows,
+            cols,
+            padding,
+            18.0_f32,
+            2000.0_f32,
+            &Self::table_clipboard_measure,
+        );
+        let total: f32 = widths.iter().sum();
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        if let Some(elem) = page.elements.get_mut(&table_id) {
+            elem.width = total.max(1.0_f32);
+            if let ElementPayload::Table { col_widths, .. } = &mut elem.payload {
+                *col_widths = widths;
+            }
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Auto-fit {} column(s) to {:.1} pt ({:.2} in)",
+            cols,
+            total.max(1.0_f32),
+            total.max(1.0_f32) / POINTS_PER_INCH
+        ));
+        true
+    }
+
+    /// Auto-fit the selected table's row heights to its wrapped text (11 pt, 1.25 line height) and
+    /// shrink the frame height to the sum.
+    pub fn auto_fit_selected_table_rows(&mut self) -> bool {
+        let Some(table_id) = self.selected_table_id() else {
+            self.notify("Select a table to auto-fit rows");
+            return false;
+        };
+        let info = {
+            let page = self.current_page_map();
+            let Some(elem) = page.and_then(|p| p.get(&table_id)) else {
+                return false;
+            };
+            let ElementPayload::Table {
+                rows,
+                cols,
+                cells,
+                col_widths,
+                cell_padding_pt,
+                ..
+            } = &elem.payload
+            else {
+                return false;
+            };
+            (
+                *rows,
+                *cols,
+                cells.clone(),
+                col_widths.clone(),
+                elem.width,
+                *cell_padding_pt,
+            )
+        };
+        let (rows, cols, cells, widths, frame_w, padding) = info;
+        let widths = if widths.len() == cols && cols > 0 {
+            widths
+        } else {
+            vec![(frame_w / cols.max(1) as f32).max(4.0); cols]
+        };
+        let heights = table_ops::auto_fit_rows(
+            &cells,
+            rows,
+            cols,
+            &widths,
+            padding,
+            11.0_f32 * 1.25_f32,
+            16.0_f32,
+            2000.0_f32,
+            &Self::table_clipboard_measure,
+        );
+        let total: f32 = heights.iter().sum();
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        if let Some(elem) = page.elements.get_mut(&table_id) {
+            elem.height = total.max(1.0_f32);
+            if let ElementPayload::Table { row_heights, .. } = &mut elem.payload {
+                *row_heights = heights;
+            }
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Auto-fit {} row(s) to {:.1} pt ({:.2} in)",
+            rows,
+            total.max(1.0_f32),
+            total.max(1.0_f32) / POINTS_PER_INCH
+        ));
+        true
+    }
+
+    /// Merge the current multi-cell selection into one cell (top-left content wins).
+    pub fn merge_selected_table_cells(&mut self) -> bool {
+        let Some(table_id) = self.selected_table_id() else {
+            self.notify("Select a table first");
+            return false;
+        };
+        let Some((rows, cols)) = self.current_page_map().and_then(|p| {
+            p.get(&table_id).and_then(|e| match &e.payload {
+                ElementPayload::Table { rows, cols, .. } => Some((*rows, *cols)),
+                _ => None,
+            })
+        }) else {
+            return false;
+        };
+        let Some((r0, c0, r1, c1)) = self.selected_table_cell_range(table_id, rows, cols) else {
+            self.notify("Shift+drag across cells first to choose a merge range");
+            return false;
+        };
+        if r0 == r1 && c0 == c1 {
+            self.notify("Select two or more cells to merge");
+            return false;
+        }
+        let info = {
+            let page = self.current_page_map();
+            let Some(elem) = page.and_then(|p| p.get(&table_id)) else {
+                return false;
+            };
+            let ElementPayload::Table {
+                cells,
+                merged_cells,
+                cell_formats,
+                ..
+            } = &elem.payload
+            else {
+                return false;
+            };
+            (cells.clone(), merged_cells.clone(), cell_formats.clone())
+        };
+        let (cells, merges, mut formats) = info;
+        let (new_cells, new_merges) =
+            table_ops::merge_range_cells(rows, cols, &cells, &merges, r0, c0, r1, c1);
+        let covered: Vec<(usize, usize)> = (r0..=r1)
+            .flat_map(|r| (c0..=c1).map(move |c| (r, c)))
+            .filter(|(r, c)| !(*r == r0 && *c == c0))
+            .collect();
+        let _ = table_ops::clear_formats_for_cells(&mut formats, &covered);
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        if let Some(elem) = page.elements.get_mut(&table_id) {
+            if let ElementPayload::Table {
+                cells,
+                merged_cells,
+                cell_formats,
+                ..
+            } = &mut elem.payload
+            {
+                *cells = new_cells;
+                *merged_cells = new_merges;
+                *cell_formats = formats;
+            }
+        }
+        self.table_cell_selection = Some(TableCellSelection {
+            table_id,
+            anchor_row: r0,
+            anchor_col: c0,
+            focus_row: r1,
+            focus_col: c1,
+        });
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!(
+            "Merged cells rows {}–{}, columns {}–{}",
+            r0 + 1,
+            r1 + 1,
+            c0 + 1,
+            c1 + 1
+        ));
+        true
+    }
+
+    /// Split the merged cell under the current selection (or the edited cell).
+    pub fn split_selected_table_cell(&mut self) -> bool {
+        let Some(table_id) = self.selected_table_id() else {
+            self.notify("Select a table first");
+            return false;
+        };
+        let (rows, cols) = self
+            .current_page_map()
+            .and_then(|p| {
+                p.get(&table_id).and_then(|e| match &e.payload {
+                    ElementPayload::Table { rows, cols, .. } => Some((*rows, *cols)),
+                    _ => None,
+                })
+            })
+            .unwrap_or((0, 0));
+        if rows == 0 || cols == 0 {
+            return false;
+        }
+        let (r, c) = self
+            .selected_table_cell_range(table_id, rows, cols)
+            .map(|(r0, c0, _, _)| (r0, c0))
+            .or_else(|| {
+                self.editing_table_cell
+                    .and_then(|(tid, r, c)| (tid == table_id).then_some((r, c)))
+            })
+            .unwrap_or((0, 0));
+        let merges = self
+            .current_page_map()
+            .and_then(|p| p.get(&table_id))
+            .and_then(|e| match &e.payload {
+                ElementPayload::Table { merged_cells, .. } => Some(merged_cells.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let (new_merges, removed) = table_ops::split_cell(rows, cols, &merges, r, c);
+        if !removed {
+            self.notify("The selected cell is not merged");
+            return false;
+        }
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        if let Some(elem) = page.elements.get_mut(&table_id) {
+            if let ElementPayload::Table { merged_cells, .. } = &mut elem.payload {
+                *merged_cells = new_merges;
+            }
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify("Split cell");
+        true
+    }
+
+    fn table_selection_active(&self) -> Option<(ElementId, usize, usize, usize, usize)> {
+        let table_id = self.selected_table_id()?;
+        let page = self.current_page_map()?;
+        let ElementPayload::Table { rows, cols, .. } = &page.get(&table_id)?.payload else {
+            return None;
+        };
+        let (r0, c0, r1, c1) = self.selected_table_cell_range(table_id, *rows, *cols)?;
+        Some((table_id, r0, c0, r1, c1))
+    }
+
+    /// Visible cells (including merged spans) intersecting a selection rectangle. Formatting is
+    /// applied to these top-left origins only, never to cells covered by a merge (which the model
+    /// rejects on save).
+    fn table_selection_visible_cells(
+        &self,
+        table_id: ElementId,
+        r0: usize,
+        c0: usize,
+        r1: usize,
+        c1: usize,
+    ) -> Option<(usize, usize, Vec<table_ops::CellRect>)> {
+        let page = self.current_page_map()?;
+        let ElementPayload::Table {
+            rows,
+            cols,
+            merged_cells,
+            ..
+        } = &page.get(&table_id)?.payload
+        else {
+            return None;
+        };
+        let cells = table_ops::visible_cells(*rows, *cols, merged_cells)
+            .into_iter()
+            .filter(|cell| {
+                cell.row <= r1
+                    && cell.row.saturating_add(cell.row_span) > r0
+                    && cell.col <= c1
+                    && cell.col.saturating_add(cell.col_span) > c0
+            })
+            .collect();
+        Some((*rows, *cols, cells))
+    }
+
+    fn table_selection_format(
+        &self,
+    ) -> Option<(
+        ElementId,
+        usize,
+        usize,
+        usize,
+        usize,
+        table_ops::TableCellFormat,
+    )> {
+        let (table_id, r0, c0, r1, c1) = self.table_selection_active()?;
+        let formats = self
+            .current_page_map()
+            .and_then(|p| p.get(&table_id))
+            .and_then(|e| match &e.payload {
+                ElementPayload::Table { cell_formats, .. } => Some(cell_formats.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let format = table_ops::format_at(&formats, r0, c0);
+        Some((table_id, r0, c0, r1, c1, format))
+    }
+
+    fn apply_table_selection_format(
+        &mut self,
+        format: table_ops::TableCellFormat,
+        message: &str,
+    ) -> bool {
+        let Some((table_id, r0, c0, r1, c1)) = self.table_selection_active() else {
+            self.notify("Select table cells (Shift+drag) to format them");
+            return false;
+        };
+        let Some((rows, cols, visible)) =
+            self.table_selection_visible_cells(table_id, r0, c0, r1, c1)
+        else {
+            return false;
+        };
+        let mut formats = self
+            .current_page_map()
+            .and_then(|p| p.get(&table_id))
+            .and_then(|e| match &e.payload {
+                ElementPayload::Table { cell_formats, .. } => Some(cell_formats.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        for cell in &visible {
+            let _ = table_ops::apply_format_to_range(
+                &mut formats,
+                rows,
+                cols,
+                cell.row,
+                cell.col,
+                cell.row,
+                cell.col,
+                format.clone(),
+            );
+            if cell.row_span > 1 || cell.col_span > 1 {
+                let covered: Vec<(usize, usize)> = (cell.row..cell.row + cell.row_span)
+                    .flat_map(|r| (cell.col..cell.col + cell.col_span).map(move |c| (r, c)))
+                    .filter(|(r, c)| !(*r == cell.row && *c == cell.col))
+                    .collect();
+                let _ = table_ops::clear_formats_for_cells(&mut formats, &covered);
+            }
+        }
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&table_id) else {
+            return false;
+        };
+        if let ElementPayload::Table { cell_formats, .. } = &mut elem.payload {
+            *cell_formats = formats;
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        let rows_label = if r1 > r0 {
+            format!("{}–{}", r0 + 1, r1 + 1)
+        } else {
+            (r0 + 1).to_string()
+        };
+        let cols_label = if c1 > c0 {
+            format!("{}–{}", c0 + 1, c1 + 1)
+        } else {
+            (c0 + 1).to_string()
+        };
+        self.notify(format!(
+            "{} — rows {}, cols {} ({} cell(s))",
+            message,
+            rows_label,
+            cols_label,
+            (r1 - r0 + 1) * (c1 - c0 + 1)
+        ));
+        true
+    }
+
+    pub fn toggle_table_selection_bold(&mut self) -> bool {
+        let Some((_, _, _, _, _, mut fmt)) = self.table_selection_format() else {
+            self.notify("Select table cells (Shift+drag) to format them");
+            return false;
+        };
+        fmt.bold = !fmt.bold;
+        let msg = if fmt.bold { "Bold" } else { "Bold off" };
+        self.apply_table_selection_format(fmt, msg)
+    }
+
+    pub fn toggle_table_selection_italic(&mut self) -> bool {
+        let Some((_, _, _, _, _, mut fmt)) = self.table_selection_format() else {
+            self.notify("Select table cells (Shift+drag) to format them");
+            return false;
+        };
+        fmt.italic = !fmt.italic;
+        let msg = if fmt.italic { "Italic" } else { "Italic off" };
+        self.apply_table_selection_format(fmt, msg)
+    }
+
+    pub fn toggle_table_selection_underline(&mut self) -> bool {
+        let Some((_, _, _, _, _, mut fmt)) = self.table_selection_format() else {
+            self.notify("Select table cells (Shift+drag) to format them");
+            return false;
+        };
+        fmt.underline = !fmt.underline;
+        let msg = if fmt.underline {
+            "Underline"
+        } else {
+            "Underline off"
+        };
+        self.apply_table_selection_format(fmt, msg)
+    }
+
+    pub fn set_table_selection_text_color(&mut self, color: [u8; 4]) -> bool {
+        let Some((_, _, _, _, _, mut fmt)) = self.table_selection_format() else {
+            return false;
+        };
+        fmt.color = Some(color);
+        self.apply_table_selection_format(fmt, "Text color")
+    }
+
+    pub fn set_table_selection_fill(&mut self, color: [u8; 4]) -> bool {
+        let Some((_, _, _, _, _, mut fmt)) = self.table_selection_format() else {
+            return false;
+        };
+        fmt.fill = Some(color);
+        self.apply_table_selection_format(fmt, "Cell fill")
+    }
+
+    pub fn clear_table_selection_fill(&mut self) -> bool {
+        let Some((_, _, _, _, _, mut fmt)) = self.table_selection_format() else {
+            return false;
+        };
+        fmt.fill = None;
+        self.apply_table_selection_format(fmt, "Fill cleared")
+    }
+
+    pub fn set_table_selection_align(&mut self, align: table_ops::TableCellAlign) -> bool {
+        let Some((_, _, _, _, _, mut fmt)) = self.table_selection_format() else {
+            return false;
+        };
+        fmt.align = Some(align);
+        let msg = match align {
+            table_ops::TableCellAlign::Left => "Align left",
+            table_ops::TableCellAlign::Center => "Align center",
+            table_ops::TableCellAlign::Right => "Align right",
+        };
+        self.apply_table_selection_format(fmt, msg)
+    }
+
+    pub fn clear_table_selection_formatting(&mut self) -> bool {
+        let Some((table_id, r0, c0, r1, c1)) = self.table_selection_active() else {
+            self.notify("Select table cells (Shift+drag) to clear formatting");
+            return false;
+        };
+        let Some((rows, cols, visible)) =
+            self.table_selection_visible_cells(table_id, r0, c0, r1, c1)
+        else {
+            return false;
+        };
+        let mut formats = self
+            .current_page_map()
+            .and_then(|p| p.get(&table_id))
+            .and_then(|e| match &e.payload {
+                ElementPayload::Table { cell_formats, .. } => Some(cell_formats.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        // Clear every visible selected cell, including cells covered by a merged span, so no
+        // invalid covered-cell format can survive.
+        for cell in &visible {
+            let _ = table_ops::clear_format_range(
+                &mut formats,
+                rows,
+                cols,
+                cell.row,
+                cell.col,
+                cell.row + cell.row_span - 1,
+                cell.col + cell.col_span - 1,
+            );
+        }
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        if let Some(elem) = page.elements.get_mut(&table_id) {
+            if let ElementPayload::Table { cell_formats, .. } = &mut elem.payload {
+                *cell_formats = formats;
+            }
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify("Cleared cell formatting");
+        true
     }
 }
 

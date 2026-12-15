@@ -1,0 +1,3883 @@
+//! Style-aware rich text layout engine for canvas, PDF/raster export and preflight.
+//!
+//! This module is deliberately free of egui/GDI: callers supply a [`RichTextMeasurer`] that
+//! measures one span of text in one [`TextStyle`]. Given a story, base style, styled byte ranges
+//! and one or more frame specs, [`layout_rich_frames`] wraps the story into styled lines, flows
+//! them through columns and linked frames, applies alignment/justification/vertical alignment,
+//! and optionally auto-shrinks or hyphenates. It is a pure function of its inputs, so canvas,
+//! exporters and preflight can share exactly the same geometry.
+//!
+//! # Geometry contract
+//!
+//! * `RichSpan::x` is **absolute within the frame** (frame left edge = 0), including frame
+//!   padding, column offset, horizontal alignment and justification. `width` is the span's
+//!   advance width. Renderers draw a span at `frame_origin + (span.x, line.y) * zoom`; no further
+//!   alignment math is needed. Whitespace runs are emitted as their own spans so justification can
+//!   widen them; word spans and whitespace spans concatenate to the line's visible text.
+//! * `RichLine::x` is the aligned content left edge (equal to the first span's `x`, or the
+//!   alignment anchor for an empty line). `RichLine::y` is the top of the line box. Both include
+//!   frame padding, column offset, horizontal alignment/justification and vertical alignment.
+//!   `RichLine::width` is the sum of its span widths (for a stretched justified line this is the
+//!   column width); `RichLine::height` is the line box height.
+//! * Frames are measured in points. Padding is `[top, right, bottom, left]`. Column width follows
+//!   the same formula as [`crate::text_layout`]: `(content_width - gutter * (columns - 1)) /
+//!   columns`. Columns are clamped to `1..=6`.
+//! * Lines are emitted in reading order (column 0 top-to-bottom, then column 1, ...). Overflow
+//!   lines of a single-frame layout continue below the frame in the last column.
+//!
+//! # Style resolution
+//!
+//! `runs` are half-open byte ranges over the story. Ranges are clipped to UTF-8 character
+//! boundaries (start and end both snap down to a character boundary); ranges outside the story are
+//! clamped; empty/invalid ranges are ignored. If ranges overlap, **the later range in slice order
+//! wins**. Uncovered text uses the base style.
+//!
+//! A run may carry a full [`TextStyle`], but only its character-level fields override the base
+//! style: `font_family`, `font_size`, `color`, `bold`, `italic`, `underline`, `strikethrough`
+//! (the seven character attributes). Paragraph-level fields are always copied from the base style
+//! into every emitted span: `align`, `line_height_factor`, `outline_width`, `outline_color`,
+//! `shadow`, `auto_shrink_to_fit`. This matches [`crate::model::resolve_character_style`], which
+//! callers use to resolve named character styles.
+//!
+//! `RichSpan::style` is the full effective style (base + character overrides) with the final
+//! rendered `font_size` already applied (auto-shrink scales base and run font sizes by the same
+//! factor). Invalid font sizes (`NaN`, infinite or non-positive) fall back to the base size;
+//! invalid line-height factors fall back to `1.0`. Base/runs are otherwise carried verbatim.
+//!
+//! # Wrapping and hyphenation
+//!
+//! * Text is measured per **span segment**: a maximal run of one style inside a word run or a
+//!   whitespace run. A word spanning styled ranges is the sum of its segments' widths; a line's
+//!   natural width is the sum of its span widths. The same segmentation is used for wrapping and
+//!   for the emitted spans, so a renderer that draws spans independently matches the layout.
+//! * Break opportunities are whitespace runs. Trailing whitespace at a wrap boundary is dropped.
+//!   Leading whitespace on a paragraph's first line is kept only when it fits together with the
+//!   first word; otherwise it is dropped and the word is wrapped from a fresh line (it is treated
+//!   as wrap-boundary whitespace). A paragraph with no visible characters (empty or
+//!   whitespace/soft-hyphen only) yields exactly one empty line. `\r\n` is treated as one newline;
+//!   a lone `\r` is ordinary whitespace. Text is split on explicit newlines; a trailing newline
+//!   produces a final empty paragraph, like `str::split('\n')` and `text_layout`.
+//! * A word that does not fit an empty line is hyphenated when possible, otherwise broken by
+//!   characters. Explicit soft hyphens (`U+00AD`) are honoured as break opportunities whether or
+//!   not dictionary hyphenation is enabled; they are removed from output when not used as a break.
+//!   If a word contains soft hyphens they take priority over the dictionary (a used soft hyphen is
+//!   rendered as `-`). Dictionary hyphenation (embedded English US Knuth–Liang) is enabled per
+//!   frame, applies only to all-alphabetic words of at least 5 characters, never breaks inside the
+//!   first/last 2 characters, and is greedy: the longest prefix whose prefix plus `-` fits is
+//!   chosen. Hyphenation only happens when the word cannot fit an empty line, including on the
+//!   last line of a paragraph. A break always consumes at least one visible character/chunk, so
+//!   there are no zero-width loops. The inserted `-` inherits the style of the last visible
+//!   character of the prefix.
+//! * Character breaking never splits a UTF-8 code point. A single glyph wider than the column is
+//!   placed alone on its line.
+//! * `line_height_factor` comes from the base style and `line_height` is
+//!   `(line_height_factor * max_font_size_on_line).max(0.01)`, where the maximum considers the
+//!   base font size and every span style on the line (including whitespace spans). A run's own
+//!   `line_height_factor` is ignored. Auto-shrink scales all font sizes by the same factor.
+//!
+//! # Columns, alignment and overflow
+//!
+//! * Lines are assigned greedily to columns top-to-bottom, left-to-right. A line is placed in the
+//!   current column when the sum of the heights already placed there plus its own height fits the
+//!   content height; otherwise it starts the next column (when it fits an empty column). For
+//!   uniform line heights this is exactly `floor(content_height / line_height)` lines per column;
+//!   for mixed font sizes it respects each line's actual height so boxes never overlap.
+//! * `base.align` controls horizontal alignment of each line. `Center` and `Right` align the
+//!   natural line width inside its column (an over-wide line is allowed to spill symmetrically /
+//!   to the left, matching the historical canvas alignment). `Justified` distributes the extra
+//!   space of non-last-in-paragraph lines evenly across inter-word whitespace spans (leading
+//!   whitespace is not stretched); last-in-paragraph lines, lines without a gap and lines that
+//!   already fill the column are left-aligned. Intermediate lines of a paragraph that continues
+//!   in the next frame remain stretchable.
+//! * `FlowFrameSpec::vertical_align` is applied per frame and per column: each column's used
+//!   height (sum of the emitted line heights) is shifted by `Top`, `Center` (`free / 2`) or
+//!   `Bottom` (`free`), where `free = max(0, content_height - used_height)`. A column that
+//!   contains overflow lines has `used_height > content_height`, so its shift is zero and overflow
+//!   lines stay below the frame. Vertical alignment always comes from the frame spec (the base
+//!   `TextStyle` has no vertical-align field).
+//! * A single frame lays out the **whole** story: all wrapped lines are emitted, and lines that
+//!   do not fit continue in the last column below the content box (mirroring `text_layout`). A
+//!   line taller than the content height cannot fit any column; it starts overflow in the last
+//!   column. `overflow` is true when any line did not fit (including a line that is taller than
+//!   the content height) and `has_more` equals `overflow`.
+//! * With `frames.len() >= 2` (linked text), the story is laid out sequentially. Each frame wraps
+//!   only the remaining story (so frames with different widths/heights/columns reflow it), emits
+//!   only the lines that fit its columns, and reports `overflow = false`, `has_more = true` when
+//!   text remains. The last frame sets `overflow = true` when text remains. If a frame fits zero
+//!   lines it consumes nothing and the next frame retries the same text. If even the last frame
+//!   fits zero lines, the first wrapped line is emitted at the top of column 0 as an overset
+//!   marker and `overflow = true` (so callers can show/hit-test overset text and preflight can
+//!   report it). `has_more` is true whenever text remains after the frame, including the last
+//!   frame (where `has_more == overflow`). Auto-shrink is ignored for linked stories (base size is
+//!   used for every frame); auto-shrink applies only when there is exactly one frame.
+//! * The last frame's `overflow` is also true when a wrapped line cannot fit (remaining text) or
+//!   when the global line cap is reached. At most [`MAX_RICH_TOTAL_LINES`] lines are emitted per
+//!   call; once the cap is exhausted remaining frames emit no lines and the last frame reports
+//!   `overflow = true`/`has_more = true` (a safety guard against pathological input).
+//!
+//! # Auto-shrink
+//!
+//! For a single frame with `auto_shrink`, the engine binary-searches the largest base font size in
+//! `[min(5 pt, requested base size), requested base size]` whose full single-frame layout neither
+//! overflows nor is truncated; the same scale is applied to every run's font size and to line
+//! heights. `RichFrameLayout::font_size` is the fitted base size (and every base-styled span
+//! carries it). If even 5 pt overflows, the layout is produced at 5 pt with `overflow = true`.
+//! Empty text is never shrunk. Auto-shrink metadata/alignment follows the chosen size.
+//!
+//! # Source offsets
+//!
+//! `source_start`/`source_end`/`source_resume` are byte offsets into the **original** story
+//! (before hyphenation, soft-hyphen removal or whitespace dropping):
+//!
+//! * `source_start` is the first visible byte included on the line (a leading soft hyphen is
+//!   skipped; leading whitespace kept on a paragraph's first line is included).
+//! * `source_end` is one past the last visible byte included on the line. Inserted hyphens are
+//!   not part of the source range; trailing soft hyphens at a break and trailing whitespace are
+//!   excluded. Soft hyphens *inside* a line remain inside `[source_start, source_end)` even though
+//!   they are not rendered.
+//! * `source_resume` is the raw byte offset at which the next line/frame continues: after a
+//!   newline for a paragraph's last line (including `\r\n`), the first byte of the next word after a
+//!   wrap boundary (skipping dropped whitespace), the break position for dictionary hyphenation,
+//!   the byte after the soft hyphen for a soft-hyphen break, or the next chunk for a character
+//!   break. For the last line of the story it is `text.len()`.
+//! * Empty paragraph lines (no visible characters) report `source_start == source_end` at the
+//!   paragraph's newline position; for a trailing empty paragraph after the final newline that is
+//!   `text.len()`. `source_resume` is one past the newline (or `text.len()` at the end).
+//! * A trailing empty paragraph after a final newline has a zero-length source range and a
+//!   `source_resume` equal to `text.len()`, which is also the value it had before being laid out.
+//!   The engine therefore tracks trailing empty paragraphs internally when flowing across frames,
+//!   so a frame boundary immediately before one still produces it in the next frame. Callers that
+//!   manually resume from `source_resume` should be aware of this one ambiguity.
+//!
+//! `source_end` and `source_resume` can differ (dropped whitespace, newline, inserted hyphen,
+//! soft-hyphen break). `source_start <= source_end <= source_resume` always holds; equality holds
+//! for a line ending inside a dictionary-hyphenated or character-broken word (or the very end of
+//! the story). For an empty line, `source_start == source_end` and the resume is after the newline.
+
+use crate::model::{HorizontalAlign, TextStyle, VerticalAlign};
+use hyphenation::{Hyphenator, Language, Load, Standard};
+use std::borrow::Cow;
+use std::collections::BinaryHeap;
+use std::sync::OnceLock;
+
+/// Lowest base font size (pt) that auto-shrink may choose.
+pub const MIN_AUTO_SHRINK_FONT_PT: f32 = 5.0;
+/// Column count accepted by the layout engine (matches the document model / UI limit).
+pub const MAX_RICH_COLUMNS: usize = 6;
+/// Hard cap on the number of lines emitted by one [`layout_rich_frames`] call.
+pub const MAX_RICH_TOTAL_LINES: usize = 20_000;
+
+/// Tolerance for width/height fit comparisons (points).
+const EPS: f32 = 0.001;
+/// Auto-shrink binary search stops once the candidate range is this small (points).
+const SHRINK_STOP_PT: f32 = 0.05;
+/// Explicit soft hyphen (U+00AD): a zero-width break opportunity when unused.
+const SOFT_HYPHEN: char = '\u{00AD}';
+/// The hyphen glyph inserted at a break; it inherits the prefix's last style.
+const VISIBLE_HYPHEN: &str = "-";
+/// Dictionary hyphenation only applies to words of at least this many alphabetic characters.
+const HYPHENATE_MIN_ALPHA_CHARS: usize = 5;
+/// Never break before this many characters from the start of the hyphenated fragment.
+const HYPHENATE_MIN_PREFIX_CHARS: usize = 2;
+/// Never break leaving fewer than this many characters at the end of the hyphenated fragment.
+const HYPHENATE_MIN_SUFFIX_CHARS: usize = 2;
+/// Minimum/fallback font sizes, matching `text_layout`.
+const MIN_FONT_SIZE_PT: f32 = 1.0;
+const MAX_FONT_SIZE_PT: f32 = 2_000.0;
+const DEFAULT_FONT_SIZE_PT: f32 = 12.0;
+const DEFAULT_LINE_HEIGHT_FACTOR: f32 = 1.0;
+const MIN_LINE_HEIGHT_FACTOR: f32 = 0.05;
+const MAX_LINE_HEIGHT_FACTOR: f32 = 100.0;
+/// Minimum line box height, matching `text_layout`'s `(font * factor).max(0.01)`.
+const MIN_LINE_HEIGHT_PT: f32 = 0.01;
+
+/// Measures one span of text rendered in one style.
+///
+/// The measurer must be deterministic and additive enough for wrapping: the engine measures each
+/// style/word/whitespace span separately and sums them, which matches a renderer that draws spans
+/// independently at their final `x` positions. Return the advance width in points at the style's
+/// `font_size` (the style passed in already carries the auto-shrink-scaled size and the effective
+/// font/weight family). Non-finite or negative results are treated as `0`.
+pub trait RichTextMeasurer {
+    /// Advance width in points of `text` rendered on one line in `style`.
+    fn measure(&self, text: &str, style: &TextStyle) -> f32;
+}
+
+/// A styled half-open byte range (`start..end`) over the story text.
+///
+/// Ranges are resolved against the base style: only the seven character-level fields override
+/// the base (`font_family`, `font_size`, `color`, `bold`, `italic`, `underline`, `strikethrough`);
+/// paragraph-level fields come from the base style. See the module docs for clipping/overlap rules.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyledRange {
+    /// First byte of the range (clipped to a character boundary / `text.len()`).
+    pub start: usize,
+    /// One past the last byte of the range (clipped to a character boundary / `text.len()`).
+    pub end: usize,
+    /// Character style to apply over `start..end`.
+    pub style: TextStyle,
+}
+
+/// Geometry and options of one flow frame (a text frame or one link in a threaded story).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlowFrameSpec {
+    /// Frame width in points (non-finite/negative values are sanitized to `0`).
+    pub width: f32,
+    /// Frame height in points (non-finite/negative values are sanitized to `0`).
+    pub height: f32,
+    /// `[top, right, bottom, left]` insets in points, like `ElementPayload::TextFrame::padding_pt`.
+    pub padding_pt: [f32; 4],
+    /// Requested column count; clamped to `1..=6`.
+    pub columns: usize,
+    /// Gap between columns in points.
+    pub column_gutter_pt: f32,
+    /// Vertical alignment of each column's block inside the frame's content height.
+    pub vertical_align: VerticalAlign,
+    /// Auto-fit the base and run font sizes (single-frame layouts only; ignored for linked frames).
+    pub auto_shrink: bool,
+    /// Enable English (US) dictionary hyphenation for this frame. Explicit soft hyphens are always
+    /// honoured, regardless of this flag.
+    pub hyphenate: bool,
+}
+
+impl FlowFrameSpec {
+    /// Padding sanitized to finite, non-negative points (`[top, right, bottom, left]`).
+    pub fn padding(&self) -> [f32; 4] {
+        sanitize_padding(self.padding_pt)
+    }
+
+    /// Column count actually used by the engine (`1..=MAX_RICH_COLUMNS`).
+    pub fn resolved_columns(&self) -> usize {
+        resolved_columns(self.columns)
+    }
+
+    /// Frame content width after left/right padding (never negative or NaN).
+    pub fn content_width(&self) -> f32 {
+        let pad = self.padding();
+        (finite_nonneg(self.width) - pad[1] - pad[3]).max(0.0)
+    }
+
+    /// Frame content height after top/bottom padding (never negative or NaN).
+    pub fn content_height(&self) -> f32 {
+        let pad = self.padding();
+        (finite_nonneg(self.height) - pad[0] - pad[2]).max(0.0)
+    }
+
+    /// Column gutter sanitized to finite, non-negative points.
+    pub fn column_gutter(&self) -> f32 {
+        finite_nonneg(self.column_gutter_pt)
+    }
+
+    /// Width of one column; `0` when gutters consume the whole content width.
+    pub fn column_width(&self) -> f32 {
+        let cols = self.resolved_columns();
+        let usable = self.content_width() - self.column_gutter() * (cols.saturating_sub(1) as f32);
+        (usable / cols as f32).max(0.0)
+    }
+
+    /// Left edge of `column`, relative to the frame's left edge (padding included).
+    pub fn column_x(&self, column: usize) -> f32 {
+        let cols = self.resolved_columns();
+        let col = column.min(cols.saturating_sub(1));
+        self.padding()[3] + col as f32 * (self.column_width() + self.column_gutter())
+    }
+}
+
+/// One laid-out span of text: a word segment or a whitespace run, with its final geometry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RichSpan {
+    /// Visible text (soft hyphens removed; a used break's `-` is appended to the last span).
+    pub text: String,
+    /// Full effective style including the final (auto-shrink-scaled) `font_size`; paragraph-level
+    /// fields (`align`, `line_height_factor`, outline, shadow, `auto_shrink_to_fit`) come from base.
+    pub style: TextStyle,
+    /// Left edge of the span, absolute within the frame (padding/column/alignment/justify applied).
+    pub x: f32,
+    /// Advance width of the span; justification widens whitespace spans here.
+    pub width: f32,
+}
+
+/// One laid-out line. Positions are final and relative to the frame's top-left corner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RichLine {
+    /// Word and whitespace spans in reading order; empty for an empty paragraph line. Their `x`
+    /// values are absolute within the frame and already include alignment/justification.
+    pub spans: Vec<RichSpan>,
+    /// Aligned content left edge, relative to the frame (first span's `x`; alignment anchor for an
+    /// empty line). Includes padding, column offset and horizontal alignment/justification.
+    pub x: f32,
+    /// Top of the line box, relative to the frame top (padding, column row and vertical align).
+    pub y: f32,
+    /// Sum of the span widths: natural line width, or the column width for a stretched justified
+    /// line. `0` for an empty line.
+    pub width: f32,
+    /// Line box height for this line (base line-height factor × the largest font on the line).
+    pub height: f32,
+    /// Zero-based column index (columns are filled top-to-bottom, left-to-right).
+    pub column: usize,
+    /// True for the last wrapped line of its paragraph (including empty paragraphs and the final
+    /// line of a paragraph that continues in the next frame is *not* last).
+    pub is_last_in_paragraph: bool,
+    /// First visible source byte on this line (see the module docs).
+    pub source_start: usize,
+    /// One past the last visible source byte on this line (inserted/replaced hyphens and dropped
+    /// whitespace excluded; soft hyphens inside the line remain inside this range).
+    pub source_end: usize,
+    /// Raw source offset where the next line/frame continues (see the module docs).
+    pub source_resume: usize,
+}
+
+/// Result of laying out one frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RichFrameLayout {
+    /// Lines in reading order. For a single frame all wrapped lines are present (overflow lines
+    /// continue in the last column); for a linked story only the lines placed in this frame (plus
+    /// an overset marker when the last frame fits nothing) are present.
+    pub lines: Vec<RichLine>,
+    /// Final base font size in points (auto-shrink-fitted for a single auto-shrink frame; otherwise
+    /// the sanitized requested base size; linked stories always use the requested size).
+    pub font_size: f32,
+    /// True when this frame's text does not fit: always on the overset last frame of a linked story;
+    /// on a single frame, true when any wrapped line did not fit or the line cap was reached.
+    pub overflow: bool,
+    /// True when story text remains after this frame. For non-last linked frames this means the
+    /// next frame continues the story; on the last frame it equals `overflow`. For a single frame
+    /// it equals `overflow` (overflow lines are still emitted for display).
+    pub has_more: bool,
+}
+
+/// Lay out `text` through `frames` as a styled story.
+///
+/// `base` supplies paragraph-level formatting (alignment, line height factor, outline, shadow,
+/// auto-shrink flag) and default character formatting. `runs` are styled byte ranges over `text`
+/// (see [`StyledRange`]); uncovered text uses `base`. `frames` is the frame chain in story order:
+/// one frame uses the single-frame layout (all wrapped lines emitted, overflow in the last column,
+/// auto-shrink honoured); two or more frames use linked auto-flow (only fitting lines per frame,
+/// auto-shrink ignored, last frame reports overflow). An empty `frames` slice returns an empty
+/// vector; empty text yields one empty layout per frame.
+///
+/// See the module docs for wrapping, hyphenation, alignment, auto-shrink, source offsets and the
+/// line cap.
+pub fn layout_rich_frames(
+    text: &str,
+    base: &TextStyle,
+    runs: &[StyledRange],
+    frames: &[FlowFrameSpec],
+    measurer: &dyn RichTextMeasurer,
+) -> Vec<RichFrameLayout> {
+    if frames.is_empty() {
+        return Vec::new();
+    }
+    let base_clean = sanitize_base_style(base);
+    let segments = build_style_segments(text, &base_clean, runs);
+    if frames.len() == 1 {
+        vec![layout_single_frame(
+            text,
+            &segments,
+            &base_clean,
+            &frames[0],
+            measurer,
+        )]
+    } else {
+        layout_multi_frame(text, &segments, &base_clean, frames, measurer)
+    }
+}
+
+// ===========================================================================
+// Sanitization helpers (parallel to text_layout)
+// ===========================================================================
+
+fn finite_nonneg(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn sanitize_padding(padding_pt: [f32; 4]) -> [f32; 4] {
+    [
+        finite_nonneg(padding_pt[0]),
+        finite_nonneg(padding_pt[1]),
+        finite_nonneg(padding_pt[2]),
+        finite_nonneg(padding_pt[3]),
+    ]
+}
+
+/// Font size sanitized like `text_layout`: non-finite/non-positive values use `fallback`, valid
+/// values are clamped to `1..=2000` pt. `fallback` itself is clamped.
+fn sanitize_font_size(font_size: f32, fallback: f32) -> f32 {
+    let fallback = fallback.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
+    if font_size.is_finite() && font_size > 0.0 {
+        font_size.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT)
+    } else {
+        fallback
+    }
+}
+
+fn sanitize_line_height_factor(factor: f32) -> f32 {
+    if factor.is_finite() && factor > 0.0 {
+        factor.clamp(MIN_LINE_HEIGHT_FACTOR, MAX_LINE_HEIGHT_FACTOR)
+    } else {
+        DEFAULT_LINE_HEIGHT_FACTOR
+    }
+}
+
+fn resolved_columns(columns: usize) -> usize {
+    columns.clamp(1, MAX_RICH_COLUMNS)
+}
+
+/// Base style with its font size and line-height factor sanitized; every other field (alignment,
+/// outline, shadow, auto-shrink flag, family, colour, decorations) is carried through.
+fn sanitize_base_style(base: &TextStyle) -> TextStyle {
+    let mut clean = base.clone();
+    clean.font_size = sanitize_font_size(base.font_size, DEFAULT_FONT_SIZE_PT);
+    clean.line_height_factor = sanitize_line_height_factor(base.line_height_factor);
+    clean
+}
+
+/// Largest character boundary at or before `index`, clamped to `text.len()`.
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut idx = index.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// The byte offset just past the character starting at `byte` (or `byte` itself if out of range).
+fn char_end_at(text: &str, byte: usize) -> usize {
+    text.get(byte..)
+        .and_then(|rest| rest.chars().next())
+        .map(|ch| byte + ch.len_utf8())
+        .unwrap_or(byte)
+}
+
+/// Structural equality for two [`TextStyle`] values (used to merge adjacent identical segments).
+fn styles_equal(a: &TextStyle, b: &TextStyle) -> bool {
+    a.font_family == b.font_family
+        && a.font_size == b.font_size
+        && a.line_height_factor == b.line_height_factor
+        && a.color == b.color
+        && a.align == b.align
+        && a.bold == b.bold
+        && a.italic == b.italic
+        && a.underline == b.underline
+        && a.strikethrough == b.strikethrough
+        && a.outline_width == b.outline_width
+        && a.outline_color == b.outline_color
+        && a.shadow == b.shadow
+        && a.auto_shrink_to_fit == b.auto_shrink_to_fit
+}
+
+/// Resolve one run style on top of the (already sanitized) base style.
+///
+/// Only the seven character-level fields are taken from `run`; all paragraph-level fields are
+/// copied from `base`. An invalid run font size inherits `fallback_font` (the base font size).
+fn merge_character_style(base: &TextStyle, run: &TextStyle, fallback_font: f32) -> TextStyle {
+    let mut merged = base.clone();
+    merged.font_family = run.font_family.clone();
+    merged.font_size = sanitize_font_size(run.font_size, fallback_font);
+    merged.color = run.color;
+    merged.bold = run.bold;
+    merged.italic = run.italic;
+    merged.underline = run.underline;
+    merged.strikethrough = run.strikethrough;
+    merged
+}
+
+// ===========================================================================
+// Effective style segments
+// ===========================================================================
+
+/// One maximal byte range with one effective style; segments are contiguous and cover `0..len`.
+#[derive(Clone, Debug)]
+struct StyleSeg {
+    start: usize,
+    end: usize,
+    style: TextStyle,
+}
+
+/// Build contiguous effective-style segments over the whole story.
+///
+/// Runs are clipped to character boundaries, later runs win overlaps, and adjacent intervals with
+/// structurally equal effective styles are merged. The returned segments cover `0..text.len()`
+/// (an empty vector for empty text).
+fn build_style_segments(text: &str, base: &TextStyle, runs: &[StyledRange]) -> Vec<StyleSeg> {
+    let len = text.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    let fallback_font = base.font_size;
+    let mut clipped: Vec<(usize, usize, usize)> = Vec::new();
+    for (run_index, run) in runs.iter().enumerate() {
+        let start = floor_char_boundary(text, run.start.min(len));
+        let end = floor_char_boundary(text, run.end.min(len));
+        if start < end {
+            clipped.push((start, end, run_index));
+        }
+    }
+    if clipped.is_empty() {
+        return vec![StyleSeg {
+            start: 0,
+            end: len,
+            style: base.clone(),
+        }];
+    }
+
+    let mut boundaries: Vec<usize> = Vec::with_capacity(clipped.len() * 2 + 2);
+    boundaries.push(0);
+    boundaries.push(len);
+    for &(start, end, _) in &clipped {
+        boundaries.push(start);
+        boundaries.push(end);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    // Sweep-line: at each interval pick the active run with the highest original index ("last
+    // wins"). Ends at a boundary are processed before starts at the same boundary.
+    let mut by_start: Vec<(usize, usize)> = clipped
+        .iter()
+        .map(|&(start, _, run_index)| (start, run_index))
+        .collect();
+    let mut by_end: Vec<(usize, usize)> = clipped
+        .iter()
+        .map(|&(_, end, run_index)| (end, run_index))
+        .collect();
+    by_start.sort_unstable();
+    by_end.sort_unstable();
+    let mut active = vec![false; runs.len()];
+    let mut heap: BinaryHeap<usize> = BinaryHeap::new();
+    let mut segments: Vec<StyleSeg> = Vec::with_capacity(boundaries.len());
+    let (mut start_cursor, mut end_cursor) = (0usize, 0usize);
+
+    for pair in boundaries.windows(2) {
+        let (left, right) = (pair[0], pair[1]);
+        if left >= right {
+            continue;
+        }
+        while end_cursor < by_end.len() && by_end[end_cursor].0 <= left {
+            active[by_end[end_cursor].1] = false;
+            end_cursor += 1;
+        }
+        while let Some(&top) = heap.peek() {
+            if active[top] {
+                break;
+            }
+            heap.pop();
+        }
+        while start_cursor < by_start.len() && by_start[start_cursor].0 <= left {
+            let run_index = by_start[start_cursor].1;
+            active[run_index] = true;
+            heap.push(run_index);
+            start_cursor += 1;
+        }
+        let style = match heap.peek() {
+            Some(&run_index) => merge_character_style(base, &runs[run_index].style, fallback_font),
+            None => base.clone(),
+        };
+        if let Some(last) = segments.last_mut() {
+            if last.end == left && styles_equal(&last.style, &style) {
+                last.end = right;
+                continue;
+            }
+        }
+        segments.push(StyleSeg {
+            start: left,
+            end: right,
+            style,
+        });
+    }
+    segments
+}
+
+// ===========================================================================
+// Measuring, atom segmentation and style helpers
+// ===========================================================================
+
+/// Strip soft hyphens from a source slice (zero-width unless used as a break, where a visible `-`
+/// is inserted by the caller).
+fn strip_soft_hyphens(text: &str) -> Cow<'_, str> {
+    if text.contains(SOFT_HYPHEN) {
+        Cow::Owned(text.chars().filter(|&ch| ch != SOFT_HYPHEN).collect())
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn sanitized_measure(measurer: &dyn RichTextMeasurer, text: &str, style: &TextStyle) -> f32 {
+    let width = measurer.measure(text, style);
+    if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        0.0
+    }
+}
+
+/// First byte of a non-soft-hyphen character in `start..end`.
+fn first_visible_byte(text: &str, start: usize, end: usize) -> Option<usize> {
+    let slice = text.get(start..end)?;
+    slice
+        .char_indices()
+        .find_map(|(offset, ch)| (ch != SOFT_HYPHEN).then_some(start + offset))
+}
+
+/// Start byte of the last non-soft-hyphen character in `start..end`.
+fn last_visible_byte(text: &str, start: usize, end: usize) -> Option<usize> {
+    let slice = text.get(start..end)?;
+    slice
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| *ch != SOFT_HYPHEN)
+        .map(|(offset, _)| start + offset)
+}
+
+/// Style of the segment containing `byte` (`byte` must be a character boundary in the story).
+fn style_at_byte(segments: &[StyleSeg], byte: usize) -> Option<&TextStyle> {
+    let index = segments.partition_point(|segment| segment.end <= byte);
+    segments.get(index).map(|segment| &segment.style)
+}
+
+/// Visit every **atom** in `start..end`: a maximal run of one style within a word run or a
+/// whitespace run. Soft hyphens are invisible: they break neither an atom nor its measurement.
+/// Adjacent atoms are never of the same kind when they come from the same style segment; a style
+/// boundary always starts a new atom. The callback receives the source byte range (visible bounds;
+/// internal soft hyphens may be included), the segment style, and whether the atom is whitespace.
+fn visit_atoms<F: FnMut(usize, usize, &TextStyle, bool)>(
+    text: &str,
+    segments: &[StyleSeg],
+    start: usize,
+    end: usize,
+    mut visit: F,
+) {
+    let end = end.min(text.len());
+    let mut pos = start.min(text.len());
+    if pos >= end || segments.is_empty() {
+        return;
+    }
+    let mut seg_index = segments.partition_point(|segment| segment.end <= pos);
+    while seg_index < segments.len() && segments[seg_index].start < end {
+        let seg_start = segments[seg_index].start.max(pos);
+        let seg_end = segments[seg_index].end.min(end);
+        if seg_start < seg_end {
+            let mut atom: Option<(usize, usize, bool)> = None;
+            for (offset, ch) in text[seg_start..seg_end].char_indices() {
+                if ch == SOFT_HYPHEN {
+                    continue;
+                }
+                let byte = seg_start + offset;
+                let char_end = byte + ch.len_utf8();
+                let is_ws = ch.is_whitespace();
+                match atom {
+                    Some((atom_start, _, atom_ws)) if atom_ws == is_ws => {
+                        atom = Some((atom_start, char_end, atom_ws));
+                    }
+                    Some((atom_start, atom_end, atom_ws)) => {
+                        visit(atom_start, atom_end, &segments[seg_index].style, atom_ws);
+                        atom = Some((byte, char_end, is_ws));
+                    }
+                    None => atom = Some((byte, char_end, is_ws)),
+                }
+            }
+            if let Some((atom_start, atom_end, atom_ws)) = atom {
+                visit(atom_start, atom_end, &segments[seg_index].style, atom_ws);
+            }
+        }
+        seg_index += 1;
+        pos = pos.max(seg_end);
+    }
+}
+
+/// Context needed to measure and lay out text at one scale.
+struct StyleCtx<'a> {
+    text: &'a str,
+    segments: &'a [StyleSeg],
+    /// Sanitized base font size at scale `1.0`.
+    base_font: f32,
+    /// Sanitized base line-height factor (paragraph-level; run factors are ignored).
+    base_factor: f32,
+    /// Font scale applied to base and run sizes (`1.0` for unsized layouts / flow).
+    scale: f32,
+    /// Whether English (US) dictionary hyphenation is enabled for the frame being laid out.
+    hyphenate: bool,
+    measurer: &'a dyn RichTextMeasurer,
+}
+
+impl StyleCtx<'_> {
+    fn scaled_base_font(&self) -> f32 {
+        self.base_font * self.scale
+    }
+
+    /// Clone a base-scale style and apply the font scale. Only `font_size` changes.
+    fn scaled_style(&self, style: &TextStyle) -> TextStyle {
+        let mut scaled = style.clone();
+        scaled.font_size *= self.scale;
+        scaled
+    }
+}
+
+/// Measure one span text in `style` at the context's current scale.
+fn measure_at_scale(ctx: &StyleCtx<'_>, text: &str, style: &TextStyle) -> f32 {
+    if ctx.scale == 1.0 {
+        sanitized_measure(ctx.measurer, text, style)
+    } else {
+        let scaled = ctx.scaled_style(style);
+        sanitized_measure(ctx.measurer, text, &scaled)
+    }
+}
+
+/// Measure the visible content of a source range, summing per atom (style/word/whitespace segment).
+fn measure_range(ctx: &StyleCtx<'_>, start: usize, end: usize) -> f32 {
+    let mut total = 0.0_f32;
+    visit_atoms(
+        ctx.text,
+        ctx.segments,
+        start,
+        end,
+        |atom_start, atom_end, style, _| {
+            let visible = strip_soft_hyphens(&ctx.text[atom_start..atom_end]);
+            total += measure_at_scale(ctx, visible.as_ref(), style);
+        },
+    );
+    total
+}
+
+/// Width of the inserted hyphen in the style of the prefix's last visible character.
+fn measure_hyphen(ctx: &StyleCtx<'_>, style: &TextStyle) -> f32 {
+    measure_at_scale(ctx, VISIBLE_HYPHEN, style)
+}
+
+// ===========================================================================
+// Hyphenation
+// ===========================================================================
+
+/// Embedded English (US) Knuth–Liang dictionary, loaded once per process.
+fn english_us_hyphenator() -> Option<&'static Standard> {
+    static ENGLISH_US: OnceLock<Option<Standard>> = OnceLock::new();
+    ENGLISH_US
+        .get_or_init(|| Standard::from_embedded(Language::EnglishUS).ok())
+        .as_ref()
+}
+
+/// A chosen hyphenation break inside a word fragment.
+#[derive(Clone, Copy, Debug)]
+struct HyphenBreak {
+    /// End of the source prefix that stays on the current line (for a soft hyphen: the shy byte).
+    prefix_end: usize,
+    /// Raw source offset where the remainder starts (after a soft hyphen, or `prefix_end`).
+    resume: usize,
+}
+
+/// Choose the longest hyphenation prefix of the fragment `pos..word_end` that fits with a visible
+/// hyphen appended, or `None` to fall back to character breaking.
+///
+/// Soft hyphens win over the dictionary. A word containing soft hyphens is never dictionary-
+/// hyphenated; if none of its soft-hyphen breaks fit, the caller character-breaks it. Dictionary
+/// hyphenation requires an all-alphabetic fragment of at least five characters, breaks only with
+/// at least two characters on each side, and is only attempted when the word has not fit an empty
+/// line. Every returned break consumes at least one visible character, guaranteeing progress.
+fn find_hyphen_break(
+    ctx: &StyleCtx<'_>,
+    pos: usize,
+    word_end: usize,
+    col_width: f32,
+) -> Option<HyphenBreak> {
+    if pos >= word_end {
+        return None;
+    }
+    let visible_start = first_visible_byte(ctx.text, pos, word_end)?;
+    let fragment = &ctx.text[visible_start..word_end];
+
+    if fragment.contains(SOFT_HYPHEN) {
+        // Explicit author breaks take priority; the crate's own hyphenator follows the same rule.
+        let shy_len = SOFT_HYPHEN.len_utf8();
+        let candidates: Vec<usize> = fragment
+            .match_indices(SOFT_HYPHEN)
+            .map(|(offset, _)| visible_start + offset)
+            .collect();
+        for &shy_pos in candidates.iter().rev() {
+            let Some(last_byte) = last_visible_byte(ctx.text, pos, shy_pos) else {
+                continue;
+            };
+            let resume = shy_pos + shy_len;
+            // The suffix must contain a visible character (or the "break" would be zero-width).
+            if first_visible_byte(ctx.text, resume, word_end).is_none() {
+                continue;
+            }
+            let Some(last_style) = style_at_byte(ctx.segments, last_byte) else {
+                continue;
+            };
+            let prefix_width = measure_range(ctx, pos, shy_pos);
+            if prefix_width + measure_hyphen(ctx, last_style) <= col_width + EPS {
+                return Some(HyphenBreak {
+                    prefix_end: shy_pos,
+                    resume,
+                });
+            }
+        }
+        return None;
+    }
+
+    if !ctx.hyphenate {
+        return None;
+    }
+    if fragment.chars().count() < HYPHENATE_MIN_ALPHA_CHARS {
+        return None;
+    }
+    if !fragment.chars().all(|ch| ch.is_alphabetic()) {
+        return None;
+    }
+    let dictionary = english_us_hyphenator()?;
+    let mut opportunities = dictionary.hyphenate(fragment).breaks;
+    opportunities.sort_unstable();
+    for &offset in opportunities.iter().rev() {
+        if offset == 0 || offset >= fragment.len() || !fragment.is_char_boundary(offset) {
+            continue;
+        }
+        let prefix_chars = fragment[..offset].chars().count();
+        let suffix_chars = fragment[offset..].chars().count();
+        if prefix_chars < HYPHENATE_MIN_PREFIX_CHARS || suffix_chars < HYPHENATE_MIN_SUFFIX_CHARS {
+            continue;
+        }
+        let prefix_end = visible_start + offset;
+        let Some(last_byte) = last_visible_byte(ctx.text, pos, prefix_end) else {
+            continue;
+        };
+        let Some(last_style) = style_at_byte(ctx.segments, last_byte) else {
+            continue;
+        };
+        let prefix_width = measure_range(ctx, pos, prefix_end);
+        if prefix_width + measure_hyphen(ctx, last_style) <= col_width + EPS {
+            return Some(HyphenBreak {
+                prefix_end,
+                resume: prefix_end,
+            });
+        }
+    }
+    None
+}
+
+/// Longest character-boundary prefix of `pos..word_end` that fits `col_width` on its own line.
+///
+/// Soft hyphens are skipped (they never render). A first visible glyph wider than the column is
+/// returned alone so layout always makes progress. The result is strictly greater than `pos` and
+/// never exceeds `word_end`.
+fn longest_char_prefix(ctx: &StyleCtx<'_>, pos: usize, word_end: usize, col_width: f32) -> usize {
+    let mut first_visible_end: Option<usize> = None;
+    let mut best: Option<usize> = None;
+    for (offset, ch) in ctx.text[pos..word_end].char_indices() {
+        if ch == SOFT_HYPHEN {
+            continue;
+        }
+        let char_end = pos + offset + ch.len_utf8();
+        if first_visible_end.is_none() {
+            first_visible_end = Some(char_end);
+        }
+        if measure_range(ctx, pos, char_end) <= col_width + EPS {
+            best = Some(char_end);
+        } else {
+            break;
+        }
+    }
+    best.or(first_visible_end).unwrap_or(word_end)
+}
+
+// ===========================================================================
+// Wrapping
+// ===========================================================================
+
+/// A line produced by wrapping: a source range plus the continuation metadata needed to emit it
+/// and to resume flow. The displayed text may drop soft hyphens, and `append_hyphen` inserts a
+/// visible hyphen at the end; `raw_end` never includes the inserted glyph.
+#[derive(Clone, Copy, Debug)]
+struct WrappedLine {
+    raw_start: usize,
+    raw_end: usize,
+    append_hyphen: bool,
+    resume: usize,
+    is_last_in_paragraph: bool,
+}
+
+/// A line currently being assembled, as a contiguous source range.
+#[derive(Clone, Copy, Debug)]
+struct RawLine {
+    start: usize,
+    end: usize,
+}
+
+/// One visible word and the source gap that precedes it.
+#[derive(Clone, Copy, Debug)]
+struct WordToken {
+    /// Start of the whitespace/invisible gap before the word (paragraph start for the first word;
+    /// previous word's visible end otherwise).
+    gap_start: usize,
+    /// First visible byte of the word.
+    word_start: usize,
+    /// One past the last visible byte of the word (trailing soft hyphens excluded).
+    word_end: usize,
+}
+
+/// Tokenizer for one paragraph fragment: yields visible words and their preceding gaps.
+///
+/// Soft-hyphen-only non-whitespace runs have no visible characters and merge into the gap, so they
+/// can never create a zero-width word/line. A paragraph with no visible words yields no tokens.
+struct WordTokens<'a> {
+    text: &'a str,
+    pos: usize,
+    end: usize,
+    gap_start: usize,
+}
+
+impl<'a> WordTokens<'a> {
+    fn new(text: &'a str, start: usize, end: usize) -> Self {
+        Self {
+            text,
+            pos: start,
+            end,
+            gap_start: start,
+        }
+    }
+}
+
+impl Iterator for WordTokens<'_> {
+    type Item = WordToken;
+
+    fn next(&mut self) -> Option<WordToken> {
+        while self.pos < self.end {
+            let ch = self.text[self.pos..self.end].chars().next()?;
+            if ch.is_whitespace() {
+                self.pos += ch.len_utf8();
+                continue;
+            }
+            let run_start = self.pos;
+            self.pos += ch.len_utf8();
+            while self.pos < self.end {
+                let next = self.text[self.pos..self.end].chars().next()?;
+                if next.is_whitespace() {
+                    break;
+                }
+                self.pos += next.len_utf8();
+            }
+            let run_end = self.pos;
+
+            // Visible bounds of the run: ignore leading/trailing soft hyphens.
+            let mut word_start: Option<usize> = None;
+            let mut word_end: Option<usize> = None;
+            for (offset, c) in self.text[run_start..run_end].char_indices() {
+                if c == SOFT_HYPHEN {
+                    continue;
+                }
+                if word_start.is_none() {
+                    word_start = Some(run_start + offset);
+                }
+                word_end = Some(run_start + offset + c.len_utf8());
+            }
+            if let (Some(start), Some(end)) = (word_start, word_end) {
+                let token = WordToken {
+                    gap_start: self.gap_start,
+                    word_start: start,
+                    word_end: end,
+                };
+                // Trailing soft hyphens of this run fall into the gap before the next word.
+                self.gap_start = end;
+                return Some(token);
+            }
+            // Invisible run (soft hyphens only): stays part of the surrounding gap.
+        }
+        None
+    }
+}
+
+/// Append a line if the budget allows; `false` means the line cap was reached (caller signals
+/// truncation and leaves the last emitted line's `resume` pointing at the unprocessed content).
+fn push_wrapped(out: &mut Vec<WrappedLine>, limit: usize, line: WrappedLine) -> bool {
+    if out.len() >= limit {
+        false
+    } else {
+        out.push(line);
+        true
+    }
+}
+
+/// Place a word on an otherwise empty line, hyphenating or character-breaking while it does not
+/// fit. Emits complete lines and leaves the final fitting remainder in `current`; returns `false`
+/// only when the line budget is exhausted (the previous line's `resume` then points at the next
+/// unprocessed break position).
+#[allow(clippy::too_many_arguments)]
+fn place_word_on_empty_line(
+    ctx: &StyleCtx<'_>,
+    word_start: usize,
+    word_end: usize,
+    col_width: f32,
+    current: &mut Option<RawLine>,
+    out: &mut Vec<WrappedLine>,
+    limit: usize,
+) -> bool {
+    let mut pos = word_start;
+    loop {
+        if measure_range(ctx, pos, word_end) <= col_width + EPS {
+            *current = Some(RawLine {
+                start: pos,
+                end: word_end,
+            });
+            return true;
+        }
+        if let Some(hyph) = find_hyphen_break(ctx, pos, word_end, col_width) {
+            debug_assert!(hyph.resume > pos && hyph.resume < word_end);
+            if !push_wrapped(
+                out,
+                limit,
+                WrappedLine {
+                    raw_start: pos,
+                    raw_end: hyph.prefix_end,
+                    append_hyphen: true,
+                    resume: hyph.resume,
+                    is_last_in_paragraph: false,
+                },
+            ) {
+                return false;
+            }
+            if hyph.resume >= word_end {
+                // Defensive: a valid break always leaves visible suffix content.
+                *current = None;
+                return true;
+            }
+            pos = hyph.resume;
+            continue;
+        }
+        let chunk_end = longest_char_prefix(ctx, pos, word_end, col_width);
+        if chunk_end <= pos || chunk_end >= word_end {
+            *current = Some(RawLine {
+                start: pos,
+                end: word_end,
+            });
+            return true;
+        }
+        if !push_wrapped(
+            out,
+            limit,
+            WrappedLine {
+                raw_start: pos,
+                raw_end: chunk_end,
+                append_hyphen: false,
+                resume: chunk_end,
+                is_last_in_paragraph: false,
+            },
+        ) {
+            return false;
+        }
+        pos = chunk_end;
+    }
+}
+
+/// Wrap one paragraph fragment `p_start..p_end` (already stripped of any trailing `\r`), appending
+/// lines to `out` until the fragment is complete or the budget is exhausted. `resume_after` is the
+/// byte offset following the paragraph's newline (or `p_end` for the final paragraph). Returns
+/// `true` when the fragment was fully processed, `false` when stopped by the line budget.
+#[allow(clippy::too_many_arguments)]
+fn wrap_paragraph_fragment(
+    ctx: &StyleCtx<'_>,
+    p_start: usize,
+    p_end: usize,
+    resume_after: usize,
+    col_width: f32,
+    out: &mut Vec<WrappedLine>,
+    limit: usize,
+) -> bool {
+    if out.len() >= limit {
+        return false;
+    }
+    let mut current: Option<RawLine> = None;
+    let mut first_token = true;
+
+    for token in WordTokens::new(ctx.text, p_start, p_end) {
+        if first_token {
+            first_token = false;
+            // Leading whitespace is preserved only when it fits together with the first word.
+            if measure_range(ctx, token.gap_start, token.word_end) <= col_width + EPS {
+                current = Some(RawLine {
+                    start: token.gap_start,
+                    end: token.word_end,
+                });
+            } else if !place_word_on_empty_line(
+                ctx,
+                token.word_start,
+                token.word_end,
+                col_width,
+                &mut current,
+                out,
+                limit,
+            ) {
+                return false;
+            }
+            continue;
+        }
+
+        // Defensive: a word fragment can never be fully consumed by hyphenation, so at this point a
+        // previous word always left a current line. If it somehow did not, drop the gap and place
+        // the word on an empty line.
+        if current.is_none() {
+            if !place_word_on_empty_line(
+                ctx,
+                token.word_start,
+                token.word_end,
+                col_width,
+                &mut current,
+                out,
+                limit,
+            ) {
+                return false;
+            }
+            continue;
+        }
+
+        let line = current.unwrap_or(RawLine {
+            start: token.word_start,
+            end: token.word_start,
+        });
+        if measure_range(ctx, line.start, token.word_end) <= col_width + EPS {
+            current = Some(RawLine {
+                start: line.start,
+                end: token.word_end,
+            });
+            continue;
+        }
+
+        // The word does not fit: flush the current line and drop the separator at the boundary.
+        if !push_wrapped(
+            out,
+            limit,
+            WrappedLine {
+                raw_start: line.start,
+                raw_end: line.end,
+                append_hyphen: false,
+                resume: token.word_start,
+                is_last_in_paragraph: false,
+            },
+        ) {
+            return false;
+        }
+        current = None;
+        if !place_word_on_empty_line(
+            ctx,
+            token.word_start,
+            token.word_end,
+            col_width,
+            &mut current,
+            out,
+            limit,
+        ) {
+            return false;
+        }
+    }
+
+    match current {
+        Some(line) => push_wrapped(
+            out,
+            limit,
+            WrappedLine {
+                raw_start: line.start,
+                raw_end: line.end,
+                append_hyphen: false,
+                resume: resume_after,
+                is_last_in_paragraph: true,
+            },
+        ),
+        None => push_wrapped(
+            out,
+            limit,
+            WrappedLine {
+                raw_start: p_end,
+                raw_end: p_end,
+                append_hyphen: false,
+                resume: resume_after,
+                is_last_in_paragraph: true,
+            },
+        ),
+    }
+}
+
+/// Locate the end of the paragraph starting at `from`: returns `(paragraph_end, newline_len)`.
+/// A trailing `\r` before `\n` is excluded from the paragraph and counted as part of the newline.
+fn find_paragraph_end(text: &str, from: usize) -> (usize, usize) {
+    match text[from..].find('\n') {
+        Some(relative) => {
+            let newline = from + relative;
+            let carriage =
+                usize::from(newline > from && text.as_bytes().get(newline - 1) == Some(&b'\r'));
+            (newline - carriage, 1 + carriage)
+        }
+        None => (text.len(), 0),
+    }
+}
+
+/// Lines wrapped from the remaining story at one scale, plus whether the cap cut the story short.
+struct WrapOutcome {
+    lines: Vec<WrappedLine>,
+    truncated: bool,
+}
+
+/// Wrap the story from `start_offset` into at most `limit` lines.
+///
+/// Paragraphs are processed through the final trailing empty paragraph after a final newline. When
+/// the budget is hit, `truncated` is true and the last produced line's `resume` points at the next
+/// unprocessed content (the last emitted line always carries the resume of the next line).
+fn wrap_remaining(
+    ctx: &StyleCtx<'_>,
+    start_offset: usize,
+    col_width: f32,
+    limit: usize,
+) -> WrapOutcome {
+    let text = ctx.text;
+    if start_offset >= text.len() || limit == 0 {
+        return WrapOutcome {
+            lines: Vec::new(),
+            truncated: start_offset < text.len(),
+        };
+    }
+    let mut lines: Vec<WrappedLine> = Vec::new();
+    let mut pos = start_offset.min(text.len());
+    let mut truncated = false;
+    loop {
+        if lines.len() >= limit {
+            truncated = true;
+            break;
+        }
+        let (paragraph_end, newline_len) = find_paragraph_end(text, pos);
+        let completed = wrap_paragraph_fragment(
+            ctx,
+            pos,
+            paragraph_end,
+            paragraph_end + newline_len,
+            col_width,
+            &mut lines,
+            limit,
+        );
+        if !completed {
+            truncated = true;
+            break;
+        }
+        if newline_len == 0 {
+            break;
+        }
+        // Continue even when `pos == text.len()`: the newline just consumed opens a trailing empty
+        // paragraph, which must be laid out as one empty line.
+        pos = paragraph_end + newline_len;
+    }
+    WrapOutcome { lines, truncated }
+}
+
+// ===========================================================================
+// Line heights and placement
+// ===========================================================================
+
+/// Line box height: base factor × the largest font size on the line (base and every span style).
+fn line_height_for(ctx: &StyleCtx<'_>, raw_start: usize, raw_end: usize) -> f32 {
+    let mut max_font = ctx.scaled_base_font();
+    if raw_start < raw_end {
+        visit_atoms(
+            ctx.text,
+            ctx.segments,
+            raw_start,
+            raw_end,
+            |_, _, style, _| {
+                let font = style.font_size * ctx.scale;
+                if font.is_finite() && font > max_font {
+                    max_font = font;
+                }
+            },
+        );
+    }
+    let height = ctx.base_factor * max_font;
+    if height.is_finite() && height > MIN_LINE_HEIGHT_PT {
+        height
+    } else {
+        MIN_LINE_HEIGHT_PT
+    }
+}
+
+/// Vertical offset of a column's block inside the content height.
+fn vertical_shift(align: VerticalAlign, content_h: f32, used_h: f32) -> f32 {
+    let free = (content_h - used_h).max(0.0);
+    match align {
+        VerticalAlign::Top => 0.0,
+        VerticalAlign::Center => free * 0.5,
+        VerticalAlign::Bottom => free,
+    }
+}
+
+/// Single-frame placement: every wrapped line is placed; lines that do not fit continue below the
+/// frame in the last column.
+struct FullPlacement {
+    /// Per wrapped line: `(column, y within the content box)`.
+    slots: Vec<Option<(usize, f32)>>,
+    /// True when at least one line did not fit the columns/content height.
+    overflow: bool,
+}
+
+/// Place all wrapped lines, allowing overflow to continue in the last column.
+fn place_full(heights: &[f32], content_h: f32, columns: usize) -> FullPlacement {
+    let cols = resolved_columns(columns);
+    let mut slots: Vec<Option<(usize, f32)>> = vec![None; heights.len()];
+    let mut overflow = false;
+    let mut column = 0usize;
+    let mut used = 0.0_f32;
+    // Once overflow starts, all remaining lines are stacked in the last column.
+    let mut overflow_cursor: Option<f32> = None;
+
+    for (index, &height) in heights.iter().enumerate() {
+        if let Some(y) = overflow_cursor {
+            slots[index] = Some((cols - 1, y));
+            overflow_cursor = Some(y + height);
+            continue;
+        }
+        if used + height <= content_h + EPS {
+            slots[index] = Some((column, used));
+            used += height;
+        } else if column + 1 < cols && height <= content_h + EPS {
+            // Start the next column; the current column keeps its unused bottom space.
+            column += 1;
+            used = height;
+            slots[index] = Some((column, 0.0));
+        } else {
+            // A line taller than the content height cannot fit any column; or the last column is
+            // full. Overflow continues in the last column, below whatever fits there (the last
+            // column is empty when jumping over columns, so the cursor starts at 0).
+            overflow = true;
+            let start_y = if column + 1 == cols { used } else { 0.0 };
+            slots[index] = Some((cols - 1, start_y));
+            overflow_cursor = Some(start_y + height);
+        }
+    }
+    FullPlacement { slots, overflow }
+}
+
+/// Linked-frame placement: only a prefix of the wrapped lines that fits is placed.
+struct FlowPlacement {
+    /// `(wrapped line index, column, y within the content box)` in reading order.
+    slots: Vec<(usize, usize, f32)>,
+    /// Index of the first wrapped line that did not fit, if any.
+    stop_index: Option<usize>,
+}
+
+/// Place as many leading wrapped lines as fit; stop at the first line that cannot be placed.
+fn place_flow_prefix(heights: &[f32], content_h: f32, columns: usize) -> FlowPlacement {
+    let cols = resolved_columns(columns);
+    let mut slots: Vec<(usize, usize, f32)> = Vec::new();
+    let mut column = 0usize;
+    let mut used = 0.0_f32;
+    for (index, &height) in heights.iter().enumerate() {
+        if used + height <= content_h + EPS {
+            slots.push((index, column, used));
+            used += height;
+        } else if column + 1 < cols && height <= content_h + EPS {
+            // Move to the next column when the line fits an empty one; otherwise it cannot be
+            // placed in this frame at all (a taller frame may still take it) and flow stops.
+            column += 1;
+            used = height;
+            slots.push((index, column, 0.0));
+        } else {
+            return FlowPlacement {
+                slots,
+                stop_index: Some(index),
+            };
+        }
+    }
+    FlowPlacement {
+        slots,
+        stop_index: None,
+    }
+}
+
+/// A line chosen for emission in a frame.
+#[derive(Clone, Copy, Debug)]
+struct EmittedLine {
+    wrapped_index: usize,
+    column: usize,
+    y_within: f32,
+}
+
+// ===========================================================================
+// Rich line construction (spans, alignment, justification)
+// ===========================================================================
+
+/// Build one [`RichLine`] including final span positions, alignment and justification.
+///
+/// The line's natural width is the sum of its atom widths (the same segmentation used while
+/// wrapping). Whitespace runs are separate spans so justified lines can widen the gaps. `Justified`
+/// stretches non-last-in-paragraph lines with at least one inter-word gap; the extra space is
+/// distributed evenly across the gaps and the last gap absorbs floating-point residue so the line
+/// ends at the column's right edge. Lines that are last in their paragraph, have no gaps, or already
+/// fill the column are left-aligned under `Justified`. `Center`/`Right` align the natural width
+/// inside the column without clamping over-wide lines (matching the historical canvas behaviour).
+#[allow(clippy::too_many_arguments)]
+fn build_rich_line(
+    ctx: &StyleCtx<'_>,
+    wrapped: &WrappedLine,
+    height: f32,
+    column: usize,
+    y: f32,
+    col_x: f32,
+    col_w: f32,
+    align: HorizontalAlign,
+) -> RichLine {
+    let mut atoms: Vec<(RichSpan, bool)> = Vec::new();
+    visit_atoms(
+        ctx.text,
+        ctx.segments,
+        wrapped.raw_start,
+        wrapped.raw_end,
+        |atom_start, atom_end, style, is_whitespace| {
+            let visible = strip_soft_hyphens(&ctx.text[atom_start..atom_end]).into_owned();
+            if visible.is_empty() {
+                return;
+            }
+            let scaled = ctx.scaled_style(style);
+            let width = sanitized_measure(ctx.measurer, &visible, &scaled);
+            atoms.push((
+                RichSpan {
+                    text: visible,
+                    style: scaled,
+                    x: 0.0,
+                    width,
+                },
+                is_whitespace,
+            ));
+        },
+    );
+
+    let mut natural_width: f32 = atoms.iter().map(|(span, _)| span.width).sum();
+    if wrapped.append_hyphen {
+        // The inserted hyphen inherits the style of the prefix's last visible character, which is
+        // the last atom (hyphenation never breaks after whitespace).
+        if let Some((last_span, is_whitespace)) = atoms.last_mut() {
+            if !*is_whitespace {
+                let hyphen_width =
+                    sanitized_measure(ctx.measurer, VISIBLE_HYPHEN, &last_span.style);
+                last_span.text.push_str(VISIBLE_HYPHEN);
+                last_span.width += hyphen_width;
+                natural_width += hyphen_width;
+            }
+        }
+    }
+    if !natural_width.is_finite() || natural_width < 0.0 {
+        natural_width = 0.0;
+    }
+
+    // Inter-word whitespace gaps: maximal runs of whitespace spans, excluding leading whitespace
+    // and any (defensive) trailing whitespace run with no word after it.
+    let mut gaps: Vec<Vec<usize>> = Vec::new();
+    let mut cursor_index = 0usize;
+    while cursor_index < atoms.len() {
+        if atoms[cursor_index].1 {
+            let group_start = cursor_index;
+            while cursor_index < atoms.len() && atoms[cursor_index].1 {
+                cursor_index += 1;
+            }
+            if group_start > 0 && cursor_index < atoms.len() {
+                gaps.push((group_start..cursor_index).collect());
+            }
+        } else {
+            cursor_index += 1;
+        }
+    }
+
+    let extra = (col_w - natural_width).max(0.0);
+    let stretch = align == HorizontalAlign::Justified
+        && !wrapped.is_last_in_paragraph
+        && !gaps.is_empty()
+        && extra > EPS;
+
+    let (x0, line_width) = if stretch {
+        let gap_count = gaps.len() as f32;
+        let mut additions = vec![0.0_f32; atoms.len()];
+        let mut remaining = extra;
+        for (gap_index, group) in gaps.iter().enumerate() {
+            let add = if gap_index + 1 == gaps.len() {
+                remaining
+            } else {
+                (extra / gap_count).min(remaining).max(0.0)
+            };
+            remaining = (remaining - add).max(0.0);
+            if let Some(&last_span_index) = group.last() {
+                additions[last_span_index] += add;
+            }
+        }
+        // If rounding left a sliver of extra space, put it on the last gap so the right edge meets
+        // the column edge as closely as f32 permits.
+        if remaining > 0.0 {
+            if let Some(&last_span_index) = gaps.last().and_then(|group| group.last()) {
+                additions[last_span_index] += remaining;
+            }
+        }
+        let mut x = col_x;
+        for (span_index, (span, _)) in atoms.iter_mut().enumerate() {
+            span.width += additions[span_index];
+            span.x = x;
+            x += span.width;
+        }
+        (col_x, (x - col_x).max(0.0))
+    } else {
+        let origin = match align {
+            HorizontalAlign::Left => col_x,
+            HorizontalAlign::Center => col_x + (col_w - natural_width) * 0.5,
+            HorizontalAlign::Right => col_x + (col_w - natural_width),
+            // Last-in-paragraph / no-gap / already-full lines are left-aligned under Justified.
+            HorizontalAlign::Justified => col_x,
+        };
+        let mut x = origin;
+        for (span, _) in atoms.iter_mut() {
+            span.x = x;
+            x += span.width;
+        }
+        (origin, (x - origin).max(0.0))
+    };
+
+    let spans: Vec<RichSpan> = atoms.into_iter().map(|(span, _)| span).collect();
+    let (source_start, source_end) = if wrapped.raw_start >= wrapped.raw_end {
+        // Empty paragraph line: the newline position (or text.len() for a trailing empty paragraph).
+        (wrapped.raw_start, wrapped.raw_start)
+    } else {
+        let start = first_visible_byte(ctx.text, wrapped.raw_start, wrapped.raw_end)
+            .unwrap_or(wrapped.raw_start);
+        let end = last_visible_byte(ctx.text, wrapped.raw_start, wrapped.raw_end)
+            .map(|byte| char_end_at(ctx.text, byte))
+            .unwrap_or(wrapped.raw_end);
+        (start, end)
+    };
+
+    RichLine {
+        spans,
+        x: x0,
+        y,
+        width: line_width,
+        height,
+        column,
+        is_last_in_paragraph: wrapped.is_last_in_paragraph,
+        source_start,
+        source_end,
+        source_resume: wrapped.resume,
+    }
+}
+
+/// Per-column vertical shift from the emitted lines, then build each [`RichLine`] with final
+/// geometry. Lines are emitted in the order given by `emitted` (reading order).
+#[allow(clippy::too_many_arguments)]
+fn build_frame_lines(
+    ctx: &StyleCtx<'_>,
+    geo: &FrameGeometry,
+    align: HorizontalAlign,
+    vertical_align: VerticalAlign,
+    wrapped: &[WrappedLine],
+    heights: &[f32],
+    emitted: &[EmittedLine],
+) -> Vec<RichLine> {
+    let mut column_used = vec![0.0_f32; geo.cols];
+    for line in emitted {
+        let column = line.column.min(geo.cols - 1);
+        if let Some(&height) = heights.get(line.wrapped_index) {
+            column_used[column] += height;
+        }
+    }
+    let shifts: Vec<f32> = column_used
+        .iter()
+        .map(|&used| vertical_shift(vertical_align, geo.content_h, used))
+        .collect();
+    let mut lines: Vec<RichLine> = Vec::with_capacity(emitted.len());
+    for line in emitted {
+        let Some(wrapped_line) = wrapped.get(line.wrapped_index) else {
+            continue;
+        };
+        let Some(&height) = heights.get(line.wrapped_index) else {
+            continue;
+        };
+        let column = line.column.min(geo.cols - 1);
+        let y = geo.pad[0] + shifts.get(column).copied().unwrap_or(0.0) + line.y_within;
+        let col_x = geo.column_x(column);
+        lines.push(build_rich_line(
+            ctx,
+            wrapped_line,
+            height,
+            column,
+            y,
+            col_x,
+            geo.col_w,
+            align,
+        ));
+    }
+    lines
+}
+
+// ===========================================================================
+// Frame geometry
+// ===========================================================================
+
+/// Sanitized frame geometry used by the layout machinery.
+#[derive(Clone, Copy, Debug)]
+struct FrameGeometry {
+    pad: [f32; 4],
+    content_h: f32,
+    cols: usize,
+    gutter: f32,
+    col_w: f32,
+}
+
+impl FrameGeometry {
+    fn from_spec(spec: &FlowFrameSpec) -> Self {
+        let pad = spec.padding();
+        let cols = spec.resolved_columns();
+        let gutter = spec.column_gutter();
+        let content_w = spec.content_width();
+        let content_h = spec.content_height();
+        let usable = (content_w - gutter * (cols.saturating_sub(1) as f32)).max(0.0);
+        let col_w = (usable / cols as f32).max(0.0);
+        Self {
+            pad,
+            content_h,
+            cols,
+            gutter,
+            col_w,
+        }
+    }
+
+    fn column_x(&self, column: usize) -> f32 {
+        let col = column.min(self.cols.saturating_sub(1));
+        self.pad[3] + col as f32 * (self.col_w + self.gutter)
+    }
+}
+
+// ===========================================================================
+// Single-frame layout (auto-shrink + full output)
+// ===========================================================================
+
+fn single_frame_ctx<'a>(
+    text: &'a str,
+    segments: &'a [StyleSeg],
+    base: &TextStyle,
+    frame: &FlowFrameSpec,
+    measurer: &'a dyn RichTextMeasurer,
+    font_size: f32,
+) -> StyleCtx<'a> {
+    StyleCtx {
+        text,
+        segments,
+        base_font: base.font_size,
+        base_factor: base.line_height_factor,
+        scale: font_size / base.font_size,
+        hyphenate: frame.hyphenate,
+        measurer,
+    }
+}
+
+/// Whether a single-frame layout at `font_size` overflows (including truncation by the line cap).
+/// Used by auto-shrink; mirrors the overflow decision of [`single_frame_layout_at`].
+#[allow(clippy::too_many_arguments)]
+fn single_frame_overflow_at(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frame: &FlowFrameSpec,
+    geo: &FrameGeometry,
+    measurer: &dyn RichTextMeasurer,
+    font_size: f32,
+) -> bool {
+    let ctx = single_frame_ctx(text, segments, base, frame, measurer, font_size);
+    let outcome = wrap_remaining(&ctx, 0, geo.col_w, MAX_RICH_TOTAL_LINES);
+    let heights: Vec<f32> = outcome
+        .lines
+        .iter()
+        .map(|line| line_height_for(&ctx, line.raw_start, line.raw_end))
+        .collect();
+    let placement = place_full(&heights, geo.content_h, geo.cols);
+    placement.overflow || outcome.truncated
+}
+
+/// Complete single-frame layout at `font_size`: all wrapped lines are emitted (overflow lines
+/// continue in the last column), with auto-shrink's chosen size applied to base and run fonts.
+#[allow(clippy::too_many_arguments)]
+fn single_frame_layout_at(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frame: &FlowFrameSpec,
+    geo: &FrameGeometry,
+    measurer: &dyn RichTextMeasurer,
+    font_size: f32,
+) -> RichFrameLayout {
+    let ctx = single_frame_ctx(text, segments, base, frame, measurer, font_size);
+    let outcome = wrap_remaining(&ctx, 0, geo.col_w, MAX_RICH_TOTAL_LINES);
+    let heights: Vec<f32> = outcome
+        .lines
+        .iter()
+        .map(|line| line_height_for(&ctx, line.raw_start, line.raw_end))
+        .collect();
+    let placement = place_full(&heights, geo.content_h, geo.cols);
+    let emitted: Vec<EmittedLine> = outcome
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            let (column, y_within) = placement
+                .slots
+                .get(index)
+                .copied()
+                .flatten()
+                .unwrap_or((0, 0.0));
+            EmittedLine {
+                wrapped_index: index,
+                column,
+                y_within,
+            }
+        })
+        .collect();
+    let lines = build_frame_lines(
+        &ctx,
+        geo,
+        base.align,
+        frame.vertical_align,
+        &outcome.lines,
+        &heights,
+        &emitted,
+    );
+    let overflow = placement.overflow || outcome.truncated;
+    RichFrameLayout {
+        lines,
+        font_size: ctx.scaled_base_font(),
+        overflow,
+        has_more: overflow,
+    }
+}
+
+/// Lay out a single frame: auto-shrink (if requested) then the full single-frame output.
+fn layout_single_frame(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frame: &FlowFrameSpec,
+    measurer: &dyn RichTextMeasurer,
+) -> RichFrameLayout {
+    let geo = FrameGeometry::from_spec(frame);
+    let base_font = base.font_size;
+    let mut chosen = base_font;
+
+    if frame.auto_shrink && !text.is_empty() {
+        let min_font = MIN_AUTO_SHRINK_FONT_PT.min(base_font);
+        if min_font < base_font
+            && single_frame_overflow_at(text, segments, base, frame, &geo, measurer, base_font)
+        {
+            if single_frame_overflow_at(text, segments, base, frame, &geo, measurer, min_font) {
+                // Even the smallest allowed size cannot fit the text.
+                chosen = min_font;
+            } else {
+                let mut low = min_font;
+                let mut high = base_font;
+                while high - low > SHRINK_STOP_PT {
+                    let mid = (low + high) * 0.5;
+                    if single_frame_overflow_at(text, segments, base, frame, &geo, measurer, mid) {
+                        high = mid;
+                    } else {
+                        low = mid;
+                    }
+                }
+                chosen = low;
+            }
+        }
+    }
+
+    single_frame_layout_at(text, segments, base, frame, &geo, measurer, chosen)
+}
+
+// ===========================================================================
+// Linked-frame auto-flow
+// ===========================================================================
+
+/// Number of trailing empty paragraphs currently pending (each is a zero-length line at
+/// `text.len()`). They cannot be rediscovered by re-wrapping from `text.len()` because their
+/// `source_resume` is also `text.len()`, so the flow loop carries their count explicitly.
+fn pending_tail_line(text_len: usize) -> WrappedLine {
+    WrappedLine {
+        raw_start: text_len,
+        raw_end: text_len,
+        append_hyphen: false,
+        resume: text_len,
+        is_last_in_paragraph: true,
+    }
+}
+
+/// Lay out a linked story across two or more frames.
+///
+/// Auto-shrink is ignored (base size). Each frame wraps only the remaining story for its own
+/// width, emits only the lines that fit its columns, and passes the rest to the next frame. The
+/// last frame reports overflow when text remains; a last frame that fits zero lines exposes the
+/// first wrapped line as an overset marker.
+fn layout_multi_frame(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frames: &[FlowFrameSpec],
+    measurer: &dyn RichTextMeasurer,
+) -> Vec<RichFrameLayout> {
+    let total_frames = frames.len();
+    let mut layouts: Vec<RichFrameLayout> = Vec::with_capacity(total_frames);
+    // Raw story offset where the next frame starts (the previous frame's last `source_resume`).
+    let mut offset = 0usize;
+    // Trailing empty paragraphs at `text.len()` that still need to be produced (`offset` is then
+    // `text.len()`); see `pending_tail_line`.
+    let mut pending_tail = 0usize;
+    let mut emitted_total = 0usize;
+
+    for (frame_index, frame) in frames.iter().enumerate() {
+        let is_last = frame_index + 1 == total_frames;
+        let geo = FrameGeometry::from_spec(frame);
+        let ctx = StyleCtx {
+            text,
+            segments,
+            base_font: base.font_size,
+            base_factor: base.line_height_factor,
+            scale: 1.0,
+            hyphenate: frame.hyphenate,
+            measurer,
+        };
+        let budget = MAX_RICH_TOTAL_LINES.saturating_sub(emitted_total);
+        let mut tail_mode = false;
+
+        // 1. Wrap the remaining story for this frame (or materialize pending trailing empties).
+        let (wrapped, truncated) = if budget == 0 {
+            (Vec::new(), offset < text.len() || pending_tail > 0)
+        } else if offset >= text.len() {
+            if pending_tail > 0 {
+                tail_mode = true;
+                let count = pending_tail.min(budget);
+                let empty = pending_tail_line(text.len());
+                (vec![empty; count], pending_tail > count)
+            } else {
+                (Vec::new(), false)
+            }
+        } else {
+            let outcome = wrap_remaining(&ctx, offset.min(text.len()), geo.col_w, budget);
+            (outcome.lines, outcome.truncated)
+        };
+
+        // 2. Heights and placement.
+        let heights: Vec<f32> = wrapped
+            .iter()
+            .map(|line| line_height_for(&ctx, line.raw_start, line.raw_end))
+            .collect();
+        let placement = place_flow_prefix(&heights, geo.content_h, geo.cols);
+        let mut emitted: Vec<EmittedLine> = placement
+            .slots
+            .iter()
+            .map(|&(wrapped_index, column, y_within)| EmittedLine {
+                wrapped_index,
+                column,
+                y_within,
+            })
+            .collect();
+        let fit_remaining = placement.stop_index.is_some() || truncated;
+
+        // 3. Decide overflow/has_more and the overset marker for the last frame.
+        let overflow: bool;
+        let has_more: bool;
+        if is_last {
+            if emitted.is_empty() && !wrapped.is_empty() {
+                // Nothing fits: expose the first wrapped line at the top of column 0 as an overset
+                // marker so callers can render/hit-test it and preflight can report it.
+                emitted.push(EmittedLine {
+                    wrapped_index: 0,
+                    column: 0,
+                    y_within: 0.0,
+                });
+            }
+            let remaining = if wrapped.is_empty() {
+                truncated || offset < text.len() || pending_tail > 0
+            } else {
+                fit_remaining || emitted.len() < wrapped.len() || truncated
+            };
+            overflow = remaining;
+            has_more = remaining;
+        } else {
+            overflow = false;
+            has_more = fit_remaining;
+        }
+
+        emitted_total += emitted.len();
+        let lines = build_frame_lines(
+            &ctx,
+            &geo,
+            base.align,
+            frame.vertical_align,
+            &wrapped,
+            &heights,
+            &emitted,
+        );
+        layouts.push(RichFrameLayout {
+            lines,
+            font_size: base.font_size,
+            overflow,
+            has_more,
+        });
+
+        if is_last {
+            continue;
+        }
+
+        // 4. Advance the flow cursor only when lines were actually consumed.
+        if emitted.is_empty() {
+            // Nothing fit (or nothing remained): the next frame retries from the same offset.
+            continue;
+        }
+        if !has_more {
+            offset = text.len();
+            pending_tail = 0;
+            continue;
+        }
+        let last_wrapped_index = emitted.last().map(|line| line.wrapped_index).unwrap_or(0);
+        let next_offset = wrapped
+            .get(last_wrapped_index)
+            .map(|line| line.resume)
+            .unwrap_or(offset);
+        let next_pending = if tail_mode {
+            // Pending trailing empties that were not emitted stay pending for the next frame.
+            pending_tail.saturating_sub(emitted.len())
+        } else if let Some(stop_index) = placement.stop_index {
+            // If the first unplaced line is a zero-length trailing empty paragraph, it cannot be
+            // rediscovered by wrapping from text.len(); carry the count of unplaced trailing
+            // empties forward explicitly.
+            let stops_at_trailing_empty = next_offset == text.len()
+                && stop_index < wrapped.len()
+                && wrapped[stop_index].raw_start == text.len()
+                && wrapped[stop_index].raw_end == text.len();
+            if stops_at_trailing_empty {
+                wrapped[stop_index..]
+                    .iter()
+                    .filter(|line| line.raw_start == text.len() && line.raw_end == text.len())
+                    .count()
+            } else {
+                0
+            }
+        } else {
+            // All wrapped lines were placed but the wrapper hit the line cap mid-story. The next
+            // frame resumes from the last line's resume; unproduced trailing empties beyond the cap
+            // are the documented limit of the safety cap.
+            0
+        };
+        offset = next_offset;
+        pending_tail = next_pending;
+    }
+
+    layouts
+}
+
+// ===========================================================================
+// Tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{HorizontalAlign, ShadowEffect, TextStyle, VerticalAlign};
+    use crate::text_layout::{layout_text, ApproxTextMeasurer, TextLayoutInput};
+
+    /// Deterministic measurer used by most tests. 0.5em per character; 0.7em for bold; the
+    /// fictional `"Wide"` family is 1.0em per character and `"Narrow"` is 0.25em. Spaces count as
+    /// characters (so widths are additive and easy to predict).
+    struct TestMeasurer;
+
+    impl RichTextMeasurer for TestMeasurer {
+        fn measure(&self, text: &str, style: &TextStyle) -> f32 {
+            let em = match style.font_family.as_str() {
+                "Wide" => 1.0_f32,
+                "Narrow" => 0.25_f32,
+                _ if style.bold => 0.7_f32,
+                _ => 0.5_f32,
+            };
+            text.chars().count() as f32 * style.font_size * em
+        }
+    }
+
+    fn measurer() -> TestMeasurer {
+        TestMeasurer
+    }
+
+    fn base_style() -> TextStyle {
+        TextStyle {
+            font_size: 10.0,
+            line_height_factor: 1.0,
+            ..TextStyle::default()
+        }
+    }
+
+    fn frame(width: f32, height: f32) -> FlowFrameSpec {
+        FlowFrameSpec {
+            width,
+            height,
+            padding_pt: [0.0; 4],
+            columns: 1,
+            column_gutter_pt: 0.0,
+            vertical_align: VerticalAlign::Top,
+            auto_shrink: false,
+            hyphenate: false,
+        }
+    }
+
+    fn hyphen_frame(width: f32, height: f32) -> FlowFrameSpec {
+        let mut spec = frame(width, height);
+        spec.hyphenate = true;
+        spec
+    }
+
+    fn layout_with_base(
+        text: &str,
+        base: &TextStyle,
+        runs: &[StyledRange],
+        frames: &[FlowFrameSpec],
+    ) -> Vec<RichFrameLayout> {
+        layout_rich_frames(text, base, runs, frames, &measurer())
+    }
+
+    fn layout_one(text: &str, runs: &[StyledRange], spec: &FlowFrameSpec) -> RichFrameLayout {
+        let base = base_style();
+        let mut layouts = layout_with_base(text, &base, runs, std::slice::from_ref(spec));
+        assert_eq!(layouts.len(), 1);
+        layouts.remove(0)
+    }
+
+    fn run_of(start: usize, end: usize, style: &TextStyle) -> StyledRange {
+        StyledRange {
+            start,
+            end,
+            style: style.clone(),
+        }
+    }
+
+    fn bold_run(start: usize, end: usize) -> StyledRange {
+        let mut style = base_style();
+        style.bold = true;
+        run_of(start, end, &style)
+    }
+
+    fn italic_run(start: usize, end: usize) -> StyledRange {
+        let mut style = base_style();
+        style.italic = true;
+        run_of(start, end, &style)
+    }
+
+    fn wide_run(start: usize, end: usize) -> StyledRange {
+        let mut style = base_style();
+        style.font_family = "Wide".to_string();
+        run_of(start, end, &style)
+    }
+
+    fn line_text(line: &RichLine) -> String {
+        line.spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    fn texts(layout: &RichFrameLayout) -> Vec<String> {
+        layout.lines.iter().map(line_text).collect()
+    }
+
+    fn span_labels(line: &RichLine) -> Vec<&str> {
+        line.spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    fn span_xs(line: &RichLine) -> Vec<f32> {
+        line.spans.iter().map(|span| span.x).collect()
+    }
+
+    fn span_widths(line: &RichLine) -> Vec<f32> {
+        line.spans.iter().map(|span| span.width).collect()
+    }
+
+    fn sum_widths(line: &RichLine) -> f32 {
+        line.spans.iter().map(|span| span.width).sum()
+    }
+
+    #[track_caller]
+    fn close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[track_caller]
+    fn close_tol(actual: f32, expected: f32, tolerance: f32) {
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "expected {expected} ± {tolerance}, got {actual}"
+        );
+    }
+
+    #[track_caller]
+    fn assert_finite_layout(layout: &RichFrameLayout) {
+        assert!(layout.font_size.is_finite() && layout.font_size > 0.0);
+        for line in &layout.lines {
+            assert!(
+                line.x.is_finite()
+                    && line.y.is_finite()
+                    && line.width.is_finite()
+                    && line.height.is_finite(),
+                "non-finite line geometry: {line:?}"
+            );
+            assert!(line.width >= 0.0 && line.height > 0.0);
+            for span in &line.spans {
+                assert!(span.x.is_finite() && span.width.is_finite());
+                assert!(span.width >= 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn plain_single_frame_emits_spans_with_absolute_geometry() {
+        let spec = frame(100.0, 50.0);
+        let layout = layout_one("hello world", &[], &spec);
+        assert_eq!(texts(&layout), vec!["hello world"]);
+        assert!(!layout.overflow);
+        assert!(!layout.has_more);
+        close(layout.font_size, 10.0);
+
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["hello", " ", "world"]);
+        assert_eq!(span_widths(line), vec![25.0, 5.0, 25.0]);
+        assert_eq!(span_xs(line), vec![0.0, 25.0, 30.0]);
+        close(line.x, 0.0);
+        close(line.y, 0.0);
+        close(line.width, 55.0);
+        close(line.height, 10.0);
+        assert_eq!(line.column, 0);
+        assert!(line.is_last_in_paragraph);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 11, 11)
+        );
+        for span in &line.spans {
+            assert_eq!(span.style, base_style());
+        }
+
+        // Padding shifts every coordinate; line.x is the aligned content left edge.
+        let mut padded = spec.clone();
+        padded.width = 120.0;
+        padded.height = 60.0;
+        padded.padding_pt = [2.0, 3.0, 4.0, 5.0];
+        let layout = layout_one("hello world", &[], &padded);
+        let line = &layout.lines[0];
+        assert_eq!(span_xs(line), vec![5.0, 30.0, 35.0]);
+        close(line.x, 5.0);
+        close(line.y, 2.0);
+        close(line.width, 55.0);
+        close(line.height, 10.0);
+        assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn styled_runs_resolve_character_fields_over_base() {
+        let shadow = ShadowEffect {
+            enabled: true,
+            offset_x: 1.0,
+            offset_y: 2.0,
+            blur: 3.0,
+            color: [5, 6, 7, 8],
+        };
+        let mut base = base_style();
+        base.color = [10, 20, 30, 255];
+        base.outline_width = 3.0;
+        base.outline_color = [1, 2, 3, 4];
+        base.shadow = shadow;
+
+        // Character fields to apply; the paragraph-level fields set here must be ignored in favor
+        // of the base style.
+        let mut run = base.clone();
+        run.font_family = "Wide".to_string();
+        run.font_size = 20.0;
+        run.color = [200, 0, 0, 255];
+        run.bold = true;
+        run.italic = true;
+        run.underline = true;
+        run.strikethrough = true;
+        run.align = HorizontalAlign::Right;
+        run.line_height_factor = 3.0;
+        run.outline_width = 0.0;
+        run.outline_color = [9, 9, 9, 9];
+        run.shadow = ShadowEffect::default();
+        run.auto_shrink_to_fit = true;
+
+        let spec = frame(500.0, 100.0);
+        let layouts = layout_with_base("a big word", &base, &[run_of(2, 5, &run)], &[spec]);
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["a big word"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["a", " ", "big", " ", "word"]);
+        assert_eq!(span_widths(line), vec![5.0, 5.0, 60.0, 5.0, 20.0]);
+        assert_eq!(span_xs(line), vec![0.0, 5.0, 10.0, 70.0, 75.0]);
+        close(line.x, 0.0); // run.align == Right is ignored; base alignment (Left) wins
+        close(line.width, 95.0);
+        close(line.height, 20.0); // max(base 10, run 20) * base factor 1.0
+        close(layout.font_size, 10.0);
+
+        // Base-styled spans carry the base style unchanged.
+        assert_eq!(line.spans[0].style, base);
+        assert_eq!(line.spans[1].style, base);
+        assert_eq!(line.spans[3].style, base);
+        assert_eq!(line.spans[4].style, base);
+
+        // The run span carries the seven character overrides and the base's paragraph-level fields.
+        let big = &line.spans[2].style;
+        assert_eq!(big.font_family, "Wide");
+        assert_eq!(big.font_size, 20.0);
+        assert_eq!(big.color, [200, 0, 0, 255]);
+        assert!(big.bold && big.italic && big.underline && big.strikethrough);
+        assert_eq!(big.align, HorizontalAlign::Left);
+        assert_eq!(big.line_height_factor, 1.0);
+        assert_eq!(big.outline_width, 3.0);
+        assert_eq!(big.outline_color, [1, 2, 3, 4]);
+        assert_eq!(big.shadow, shadow);
+        assert!(big.shadow.enabled); // base shadow is enabled and retained
+        assert!(!big.auto_shrink_to_fit);
+        assert_eq!(line.spans[2].x, 10.0);
+        close(line.spans[2].width, 60.0);
+        assert_finite_layout(layout);
+    }
+
+    #[test]
+    fn multi_style_word_is_measured_per_segment() {
+        // "ab" (base, 10pt @ 0.5em = 10) + "cd" (Wide, 10pt @ 1.0em = 20) + "ef" (10) = 40.
+        let wide = wide_run(2, 4);
+        let layout = layout_one("abcdef", std::slice::from_ref(&wide), &frame(40.0, 100.0));
+        assert_eq!(texts(&layout), vec!["abcdef"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["ab", "cd", "ef"]);
+        assert_eq!(span_widths(line), vec![10.0, 20.0, 10.0]);
+        assert_eq!(span_xs(line), vec![0.0, 10.0, 30.0]);
+        close(line.width, 40.0);
+        assert_eq!(line.spans[1].style.font_family, "Wide");
+        assert_eq!(line.spans[0].style, base_style());
+        assert_eq!(line.spans[2].style, base_style());
+        assert!(line.is_last_in_paragraph);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 6, 6)
+        );
+
+        // At width 30 the word does not fit an empty line: "abcd" is exactly 30, "abcde" is 35.
+        let layout = layout_one("abcdef", std::slice::from_ref(&wide), &frame(30.0, 100.0));
+        assert_eq!(texts(&layout), vec!["abcd", "ef"]);
+        let first = &layout.lines[0];
+        assert_eq!(span_labels(first), vec!["ab", "cd"]);
+        assert_eq!(span_widths(first), vec![10.0, 20.0]);
+        close(first.width, 30.0);
+        assert!(!first.is_last_in_paragraph);
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 4, 4)
+        );
+        let second = &layout.lines[1];
+        assert_eq!(span_labels(second), vec!["ef"]);
+        close(second.y, 10.0);
+        assert!(second.is_last_in_paragraph);
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (4, 6, 6)
+        );
+        assert!(!layout.overflow);
+    }
+
+    #[test]
+    fn horizontal_alignment_left_center_right_justified_last_and_empty() {
+        fn aligned(align: HorizontalAlign, text: &str) -> RichFrameLayout {
+            let mut base = base_style();
+            base.align = align;
+            let layouts = layout_with_base(text, &base, &[], &[frame(50.0, 50.0)]);
+            layouts.into_iter().next().unwrap()
+        }
+
+        let left = aligned(HorizontalAlign::Left, "ab cd");
+        let line = &left.lines[0];
+        assert_eq!(span_labels(line), vec!["ab", " ", "cd"]);
+        assert_eq!(span_widths(line), vec![10.0, 5.0, 10.0]);
+        assert_eq!(span_xs(line), vec![0.0, 10.0, 15.0]);
+        close(line.x, 0.0);
+        close(line.width, 25.0);
+
+        let center = aligned(HorizontalAlign::Center, "ab cd");
+        let line = &center.lines[0];
+        assert_eq!(span_xs(line), vec![12.5, 22.5, 27.5]);
+        close(line.x, 12.5);
+        close(line.width, 25.0);
+
+        let right = aligned(HorizontalAlign::Right, "ab cd");
+        let line = &right.lines[0];
+        assert_eq!(span_xs(line), vec![25.0, 35.0, 40.0]);
+        close(line.x, 25.0);
+        close(line.width, 25.0);
+
+        // A last-in-paragraph line is never stretched under Justified.
+        let justified = aligned(HorizontalAlign::Justified, "ab cd");
+        let line = &justified.lines[0];
+        assert!(line.is_last_in_paragraph);
+        assert_eq!(span_widths(line), vec![10.0, 5.0, 10.0]);
+        assert_eq!(span_xs(line), vec![0.0, 10.0, 15.0]);
+        close(line.x, 0.0);
+        close(line.width, 25.0);
+
+        // Empty lines use the alignment anchor as x and have no spans.
+        for (align, expected_x) in [
+            (HorizontalAlign::Left, 0.0),
+            (HorizontalAlign::Center, 25.0),
+            (HorizontalAlign::Right, 50.0),
+            (HorizontalAlign::Justified, 0.0),
+        ] {
+            let empty = aligned(align, "   ");
+            assert_eq!(empty.lines.len(), 1);
+            let line = &empty.lines[0];
+            assert!(line.spans.is_empty());
+            close(line.x, expected_x);
+            close(line.width, 0.0);
+            close(line.height, 10.0);
+            assert!(line.is_last_in_paragraph);
+            assert_eq!((line.source_start, line.source_end), (3, 3));
+        }
+    }
+
+    #[test]
+    fn justification_spreads_inter_word_gaps() {
+        let mut base = base_style();
+        base.align = HorizontalAlign::Justified;
+        let layouts = layout_with_base("aa bb cc dd", &base, &[], &[frame(50.0, 100.0)]);
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["aa bb cc", "dd"]);
+        assert!(!layout.overflow);
+
+        // Line 1: natural 40, column 50, two gaps -> each gap widens by 5.
+        let first = &layout.lines[0];
+        assert!(!first.is_last_in_paragraph);
+        assert_eq!(span_labels(first), vec!["aa", " ", "bb", " ", "cc"]);
+        assert_eq!(span_widths(first), vec![10.0, 10.0, 10.0, 10.0, 10.0]);
+        assert_eq!(span_xs(first), vec![0.0, 10.0, 20.0, 30.0, 40.0]);
+        close(first.x, 0.0);
+        close(first.width, 50.0);
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 8, 9)
+        );
+
+        // Line 2 is last in its paragraph: not stretched, left aligned.
+        let second = &layout.lines[1];
+        assert!(second.is_last_in_paragraph);
+        assert_eq!(span_labels(second), vec!["dd"]);
+        assert_eq!(span_widths(second), vec![10.0]);
+        assert_eq!(span_xs(second), vec![0.0]);
+        close(second.x, 0.0);
+        close(second.width, 10.0);
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (9, 11, 11)
+        );
+
+        // A non-last line with only one word has no gap: nothing to stretch.
+        let layouts = layout_with_base("aa bb", &base, &[], &[frame(20.0, 100.0)]);
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["aa", "bb"]);
+        let first = &layout.lines[0];
+        assert!(!first.is_last_in_paragraph);
+        assert_eq!(span_labels(first), vec!["aa"]);
+        assert_eq!(span_widths(first), vec![10.0]);
+        close(first.x, 0.0);
+        close(first.width, 10.0);
+        assert!(layout.lines[1].is_last_in_paragraph);
+        close(layout.lines[1].width, 10.0);
+
+        // A multi-space gap is widened as a whole (its width includes the extra space).
+        let layouts = layout_with_base("aa  bb  cc  dd", &base, &[], &[frame(60.0, 100.0)]);
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["aa  bb  cc", "dd"]);
+        let first = &layout.lines[0];
+        assert!(!first.is_last_in_paragraph);
+        assert_eq!(span_labels(first), vec!["aa", "  ", "bb", "  ", "cc"]);
+        assert_eq!(span_widths(first), vec![10.0, 15.0, 10.0, 15.0, 10.0]);
+        assert_eq!(span_xs(first), vec![0.0, 10.0, 25.0, 35.0, 50.0]);
+        close(first.width, 60.0);
+    }
+
+    #[test]
+    fn explicit_newlines_empty_paragraphs_and_crlf() {
+        let spec = frame(200.0, 100.0);
+        let layout = layout_one("alpha\n\nbeta", &[], &spec);
+        assert_eq!(texts(&layout), vec!["alpha", "", "beta"]);
+        assert_eq!(layout.lines.len(), 3);
+        assert!(!layout.overflow);
+        assert!(!layout.has_more);
+
+        let first = &layout.lines[0];
+        assert_eq!(span_labels(first), vec!["alpha"]);
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 5, 6)
+        );
+        assert!(first.is_last_in_paragraph);
+        close(first.y, 0.0);
+        close(first.height, 10.0);
+
+        let empty = &layout.lines[1];
+        assert!(empty.spans.is_empty());
+        close(empty.x, 0.0);
+        close(empty.y, 10.0);
+        close(empty.width, 0.0);
+        close(empty.height, 10.0);
+        assert_eq!(
+            (empty.source_start, empty.source_end, empty.source_resume),
+            (6, 6, 7)
+        );
+        assert!(empty.is_last_in_paragraph);
+
+        let last = &layout.lines[2];
+        assert_eq!(span_labels(last), vec!["beta"]);
+        assert_eq!(
+            (last.source_start, last.source_end, last.source_resume),
+            (7, 11, 11)
+        );
+        assert!(last.is_last_in_paragraph);
+        close(last.y, 20.0);
+
+        // CRLF is one newline; the paragraph's trailing \r is not content.
+        let layout = layout_one("alpha\r\nbeta", &[], &spec);
+        assert_eq!(texts(&layout), vec!["alpha", "beta"]);
+        let first = &layout.lines[0];
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 5, 7)
+        );
+        let second = &layout.lines[1];
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (7, 11, 11)
+        );
+        close(second.y, 10.0);
+
+        // A trailing newline produces a final empty paragraph; its newline position is text.len().
+        let layout = layout_one("abc\n", &[], &spec);
+        assert_eq!(texts(&layout), vec!["abc", ""]);
+        let first = &layout.lines[0];
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 3, 4)
+        );
+        let empty = &layout.lines[1];
+        assert!(empty.spans.is_empty());
+        assert_eq!(
+            (empty.source_start, empty.source_end, empty.source_resume),
+            (4, 4, 4)
+        );
+        assert!(empty.is_last_in_paragraph);
+        close(empty.y, 10.0);
+
+        // Whitespace-only text is one empty line at the end-of-story paragraph position.
+        let layout = layout_one("   ", &[], &spec);
+        assert_eq!(texts(&layout), vec![""]);
+        let line = &layout.lines[0];
+        assert!(line.spans.is_empty());
+        close(line.x, 0.0);
+        close(line.y, 0.0);
+        close(line.width, 0.0);
+        close(line.height, 10.0);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (3, 3, 3)
+        );
+        assert!(line.is_last_in_paragraph);
+
+        // A whitespace-only paragraph bounded by newlines sits at its terminating newline; the
+        // final newline also opens a trailing empty paragraph at text.len().
+        let layout = layout_one("a\n   \n", &[], &spec);
+        assert_eq!(texts(&layout), vec!["a", "", ""]);
+        let first = &layout.lines[0];
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 1, 2)
+        );
+        let empty = &layout.lines[1];
+        assert!(empty.spans.is_empty());
+        assert_eq!(
+            (empty.source_start, empty.source_end, empty.source_resume),
+            (5, 5, 6)
+        );
+        assert!(empty.is_last_in_paragraph);
+        close(empty.y, 10.0);
+        let trailing = &layout.lines[2];
+        assert!(trailing.spans.is_empty());
+        assert_eq!(
+            (
+                trailing.source_start,
+                trailing.source_end,
+                trailing.source_resume
+            ),
+            (6, 6, 6)
+        );
+        assert!(trailing.is_last_in_paragraph);
+        close(trailing.y, 20.0);
+
+        // Consecutive newlines: one empty line per newline plus the trailing empty paragraph.
+        let layout = layout_one("\n\n", &[], &spec);
+        assert_eq!(texts(&layout), vec!["", "", ""]);
+        let expected = [(0usize, 0usize, 1usize), (1, 1, 2), (2, 2, 2)];
+        for (line, &(start, end, resume)) in layout.lines.iter().zip(expected.iter()) {
+            assert!(line.spans.is_empty());
+            assert_eq!(
+                (line.source_start, line.source_end, line.source_resume),
+                (start, end, resume)
+            );
+            assert!(line.is_last_in_paragraph);
+        }
+        close(layout.lines[0].y, 0.0);
+        close(layout.lines[1].y, 10.0);
+        close(layout.lines[2].y, 20.0);
+    }
+
+    #[test]
+    fn leading_and_trailing_whitespace_policy() {
+        // Leading whitespace kept when it fits with the first word.
+        let layout = layout_one("  aa", &[], &frame(20.0, 100.0));
+        assert_eq!(texts(&layout), vec!["  aa"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["  ", "aa"]);
+        assert_eq!(span_widths(line), vec![10.0, 10.0]);
+        assert_eq!(span_xs(line), vec![0.0, 10.0]);
+        close(line.width, 20.0);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 4, 4)
+        );
+        assert!(line.is_last_in_paragraph);
+
+        // Kept on line 1, then the following word wraps (the separator is dropped there).
+        let layout = layout_one("  aa bb", &[], &frame(20.0, 100.0));
+        assert_eq!(texts(&layout), vec!["  aa", "bb"]);
+        let first = &layout.lines[0];
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 4, 5)
+        );
+        let second = &layout.lines[1];
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (5, 7, 7)
+        );
+        close(second.y, 10.0);
+
+        // Leading whitespace is dropped when it does not fit together with the first word.
+        let layout = layout_one("  aa", &[], &frame(15.0, 100.0));
+        assert_eq!(texts(&layout), vec!["aa"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["aa"]);
+        assert_eq!(span_xs(line), vec![0.0]);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (2, 4, 4)
+        );
+
+        // Trailing whitespace is dropped from the line and is not a span.
+        let layout = layout_one("aa   ", &[], &frame(100.0, 100.0));
+        assert_eq!(texts(&layout), vec!["aa"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["aa"]);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 2, 5)
+        );
+        assert!(line.is_last_in_paragraph);
+
+        // Inner whitespace is preserved while it fits.
+        let layout = layout_one("aa  bb", &[], &frame(100.0, 100.0));
+        assert_eq!(texts(&layout), vec!["aa  bb"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["aa", "  ", "bb"]);
+        assert_eq!(span_widths(line), vec![10.0, 10.0, 10.0]);
+        close(line.width, 30.0);
+
+        // Whitespace at a wrap boundary is dropped; source_resume skips it.
+        let layout = layout_one("ab   cd", &[], &frame(20.0, 100.0));
+        assert_eq!(texts(&layout), vec!["ab", "cd"]);
+        let first = &layout.lines[0];
+        let second = &layout.lines[1];
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 2, 5)
+        );
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (5, 7, 7)
+        );
+        close(second.y, 10.0);
+    }
+
+    #[test]
+    fn dictionary_hyphenation_breaks_words_with_hyphen() {
+        // English (US) breaks for "hyphenation": hy-phen-a-tion (2, 6, 7).
+        // Width 36: "hyphen-" (35) fits, "hyphena-" (40) does not -> "hyphen-" + "ation".
+        let layouts = layout_with_base(
+            "hyphenation",
+            &base_style(),
+            &[],
+            &[hyphen_frame(36.0, 100.0)],
+        );
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["hyphen-", "ation"]);
+        assert!(!layout.overflow);
+        assert!(!layout.has_more);
+        let first = &layout.lines[0];
+        assert_eq!(span_labels(first), vec!["hyphen-"]);
+        close(first.width, 35.0);
+        close(first.x, 0.0);
+        close(first.y, 0.0);
+        close(first.height, 10.0);
+        assert!(!first.is_last_in_paragraph);
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 6, 6)
+        );
+        let second = &layout.lines[1];
+        assert_eq!(span_labels(second), vec!["ation"]);
+        close(second.width, 25.0);
+        close(second.y, 10.0);
+        assert!(second.is_last_in_paragraph);
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (6, 11, 11)
+        );
+
+        // "extraordinary": ex-tra-or-di-nary (2, 5, 7, 9). Width 50: "extraordi-" (45 + 5) fits,
+        // leaving "nary" (20) that fits on the next line.
+        let layouts = layout_with_base(
+            "extraordinary",
+            &base_style(),
+            &[],
+            &[hyphen_frame(50.0, 100.0)],
+        );
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["extraordi-", "nary"]);
+        let first = &layout.lines[0];
+        assert_eq!(span_labels(first), vec!["extraordi-"]);
+        close(first.width, 50.0);
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 9, 9)
+        );
+        assert!(!first.is_last_in_paragraph);
+        let second = &layout.lines[1];
+        assert_eq!(span_labels(second), vec!["nary"]);
+        close(second.width, 20.0);
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (9, 13, 13)
+        );
+        assert!(second.is_last_in_paragraph);
+        assert!(!layout.overflow);
+
+        // When the whole word fits, no hyphen is inserted.
+        let layouts = layout_with_base(
+            "hyphenation",
+            &base_style(),
+            &[],
+            &[hyphen_frame(60.0, 100.0)],
+        );
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["hyphenation"]);
+        assert_eq!(span_labels(&layout.lines[0]), vec!["hyphenation"]);
+        close(layout.lines[0].width, 55.0);
+        assert!(layout.lines[0].is_last_in_paragraph);
+
+        // The embedded dictionary is case-insensitive.
+        let layouts = layout_with_base(
+            "Hyphenation",
+            &base_style(),
+            &[],
+            &[hyphen_frame(36.0, 100.0)],
+        );
+        assert_eq!(texts(&layouts[0]), vec!["Hyphen-", "ation"]);
+    }
+
+    #[test]
+    fn hyphenation_disabled_short_words_and_fitting_words() {
+        // With hyphenation off, the same word character-breaks instead: 7 chars (35) fit in 36.
+        let layout = layout_one("hyphenation", &[], &frame(36.0, 100.0));
+        assert_eq!(texts(&layout), vec!["hyphena", "tion"]);
+        assert_eq!(span_labels(&layout.lines[0]), vec!["hyphena"]);
+        close(layout.lines[0].width, 35.0);
+        assert_eq!(
+            (
+                layout.lines[0].source_start,
+                layout.lines[0].source_end,
+                layout.lines[0].source_resume
+            ),
+            (0, 7, 7)
+        );
+        assert_eq!(
+            (
+                layout.lines[1].source_start,
+                layout.lines[1].source_end,
+                layout.lines[1].source_resume
+            ),
+            (7, 11, 11)
+        );
+        for line in &layout.lines {
+            assert!(!line_text(line).contains('-'));
+        }
+
+        // Short words are never dictionary-hyphenated: "cat" (3 chars) and "hello" (no breaks).
+        let layout = layout_one("cat", &[], &hyphen_frame(10.0, 100.0));
+        assert_eq!(texts(&layout), vec!["ca", "t"]);
+        assert!(layout
+            .lines
+            .iter()
+            .all(|line| !line_text(line).contains('-')));
+        let layout = layout_one("hello", &[], &hyphen_frame(20.0, 100.0));
+        assert_eq!(texts(&layout), vec!["hell", "o"]);
+        assert!(layout
+            .lines
+            .iter()
+            .all(|line| !line_text(line).contains('-')));
+
+        // Hyphenation is attempted on a last-in-paragraph word only when it cannot fit an empty
+        // line (the single word here is both first and last in its paragraph).
+        let layout = layout_one("hyphenation", &[], &hyphen_frame(36.0, 100.0));
+        assert_eq!(texts(&layout), vec!["hyphen-", "ation"]);
+        assert!(layout.lines.iter().all(|line| {
+            line.source_start <= line.source_end && line.source_end <= line.source_resume
+        }));
+    }
+
+    #[test]
+    fn styled_hyphen_uses_prefix_style() {
+        // "hyphen" is bold (10pt @ 0.7em = 42); the hyphen inherits that style (7); "ation" is
+        // base (25). Whole word = 67 > 50. Break at 6 ("hyphen-" = 49) fits; break at 7 would be
+        // "hyphena" (42 + 5 base) + a base hyphen (5) = 52 and does not fit.
+        let bold = bold_run(0, 6);
+        let layouts = layout_with_base(
+            "hyphenation",
+            &base_style(),
+            std::slice::from_ref(&bold),
+            &[hyphen_frame(50.0, 100.0)],
+        );
+        let layout = &layouts[0];
+        assert_eq!(texts(layout), vec!["hyphen-", "ation"]);
+        let first = &layout.lines[0];
+        assert_eq!(span_labels(first), vec!["hyphen-"]);
+        assert_eq!(first.spans.len(), 1);
+        assert!(first.spans[0].style.bold);
+        assert_eq!(first.spans[0].style.font_family, "Segoe UI");
+        assert_eq!(first.spans[0].style.font_size, 10.0);
+        close(first.spans[0].width, 49.0);
+        close(first.width, 49.0);
+        close(first.x, 0.0);
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 6, 6)
+        );
+        assert!(!first.is_last_in_paragraph);
+        let second = &layout.lines[1];
+        assert_eq!(span_labels(second), vec!["ation"]);
+        assert_eq!(second.spans[0].style, base_style());
+        close(second.width, 25.0);
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (6, 11, 11)
+        );
+        assert!(second.is_last_in_paragraph);
+    }
+
+    #[test]
+    fn soft_hyphens_are_honored_without_dictionary() {
+        // Unused soft hyphen: stripped, not measured, not rendered.
+        let layout = layout_one("hy\u{ad}phen", &[], &frame(100.0, 50.0));
+        assert_eq!(texts(&layout), vec!["hyphen"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["hyphen"]);
+        close(line.width, 30.0);
+        assert!(!line_text(line).contains('\u{ad}'));
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 8, 8)
+        );
+
+        // Explicit soft hyphen breaks the word even with dictionary hyphenation disabled. Width 50:
+        // whole visible word is 55 > 50; "hy-" (15) fits and the remainder "phenation" (45) fits.
+        let layout = layout_one("hy\u{ad}phenation", &[], &frame(50.0, 100.0));
+        assert_eq!(texts(&layout), vec!["hy-", "phenation"]);
+        let first = &layout.lines[0];
+        assert_eq!(span_labels(first), vec!["hy-"]);
+        close(first.width, 15.0);
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 2, 4)
+        );
+        assert!(!first.is_last_in_paragraph);
+        let second = &layout.lines[1];
+        assert_eq!(span_labels(second), vec!["phenation"]);
+        close(second.width, 45.0);
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (4, 13, 13)
+        );
+        assert!(second.is_last_in_paragraph);
+        assert!(!layout.overflow);
+        for line in &layout.lines {
+            assert!(!line_text(line).contains('\u{ad}'));
+        }
+
+        // Soft hyphens keep priority over the dictionary when dictionary hyphenation is enabled.
+        let layouts = layout_with_base(
+            "hy\u{ad}phenation",
+            &base_style(),
+            &[],
+            &[hyphen_frame(50.0, 100.0)],
+        );
+        assert_eq!(texts(&layouts[0]), vec!["hy-", "phenation"]);
+
+        // Soft hyphens at the edges are not break opportunities and are stripped from spans.
+        let layout = layout_one("\u{ad}abc\u{ad}", &[], &frame(100.0, 50.0));
+        assert_eq!(texts(&layout), vec!["abc"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["abc"]);
+        close(line.width, 15.0);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (2, 5, 7)
+        );
+        assert!(line.is_last_in_paragraph);
+
+        // A paragraph with only soft hyphens has no visible content: one empty line, no loop.
+        let layout = layout_one("\u{ad}\u{ad}", &[], &frame(100.0, 50.0));
+        assert_eq!(texts(&layout), vec![""]);
+        let line = &layout.lines[0];
+        assert!(line.spans.is_empty());
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (4, 4, 4)
+        );
+        assert!(line.is_last_in_paragraph);
+    }
+
+    #[test]
+    fn soft_hyphen_and_character_breaks_never_split_utf8() {
+        // "é" (2 bytes) + soft hyphen + "éé". Visible word = 15pt > 10pt column; "é-" is 10pt,
+        // leaving "éé" (10pt) on the next line.
+        let layout = layout_one("é\u{ad}éé", &[], &frame(10.0, 100.0));
+        assert_eq!(texts(&layout), vec!["é-", "éé"]);
+        let first = &layout.lines[0];
+        assert_eq!(span_labels(first), vec!["é-"]);
+        close(first.width, 10.0);
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 2, 4)
+        );
+        assert!(!first.is_last_in_paragraph);
+        let second = &layout.lines[1];
+        assert_eq!(span_labels(second), vec!["éé"]);
+        close(second.width, 10.0);
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (4, 8, 8)
+        );
+        assert!(second.is_last_in_paragraph);
+        let source = "é\u{ad}éé";
+        for line in &layout.lines {
+            assert!(source.is_char_boundary(line.source_start));
+            assert!(source.is_char_boundary(line.source_end));
+            assert!(source.is_char_boundary(line.source_resume));
+        }
+
+        // Plain multi-byte text wraps only at character boundaries: 2 "é" per 10pt column.
+        let layout = layout_one("éééé", &[], &frame(12.0, 100.0));
+        assert_eq!(texts(&layout), vec!["éé", "éé"]);
+        let first = &layout.lines[0];
+        assert_eq!(
+            (first.source_start, first.source_end, first.source_resume),
+            (0, 4, 4)
+        );
+        let second = &layout.lines[1];
+        assert_eq!(
+            (second.source_start, second.source_end, second.source_resume),
+            (4, 8, 8)
+        );
+        close(first.width, 10.0);
+        close(second.width, 10.0);
+        assert!(!layout.overflow);
+    }
+
+    #[test]
+    fn columns_assign_and_overflow_in_last_column() {
+        let mut spec = frame(100.0, 40.0);
+        spec.padding_pt = [2.0, 3.0, 4.0, 5.0];
+        spec.columns = 2;
+        spec.column_gutter_pt = 10.0;
+        // Content: 92x34, column width 41, line height 10 -> 3 lines per column, 6 in total.
+        let layout = layout_one("l1\nl2\nl3\nl4\nl5\nl6\nl7", &[], &spec);
+        assert_eq!(
+            texts(&layout),
+            vec!["l1", "l2", "l3", "l4", "l5", "l6", "l7"]
+        );
+        assert!(layout.overflow);
+        assert!(layout.has_more);
+        close(layout.font_size, 10.0);
+        let expected: [(usize, f32, f32); 7] = [
+            (0, 5.0, 2.0),
+            (0, 5.0, 12.0),
+            (0, 5.0, 22.0),
+            (1, 56.0, 2.0),
+            (1, 56.0, 12.0),
+            (1, 56.0, 22.0),
+            // The seventh line overflows below the frame in the last column.
+            (1, 56.0, 32.0),
+        ];
+        for (line, &(column, x, y)) in layout.lines.iter().zip(expected.iter()) {
+            assert_eq!(line.column, column, "column for {:?}", line_text(line));
+            close(line.x, x);
+            close(line.y, y);
+            close(line.width, 10.0);
+            close(line.height, 10.0);
+            assert_eq!(line.spans.len(), 1);
+            close(line.spans[0].x, x);
+            assert_eq!(line.spans[0].x, line.x);
+        }
+        // Every line except the last is not last in its paragraph; source offsets advance cleanly.
+        for (index, line) in layout.lines.iter().enumerate() {
+            assert!(line.is_last_in_paragraph);
+            assert_eq!(line.source_start, index * 3);
+            assert_eq!(line.source_end, index * 3 + 2);
+            assert_eq!(
+                line.source_resume,
+                if index == 6 { 20 } else { index * 3 + 3 }
+            );
+        }
+
+        // Six lines fit exactly (3 per column): no overflow.
+        let layout = layout_one("l1\nl2\nl3\nl4\nl5\nl6", &[], &spec);
+        assert_eq!(layout.lines.len(), 6);
+        assert!(!layout.overflow);
+        assert!(!layout.has_more);
+        let expected = [
+            (0, 5.0, 2.0),
+            (0, 5.0, 12.0),
+            (0, 5.0, 22.0),
+            (1, 56.0, 2.0),
+            (1, 56.0, 12.0),
+            (1, 56.0, 22.0),
+        ];
+        for (line, &(column, x, y)) in layout.lines.iter().zip(expected.iter()) {
+            assert_eq!(line.column, column);
+            close(line.x, x);
+            close(line.y, y);
+        }
+    }
+
+    #[test]
+    fn flow_frame_geometry_helpers_are_sanitized() {
+        let mut spec = frame(100.0, 40.0);
+        spec.padding_pt = [2.0, 3.0, 4.0, 5.0];
+        spec.columns = 2;
+        spec.column_gutter_pt = 10.0;
+        assert_eq!(spec.padding(), [2.0, 3.0, 4.0, 5.0]);
+        close(spec.content_width(), 92.0);
+        close(spec.content_height(), 34.0);
+        assert_eq!(spec.resolved_columns(), 2);
+        close(spec.column_gutter(), 10.0);
+        close(spec.column_width(), 41.0);
+        close(spec.column_x(0), 5.0);
+        close(spec.column_x(1), 56.0);
+        close(spec.column_x(9), 56.0); // clamped to the last column
+
+        // Non-finite/negative inputs never produce NaN positions.
+        let mut broken = frame(f32::NAN, f32::INFINITY);
+        broken.padding_pt = [f32::NAN, -5.0, f32::INFINITY, 3.0];
+        broken.columns = 0;
+        broken.column_gutter_pt = f32::NAN;
+        assert_eq!(broken.padding(), [0.0, 0.0, 0.0, 3.0]);
+        close(broken.content_width(), 0.0);
+        close(broken.content_height(), 0.0);
+        assert_eq!(broken.resolved_columns(), 1);
+        close(broken.column_gutter(), 0.0);
+        close(broken.column_width(), 0.0);
+        close(broken.column_x(4), 3.0);
+
+        let mut many = frame(100.0, 100.0);
+        many.columns = 999;
+        many.column_gutter_pt = 5.0;
+        assert_eq!(many.resolved_columns(), MAX_RICH_COLUMNS);
+        close(many.column_width(), 12.5);
+        close(many.column_x(5), 87.5);
+
+        let negative = frame(-50.0, -20.0);
+        close(negative.content_width(), 0.0);
+        close(negative.content_height(), 0.0);
+    }
+
+    #[test]
+    fn auto_shrink_finds_largest_fitting_size() {
+        let mut base = base_style();
+        base.font_size = 20.0;
+        // At 20pt, "hello world" (110pt) wraps to two 20pt lines in a 20pt-tall frame -> overflow.
+        let fixed = layout_with_base("hello world", &base, &[], &[frame(100.0, 20.0)]);
+        let fixed = &fixed[0];
+        assert!(fixed.overflow);
+        assert_eq!(fixed.lines.len(), 2);
+        close(fixed.font_size, 20.0);
+
+        let mut shrink = frame(100.0, 20.0);
+        shrink.auto_shrink = true;
+        let layouts = layout_with_base("hello world", &base, &[], &[shrink]);
+        let layout = &layouts[0];
+        assert!(!layout.overflow);
+        assert!(!layout.has_more);
+        assert_eq!(layout.lines.len(), 1);
+        // Width-limited: 11 chars * 0.5em * size <= 100 -> size <= 18.1818...; height allows 20pt.
+        close_tol(layout.font_size, 18.1818, 0.08);
+        assert!(layout.font_size >= 5.0 && layout.font_size < 20.0);
+        let line = &layout.lines[0];
+        close(line.height, layout.font_size);
+        close(line.width, 5.5 * layout.font_size);
+        assert!(line.width <= 100.0 + 0.01);
+        assert_eq!(span_labels(line), vec!["hello", " ", "world"]);
+        for span in &line.spans {
+            close_tol(span.style.font_size, layout.font_size, 0.01);
+        }
+        close(sum_widths(line), line.width);
+        assert_finite_layout(layout);
+    }
+
+    #[test]
+    fn auto_shrink_scales_run_fonts_and_reports_final_span_sizes() {
+        // "XX" in Wide 20pt = 40pt wide. At 10pt base in a 21x20 frame it must shrink. The fit
+        // boundary is 40 * (size / 10) <= 21 -> size <= 5.25; run font = 2 * base size.
+        let mut run = base_style();
+        run.font_family = "Wide".to_string();
+        run.font_size = 20.0;
+        let mut spec = frame(21.0, 20.0);
+        spec.auto_shrink = true;
+        let layouts = layout_with_base(
+            "XX",
+            &base_style(),
+            &[run_of(0, 2, &run)],
+            std::slice::from_ref(&spec),
+        );
+        let layout = &layouts[0];
+        assert!(!layout.overflow);
+        assert!(!layout.has_more);
+        assert_eq!(texts(layout), vec!["XX"]);
+        close_tol(layout.font_size, 5.25, 0.08);
+        assert!(layout.font_size >= 5.0 && layout.font_size < 10.0);
+        let line = &layout.lines[0];
+        let span = &line.spans[0];
+        assert_eq!(span.style.font_family, "Wide");
+        close_tol(span.style.font_size, 2.0 * layout.font_size, 0.02);
+        assert!(span.style.font_size > layout.font_size);
+        close_tol(line.height, span.style.font_size, 0.02);
+        close_tol(line.width, 2.0 * span.style.font_size, 0.02);
+        assert!(line.width <= 21.0 + 0.01);
+        close(line.x, 0.0);
+        assert_eq!(span.text, "XX");
+        // The fitted size must actually fit the frame.
+        assert!(line.height <= 20.0 + 0.01);
+    }
+
+    #[test]
+    fn auto_shrink_floor_and_no_shrink_cases() {
+        // Even 5pt cannot fit 1000 characters in a 10x5 frame (4 chars per 5pt line, 1 line tall).
+        let mut base = base_style();
+        base.font_size = 20.0;
+        let text = "x".repeat(1000);
+        let mut spec = frame(10.0, 5.0);
+        spec.auto_shrink = true;
+        let layouts = layout_with_base(&text, &base, &[], &[spec]);
+        let layout = &layouts[0];
+        assert!(layout.overflow);
+        assert!(layout.has_more);
+        assert_eq!(layout.font_size, 5.0);
+        assert_eq!(layout.lines.len(), 250); // 4 chars per line, 1 line per column
+        assert!(layout.lines.iter().all(|line| line.height == 5.0));
+        assert!(layout
+            .lines
+            .iter()
+            .all(|line| line.spans.iter().all(|span| span.style.font_size == 5.0)));
+        assert_finite_layout(layout);
+
+        // Text that already fits stays at the requested size.
+        let mut big = base_style();
+        big.font_size = 20.0;
+        let mut spec = frame(100.0, 50.0);
+        spec.auto_shrink = true;
+        let layouts = layout_with_base("hi", &big, &[], &[spec]);
+        let layout = &layouts[0];
+        assert_eq!(layout.font_size, 20.0);
+        assert_eq!(layout.lines.len(), 1);
+        close(layout.lines[0].spans[0].style.font_size, 20.0);
+        assert!(!layout.overflow);
+
+        // Empty text is never shrunk.
+        let mut spec = frame(100.0, 20.0);
+        spec.auto_shrink = true;
+        let layouts = layout_with_base("", &big, &[], &[spec]);
+        let layout = &layouts[0];
+        assert!(layout.lines.is_empty());
+        assert_eq!(layout.font_size, 20.0);
+        assert!(!layout.overflow);
+        assert!(!layout.has_more);
+
+        // A base size below the 5pt floor is not enlarged (the floor is min(5, base)).
+        let mut tiny = base_style();
+        tiny.font_size = 4.0;
+        let mut spec = frame(100.0, 100.0);
+        spec.auto_shrink = true;
+        let layouts = layout_with_base("hello world", &tiny, &[], &[spec]);
+        let layout = &layouts[0];
+        assert_eq!(layout.font_size, 4.0);
+        assert_eq!(texts(layout), vec!["hello world"]);
+        assert!(!layout.overflow);
+    }
+
+    #[test]
+    fn multi_frame_ignores_auto_shrink() {
+        // At 20pt "hello world" (110pt) wraps to two 20pt lines. If auto-shrink were applied to
+        // each linked frame it would shrink to fit on one line; linked stories must keep base size.
+        let mut base = base_style();
+        base.font_size = 20.0;
+        let mut first = frame(100.0, 20.0);
+        first.auto_shrink = true;
+        let mut second = frame(100.0, 20.0);
+        second.auto_shrink = true;
+        let layouts = layout_with_base("hello world", &base, &[], &[first, second]);
+        assert_eq!(layouts.len(), 2);
+
+        let a = &layouts[0];
+        assert_eq!(texts(a), vec!["hello"]);
+        assert!(a.has_more);
+        assert!(!a.overflow);
+        close(a.font_size, 20.0);
+        close(a.lines[0].height, 20.0);
+        close(a.lines[0].spans[0].style.font_size, 20.0);
+        assert_eq!(
+            (
+                a.lines[0].source_start,
+                a.lines[0].source_end,
+                a.lines[0].source_resume
+            ),
+            (0, 5, 6)
+        );
+
+        let b = &layouts[1];
+        assert_eq!(texts(b), vec!["world"]);
+        assert!(!b.has_more);
+        assert!(!b.overflow);
+        close(b.font_size, 20.0);
+        close(b.lines[0].height, 20.0);
+        close(b.lines[0].spans[0].style.font_size, 20.0);
+        assert_eq!(
+            (
+                b.lines[0].source_start,
+                b.lines[0].source_end,
+                b.lines[0].source_resume
+            ),
+            (6, 11, 11)
+        );
+        assert!(b.lines[0].is_last_in_paragraph);
+    }
+
+    #[test]
+    fn multi_frame_flow_reflows_remaining_story_with_different_widths() {
+        let text = "one two three four five six seven eight nine ten";
+        let first = frame(30.0, 30.0);
+        let second = frame(60.0, 30.0);
+        let layouts = layout_with_base(text, &base_style(), &[], &[first, second]);
+        assert_eq!(layouts.len(), 2);
+
+        let a = &layouts[0];
+        assert_eq!(texts(a), vec!["one", "two", "three"]);
+        assert!(!a.overflow);
+        assert!(a.has_more);
+        close(a.font_size, 10.0);
+        let expected_a = [(0usize, 3usize, 4usize), (4, 7, 8), (8, 13, 14)];
+        for (line, &(start, end, resume)) in a.lines.iter().zip(expected_a.iter()) {
+            assert_eq!(
+                (line.source_start, line.source_end, line.source_resume),
+                (start, end, resume)
+            );
+            assert!(!line.is_last_in_paragraph);
+            assert_eq!(line.column, 0);
+        }
+        assert_eq!(
+            a.lines.iter().map(|line| line.y).collect::<Vec<_>>(),
+            vec![0.0, 10.0, 20.0]
+        );
+
+        // The second frame restarts at the first frame's resume offset and reflows at width 60.
+        let b = &layouts[1];
+        assert_eq!(texts(b), vec!["four five", "six seven", "eight nine"]);
+        assert!(b.overflow);
+        assert!(b.has_more);
+        close(b.font_size, 10.0);
+        let expected_b = [(14usize, 23usize, 24usize), (24, 33, 34), (34, 44, 45)];
+        for (line, &(start, end, resume)) in b.lines.iter().zip(expected_b.iter()) {
+            assert_eq!((line.source_start, line.source_end), (start, end));
+            assert_eq!(line.source_resume, resume);
+            assert!(!line.is_last_in_paragraph);
+            assert_eq!(line.column, 0);
+        }
+        close(b.lines[0].width, 45.0);
+        close(b.lines[1].width, 45.0);
+        close(b.lines[2].width, 50.0);
+        assert_eq!(
+            b.lines.iter().map(|line| line.y).collect::<Vec<_>>(),
+            vec![0.0, 10.0, 20.0]
+        );
+    }
+
+    #[test]
+    fn multi_frame_columns_and_completion() {
+        let text = "aa bb cc dd ee ff gg hh";
+        let first = frame(30.0, 20.0);
+        let mut second = frame(100.0, 10.0);
+        second.columns = 2;
+        second.column_gutter_pt = 10.0;
+        let layouts = layout_with_base(text, &base_style(), &[], &[first, second]);
+
+        let a = &layouts[0];
+        assert_eq!(texts(a), vec!["aa bb", "cc dd"]);
+        assert!(!a.overflow);
+        assert!(a.has_more);
+        assert_eq!(
+            a.lines
+                .iter()
+                .map(|line| (line.source_start, line.source_end, line.source_resume))
+                .collect::<Vec<_>>(),
+            vec![(0, 5, 6), (6, 11, 12)]
+        );
+        assert!(a.lines.iter().all(|line| !line.is_last_in_paragraph));
+
+        // Frame 2: width 100, height 10, 2 columns with a 10pt gutter -> 45pt columns, one line
+        // each. The remainder "ee ff gg hh" becomes "ee ff gg" (40pt) + "hh" (10pt).
+        let b = &layouts[1];
+        assert_eq!(texts(b), vec!["ee ff gg", "hh"]);
+        assert!(!b.overflow);
+        assert!(!b.has_more);
+        assert_eq!(b.lines.len(), 2);
+        let first_line = &b.lines[0];
+        assert_eq!(first_line.column, 0);
+        close(first_line.x, 0.0);
+        close(first_line.y, 0.0);
+        close(first_line.width, 40.0);
+        assert_eq!(
+            (
+                first_line.source_start,
+                first_line.source_end,
+                first_line.source_resume
+            ),
+            (12, 20, 21)
+        );
+        assert!(!first_line.is_last_in_paragraph);
+        let second_line = &b.lines[1];
+        assert_eq!(second_line.column, 1);
+        close(second_line.x, 55.0);
+        close(second_line.y, 0.0);
+        close(second_line.width, 10.0);
+        assert_eq!(
+            (
+                second_line.source_start,
+                second_line.source_end,
+                second_line.source_resume
+            ),
+            (21, 23, 23)
+        );
+        assert!(second_line.is_last_in_paragraph);
+    }
+
+    #[test]
+    fn zero_fit_frames_pass_text_and_last_frame_marks_overset() {
+        let text = "abc def";
+
+        // Frame 1 is too short for even one line; it consumes nothing.
+        let layouts = layout_with_base(
+            text,
+            &base_style(),
+            &[],
+            &[frame(100.0, 0.0), frame(100.0, 20.0)],
+        );
+        let first = &layouts[0];
+        assert!(first.lines.is_empty());
+        assert!(!first.overflow);
+        assert!(first.has_more);
+        let second = &layouts[1];
+        assert_eq!(texts(second), vec!["abc def"]);
+        assert!(!second.overflow);
+        assert!(!second.has_more);
+        let line = &second.lines[0];
+        close(line.y, 0.0);
+        close(line.width, 35.0);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 7, 7)
+        );
+        assert!(line.is_last_in_paragraph);
+
+        // All frames fit zero lines: the last frame exposes the first wrapped line as an overset
+        // marker and reports overflow/has_more.
+        let layouts = layout_with_base(
+            "abc",
+            &base_style(),
+            &[],
+            &[frame(100.0, 0.0), frame(100.0, 0.0)],
+        );
+        let first = &layouts[0];
+        assert!(first.lines.is_empty());
+        assert!(!first.overflow);
+        assert!(first.has_more);
+        let last = &layouts[1];
+        assert_eq!(texts(last), vec!["abc"]);
+        assert!(last.overflow);
+        assert!(last.has_more);
+        let line = &last.lines[0];
+        assert_eq!(line.column, 0);
+        close(line.x, 0.0);
+        close(line.y, 0.0);
+        close(line.width, 15.0);
+        close(line.height, 10.0);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 3, 3)
+        );
+        assert!(line.is_last_in_paragraph);
+    }
+
+    #[test]
+    fn trailing_empty_paragraph_flows_across_frame_boundary() {
+        // "abc\n" lays out as "abc" plus a trailing empty paragraph at text.len() == 4.
+        let layouts = layout_with_base(
+            "abc\n",
+            &base_style(),
+            &[],
+            &[frame(100.0, 10.0), frame(100.0, 10.0)],
+        );
+        let first = &layouts[0];
+        assert_eq!(texts(first), vec!["abc"]);
+        assert!(first.has_more);
+        assert!(!first.overflow);
+        assert_eq!(
+            (
+                first.lines[0].source_start,
+                first.lines[0].source_end,
+                first.lines[0].source_resume
+            ),
+            (0, 3, 4)
+        );
+
+        let second = &layouts[1];
+        assert_eq!(texts(second), vec![""]);
+        assert_eq!(second.lines.len(), 1);
+        assert!(!second.overflow);
+        assert!(!second.has_more);
+        let empty = &second.lines[0];
+        assert!(empty.spans.is_empty());
+        assert_eq!(
+            (empty.source_start, empty.source_end, empty.source_resume),
+            (4, 4, 4)
+        );
+        assert!(empty.is_last_in_paragraph);
+        close(empty.x, 0.0);
+        close(empty.y, 0.0);
+        close(empty.width, 0.0);
+        close(empty.height, 10.0);
+
+        // If the last frame cannot fit the trailing empty line either, it becomes the overset
+        // marker (still with the zero-length source range at text.len()).
+        let layouts = layout_with_base(
+            "abc\n",
+            &base_style(),
+            &[],
+            &[frame(100.0, 10.0), frame(100.0, 0.0)],
+        );
+        let last = &layouts[1];
+        assert_eq!(texts(last), vec![""]);
+        assert!(last.overflow);
+        assert!(last.has_more);
+        let empty = &last.lines[0];
+        assert_eq!(
+            (empty.source_start, empty.source_end, empty.source_resume),
+            (4, 4, 4)
+        );
+        close(empty.y, 0.0);
+    }
+
+    #[test]
+    fn interior_empty_paragraph_is_reproduced_by_next_frame() {
+        // "a\n\nb": the empty paragraph begins at the newline at index 2.
+        let layouts = layout_with_base(
+            "a\n\nb",
+            &base_style(),
+            &[],
+            &[frame(100.0, 10.0), frame(100.0, 100.0)],
+        );
+        let first = &layouts[0];
+        assert_eq!(texts(first), vec!["a"]);
+        assert!(first.has_more);
+        assert_eq!(
+            (
+                first.lines[0].source_start,
+                first.lines[0].source_end,
+                first.lines[0].source_resume
+            ),
+            (0, 1, 2)
+        );
+
+        let second = &layouts[1];
+        assert_eq!(texts(second), vec!["", "b"]);
+        assert!(!second.overflow);
+        assert!(!second.has_more);
+        let empty = &second.lines[0];
+        assert!(empty.spans.is_empty());
+        assert_eq!(
+            (empty.source_start, empty.source_end, empty.source_resume),
+            (2, 2, 3)
+        );
+        assert!(empty.is_last_in_paragraph);
+        close(empty.y, 0.0);
+        let last = &second.lines[1];
+        assert_eq!(
+            (last.source_start, last.source_end, last.source_resume),
+            (3, 4, 4)
+        );
+        assert!(last.is_last_in_paragraph);
+        close(last.y, 10.0);
+    }
+
+    #[test]
+    fn justified_lines_stretch_in_flow_but_last_does_not() {
+        let mut base = base_style();
+        base.align = HorizontalAlign::Justified;
+        let layouts = layout_with_base(
+            "aa bb cc dd ee ff",
+            &base,
+            &[],
+            &[frame(30.0, 20.0), frame(30.0, 20.0)],
+        );
+        let first = &layouts[0];
+        assert_eq!(texts(first), vec!["aa bb", "cc dd"]);
+        assert!(first.has_more);
+        assert!(!first.overflow);
+        for (line, expected_labels) in first
+            .lines
+            .iter()
+            .zip([vec!["aa", " ", "bb"], vec!["cc", " ", "dd"]])
+        {
+            assert!(!line.is_last_in_paragraph);
+            assert_eq!(span_labels(line), expected_labels);
+            assert_eq!(span_widths(line), vec![10.0, 10.0, 10.0]);
+            assert_eq!(span_xs(line), vec![0.0, 10.0, 20.0]);
+            close(line.x, 0.0);
+            close(line.width, 30.0);
+        }
+        assert_eq!(
+            first
+                .lines
+                .iter()
+                .map(|line| line.source_resume)
+                .collect::<Vec<_>>(),
+            vec![6, 12]
+        );
+
+        // "ee ff" ends the paragraph in the second frame: it is not stretched.
+        let second = &layouts[1];
+        assert_eq!(texts(second), vec!["ee ff"]);
+        assert!(!second.overflow);
+        assert!(!second.has_more);
+        let line = &second.lines[0];
+        assert!(line.is_last_in_paragraph);
+        assert_eq!(span_labels(line), vec!["ee", " ", "ff"]);
+        assert_eq!(span_widths(line), vec![10.0, 5.0, 10.0]);
+        assert_eq!(span_xs(line), vec![0.0, 10.0, 15.0]);
+        close(line.width, 25.0);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (12, 17, 17)
+        );
+    }
+
+    #[test]
+    fn styled_runs_survive_flow_into_second_frame() {
+        // "cc" bold, "ee" Wide; the first frame keeps only "aa" and "bb".
+        let text = "aa bb cc dd ee";
+        let runs = vec![bold_run(6, 8), wide_run(12, 14)];
+        let layouts = layout_with_base(
+            text,
+            &base_style(),
+            &runs,
+            &[frame(20.0, 20.0), frame(50.0, 50.0)],
+        );
+        let first = &layouts[0];
+        assert_eq!(texts(first), vec!["aa", "bb"]);
+        assert!(first.has_more);
+        assert!(!first.overflow);
+        assert_eq!(
+            first
+                .lines
+                .iter()
+                .map(|line| (line.source_start, line.source_end, line.source_resume))
+                .collect::<Vec<_>>(),
+            vec![(0, 2, 3), (3, 5, 6)]
+        );
+        assert!(first
+            .lines
+            .iter()
+            .all(|line| line.spans[0].style == base_style()));
+
+        // Bold "cc" is 2 * 10 * 0.7 = 14 wide, Wide "ee" is 2 * 10 * 1.0 = 20 wide: "cc dd" (29)
+        // fits in 50 but adding " ee" (54) does not, so "ee" wraps to the second line.
+        let second = &layouts[1];
+        assert_eq!(texts(second), vec!["cc dd", "ee"]);
+        assert!(!second.overflow);
+        assert!(!second.has_more);
+        let first_line = &second.lines[0];
+        assert_eq!(span_labels(first_line), vec!["cc", " ", "dd"]);
+        assert_eq!(span_widths(first_line), vec![14.0, 5.0, 10.0]);
+        assert_eq!(span_xs(first_line), vec![0.0, 14.0, 19.0]);
+        close(first_line.width, 29.0);
+        assert!(!first_line.is_last_in_paragraph);
+        assert_eq!(
+            (
+                first_line.source_start,
+                first_line.source_end,
+                first_line.source_resume
+            ),
+            (6, 11, 12)
+        );
+        assert!(first_line.spans[0].style.bold);
+        assert!(!first_line.spans[0].style.italic);
+        assert_eq!(first_line.spans[2].style, base_style());
+        let second_line = &second.lines[1];
+        assert_eq!(span_labels(second_line), vec!["ee"]);
+        assert_eq!(second_line.spans[0].style.font_family, "Wide");
+        assert!(!second_line.spans[0].style.bold);
+        close(second_line.width, 20.0);
+        close(second_line.y, 10.0);
+        assert!(second_line.is_last_in_paragraph);
+        assert_eq!(
+            (
+                second_line.source_start,
+                second_line.source_end,
+                second_line.source_resume
+            ),
+            (12, 14, 14)
+        );
+    }
+
+    #[test]
+    fn vertical_alignment_is_per_frame_and_per_column() {
+        // Vertical alignment is a per-frame property (`FlowFrameSpec::vertical_align`); the
+        // TextStyle has no vertical-align field.
+        let text = "aa\nbb";
+        let mut spec = frame(100.0, 100.0);
+        spec.padding_pt = [2.0, 3.0, 4.0, 5.0]; // content height 94
+        for (align, expected_y) in [
+            (VerticalAlign::Top, [2.0_f32, 12.0_f32]),
+            (VerticalAlign::Center, [39.0_f32, 49.0_f32]),
+            (VerticalAlign::Bottom, [76.0_f32, 86.0_f32]),
+        ] {
+            spec.vertical_align = align;
+            let layouts = layout_with_base(text, &base_style(), &[], std::slice::from_ref(&spec));
+            let layout = &layouts[0];
+            assert_eq!(texts(layout), vec!["aa", "bb"]);
+            for (line, &expected) in layout.lines.iter().zip(expected_y.iter()) {
+                close(line.y, expected);
+                close(line.x, 5.0); // left padding
+            }
+        }
+
+        // With two columns, each column is aligned independently within the content height.
+        // Content height 35, four 10pt lines: column 0 holds 3 lines (used 30), column 1 holds 1
+        // line (used 10).
+        let mut two_col = frame(100.0, 35.0);
+        two_col.columns = 2;
+        two_col.column_gutter_pt = 10.0;
+        let text = "aa\nbb\ncc\ndd";
+        for (align, expected_y) in [
+            (VerticalAlign::Top, [0.0_f32, 10.0, 20.0, 0.0]),
+            (VerticalAlign::Center, [2.5_f32, 12.5, 22.5, 12.5]),
+            (VerticalAlign::Bottom, [5.0_f32, 15.0, 25.0, 25.0]),
+        ] {
+            two_col.vertical_align = align;
+            let layouts =
+                layout_with_base(text, &base_style(), &[], std::slice::from_ref(&two_col));
+            let layout = &layouts[0];
+            assert!(!layout.overflow);
+            assert_eq!(layout.lines.len(), 4);
+            assert_eq!(
+                layout
+                    .lines
+                    .iter()
+                    .map(|line| line.column)
+                    .collect::<Vec<_>>(),
+                vec![0, 0, 0, 1]
+            );
+            for (line, &expected) in layout.lines.iter().zip(expected_y.iter()) {
+                close(line.y, expected);
+                if line.column == 0 {
+                    close(line.x, 0.0);
+                } else {
+                    close(line.x, 55.0); // column 1 starts at 45 + 10 gutter
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_inputs_are_safe() {
+        let base = base_style();
+        assert!(layout_with_base("abc", &base, &[], &[]).is_empty());
+
+        // Empty text: no lines, never overflows, even with auto-shrink enabled.
+        let mut spec = frame(100.0, 50.0);
+        spec.auto_shrink = true;
+        let layouts = layout_with_base("", &base, &[], std::slice::from_ref(&spec));
+        assert_eq!(layouts.len(), 1);
+        let layout = &layouts[0];
+        assert!(layout.lines.is_empty());
+        assert!(!layout.overflow);
+        assert!(!layout.has_more);
+        close(layout.font_size, 10.0);
+
+        // Empty text in a linked chain: each frame gets an empty layout, no overflow.
+        let layouts = layout_with_base("", &base, &[], &[frame(100.0, 50.0), frame(100.0, 50.0)]);
+        assert_eq!(layouts.len(), 2);
+        for layout in &layouts {
+            assert!(layout.lines.is_empty());
+            assert!(!layout.overflow);
+            assert!(!layout.has_more);
+            close(layout.font_size, 10.0);
+        }
+    }
+
+    #[test]
+    fn degenerate_and_nonfinite_inputs_are_sanitized() {
+        let mut base = base_style();
+        base.font_size = f32::NAN;
+        base.line_height_factor = 0.0;
+        base.align = HorizontalAlign::Center;
+
+        // NaN width, infinite height, NaN/negative padding, zero columns, NaN gutter.
+        let mut spec = frame(f32::NAN, f32::INFINITY);
+        spec.padding_pt = [f32::NAN, -5.0, f32::INFINITY, 3.0];
+        spec.columns = 0;
+        spec.column_gutter_pt = f32::NAN;
+        spec.vertical_align = VerticalAlign::Center;
+
+        let layouts = layout_with_base("hello world", &base, &[], std::slice::from_ref(&spec));
+        let layout = &layouts[0];
+        assert_finite_layout(layout);
+        close(layout.font_size, 12.0); // NaN base font -> 12pt, factor 0 -> 1.0
+        assert!(layout.overflow);
+        assert!(layout.has_more);
+        // Zero width/height: each glyph gets its own line, the space at the wrap boundary is
+        // dropped, and all 10 lines overflow in column 0 below the frame.
+        assert_eq!(
+            texts(layout),
+            vec!["h", "e", "l", "l", "o", "w", "o", "r", "l", "d"]
+        );
+        for (index, line) in layout.lines.iter().enumerate() {
+            close(line.height, 12.0);
+            close(line.y, index as f32 * 12.0);
+            assert_eq!(line.column, 0);
+            close(line.width, 6.0);
+            // Centered over-wide glyph in a zero-width column: column x is the 3pt left padding,
+            // and (0 - 6) / 2 = -3 centres the glyph around it.
+            close(line.x, 0.0);
+            assert!(line.source_start <= line.source_end);
+            assert!(line.source_end <= line.source_resume);
+        }
+        assert_eq!(layout.lines[4].source_resume, 6); // the dropped space
+        assert!(layout.lines.last().unwrap().is_last_in_paragraph);
+        for line in &layout.lines {
+            assert!(line.source_start <= 11 && line.source_resume <= 11);
+        }
+        close(layout.lines.last().unwrap().source_resume as f32, 11.0);
+    }
+
+    #[test]
+    fn malformed_runs_are_clipped_and_last_wins() {
+        // "aébc": a(0) é(1..3) b(3) c(4). Run 2 starts inside 'é' at byte 2; it must snap down to
+        // byte 1 and cover "éb". The later runs are malformed/empty and must be ignored.
+        let mut bold = base_style();
+        bold.bold = true;
+        let mut italic = base_style();
+        italic.italic = true;
+        let runs = vec![
+            run_of(0, 999, &bold),
+            run_of(2, 4, &italic),
+            run_of(4, 2, &bold),
+            run_of(100, 200, &italic),
+            run_of(0, 0, &bold),
+        ];
+        let layout = layout_one("aébc", &runs, &frame(100.0, 50.0));
+        assert_eq!(texts(&layout), vec!["aébc"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["a", "éb", "c"]);
+        // "a" and "c" are bold (10 * 0.7 = 7 each); "éb" is italic only (2 * 10 * 0.5 = 10).
+        assert_eq!(span_widths(line), vec![7.0, 10.0, 7.0]);
+        assert_eq!(span_xs(line), vec![0.0, 7.0, 17.0]);
+        close(line.width, 24.0);
+        assert!(line.spans[0].style.bold && !line.spans[0].style.italic);
+        assert!(!line.spans[1].style.bold && line.spans[1].style.italic);
+        assert!(line.spans[2].style.bold && !line.spans[2].style.italic);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 5, 5)
+        );
+        assert!(line.is_last_in_paragraph);
+
+        // Overlapping well-formed runs: the later range wins where they overlap.
+        let layout = layout_one(
+            "abcdef",
+            &[bold_run(0, 4), italic_run(2, 6)],
+            &frame(100.0, 50.0),
+        );
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["ab", "cdef"]);
+        // "ab" bold = 2 * 10 * 0.7 = 14; "cdef" italic only = 4 * 10 * 0.5 = 20.
+        assert_eq!(span_widths(line), vec![14.0, 20.0]);
+        assert_eq!(span_xs(line), vec![0.0, 14.0]);
+        close(line.width, 34.0);
+        assert!(line.spans[0].style.bold && !line.spans[0].style.italic);
+        assert!(!line.spans[1].style.bold && line.spans[1].style.italic);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 6, 6)
+        );
+    }
+
+    #[test]
+    fn invalid_font_sizes_fall_back_and_nonfinite_measurer_is_zero() {
+        // NaN base font/factor -> 12pt / factor 1.0; NaN run font inherits the base size.
+        let mut base = base_style();
+        base.font_size = f32::NAN;
+        base.line_height_factor = f32::NAN;
+        let mut run = base_style();
+        run.font_family = "Wide".to_string();
+        run.font_size = f32::NAN;
+        let layouts = layout_with_base("ab", &base, &[run_of(0, 2, &run)], &[frame(100.0, 100.0)]);
+        let layout = &layouts[0];
+        close(layout.font_size, 12.0);
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["ab"]);
+        assert_eq!(line.spans[0].style.font_family, "Wide");
+        close(line.spans[0].style.font_size, 12.0);
+        close(line.spans[0].width, 24.0);
+        close(line.height, 12.0);
+        close(line.width, 24.0);
+        assert!(!layout.overflow);
+
+        // A measurer that returns NaN / negative infinity is treated as zero width.
+        struct BadMeasurer;
+        impl RichTextMeasurer for BadMeasurer {
+            fn measure(&self, _text: &str, style: &TextStyle) -> f32 {
+                if style.bold {
+                    f32::NAN
+                } else {
+                    f32::NEG_INFINITY
+                }
+            }
+        }
+        let layouts = layout_rich_frames(
+            "ab cd",
+            &base_style(),
+            &[],
+            &[frame(100.0, 50.0)],
+            &BadMeasurer,
+        );
+        let layout = &layouts[0];
+        assert_finite_layout(layout);
+        assert_eq!(texts(layout), vec!["ab cd"]);
+        let line = &layout.lines[0];
+        assert_eq!(span_widths(line), vec![0.0, 0.0, 0.0]);
+        close(line.width, 0.0);
+        close(line.x, 0.0);
+        assert!(!layout.overflow);
+    }
+
+    #[test]
+    fn plain_single_frame_matches_text_layout() {
+        let approx = ApproxTextMeasurer {
+            avg_char_width_em: 0.5,
+        };
+        type ParityCase<'a> = (&'a str, f32, f32, [f32; 4], usize, f32);
+        let cases: [ParityCase<'_>; 4] = [
+            ("alpha beta gamma delta", 60.0, 100.0, [0.0; 4], 1, 0.0),
+            (
+                "l1\nl2\nl3\nl4\nl5\nl6\nl7",
+                100.0,
+                40.0,
+                [2.0, 3.0, 4.0, 5.0],
+                2,
+                10.0,
+            ),
+            ("abcdefg hi", 20.0, 200.0, [0.0; 4], 1, 0.0),
+            ("alpha\n", 100.0, 100.0, [0.0; 4], 1, 0.0),
+        ];
+        for (text, width, height, padding, columns, gutter) in cases {
+            let legacy = layout_text(
+                &TextLayoutInput {
+                    text,
+                    frame_width: width,
+                    frame_height: height,
+                    padding_pt: padding,
+                    columns,
+                    column_gutter_pt: gutter,
+                    font_size: 10.0,
+                    line_height_factor: 1.0,
+                    auto_shrink: false,
+                },
+                &approx,
+            );
+            let mut spec = frame(width, height);
+            spec.padding_pt = padding;
+            spec.columns = columns;
+            spec.column_gutter_pt = gutter;
+            let layouts = layout_with_base(text, &base_style(), &[], std::slice::from_ref(&spec));
+            let ours = &layouts[0];
+            assert_eq!(
+                ours.lines.len(),
+                legacy.lines.len(),
+                "line count for {text:?}"
+            );
+            assert_eq!(ours.overflow, legacy.overflow, "overflow for {text:?}");
+            close(ours.font_size, legacy.font_size);
+            for (index, (line, legacy_line)) in
+                ours.lines.iter().zip(legacy.lines.iter()).enumerate()
+            {
+                assert_eq!(
+                    line_text(line),
+                    legacy_line.text,
+                    "text mismatch on line {index} for {text:?}"
+                );
+                close(line.x, legacy_line.x);
+                close(line.y, legacy_line.y);
+                close(line.width, legacy_line.width);
+                close(line.height, legacy_line.line_height);
+                assert_eq!(line.column, legacy_line.column);
+                if !line.spans.is_empty() {
+                    close(line.spans[0].x, line.x);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn line_cap_is_enforced() {
+        // 20_006 wrapped lines (20_005 "x" paragraphs plus the trailing empty paragraph); the cap
+        // is 20_000. The frame is tall enough for every capped line, so only truncation causes
+        // overflow.
+        let text = "x\n".repeat(20_005);
+        let layouts = layout_with_base(&text, &base_style(), &[], &[frame(1000.0, 300_000.0)]);
+        let layout = &layouts[0];
+        assert_eq!(layout.lines.len(), MAX_RICH_TOTAL_LINES);
+        assert!(layout.overflow);
+        assert!(layout.has_more);
+        assert!(layout.lines.last().unwrap().source_resume < text.len());
+        assert_finite_layout(layout);
+    }
+}

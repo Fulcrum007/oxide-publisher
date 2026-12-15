@@ -2,10 +2,13 @@
 //!
 //! This binary does not open a window. It exists so release/QA can:
 //!  * collect printer/runtime diagnostics for the manual print matrix,
-//!  * generate a known print-test PDF, and
-//!  * export a project headlessly (useful in CI and for driver tests).
+//!  * generate a known print-test PDF,
+//!  * export a project headlessly (useful in CI and for driver tests), and
+//!  * spellcheck free text, a UTF-8 text file, or a project with the Windows Spell Checking API.
 
+use oxide_studio_publisher::spellcheck::{self, SpellIssue, SpellTarget};
 use oxide_studio_publisher::*;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -22,8 +25,13 @@ fn print_help() {
            oxide-diag print-diagnostics [--out <file>]\n\
            oxide-diag print-sample --output <pdf> [--dpi 300] [--crop-marks] [--vector]\n\
            oxide-diag export-pdf --input <project.oxpub> --output <pdf> [--dpi N] [--pages 1-3,5] [--crop-marks] [--vector]\n\
+           oxide-diag spellcheck [--ignored word,word] <text...>\n\
+           oxide-diag spellcheck-file [--ignored word,word] <file>\n\
+           oxide-diag spellcheck-project [--ignored word,word] <project.oxpub>\n\
          \n\
-         export-pdf honours the project's saved Print Setup (including N-up and Booklet layouts).",
+         export-pdf honours the project's saved Print Setup (including N-up and Booklet layouts).\n\
+         spellcheck* uses the offline Windows Spell Checking API (English, en-US with en-GB fallback);\n\
+         when the service is unavailable it reports that fact and exits successfully.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -46,6 +54,9 @@ fn run(args: &[String]) -> i32 {
         "print-diagnostics" => cmd_print_diagnostics(rest),
         "print-sample" => cmd_print_sample(rest),
         "export-pdf" => cmd_export_pdf(rest),
+        "spellcheck" => cmd_spellcheck(rest),
+        "spellcheck-file" => cmd_spellcheck_file(rest),
+        "spellcheck-project" => cmd_spellcheck_project(rest),
         other => Err(format!("unknown command '{other}' (try --help)")),
     };
     match result {
@@ -146,6 +157,153 @@ fn cmd_print_diagnostics(args: &[String]) -> Result<(), String> {
         let path = PathBuf::from(out);
         write_atomic(&path, report.as_bytes())?;
         println!("\nReport written to {}", path.display());
+    }
+    Ok(())
+}
+
+fn parse_ignored(parsed: &ParsedArgs) -> BTreeSet<String> {
+    parsed
+        .option("--ignored")
+        .map(|raw| {
+            raw.split(',')
+                .map(|word| word.trim().to_string())
+                .filter(|word| !word.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn print_spell_unavailable() {
+    println!("Windows Spell Checking service: unavailable (no issues reported)");
+    println!(
+        "Install an English Windows language/spellchecking component to enable offline spellcheck."
+    );
+}
+
+fn format_spell_suggestions(suggestions: &[String]) -> String {
+    if suggestions.is_empty() {
+        "(none)".to_string()
+    } else {
+        suggestions.join(", ")
+    }
+}
+
+fn print_spell_issue(index: usize, issue: &SpellIssue, location: Option<&str>) {
+    let where_prefix = location
+        .map(|location| format!("{location} / "))
+        .unwrap_or_default();
+    println!(
+        "{}. {where_prefix}bytes {}..{} \"{}\" - suggestions: {}",
+        index + 1,
+        issue.start,
+        issue.end,
+        issue.word,
+        format_spell_suggestions(&issue.suggestions)
+    );
+    println!("   context: {}", issue.context);
+}
+
+fn document_issue_location(issue: &SpellIssue) -> String {
+    let page = if issue.is_master {
+        "Master".to_string()
+    } else {
+        format!("Page {}", issue.page_index + 1)
+    };
+    match &issue.target {
+        SpellTarget::TextFrame => format!("{page} / element #{} / TextFrame", issue.element_id),
+        SpellTarget::TableCell { row, col } => format!(
+            "{page} / element #{} / Table r{} c{}",
+            issue.element_id,
+            row + 1,
+            col + 1
+        ),
+    }
+}
+
+fn cmd_spellcheck(args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(args, &["--ignored"])?;
+    let text = parsed.positionals.join(" ");
+    if text.trim().is_empty() {
+        return Err(
+            "spellcheck requires non-empty <text> (use spellcheck-file for a file)".to_string(),
+        );
+    }
+    if !spellcheck::available() {
+        print_spell_unavailable();
+        return Ok(());
+    }
+    let ignored = parse_ignored(&parsed);
+    let issues = spellcheck::check_text(&text, &ignored);
+    println!("Spellcheck service: available");
+    println!("Text: {} byte(s), {} issue(s)", text.len(), issues.len());
+    for (index, issue) in issues.iter().enumerate() {
+        print_spell_issue(index, issue, None);
+    }
+    if issues.is_empty() {
+        println!("No spelling issues found.");
+    }
+    Ok(())
+}
+
+fn cmd_spellcheck_file(args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(args, &["--ignored"])?;
+    let Some(path) = parsed.positionals.first() else {
+        return Err("spellcheck-file requires <file>".to_string());
+    };
+    if parsed.positionals.len() > 1 {
+        return Err("spellcheck-file takes exactly one <file>".to_string());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+    // Treat a leading UTF-8 BOM (common from Windows editors/PowerShell) as encoding, not text.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if !spellcheck::available() {
+        print_spell_unavailable();
+        return Ok(());
+    }
+    let ignored = parse_ignored(&parsed);
+    let issues = spellcheck::check_text(text, &ignored);
+    println!("Spellcheck service: available");
+    println!(
+        "File: {path} ({} byte(s), {} issue(s))",
+        text.len(),
+        issues.len()
+    );
+    for (index, issue) in issues.iter().enumerate() {
+        print_spell_issue(index, issue, None);
+    }
+    if issues.is_empty() {
+        println!("No spelling issues found.");
+    }
+    Ok(())
+}
+
+fn cmd_spellcheck_project(args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(args, &["--ignored"])?;
+    let Some(path) = parsed.positionals.first() else {
+        return Err("spellcheck-project requires <project.oxpub>".to_string());
+    };
+    if parsed.positionals.len() > 1 {
+        return Err("spellcheck-project takes exactly one <project.oxpub>".to_string());
+    }
+    if !spellcheck::available() {
+        print_spell_unavailable();
+        return Ok(());
+    }
+    let doc = load_project(Path::new(path))?;
+    let ignored = parse_ignored(&parsed);
+    let issues = spellcheck::check_document(&doc, &ignored);
+    println!("Spellcheck service: available");
+    println!(
+        "Project: {path} ({} page(s), {} issue(s))",
+        doc.pages.len(),
+        issues.len()
+    );
+    for (index, issue) in issues.iter().enumerate() {
+        let location = document_issue_location(issue);
+        print_spell_issue(index, issue, Some(&location));
+    }
+    if issues.is_empty() {
+        println!("No spelling issues found.");
     }
     Ok(())
 }

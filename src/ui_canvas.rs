@@ -2283,45 +2283,20 @@ impl OxidePublisherApp {
                     vertical_align,
                     padding_pt,
                     is_overset,
+                    flow_prev,
+                    ..
                 } => {
-                    let is_empty = text.trim().is_empty();
                     let is_being_edited = self.editing_text_id == Some(id);
-                    let display_text = if is_empty {
-                        String::new()
-                    } else {
-                        self.doc
-                            .format_text_for_page(text, self.doc.active_page_idx)
-                    };
-                    let tc = if is_empty {
-                        pal.text_disabled
-                    } else {
-                        apply_op(style.color)
-                    };
                     let zoom = self.viewport.zoom;
-
-                    let font_family = resolve_safe_font_family(
-                        &self.valid_font_families,
-                        &style.font_family,
-                        style.bold,
-                        style.italic,
-                    );
-
-                    // Shared text layout core (text_layout.rs): wrapping, column assignment,
-                    // vertical metrics and auto-shrink are the exact algorithm preflight/export use.
-                    let text_layout = layout_canvas_text(
-                        ui.ctx(),
-                        zoom,
-                        &font_family,
-                        &display_text,
-                        style,
+                    // Frame geometry (padding / columns / gutter) is shared by the legacy and rich
+                    // paths and matches both layout cores' column formula.
+                    let metrics = canvas_frame_metrics(
                         elem.width,
                         elem.height,
                         *padding_pt,
                         *columns,
                         *column_gutter_pt,
                     );
-                    let metrics = text_layout.metrics;
-                    let fitted_font_size = text_layout.result.font_size;
                     let pad_t = metrics.padding[0] * zoom;
                     let pad_b = metrics.padding[2] * zoom;
                     let pad_l = metrics.padding[3] * zoom;
@@ -2329,69 +2304,167 @@ impl OxidePublisherApp {
                     let col_count = metrics.column_count;
                     let col_gutter = metrics.column_gutter * zoom;
                     let col_w = metrics.column_width * zoom;
+                    let mut show_overset = *is_overset;
 
-                    let font_id = egui::FontId::new(fitted_font_size * zoom, font_family.clone());
-                    let show_overset = *is_overset || text_layout.result.overflow;
+                    // v1.6: frames with inline runs, hyphenation or flow links use the shared
+                    // rich/threaded engine; plain frames keep the legacy text_layout path below.
+                    let rich_layout = if crate::text_story::renders_with_rich_path(elem) {
+                        let measurer = EguiRichTextMeasurer {
+                            ctx: ui.ctx(),
+                            valid_font_families: &self.valid_font_families,
+                            zoom,
+                        };
+                        crate::text_story::layout_story_for_frame(
+                            &self.doc,
+                            elements_map,
+                            self.doc.active_page_idx,
+                            id,
+                            &measurer,
+                        )
+                    } else {
+                        None
+                    };
+                    let rich_active = rich_layout.is_some();
+                    if let Some(rich) = rich_layout {
+                        show_overset |= rich.overflow;
+                        if !is_being_edited {
+                            if rich.empty_story {
+                                // Placeholder only on the story head; continuation frames never
+                                // show a placeholder. Checking `flow_prev` as well keeps broken
+                                // links (degraded single-frame chains) from hinting on a frame
+                                // that is still a continuation.
+                                let story_head = !rich.is_continuation && flow_prev.is_none();
+                                if story_head {
+                                    let base = &rich.base_style;
+                                    let hint_family = resolve_safe_font_family(
+                                        &self.valid_font_families,
+                                        &base.font_family,
+                                        base.bold,
+                                        base.italic,
+                                    );
+                                    let hint_font_id =
+                                        egui::FontId::new(rich.font_size * zoom, hint_family);
+                                    paint_text_placeholder_hint(
+                                        &painter,
+                                        r_screen,
+                                        pad_l,
+                                        pad_t,
+                                        col_w,
+                                        hint_font_id,
+                                        pal.text_disabled,
+                                    );
+                                }
+                            } else if !rich.lines.is_empty() {
+                                paint_rich_text_lines(
+                                    &painter,
+                                    op,
+                                    &rich.lines,
+                                    r_screen,
+                                    zoom,
+                                    rad,
+                                    center,
+                                    metrics,
+                                    &self.valid_font_families,
+                                );
+                            }
+                        }
+                    }
 
-                    // Render columns if not currently in inline text edit mode
-                    if !is_being_edited {
-                        if text.trim().is_empty() {
-                            // Placeholder hint sits on paper; text_disabled keeps it quiet but
-                            // readable in both themes (and matches the empty-frame placeholder ink).
-                            let hint_tc = pal.text_disabled;
-                            let mut hint_job = egui::text::LayoutJob::default();
-                            hint_job.wrap.max_width = col_w;
-                            let hint_fmt = egui::TextFormat {
-                                font_id: font_id.clone(),
-                                color: hint_tc,
-                                italics: true,
-                                ..Default::default()
-                            };
-                            hint_job.append("Type your text content here...", 0.0, hint_fmt);
-                            let hint_galley = painter.layout_job(hint_job);
-                            let ts = egui::epaint::TextShape::new(
-                                egui::pos2(r_screen.left() + pad_l, r_screen.top() + pad_t),
-                                hint_galley,
-                                hint_tc,
-                            );
-                            painter.add(egui::Shape::Text(ts));
-                        } else if !text_layout.result.lines.is_empty() {
-                            let lines = &text_layout.result.lines;
-                            let col_heights =
-                                text_column_heights(lines, col_count, metrics.padding[0]);
-                            let justify_flags = if style.align == HorizontalAlign::Justified {
-                                justified_line_flags(
-                                    lines,
-                                    &text_layout.meta,
-                                    col_count,
-                                    metrics.column_width,
-                                )
-                            } else {
-                                Vec::new()
-                            };
-                            let measurer = EguiTextMeasurer {
-                                ctx: ui.ctx(),
-                                font_family: font_family.clone(),
-                                zoom,
-                            };
-                            let underline_stroke = if style.underline {
-                                egui::Stroke::new(1.2_f32 * zoom, tc)
-                            } else {
-                                egui::Stroke::NONE
-                            };
-                            let shadow = if style.shadow.enabled {
-                                Some((
-                                    egui::vec2(
-                                        style.shadow.offset_x * zoom,
-                                        style.shadow.offset_y * zoom,
-                                    ),
-                                    apply_op(style.shadow.color),
-                                ))
-                            } else {
-                                None
-                            };
-                            let outline =
-                                if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+                    // Legacy plain-text path (unchanged behavior for frames that do not use rich
+                    // text, hyphenation or flow links; also the safe fallback if story resolution
+                    // returns None).
+                    if !rich_active {
+                        let is_empty = text.trim().is_empty();
+                        let display_text = if is_empty {
+                            String::new()
+                        } else {
+                            self.doc
+                                .format_text_for_page(text, self.doc.active_page_idx)
+                        };
+                        let tc = if is_empty {
+                            pal.text_disabled
+                        } else {
+                            apply_op(style.color)
+                        };
+
+                        let font_family = resolve_safe_font_family(
+                            &self.valid_font_families,
+                            &style.font_family,
+                            style.bold,
+                            style.italic,
+                        );
+
+                        // Shared text layout core (text_layout.rs): wrapping, column assignment,
+                        // vertical metrics and auto-shrink are the exact algorithm preflight/export use.
+                        let text_layout = layout_canvas_text(
+                            ui.ctx(),
+                            zoom,
+                            &font_family,
+                            &display_text,
+                            style,
+                            elem.width,
+                            elem.height,
+                            *padding_pt,
+                            *columns,
+                            *column_gutter_pt,
+                        );
+                        let fitted_font_size = text_layout.result.font_size;
+                        let font_id =
+                            egui::FontId::new(fitted_font_size * zoom, font_family.clone());
+                        show_overset = *is_overset || text_layout.result.overflow;
+
+                        // Render columns if not currently in inline text edit mode
+                        if !is_being_edited {
+                            if text.trim().is_empty() {
+                                // Placeholder hint sits on paper; text_disabled keeps it quiet but
+                                // readable in both themes (and matches the empty-frame placeholder ink).
+                                paint_text_placeholder_hint(
+                                    &painter,
+                                    r_screen,
+                                    pad_l,
+                                    pad_t,
+                                    col_w,
+                                    font_id.clone(),
+                                    pal.text_disabled,
+                                );
+                            } else if !text_layout.result.lines.is_empty() {
+                                let lines = &text_layout.result.lines;
+                                let col_heights =
+                                    text_column_heights(lines, col_count, metrics.padding[0]);
+                                let justify_flags = if style.align == HorizontalAlign::Justified {
+                                    justified_line_flags(
+                                        lines,
+                                        &text_layout.meta,
+                                        col_count,
+                                        metrics.column_width,
+                                    )
+                                } else {
+                                    Vec::new()
+                                };
+                                let measurer = EguiTextMeasurer {
+                                    ctx: ui.ctx(),
+                                    font_family: font_family.clone(),
+                                    zoom,
+                                };
+                                let underline_stroke = if style.underline {
+                                    egui::Stroke::new(1.2_f32 * zoom, tc)
+                                } else {
+                                    egui::Stroke::NONE
+                                };
+                                let shadow = if style.shadow.enabled {
+                                    Some((
+                                        egui::vec2(
+                                            style.shadow.offset_x * zoom,
+                                            style.shadow.offset_y * zoom,
+                                        ),
+                                        apply_op(style.shadow.color),
+                                    ))
+                                } else {
+                                    None
+                                };
+                                let outline = if style.outline_width > 0.0_f32
+                                    && style.outline_color[3] > 0
+                                {
                                     Some((
                                         (style.outline_width * zoom).max(0.5_f32),
                                         apply_op(style.outline_color),
@@ -2399,178 +2472,183 @@ impl OxidePublisherApp {
                                 } else {
                                     None
                                 };
-                            let faux_bold = if style.bold
-                                && !self
-                                    .valid_font_families
-                                    .contains(&format!("{}-Bold", style.font_family))
-                            {
-                                Some(egui::vec2(0.6_f32 * zoom, 0.0_f32))
-                            } else {
-                                None
-                            };
-                            let strike = if style.strikethrough {
-                                Some(egui::Stroke::new(
-                                    (fitted_font_size * 0.08_f32 * zoom).max(1.2_f32),
-                                    tc,
-                                ))
-                            } else {
-                                None
-                            };
-
-                            for (line_index, line) in lines.iter().enumerate() {
-                                if line.text.is_empty() {
-                                    continue;
-                                }
-                                let c = line.column.min(col_count.saturating_sub(1));
-                                let used_h = col_heights.get(c).copied().unwrap_or(0.0_f32);
-                                let v_shift_pt = text_vertical_shift(
-                                    *vertical_align,
-                                    metrics.content_height,
-                                    used_h,
-                                );
-                                let align_offset_pt = text_align_offset(
-                                    style.align,
-                                    metrics.column_width,
-                                    line.width,
-                                );
-                                let anchor_unrotated = egui::pos2(
-                                    r_screen.left() + (line.x + align_offset_pt) * zoom,
-                                    r_screen.top() + (line.y + v_shift_pt) * zoom,
-                                );
-                                let anchor = CanvasTextAnchor::new(
-                                    anchor_unrotated,
-                                    rad != 0.0_f32,
-                                    rad,
-                                    center,
-                                );
-                                let line_height_px = line.line_height * zoom;
-                                let col_painter = if rad == 0.0_f32 {
-                                    let col_left_screen = r_screen.left() + line.x * zoom;
-                                    let col_clip = egui::Rect::from_min_size(
-                                        egui::pos2(
-                                            col_left_screen - 1.0_f32,
-                                            r_screen.top() + pad_t,
-                                        ),
-                                        egui::vec2(col_w + 2.0_f32, usable_h),
-                                    )
-                                    .intersect(r_screen.expand(1.0_f32));
-                                    painter.with_clip_rect(col_clip)
+                                let faux_bold = if style.bold
+                                    && !self
+                                        .valid_font_families
+                                        .contains(&format!("{}-Bold", style.font_family))
+                                {
+                                    Some(egui::vec2(0.6_f32 * zoom, 0.0_f32))
                                 } else {
-                                    painter.clone()
+                                    None
+                                };
+                                let strike = if style.strikethrough {
+                                    Some(egui::Stroke::new(
+                                        (fitted_font_size * 0.08_f32 * zoom).max(1.2_f32),
+                                        tc,
+                                    ))
+                                } else {
+                                    None
                                 };
 
-                                // Justified lines are rendered word-by-word so the gaps stretch to the
-                                // column width; last-in-paragraph / last-in-column lines stay left aligned
-                                // (same rule egui's per-column justified LayoutJob used before).
-                                let justified = style.align == HorizontalAlign::Justified
-                                    && justify_flags.get(line_index).copied().unwrap_or(false);
-                                if justified {
-                                    if let Some(placements) =
-                                        justify_line_words(&line.text, metrics.column_width, |t| {
-                                            measurer.measure_width(t, fitted_font_size)
-                                        })
-                                    {
-                                        let mut strike_y = line_height_px * 0.5_f32;
-                                        let mut underline_y: Option<f32> = None;
-                                        let mut first_word = true;
-                                        for (word, offset_pt) in &placements {
-                                            let word_anchor = CanvasTextAnchor::new(
-                                                anchor_unrotated
-                                                    + egui::vec2(offset_pt * zoom, 0.0_f32),
-                                                rad != 0.0_f32,
-                                                rad,
-                                                center,
-                                            );
-                                            // Underline is drawn as one continuous segment below (egui's
-                                            // underline spans gaps between glyphs; per-word formats would
-                                            // leave gaps at the stretched justification spaces).
-                                            let galley = build_text_line_galley(
-                                                &col_painter,
-                                                word,
-                                                &font_id,
-                                                line_height_px,
-                                                style.italic,
-                                                egui::Stroke::NONE,
-                                            );
-                                            if first_word {
-                                                if let Some(row) = galley.rows.first() {
-                                                    strike_y = row.rect.center().y;
-                                                    underline_y = row
-                                                        .glyphs
-                                                        .first()
-                                                        .map(|g| g.logical_rect().bottom());
-                                                }
-                                                first_word = false;
-                                            }
-                                            paint_text_run(
-                                                &col_painter,
-                                                word_anchor,
-                                                &galley,
-                                                tc,
-                                                shadow,
-                                                outline,
-                                                faux_bold,
-                                            );
-                                        }
-                                        if style.underline {
-                                            if let Some(uy) = underline_y {
-                                                paint_text_underline(
-                                                    &col_painter,
-                                                    anchor,
-                                                    uy,
-                                                    0.0_f32,
-                                                    col_w,
-                                                    underline_stroke,
-                                                );
-                                            }
-                                        }
-                                        if let Some(st_stroke) = strike {
-                                            paint_text_strikethrough(
-                                                &col_painter,
-                                                anchor,
-                                                &[(0.0_f32, col_w, strike_y)],
-                                                st_stroke,
-                                            );
-                                        }
+                                for (line_index, line) in lines.iter().enumerate() {
+                                    if line.text.is_empty() {
                                         continue;
                                     }
-                                }
+                                    let c = line.column.min(col_count.saturating_sub(1));
+                                    let used_h = col_heights.get(c).copied().unwrap_or(0.0_f32);
+                                    let v_shift_pt = text_vertical_shift(
+                                        *vertical_align,
+                                        metrics.content_height,
+                                        used_h,
+                                    );
+                                    let align_offset_pt = text_align_offset(
+                                        style.align,
+                                        metrics.column_width,
+                                        line.width,
+                                    );
+                                    let anchor_unrotated = egui::pos2(
+                                        r_screen.left() + (line.x + align_offset_pt) * zoom,
+                                        r_screen.top() + (line.y + v_shift_pt) * zoom,
+                                    );
+                                    let anchor = CanvasTextAnchor::new(
+                                        anchor_unrotated,
+                                        rad != 0.0_f32,
+                                        rad,
+                                        center,
+                                    );
+                                    let line_height_px = line.line_height * zoom;
+                                    let col_painter = if rad == 0.0_f32 {
+                                        let col_left_screen = r_screen.left() + line.x * zoom;
+                                        let col_clip = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                col_left_screen - 1.0_f32,
+                                                r_screen.top() + pad_t,
+                                            ),
+                                            egui::vec2(col_w + 2.0_f32, usable_h),
+                                        )
+                                        .intersect(r_screen.expand(1.0_f32));
+                                        painter.with_clip_rect(col_clip)
+                                    } else {
+                                        painter.clone()
+                                    };
 
-                                let galley = build_text_line_galley(
-                                    &col_painter,
-                                    &line.text,
-                                    &font_id,
-                                    line_height_px,
-                                    style.italic,
-                                    underline_stroke,
-                                );
-                                paint_text_run(
-                                    &col_painter,
-                                    anchor,
-                                    &galley,
-                                    tc,
-                                    shadow,
-                                    outline,
-                                    faux_bold,
-                                );
-                                if let Some(st_stroke) = strike {
-                                    let spans: Vec<(f32, f32, f32)> = galley
-                                        .rows
-                                        .iter()
-                                        .map(|row| {
-                                            (row.rect.min.x, row.rect.max.x, row.rect.center().y)
-                                        })
-                                        .collect();
-                                    paint_text_strikethrough(
+                                    // Justified lines are rendered word-by-word so the gaps stretch to the
+                                    // column width; last-in-paragraph / last-in-column lines stay left aligned
+                                    // (same rule egui's per-column justified LayoutJob used before).
+                                    let justified = style.align == HorizontalAlign::Justified
+                                        && justify_flags.get(line_index).copied().unwrap_or(false);
+                                    if justified {
+                                        if let Some(placements) = justify_line_words(
+                                            &line.text,
+                                            metrics.column_width,
+                                            |t| measurer.measure_width(t, fitted_font_size),
+                                        ) {
+                                            let mut strike_y = line_height_px * 0.5_f32;
+                                            let mut underline_y: Option<f32> = None;
+                                            let mut first_word = true;
+                                            for (word, offset_pt) in &placements {
+                                                let word_anchor = CanvasTextAnchor::new(
+                                                    anchor_unrotated
+                                                        + egui::vec2(offset_pt * zoom, 0.0_f32),
+                                                    rad != 0.0_f32,
+                                                    rad,
+                                                    center,
+                                                );
+                                                // Underline is drawn as one continuous segment below (egui's
+                                                // underline spans gaps between glyphs; per-word formats would
+                                                // leave gaps at the stretched justification spaces).
+                                                let galley = build_text_line_galley(
+                                                    &col_painter,
+                                                    word,
+                                                    &font_id,
+                                                    line_height_px,
+                                                    style.italic,
+                                                    egui::Stroke::NONE,
+                                                );
+                                                if first_word {
+                                                    if let Some(row) = galley.rows.first() {
+                                                        strike_y = row.rect.center().y;
+                                                        underline_y = row
+                                                            .glyphs
+                                                            .first()
+                                                            .map(|g| g.logical_rect().bottom());
+                                                    }
+                                                    first_word = false;
+                                                }
+                                                paint_text_run(
+                                                    &col_painter,
+                                                    word_anchor,
+                                                    &galley,
+                                                    tc,
+                                                    shadow,
+                                                    outline,
+                                                    faux_bold,
+                                                );
+                                            }
+                                            if style.underline {
+                                                if let Some(uy) = underline_y {
+                                                    paint_text_underline(
+                                                        &col_painter,
+                                                        anchor,
+                                                        uy,
+                                                        0.0_f32,
+                                                        col_w,
+                                                        underline_stroke,
+                                                    );
+                                                }
+                                            }
+                                            if let Some(st_stroke) = strike {
+                                                paint_text_strikethrough(
+                                                    &col_painter,
+                                                    anchor,
+                                                    &[(0.0_f32, col_w, strike_y)],
+                                                    st_stroke,
+                                                );
+                                            }
+                                            continue;
+                                        }
+                                    }
+
+                                    let galley = build_text_line_galley(
+                                        &col_painter,
+                                        &line.text,
+                                        &font_id,
+                                        line_height_px,
+                                        style.italic,
+                                        underline_stroke,
+                                    );
+                                    paint_text_run(
                                         &col_painter,
                                         anchor,
-                                        &spans,
-                                        st_stroke,
+                                        &galley,
+                                        tc,
+                                        shadow,
+                                        outline,
+                                        faux_bold,
                                     );
+                                    if let Some(st_stroke) = strike {
+                                        let spans: Vec<(f32, f32, f32)> = galley
+                                            .rows
+                                            .iter()
+                                            .map(|row| {
+                                                (
+                                                    row.rect.min.x,
+                                                    row.rect.max.x,
+                                                    row.rect.center().y,
+                                                )
+                                            })
+                                            .collect();
+                                        paint_text_strikethrough(
+                                            &col_painter,
+                                            anchor,
+                                            &spans,
+                                            st_stroke,
+                                        );
+                                    }
                                 }
                             }
                         }
-                    }
+                    } // if !rich_active
 
                     // Faint column division guidelines when frame is selected
                     if self.selected_id == Some(id) && col_count > 1 {
@@ -2637,10 +2715,11 @@ impl OxidePublisherApp {
                     border_width,
                     header_fill,
                     alt_row_fill,
+                    merged_cells,
+                    cell_formats,
                     ..
                 } => {
                     let stroke_c = apply_op(*border_color);
-                    let text_c = apply_op([30, 35, 45, 255]);
                     let cell_pad = *cell_padding_pt * self.viewport.zoom;
                     let stroke_obj = egui::Stroke::new(border_width * self.viewport.zoom, stroke_c);
 
@@ -2669,74 +2748,153 @@ impl OxidePublisherApp {
                     } else {
                         1.0
                     };
-
-                    let mut cur_y = r_screen.top();
+                    let mut col_x: Vec<f32> = Vec::with_capacity(eff_cols + 1);
+                    let mut cx_acc = r_screen.left();
+                    col_x.push(cx_acc);
+                    for c in 0..eff_cols {
+                        cx_acc += eff_col_w.get(c).copied().unwrap_or(80.0) * scale_w;
+                        col_x.push(cx_acc);
+                    }
+                    let mut row_y: Vec<f32> = Vec::with_capacity(eff_rows + 1);
+                    let mut cy_acc = r_screen.top();
+                    row_y.push(cy_acc);
                     for r in 0..eff_rows {
-                        let cur_h = eff_row_h.get(r).copied().unwrap_or(24.0) * scale_h;
-                        let mut cur_x = r_screen.left();
-                        for c in 0..eff_cols {
-                            let cur_w = eff_col_w.get(c).copied().unwrap_or(80.0) * scale_w;
-                            let cell_rect = egui::Rect::from_min_size(
-                                egui::pos2(cur_x, cur_y),
-                                egui::vec2(cur_w, cur_h),
-                            );
-                            let cell_pts = vec![
-                                rot_pt(cell_rect.left_top()),
-                                rot_pt(cell_rect.right_top()),
-                                rot_pt(cell_rect.right_bottom()),
-                                rot_pt(cell_rect.left_bottom()),
-                            ];
-                            let cell_fill = if r == 0 {
-                                header_fill
-                                    .map(apply_op)
-                                    .unwrap_or(egui::Color32::TRANSPARENT)
-                            } else if r % 2 == 1 {
-                                alt_row_fill
-                                    .map(apply_op)
-                                    .unwrap_or(egui::Color32::TRANSPARENT)
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            };
-                            painter
-                                .add(egui::Shape::convex_polygon(cell_pts, cell_fill, stroke_obj));
+                        cy_acc += eff_row_h.get(r).copied().unwrap_or(24.0) * scale_h;
+                        row_y.push(cy_acc);
+                    }
+                    let selection_range = self
+                        .table_cell_selection
+                        .filter(|s| s.table_id == id)
+                        .map(|s| s.normalized());
+                    let selection_fill = egui::Color32::from_rgba_unmultiplied(
+                        pal.accent.r(),
+                        pal.accent.g(),
+                        pal.accent.b(),
+                        42,
+                    );
+                    let selection_stroke =
+                        egui::Stroke::new((1.4_f32 * self.viewport.zoom).max(1.0_f32), pal.accent);
 
-                            let is_editing_this_cell = self.editing_table_cell == Some((id, r, c));
-                            if !is_editing_this_cell {
-                                if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
-                                    if !txt.is_empty() {
-                                        // Rotate cell text with the table (anchor = rotated cell), instead of
-                                        // drawing upright glyphs at a rotated position.
-                                        let font_id = egui::FontId::proportional(
-                                            11.0_f32 * self.viewport.zoom,
-                                        );
-                                        let local_anchor = cell_rect.min
-                                            + egui::vec2(cell_pad, cell_pad)
-                                            - r_screen.center();
-                                        let world_anchor = center
-                                            + egui::vec2(
-                                                local_anchor.x * rad.cos()
-                                                    - local_anchor.y * rad.sin(),
-                                                local_anchor.x * rad.sin()
-                                                    + local_anchor.y * rad.cos(),
-                                            );
-                                        let galley =
-                                            painter.layout_no_wrap(txt.clone(), font_id, text_c);
-                                        let mut ts = egui::epaint::TextShape::new(
-                                            world_anchor,
-                                            galley,
-                                            text_c,
-                                        );
-                                        ts.override_text_color = Some(text_c);
-                                        if rad != 0.0_f32 {
-                                            ts.angle = rad;
-                                        }
-                                        painter.add(egui::Shape::Text(ts));
+                    for cell in crate::table_ops::visible_cells(eff_rows, eff_cols, merged_cells) {
+                        let r = cell.row;
+                        let c = cell.col;
+                        let r_end = (r + cell.row_span).min(eff_rows);
+                        let c_end = (c + cell.col_span).min(eff_cols);
+                        if r >= r_end || c >= c_end {
+                            continue;
+                        }
+                        let cell_rect = egui::Rect::from_min_max(
+                            egui::pos2(col_x[c], row_y[r]),
+                            egui::pos2(col_x[c_end], row_y[r_end]),
+                        );
+                        let cell_pts = vec![
+                            rot_pt(cell_rect.left_top()),
+                            rot_pt(cell_rect.right_top()),
+                            rot_pt(cell_rect.right_bottom()),
+                            rot_pt(cell_rect.left_bottom()),
+                        ];
+                        let cell_format = crate::table_ops::format_at(cell_formats, r, c);
+                        let default_fill = if r == 0 {
+                            header_fill
+                                .map(apply_op)
+                                .unwrap_or(egui::Color32::TRANSPARENT)
+                        } else if r % 2 == 1 {
+                            alt_row_fill
+                                .map(apply_op)
+                                .unwrap_or(egui::Color32::TRANSPARENT)
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        };
+                        let cell_fill = cell_format.fill.map(apply_op).unwrap_or(default_fill);
+                        painter.add(egui::Shape::convex_polygon(
+                            cell_pts.clone(),
+                            cell_fill,
+                            stroke_obj,
+                        ));
+
+                        if let Some((sr0, sc0, sr1, sc1)) = selection_range {
+                            if r <= sr1 && r_end > sr0 && c <= sc1 && c_end > sc0 {
+                                painter.add(egui::Shape::convex_polygon(
+                                    cell_pts.clone(),
+                                    selection_fill,
+                                    selection_stroke,
+                                ));
+                            }
+                        }
+
+                        let is_editing_this_cell = self
+                            .editing_table_cell
+                            .map(|(tid, er, ec)| tid == id && er == r && ec == c)
+                            .unwrap_or(false);
+                        if is_editing_this_cell {
+                            continue;
+                        }
+                        if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
+                            if !txt.is_empty() {
+                                let tc = apply_op(cell_format.color.unwrap_or([30, 35, 45, 255]));
+                                let fam = resolve_safe_font_family(
+                                    &self.valid_font_families,
+                                    "Segoe UI",
+                                    cell_format.bold,
+                                    cell_format.italic,
+                                );
+                                let font_id = egui::FontId::new(11.0_f32 * self.viewport.zoom, fam);
+                                let mut job = egui::text::LayoutJob::default();
+                                job.wrap.max_width =
+                                    (cell_rect.width() - 2.0_f32 * cell_pad).max(1.0_f32);
+                                job.wrap.break_anywhere = false;
+                                job.append(
+                                    txt,
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id,
+                                        color: tc,
+                                        underline: if cell_format.underline {
+                                            egui::Stroke::new(
+                                                (1.0_f32 * self.viewport.zoom).max(1.0_f32),
+                                                tc,
+                                            )
+                                        } else {
+                                            egui::Stroke::NONE
+                                        },
+                                        ..Default::default()
+                                    },
+                                );
+                                let galley = painter.layout_job(job);
+                                let text_w = galley.size().x;
+                                let x_local = match cell_format
+                                    .align
+                                    .unwrap_or(crate::table_ops::TableCellAlign::Left)
+                                {
+                                    crate::table_ops::TableCellAlign::Left => {
+                                        cell_rect.left() + cell_pad
                                     }
+                                    crate::table_ops::TableCellAlign::Center => {
+                                        cell_rect.center().x - text_w * 0.5_f32
+                                    }
+                                    crate::table_ops::TableCellAlign::Right => {
+                                        cell_rect.right() - cell_pad - text_w
+                                    }
+                                };
+                                let local_anchor = egui::pos2(x_local, cell_rect.top() + cell_pad)
+                                    - r_screen.center();
+                                let world_anchor = center
+                                    + egui::vec2(
+                                        local_anchor.x * rad.cos() - local_anchor.y * rad.sin(),
+                                        local_anchor.x * rad.sin() + local_anchor.y * rad.cos(),
+                                    );
+                                let mut ts = egui::epaint::TextShape::new(world_anchor, galley, tc);
+                                ts.override_text_color = Some(tc);
+                                if rad != 0.0_f32 {
+                                    ts.angle = rad;
+                                    painter.add(egui::Shape::Text(ts));
+                                } else {
+                                    painter
+                                        .with_clip_rect(cell_rect.expand(1.0_f32))
+                                        .add(egui::Shape::Text(ts));
                                 }
                             }
-                            cur_x += cur_w;
                         }
-                        cur_y += cur_h;
                     }
                 }
                 ElementPayload::PictureFrame {
@@ -3312,6 +3470,9 @@ impl OxidePublisherApp {
             let mut finish_editing = false;
             let mut did_focus = false;
             let should_focus = self.just_started_text_edit;
+            // Updated from the TextEdit cursor each frame; applied after the page borrow ends so a
+            // stale selection never outlives its editor or ranges past the edited text.
+            let mut pending_text_selection: Option<Option<TextEditSelection>> = None;
             // Preview of what the committed frame will display (tokens expanded, placeholder = empty)
             // so the editor's auto-fit size and column geometry match the canvas rendering.
             let edit_preview_text = {
@@ -3368,16 +3529,20 @@ impl OxidePublisherApp {
                         column_gutter_pt,
                         vertical_align,
                         padding_pt,
+                        runs,
                         ..
                     } = &mut elem.payload
                     {
-                        // Instantly clear any placeholder text the moment the user clicks into the text box
+                        // Instantly clear any placeholder text the moment the user clicks into the text box.
+                        // Placeholder text is not real user content, so drop any runs that referenced it
+                        // instead of trying to remap them onto the cleared text.
                         if text.contains("Type your text content")
                             || text.contains("Type type your content")
                             || text.contains("Add a heading")
                             || text.contains("Add a little bit of body text")
                         {
                             text.clear();
+                            runs.clear();
                         }
 
                         let font_family = resolve_safe_font_family(
@@ -3618,16 +3783,55 @@ impl OxidePublisherApp {
                         let mut child_ui =
                             ui.child_ui(edit_rect, egui::Layout::top_down(egui::Align::LEFT));
                         child_ui.set_clip_rect(edit_clip);
-                        let resp = child_ui.add(
-                            egui::TextEdit::multiline(text)
-                                .layouter(&mut layouter)
-                                .horizontal_align(halign)
-                                .margin(egui::Vec2::ZERO)
-                                .frame(false)
-                                .desired_width(target_wrap_w),
-                        );
+                        // Snapshot the raw head text before TextEdit mutates it so inline character
+                        // runs can be shifted/clipped to follow the edit (model diff helper).
+                        let old_text = text.clone();
+                        let edit_output = egui::TextEdit::multiline(text)
+                            .layouter(&mut layouter)
+                            .horizontal_align(halign)
+                            .margin(egui::Vec2::ZERO)
+                            .frame(false)
+                            .desired_width(target_wrap_w)
+                            .show(&mut child_ui);
+                        let cursor_range = edit_output.cursor_range;
+                        let resp = edit_output.response;
                         if resp.changed() {
+                            // Keep inline runs attached to the same characters while typing; only
+                            // the story head carries runs, and runs are always byte offsets into the
+                            // raw edited text (not the token-expanded preview).
+                            if !runs.is_empty() {
+                                crate::model::adjust_text_runs_for_edit(runs, &old_text, text);
+                            }
                             ui.ctx().request_repaint();
+                        }
+                        // Expose the selected character range to the sidebar/character-style actions
+                        // as UTF-8 byte offsets on the NEW text. Cursor indices can arrive in either
+                        // order, so char_range_to_byte_range sorts and clamps them.
+                        let text_selection = cursor_range.and_then(|range| {
+                            let start_char = range.primary.ccursor.index;
+                            let end_char = range.secondary.ccursor.index;
+                            let (start, end) =
+                                char_range_to_byte_range(text.as_str(), start_char, end_char);
+                            if start < end {
+                                Some(TextEditSelection {
+                                    element_id: edit_id,
+                                    start,
+                                    end,
+                                })
+                            } else {
+                                None
+                            }
+                        });
+                        // Clicking an Inspector button collapses the TextEdit cursor before the
+                        // button's click is delivered; keep the last non-empty selection when the
+                        // pointer is outside the editor so character-style Apply/Capture still see
+                        // it. Clicking/typing inside the editor clears a stale range as usual.
+                        let pointer_in_editor = ui
+                            .input(|i| i.pointer.interact_pos())
+                            .map(|p| edit_rect.contains(p))
+                            .unwrap_or(false);
+                        if text_selection.is_some() || pointer_in_editor {
+                            pending_text_selection = Some(text_selection);
                         }
                         if should_focus {
                             resp.request_focus();
@@ -3655,8 +3859,12 @@ impl OxidePublisherApp {
             if finish_editing {
                 self.editing_text_id = None;
                 self.just_started_text_edit = false;
+                // Keep `text_edit_selection` so an Inspector character-style action clicked in
+                // this frame can still use it; selection changes/new edits clear it.
                 self.eyedropper_page_buffer = None;
                 self.preflight_dirty = true;
+            } else if let Some(selection) = pending_text_selection {
+                self.text_edit_selection = selection;
             }
         }
 
@@ -3679,10 +3887,22 @@ impl OxidePublisherApp {
                         cells,
                         col_widths,
                         row_heights,
+                        merged_cells,
                         ..
                     } = &mut elem.payload
                     {
                         if cell_r < *rows && cell_c < *cols {
+                            let span = crate::table_ops::cell_span_at(
+                                *rows,
+                                *cols,
+                                merged_cells,
+                                cell_r,
+                                cell_c,
+                            );
+                            let (base_r, base_c) =
+                                span.map(|s| (s.row, s.col)).unwrap_or((cell_r, cell_c));
+                            let span_rows = span.map(|s| s.row_span).unwrap_or(1).max(1);
+                            let span_cols = span.map(|s| s.col_span).unwrap_or(1).max(1);
                             let eff_cols = *cols;
                             let eff_rows = *rows;
                             let eff_col_w: Vec<f32> = if col_widths.len() == eff_cols {
@@ -3709,12 +3929,12 @@ impl OxidePublisherApp {
                                 1.0
                             };
 
-                            let x_off: f32 = eff_col_w.iter().take(cell_c).sum::<f32>() * scale_w;
-                            let y_off: f32 = eff_row_h.iter().take(cell_r).sum::<f32>() * scale_h;
-                            let c_w = eff_col_w.get(cell_c).copied().unwrap_or(80.0)
+                            let x_off: f32 = eff_col_w.iter().take(base_c).sum::<f32>() * scale_w;
+                            let y_off: f32 = eff_row_h.iter().take(base_r).sum::<f32>() * scale_h;
+                            let c_w = eff_col_w.iter().skip(base_c).take(span_cols).sum::<f32>()
                                 * scale_w
                                 * self.viewport.zoom;
-                            let c_h = eff_row_h.get(cell_r).copied().unwrap_or(24.0)
+                            let c_h = eff_row_h.iter().skip(base_r).take(span_rows).sum::<f32>()
                                 * scale_h
                                 * self.viewport.zoom;
                             let cell_screen_rect = egui::Rect::from_min_size(
@@ -3726,7 +3946,7 @@ impl OxidePublisherApp {
                                 egui::vec2(c_w, c_h),
                             );
 
-                            if cell_r < cells.len() && cell_c < cells[cell_r].len() {
+                            if base_r < cells.len() && base_c < cells[base_r].len() {
                                 // Rotated tables: egui cannot rotate a TextEdit, so edit upright in a card
                                 // centred on the rotated cell (unrotated cell size), with a visible hint.
                                 // Hit-testing / cell mapping already goes through the inverse rotation.
@@ -3768,7 +3988,7 @@ impl OxidePublisherApp {
                                         pal.handle_border,
                                     );
                                 }
-                                let mut cell_text = cells[cell_r][cell_c].clone();
+                                let mut cell_text = cells[base_r][base_c].clone();
                                 let should_focus = self.just_started_table_edit;
                                 // Note: no extra clip rect here â€” child_ui inherits the canvas clip, and
                                 // clipping to the cell would cut off the singleline editor in short rows.
@@ -3787,7 +4007,7 @@ impl OxidePublisherApp {
                                     self.just_started_table_edit = false;
                                 }
                                 if resp.changed() {
-                                    cells[cell_r][cell_c] = cell_text;
+                                    cells[base_r][base_c] = cell_text;
                                 }
                                 // End cell editing when focus is lost (clicked a panel/tab) so global
                                 // shortcuts aren't silently disabled by a stale editing_table_cell.
@@ -3937,6 +4157,11 @@ impl OxidePublisherApp {
                         padding_pt: [2.0_f32; 4],
                         vertical_align: VerticalAlign::Top,
                         is_overset: false,
+                        paragraph_style_id: None,
+                        runs: Vec::new(),
+                        hyphenate: false,
+                        flow_prev: None,
+                        flow_next: None,
                     },
                     ToolKind::Table => ElementPayload::Table {
                         rows: 3,
@@ -3953,6 +4178,8 @@ impl OxidePublisherApp {
                         border_width: 1.0_f32,
                         header_fill: Some([225, 235, 250, 255]),
                         alt_row_fill: Some([248, 250, 254, 255]),
+                        merged_cells: Vec::new(),
+                        cell_formats: Vec::new(),
                     },
                     ToolKind::Rectangle => ElementPayload::Shape {
                         kind: ShapeKind::Rectangle {
@@ -4327,6 +4554,37 @@ impl OxidePublisherApp {
                         }
                     }
 
+                    // 2b. Shift+drag inside the selected table selects a cell range.
+                    if !handled_press && !self.is_crop_mode && ui.input(|i| i.modifiers.shift) {
+                        if let Some(table_id) = self.selected_id {
+                            let table_hit = {
+                                let page = if self.doc.editing_master_page {
+                                    &self.doc.master_page
+                                } else {
+                                    &self.doc.pages[self.doc.active_page_idx]
+                                };
+                                page.elements.get(&table_id).and_then(|elem| {
+                                    table_cell_hit_merged(elem, mouse_doc)
+                                        .map(|(r, c)| (table_id, r, c))
+                                })
+                            };
+                            if let Some((tid, r, c)) = table_hit {
+                                self.table_cell_selection = Some(TableCellSelection {
+                                    table_id: tid,
+                                    anchor_row: r,
+                                    anchor_col: c,
+                                    focus_row: r,
+                                    focus_col: c,
+                                });
+                                self.table_selection_dragging = true;
+                                self.selected_user_guide = None;
+                                self.clear_inline_editors();
+                                self.active_drag = None;
+                                handled_press = true;
+                            }
+                        }
+                    }
+
                     // 3. Element hit test (objects win over guides).
                     if !handled_press {
                         if let Some((id, e_rect, e_rot)) = self.editable_element_at(mouse_doc) {
@@ -4460,7 +4718,7 @@ impl OxidePublisherApp {
                                 ElementPayload::PictureFrame { .. } => DoubleClickTarget::Picture,
                                 ElementPayload::Table { .. } => {
                                     let (r, c) =
-                                        table_cell_at_doc_pt(elem, doc_pos).unwrap_or((0, 0));
+                                        table_cell_hit_merged(elem, doc_pos).unwrap_or((0, 0));
                                     DoubleClickTarget::Table(r, c)
                                 }
                                 ElementPayload::Shape { .. } => DoubleClickTarget::Shape,
@@ -4485,13 +4743,32 @@ impl OxidePublisherApp {
                         self.active_crop_handle = None;
                         match target {
                             DoubleClickTarget::Text => {
+                                // v1.6: resolve the story head so double-clicking a continuation
+                                // frame edits the story's text/runs at its first frame. The clicked
+                                // frame is still selected normally by single-click; only editing
+                                // redirects to the head.
+                                let edit_id = {
+                                    let page = if self.doc.editing_master_page {
+                                        &self.doc.master_page
+                                    } else {
+                                        &self.doc.pages[self.doc.active_page_idx]
+                                    };
+                                    crate::text_story::story_chain(&page.elements, id).0
+                                };
                                 self.snapshot_for_undo();
-                                self.select_single(Some(id));
+                                self.select_single(Some(edit_id));
                                 self.editing_table_cell = None;
                                 self.just_started_table_edit = false;
-                                self.editing_text_id = Some(id);
+                                self.editing_text_id = Some(edit_id);
                                 self.just_started_text_edit = true;
-                                self.notify("Editing Text (Esc to finish)");
+                                self.text_edit_selection = None;
+                                if edit_id != id {
+                                    self.notify(
+                                        "Editing at the story's first frame (Esc to finish)",
+                                    );
+                                } else {
+                                    self.notify("Editing Text (Esc to finish)");
+                                }
                             }
                             DoubleClickTarget::Picture => {
                                 self.clear_inline_editors();
@@ -4503,6 +4780,9 @@ impl OxidePublisherApp {
                                 self.select_single(Some(id));
                                 self.editing_text_id = None;
                                 self.just_started_text_edit = false;
+                                self.text_edit_selection = None;
+                                self.table_cell_selection = None;
+                                self.table_selection_dragging = false;
                                 self.editing_table_cell = Some((id, r, c));
                                 self.just_started_table_edit = true;
                                 self.notify("Editing Table Cell (Tab to next, Esc to finish)");
@@ -4549,9 +4829,35 @@ impl OxidePublisherApp {
                                 }
                             }
                             if ui.input(|i| i.modifiers.shift) {
-                                self.toggle_select_multi(hit_id);
-                                // Keep groups whole: adding adds all editable members, removing removes the group.
-                                self.normalize_group_selection_after_toggle(hit_id);
+                                // Shift-click inside the selected table picks one cell instead of
+                                // toggling the table's membership in a multi-selection.
+                                let cell_hit = if self.selected_id == Some(hit_id) {
+                                    let page = if self.doc.editing_master_page {
+                                        &self.doc.master_page
+                                    } else {
+                                        &self.doc.pages[self.doc.active_page_idx]
+                                    };
+                                    page.elements
+                                        .get(&hit_id)
+                                        .and_then(|elem| table_cell_hit_merged(elem, doc_pos))
+                                } else {
+                                    None
+                                };
+                                if let Some((r, c)) = cell_hit {
+                                    self.table_cell_selection = Some(TableCellSelection {
+                                        table_id: hit_id,
+                                        anchor_row: r,
+                                        anchor_col: c,
+                                        focus_row: r,
+                                        focus_col: c,
+                                    });
+                                    self.table_selection_dragging = false;
+                                    self.selected_user_guide = None;
+                                } else {
+                                    self.toggle_select_multi(hit_id);
+                                    // Keep groups whole: adding adds all editable members, removing removes the group.
+                                    self.normalize_group_selection_after_toggle(hit_id);
+                                }
                             } else {
                                 self.select_single(Some(hit_id));
                             }
@@ -4624,6 +4930,31 @@ impl OxidePublisherApp {
             }
 
             if response.dragged() {
+                // Shift+drag cell range: follow the pointer across the table's merged cells.
+                if self.table_selection_dragging {
+                    if let Some(sel) = self.table_cell_selection {
+                        let cell_hit = {
+                            let page = if self.doc.editing_master_page {
+                                &self.doc.master_page
+                            } else {
+                                &self.doc.pages[self.doc.active_page_idx]
+                            };
+                            page.elements
+                                .get(&sel.table_id)
+                                .and_then(|elem| table_cell_hit_merged(elem, self.mouse_doc_pos))
+                        };
+                        if let Some((r, c)) = cell_hit {
+                            self.table_cell_selection = Some(TableCellSelection {
+                                table_id: sel.table_id,
+                                anchor_row: sel.anchor_row,
+                                anchor_col: sel.anchor_col,
+                                focus_row: r,
+                                focus_col: c,
+                            });
+                        }
+                    }
+                }
+
                 // Dragging guideline
                 if let Some(g_idx) = self.dragging_user_guide {
                     if g_idx < self.doc.user_guides.len() {
@@ -5121,6 +5452,7 @@ impl OxidePublisherApp {
             }
 
             if response.drag_stopped() {
+                self.table_selection_dragging = false;
                 if let Some(m_start) = self.marquee_start.take() {
                     let m_doc = egui::Rect::from_two_pos(m_start, self.mouse_doc_pos);
                     if m_doc.width() > 3.0_f32 || m_doc.height() > 3.0_f32 {
@@ -6326,6 +6658,8 @@ impl OxidePublisherApp {
         self.editing_table_cell = None;
         self.just_started_text_edit = false;
         self.just_started_table_edit = false;
+        // v1.6: an inline-editor selection is only valid while its text editor is active.
+        self.text_edit_selection = None;
     }
 
     /// Keep modal canvas state coherent before painting/interacting:
@@ -6335,7 +6669,7 @@ impl OxidePublisherApp {
     fn reconcile_canvas_state(&mut self) {
         // Inline editors: validate targets against the current page/master.
         {
-            let (text_ok, table_ok) = {
+            let (text_ok, table_ok, selection_ok) = {
                 let page = if self.doc.editing_master_page {
                     &self.doc.master_page
                 } else {
@@ -6358,7 +6692,30 @@ impl OxidePublisherApp {
                             .unwrap_or(false)
                     })
                     .unwrap_or(false);
-                (text_ok, table_ok)
+                // v1.6: a text selection stays valid while its frame is the primary selection,
+                // even after the inline editor ends (so Inspector character-style actions can be
+                // clicked); offsets must still fall on UTF-8 boundaries inside the current text.
+                let selection_ok = match self.text_edit_selection {
+                    Some(sel)
+                        if sel.start < sel.end
+                            && (self.editing_text_id == Some(sel.element_id)
+                                || self.selected_id == Some(sel.element_id)) =>
+                    {
+                        page.elements
+                            .get(&sel.element_id)
+                            .map(|e| match &e.payload {
+                                ElementPayload::TextFrame { text, .. } => {
+                                    sel.end <= text.len()
+                                        && text.is_char_boundary(sel.start)
+                                        && text.is_char_boundary(sel.end)
+                                }
+                                _ => false,
+                            })
+                            .unwrap_or(false)
+                    }
+                    _ => false,
+                };
+                (text_ok, table_ok, selection_ok)
             };
             if !text_ok {
                 self.editing_text_id = None;
@@ -6367,6 +6724,11 @@ impl OxidePublisherApp {
             if !table_ok {
                 self.editing_table_cell = None;
                 self.just_started_table_edit = false;
+            }
+            // Starting a text edit (canvas double-click or an app "insert text" action) always
+            // begins with no active inline selection.
+            if !selection_ok || self.just_started_text_edit {
+                self.text_edit_selection = None;
             }
             if self.editing_text_id.is_some() && self.editing_table_cell.is_some() {
                 let text_matches_selection = self.editing_text_id == self.selected_id;
@@ -7555,6 +7917,52 @@ impl TextMeasurer for EguiTextMeasurer<'_> {
     }
 }
 
+/// egui-backed [`crate::rich_text::RichTextMeasurer`] for the v1.6 rich/threaded layout engine.
+///
+/// The rich engine hands us each span's final (auto-shrink-scaled) style and sums the measured
+/// widths itself, so this adapter resolves the same font family/bold/italic combination that the
+/// rich canvas renderer uses to paint the span, lays out the span on one line at
+/// `style.font_size * zoom` pixels, and converts the pixel advance back to document points.
+/// Measuring at the on-screen size keeps wrap/auto-fit decisions consistent with what is painted,
+/// and egui's galley cache memoizes repeated (text, style) measurements.
+struct EguiRichTextMeasurer<'a> {
+    ctx: &'a egui::Context,
+    valid_font_families: &'a std::collections::HashSet<String>,
+    zoom: f32,
+}
+
+impl crate::rich_text::RichTextMeasurer for EguiRichTextMeasurer<'_> {
+    fn measure(&self, text: &str, style: &TextStyle) -> f32 {
+        if text.is_empty() {
+            return 0.0_f32;
+        }
+        let zoom = if self.zoom.is_finite() {
+            self.zoom.max(0.01_f32)
+        } else {
+            1.0_f32
+        };
+        let pt_size = if style.font_size.is_finite() {
+            style.font_size.max(0.5_f32)
+        } else {
+            12.0_f32
+        };
+        let font_family = resolve_safe_font_family(
+            self.valid_font_families,
+            &style.font_family,
+            style.bold,
+            style.italic,
+        );
+        let font_id = egui::FontId::new((pt_size * zoom).max(0.5_f32), font_family);
+        let pixel_width = self.ctx.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font_id, egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        });
+        pixel_width / zoom
+    }
+}
+
 // ============================================================================
 // 8a. CANVAS CHROME TOKENS (selection, marquee, crop overlay)
 // ============================================================================
@@ -7686,6 +8094,36 @@ impl TextFrameMetrics {
             column_width: input.column_width(),
         }
     }
+
+    /// Left edge of `column` relative to the frame's left edge (points; padding included).
+    fn column_x(&self, column: usize) -> f32 {
+        let col = column.min(self.column_count.saturating_sub(1));
+        self.padding[3] + col as f32 * (self.column_width + self.column_gutter)
+    }
+}
+
+/// Column/padding geometry for one canvas TextFrame, derived from the same sanitized inputs the
+/// shared layout cores use (`text_layout` and `rich_text` share this column formula). Used by the
+/// rich/threaded renderer, column dividers and clips without running the legacy layout.
+fn canvas_frame_metrics(
+    frame_width_pt: f32,
+    frame_height_pt: f32,
+    padding_pt: [f32; 4],
+    columns: usize,
+    column_gutter_pt: f32,
+) -> TextFrameMetrics {
+    let input = text_layout::TextLayoutInput {
+        text: "",
+        frame_width: frame_width_pt,
+        frame_height: frame_height_pt,
+        padding_pt,
+        columns,
+        column_gutter_pt,
+        font_size: 12.0_f32,
+        line_height_factor: 1.0_f32,
+        auto_shrink: false,
+    };
+    TextFrameMetrics::from_input(&input)
 }
 
 /// Result of laying out one canvas text frame with the shared core.
@@ -8055,6 +8493,220 @@ fn paint_text_strikethrough(
     }
 }
 
+/// Per-span line box height (screen pixels) for the rich renderer.
+///
+/// `RichSpan::style` carries the base line-height factor and the span's final font size. Each
+/// span is painted as its own galley, so using the span's own font size (rather than the line's
+/// maximum height) keeps underline/strikethrough aligned with that span's glyphs; glyphs are
+/// top-aligned at `line.y`, matching the rich engine's line-box contract.
+fn rich_span_line_height_px(style: &TextStyle, zoom: f32) -> f32 {
+    let factor = if style.line_height_factor.is_finite() && style.line_height_factor > 0.0_f32 {
+        style.line_height_factor.clamp(0.05_f32, 100.0_f32)
+    } else {
+        1.0_f32
+    };
+    let size = if style.font_size.is_finite() {
+        style.font_size.max(0.5_f32)
+    } else {
+        12.0_f32
+    };
+    ((size * factor).max(0.01_f32)) * zoom.max(0.01_f32)
+}
+
+/// Paint the empty-frame placeholder hint shared by the legacy and rich render paths.
+fn paint_text_placeholder_hint(
+    painter: &egui::Painter,
+    r_screen: egui::Rect,
+    pad_l: f32,
+    pad_t: f32,
+    wrap_width: f32,
+    font_id: egui::FontId,
+    color: egui::Color32,
+) {
+    let mut hint_job = egui::text::LayoutJob::default();
+    hint_job.wrap.max_width = wrap_width;
+    let hint_fmt = egui::TextFormat {
+        font_id,
+        color,
+        italics: true,
+        ..Default::default()
+    };
+    hint_job.append("Type your text content here...", 0.0, hint_fmt);
+    let hint_galley = painter.layout_job(hint_job);
+    let shape = egui::epaint::TextShape::new(
+        egui::pos2(r_screen.left() + pad_l, r_screen.top() + pad_t),
+        hint_galley,
+        color,
+    );
+    painter.add(egui::Shape::Text(shape));
+}
+
+/// Paint the rich-layout lines of one frame.
+///
+/// `RichSpan::x` / `RichLine::y` are final frame-relative points (padding, column, alignment,
+/// justification, vertical alignment and auto-shrink already applied), so each span is drawn
+/// independently at `(span.x, line.y)`. Per-span font family/size/bold/italic/color (with element
+/// opacity), shadow, outline, underline, strikethrough and faux-bold are honored; rotations use
+/// the same `CanvasTextAnchor` math as the legacy path. Unrotated text is clipped to its column
+/// and rotated text is unclipped, matching legacy parity.
+#[allow(clippy::too_many_arguments)]
+fn paint_rich_text_lines(
+    painter: &egui::Painter,
+    elem_op: f32,
+    lines: &[crate::rich_text::RichLine],
+    r_screen: egui::Rect,
+    zoom: f32,
+    rad: f32,
+    center: egui::Pos2,
+    metrics: TextFrameMetrics,
+    valid_font_families: &std::collections::HashSet<String>,
+) {
+    let opacity = elem_op.clamp(0.0_f32, 1.0_f32);
+    let apply_op = |c: [u8; 4]| -> egui::Color32 {
+        let a = ((c[3] as f32) * opacity).round() as u8;
+        egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
+    };
+    let zoom = if zoom.is_finite() {
+        zoom.max(0.01_f32)
+    } else {
+        1.0_f32
+    };
+    let rotated = rad != 0.0_f32;
+    let pad_t_screen = metrics.padding[0] * zoom;
+    let usable_h_screen = metrics.content_height * zoom;
+    let col_w_screen = metrics.column_width * zoom;
+
+    for line in lines {
+        if line.spans.is_empty() {
+            continue;
+        }
+        let column = line.column.min(metrics.column_count.saturating_sub(1));
+        let col_painter = if rotated {
+            painter.clone()
+        } else {
+            let col_left_screen = r_screen.left() + metrics.column_x(column) * zoom;
+            let col_clip = egui::Rect::from_min_size(
+                egui::pos2(col_left_screen - 1.0_f32, r_screen.top() + pad_t_screen),
+                egui::vec2(col_w_screen + 2.0_f32, usable_h_screen),
+            )
+            .intersect(r_screen.expand(1.0_f32));
+            painter.with_clip_rect(col_clip)
+        };
+        let line_top_screen = r_screen.top() + line.y * zoom;
+        for span in &line.spans {
+            if span.text.is_empty() {
+                continue;
+            }
+            let style = &span.style;
+            let span_anchor = egui::pos2(r_screen.left() + span.x * zoom, line_top_screen);
+            let anchor = CanvasTextAnchor::new(span_anchor, rotated, rad, center);
+            let font_family = resolve_safe_font_family(
+                valid_font_families,
+                &style.font_family,
+                style.bold,
+                style.italic,
+            );
+            let font_size_px = (if style.font_size.is_finite() {
+                style.font_size.max(0.5_f32)
+            } else {
+                12.0_f32
+            }) * zoom;
+            let font_id = egui::FontId::new(font_size_px.max(0.5_f32), font_family);
+            let line_height_px = rich_span_line_height_px(style, zoom);
+            // Decorations are drawn manually across the span's laid-out width below, because rich
+            // whitespace spans can be widened by justification.
+            let galley = build_text_line_galley(
+                &col_painter,
+                &span.text,
+                &font_id,
+                line_height_px,
+                style.italic,
+                egui::Stroke::NONE,
+            );
+            let tc = apply_op(style.color);
+            let shadow = if style.shadow.enabled {
+                Some((
+                    egui::vec2(style.shadow.offset_x * zoom, style.shadow.offset_y * zoom),
+                    apply_op(style.shadow.color),
+                ))
+            } else {
+                None
+            };
+            let outline = if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+                Some((
+                    (style.outline_width * zoom).max(0.5_f32),
+                    apply_op(style.outline_color),
+                ))
+            } else {
+                None
+            };
+            let faux_bold = if style.bold
+                && !valid_font_families.contains(&format!("{}-Bold", style.font_family))
+            {
+                Some(egui::vec2(0.6_f32 * zoom, 0.0_f32))
+            } else {
+                None
+            };
+            paint_text_run(
+                &col_painter,
+                anchor,
+                &galley,
+                tc,
+                shadow,
+                outline,
+                faux_bold,
+            );
+
+            if style.underline || style.strikethrough {
+                if let Some(row) = galley.rows.first() {
+                    let underline_y = row
+                        .glyphs
+                        .first()
+                        .map(|glyph| glyph.logical_rect().bottom())
+                        .unwrap_or(line_height_px * 0.9_f32);
+                    let strike_y = row.rect.center().y;
+                    let span_width_px = (span.width * zoom).max(0.0_f32);
+                    if style.underline {
+                        paint_text_underline(
+                            &col_painter,
+                            anchor,
+                            underline_y,
+                            0.0_f32,
+                            span_width_px,
+                            egui::Stroke::new(1.2_f32 * zoom, tc),
+                        );
+                    }
+                    if style.strikethrough {
+                        paint_text_strikethrough(
+                            &col_painter,
+                            anchor,
+                            &[(0.0_f32, span_width_px, strike_y)],
+                            egui::Stroke::new((style.font_size * 0.08_f32 * zoom).max(1.2_f32), tc),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Map a character-index selection (egui cursor indices, in either order and possibly out of
+/// range) to sorted UTF-8 byte offsets on `text`. Indices past the end clamp to `text.len()`.
+fn char_range_to_byte_range(text: &str, start_char: usize, end_char: usize) -> (usize, usize) {
+    let (lo, hi) = if start_char <= end_char {
+        (start_char, end_char)
+    } else {
+        (end_char, start_char)
+    };
+    let byte_at = |char_index: usize| -> usize {
+        text.char_indices()
+            .nth(char_index)
+            .map(|(byte_index, _)| byte_index)
+            .unwrap_or(text.len())
+    };
+    (byte_at(lo), byte_at(hi))
+}
+
 /// Renders a UTC timestamp in ISO-8601 form without pulling in a date crate
 /// (used by the crash telemetry hook).
 fn format_utc_timestamp(unix_secs: u64) -> String {
@@ -8165,6 +8817,24 @@ fn table_cell_at_doc_pt(elem: &LayoutElement, doc_pos: egui::Pos2) -> Option<(us
     Some((click_r.min(rows - 1), click_c.min(cols - 1)))
 }
 
+/// Like [`table_cell_at_doc_pt`], but maps a point inside a merged cell to the merge's top-left
+/// cell. Used for selecting, editing and Shift-drag cell ranges.
+fn table_cell_hit_merged(elem: &LayoutElement, doc_pos: egui::Pos2) -> Option<(usize, usize)> {
+    let (r, c) = table_cell_at_doc_pt(elem, doc_pos)?;
+    if let ElementPayload::Table {
+        rows,
+        cols,
+        merged_cells,
+        ..
+    } = &elem.payload
+    {
+        if let Some(span) = crate::table_ops::cell_span_at(*rows, *cols, merged_cells, r, c) {
+            return Some((span.row, span.col));
+        }
+    }
+    Some((r, c))
+}
+
 #[derive(Clone, Copy)]
 enum DoubleClickTarget {
     Text,
@@ -8241,6 +8911,7 @@ pub fn install_crash_telemetry_hook() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rich_text::RichTextMeasurer;
     use crate::text_layout::TextMeasurer;
 
     fn approx(a: f32, b: f32, eps: f32) -> bool {
@@ -9186,6 +9857,327 @@ mod tests {
     }
 
     #[test]
+    fn inline_editor_char_selection_maps_to_utf8_byte_offsets() {
+        assert_eq!(char_range_to_byte_range("", 0, 0), (0, 0));
+        assert_eq!(char_range_to_byte_range("abcdef", 1, 4), (1, 4));
+        // Egui cursor ends can arrive in either order.
+        assert_eq!(char_range_to_byte_range("abcdef", 4, 1), (1, 4));
+        assert_eq!(char_range_to_byte_range("abcdef", 2, 2), (2, 2));
+        // 'a' 0..1, 'é' 1..3, '😀' 3..7, 'z' 7..8.
+        let unicode = "aé😀z";
+        assert_eq!(char_range_to_byte_range(unicode, 0, 4), (0, 8));
+        assert_eq!(char_range_to_byte_range(unicode, 1, 3), (1, 7));
+        assert_eq!(char_range_to_byte_range(unicode, 3, 1), (1, 7));
+        assert_eq!(char_range_to_byte_range(unicode, 2, 4), (3, 8));
+        // Out-of-range cursor indices clamp to the end instead of panicking.
+        assert_eq!(char_range_to_byte_range(unicode, 0, 99), (0, 8));
+        assert_eq!(char_range_to_byte_range(unicode, 99, 100), (8, 8));
+    }
+
+    #[test]
+    fn inline_editor_runs_follow_edits_and_selection_stays_on_char_boundaries() {
+        // "aé😀z": a=0..1, é=1..3, 😀=3..7, z=7..8. Style the "é😀" run (bytes 1..7).
+        let old_text = "aé😀z";
+        let mut runs = vec![TextStyleRun {
+            start: 1,
+            end: 7,
+            style_id: 3,
+        }];
+
+        // Typing "X" right after "a" (char 1 / byte 1) extends the run to include X, matching the
+        // style-of-character-to-the-right rule of adjust_text_runs_for_edit.
+        let new_text = "aXé😀z"; // a=0, X=1, é=2..4, 😀=4..8, z=8..9
+        crate::model::adjust_text_runs_for_edit(&mut runs, old_text, new_text);
+        assert_eq!(
+            runs,
+            vec![TextStyleRun {
+                start: 1,
+                end: 8,
+                style_id: 3,
+            }]
+        );
+        // A selection over "Xé" (chars 1..3, cursor ends reversed) becomes bytes 1..4.
+        let (start, end) = char_range_to_byte_range(new_text, 3, 1);
+        assert_eq!((start, end), (1, 4));
+        assert!(new_text.is_char_boundary(start) && new_text.is_char_boundary(end));
+        let selection = TextEditSelection {
+            element_id: 42,
+            start,
+            end,
+        };
+        assert_eq!(selection.element_id, 42);
+        assert!(selection.start < selection.end);
+
+        // Deleting the emoji (bytes 3..7 of the original) clips the run to "é" (bytes 1..3) in the
+        // resulting "aéz".
+        let mut runs = vec![TextStyleRun {
+            start: 1,
+            end: 7,
+            style_id: 3,
+        }];
+        let deleted = "aéz";
+        crate::model::adjust_text_runs_for_edit(&mut runs, old_text, deleted);
+        assert_eq!(
+            runs,
+            vec![TextStyleRun {
+                start: 1,
+                end: 3,
+                style_id: 3,
+            }]
+        );
+        assert_eq!(char_range_to_byte_range(deleted, 1, 2), (1, 3));
+    }
+
+    #[test]
+    fn egui_rich_text_measurer_matches_direct_egui_layout_and_scales_with_zoom() {
+        let ctx = egui::Context::default();
+        let families: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let probe = "Rich text 123 – café";
+        let style = TextStyle {
+            font_family: "Segoe UI".to_string(),
+            font_size: 14.0,
+            bold: false,
+            italic: false,
+            ..TextStyle::default()
+        };
+        let mut w_1x = 0.0_f32;
+        let mut w_2x = 0.0_f32;
+        let mut w_empty = -1.0_f32;
+        let mut w_space = 0.0_f32;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let m1 = EguiRichTextMeasurer {
+                ctx,
+                valid_font_families: &families,
+                zoom: 1.0,
+            };
+            let m2 = EguiRichTextMeasurer {
+                ctx,
+                valid_font_families: &families,
+                zoom: 2.0,
+            };
+            w_1x = m1.measure(probe, &style);
+            w_2x = m2.measure(probe, &style);
+            w_empty = m1.measure("", &style);
+            w_space = m1.measure(" ", &style);
+            // Empty valid-font set resolves to egui's proportional family for this style.
+            let direct = ctx.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        probe.to_owned(),
+                        egui::FontId::new(14.0, egui::FontFamily::Proportional),
+                        egui::Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x
+            });
+            assert!(
+                (w_1x - direct).abs() < 1e-3_f32,
+                "adapter {w_1x} vs egui {direct}"
+            );
+            let direct_2x = ctx.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        probe.to_owned(),
+                        egui::FontId::new(28.0, egui::FontFamily::Proportional),
+                        egui::Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x
+            });
+            assert!(
+                (w_2x - direct_2x / 2.0).abs() < 1e-3_f32,
+                "2x adapter {w_2x} vs egui {direct_2x}/2"
+            );
+        });
+        assert_eq!(w_empty, 0.0_f32);
+        assert!(w_space > 0.0_f32 && w_space < w_1x);
+        assert!(w_1x > 50.0_f32);
+        assert!((w_2x - w_1x).abs() < 0.12_f32 * w_1x);
+    }
+
+    #[test]
+    fn canvas_frame_metrics_matches_text_layout_and_rich_column_geometry() {
+        let padding = [4.0_f32, 6.0_f32, 8.0_f32, 10.0_f32];
+        let metrics = canvas_frame_metrics(300.0, 120.0, padding, 3, 12.0);
+        let input = text_layout::TextLayoutInput {
+            text: "",
+            frame_width: 300.0,
+            frame_height: 120.0,
+            padding_pt: padding,
+            columns: 3,
+            column_gutter_pt: 12.0,
+            font_size: 12.0,
+            line_height_factor: 1.0,
+            auto_shrink: false,
+        };
+        let spec = crate::rich_text::FlowFrameSpec {
+            width: 300.0,
+            height: 120.0,
+            padding_pt: padding,
+            columns: 3,
+            column_gutter_pt: 12.0,
+            vertical_align: VerticalAlign::Top,
+            auto_shrink: false,
+            hyphenate: false,
+        };
+        assert_eq!(metrics.column_count, input.resolved_columns());
+        assert_eq!(metrics.column_count, spec.resolved_columns());
+        assert_eq!(metrics.column_count, 3);
+        assert!((metrics.column_width - input.column_width()).abs() < 1e-4_f32);
+        assert!((metrics.column_width - spec.column_width()).abs() < 1e-4_f32);
+        assert!((metrics.column_x(2) - spec.column_x(2)).abs() < 1e-4_f32);
+        assert!((metrics.content_height - input.content_height()).abs() < 1e-4_f32);
+        assert!((metrics.content_height - spec.content_height()).abs() < 1e-4_f32);
+        // Rich span line height honors the base factor and stays finite for degenerate styles.
+        let styled = TextStyle {
+            font_size: 16.0,
+            line_height_factor: 1.5,
+            ..TextStyle::default()
+        };
+        assert!((rich_span_line_height_px(&styled, 2.0) - 48.0_f32).abs() < 1e-3_f32);
+        let degenerate = TextStyle {
+            font_size: f32::NAN,
+            line_height_factor: f32::NAN,
+            ..TextStyle::default()
+        };
+        let height = rich_span_line_height_px(&degenerate, f32::NAN);
+        assert!(height.is_finite() && height > 0.0_f32);
+    }
+
+    #[test]
+    fn rich_story_spans_render_at_the_widths_the_rich_engine_measured() {
+        let ctx = egui::Context::default();
+        // Register the custom semibold family like app startup, so bold spans resolve and paint
+        // without needing system fonts in this headless test.
+        let mut fonts = egui::FontDefinitions::default();
+        if let Some(proportional) = fonts.families.get(&egui::FontFamily::Proportional).cloned() {
+            fonts
+                .families
+                .insert(egui::FontFamily::Name("SegoeSemibold".into()), proportional);
+        }
+        ctx.set_fonts(fonts);
+        let valid_families: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages = vec![DocumentPage::new(1, "Page 1".to_string())];
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: 7,
+            name: "Accent".to_string(),
+            overrides: CharacterStyleOverrides {
+                font_size: Some(20.0),
+                bold: Some(true),
+                italic: Some(true),
+                underline: Some(true),
+                color: Some([200, 40, 40, 255]),
+                ..CharacterStyleOverrides::default()
+            },
+        });
+        let frame = LayoutElement {
+            id: 1,
+            name: "Rich".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 170.0,
+            height: 90.0,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            payload: ElementPayload::TextFrame {
+                text: "Plain styled words wrap nicely".to_string(),
+                style: TextStyle {
+                    font_size: 13.0,
+                    ..TextStyle::default()
+                },
+                columns: 1,
+                column_gutter_pt: 0.0,
+                padding_pt: [3.0; 4],
+                vertical_align: VerticalAlign::Top,
+                is_overset: false,
+                paragraph_style_id: None,
+                runs: vec![TextStyleRun {
+                    start: 6,
+                    end: 12,
+                    style_id: 7,
+                }],
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+            },
+        };
+        let elements: BTreeMap<ElementId, LayoutElement> = BTreeMap::from([(1, frame)]);
+        doc.pages[0].elements = elements.clone();
+        assert!(crate::text_story::renders_with_rich_path(&elements[&1]));
+        let mut plain = elements[&1].clone();
+        if let ElementPayload::TextFrame {
+            runs,
+            hyphenate,
+            flow_prev,
+            flow_next,
+            ..
+        } = &mut plain.payload
+        {
+            runs.clear();
+            *hyphenate = false;
+            *flow_prev = None;
+            *flow_next = None;
+        }
+        assert!(!crate::text_story::renders_with_rich_path(&plain));
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let painter = ui.painter().clone();
+                let zoom = 1.25_f32;
+                let measurer = EguiRichTextMeasurer {
+                    ctx,
+                    valid_font_families: &valid_families,
+                    zoom,
+                };
+                let layout =
+                    crate::text_story::layout_story_for_frame(&doc, &elements, 0, 1, &measurer)
+                        .expect("rich story layout");
+                assert!(!layout.lines.is_empty());
+                assert!(layout.lines.iter().all(|line| !line.spans.is_empty()));
+                let mut styled_spans = 0usize;
+                for line in &layout.lines {
+                    for span in &line.spans {
+                        let style = &span.style;
+                        let family = resolve_safe_font_family(
+                            &valid_families,
+                            &style.font_family,
+                            style.bold,
+                            style.italic,
+                        );
+                        let font_id = egui::FontId::new(style.font_size * zoom, family);
+                        let galley = build_text_line_galley(
+                            &painter,
+                            &span.text,
+                            &font_id,
+                            rich_span_line_height_px(style, zoom),
+                            style.italic,
+                            egui::Stroke::NONE,
+                        );
+                        let rendered_pt = galley.size().x / zoom;
+                        assert!(
+                            (rendered_pt - span.width).abs() <= 0.25_f32,
+                            "span {:?}: rendered {rendered_pt}pt vs engine {}pt",
+                            span.text,
+                            span.width
+                        );
+                        if style.bold && style.font_size > 13.5_f32 {
+                            styled_spans += 1;
+                        }
+                    }
+                }
+                assert!(
+                    styled_spans > 0,
+                    "the character-style run should produce bold, larger spans"
+                );
+            });
+        });
+    }
+
+    #[test]
     fn table_cell_hit_mapping_handles_rotation_and_borders() {
         let make_table = |rotation_deg: f32| LayoutElement {
             id: 1,
@@ -9213,6 +10205,8 @@ mod tests {
                 border_width: 1.0,
                 header_fill: None,
                 alt_row_fill: None,
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
             },
         };
         let table = make_table(0.0);
@@ -9267,6 +10261,11 @@ mod tests {
                 padding_pt: [0.0; 4],
                 vertical_align: VerticalAlign::Top,
                 is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
             },
         };
         assert!(table_cell_at_doc_pt(&text, egui::pos2(5.0, 5.0)).is_none());
@@ -9467,6 +10466,8 @@ mod tests {
             border_width: 1.0,
             header_fill: None,
             alt_row_fill: None,
+            merged_cells: Vec::new(),
+            cell_formats: Vec::new(),
         };
         elements.insert(4, table);
 
