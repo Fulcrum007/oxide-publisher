@@ -84,6 +84,11 @@ pub const MAX_TEXT_STYLES: usize = 128;
 pub const MAX_CHARACTER_STYLES: usize = 64;
 /// Maximum length (in characters) of a named text/character style's name.
 pub const MAX_TEXT_STYLE_NAME_CHARS: usize = 128;
+/// Preferred height (points) of the independent paragraph frame created by
+/// `Insert Next-Style Paragraph`; clamped to the page's content height.
+pub const NEXT_STYLE_PARAGRAPH_HEIGHT_PT: f32 = 96.0;
+/// Vertical gap (points) between the story's last frame and the new next-style paragraph frame.
+pub const NEXT_STYLE_PARAGRAPH_GAP_PT: f32 = 12.0;
 
 // ---------------------------------------------------------------------------
 // Small clamping / default helpers shared by repair, validation and layout.
@@ -628,6 +633,14 @@ fn overlay_text_style(
 /// **effective resolved snapshot** (kept up to date by the model, so every layout/rendering
 /// consumer can keep reading it unchanged) and `overrides` records which fields come from this
 /// style rather than the parent. Standalone styles have `based_on == None` and clear `overrides`.
+///
+/// `next_style_id` is the optional **Next style** definition used by the
+/// `Insert Next-Style Paragraph` command: after a frame linked to this style, the command creates a
+/// new independent text frame (not an in-frame paragraph) with the next style. It is a
+/// style-definition property and is deliberately not part of [`TextStyle`] or inherited through
+/// `based_on`; `None` (and a dangling reference repaired to `None`) means "use the same style".
+/// This app has no per-paragraph style model, so Enter/next-paragraph application inside a single
+/// frame is not supported.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DocumentTextStyle {
@@ -642,6 +655,11 @@ pub struct DocumentTextStyle {
     /// Fields inherited from `based_on`'s effective style vs overridden by this style.
     #[serde(default)]
     pub overrides: TextStyleOverrides,
+    /// Optional next paragraph style used by the Insert Next-Style Paragraph command. Must name an
+    /// existing paragraph style (self is allowed, e.g. Body → Body); missing references are
+    /// cleared by repair. It is not inherited through `based_on` and is not a `TextStyle` field.
+    #[serde(default)]
+    pub next_style_id: Option<u64>,
 }
 
 impl Default for DocumentTextStyle {
@@ -652,6 +670,7 @@ impl Default for DocumentTextStyle {
             style: TextStyle::default(),
             based_on: None,
             overrides: TextStyleOverrides::default(),
+            next_style_id: None,
         }
     }
 }
@@ -678,6 +697,8 @@ pub enum TextStyleManagerError {
     BaseNotFound,
     /// The requested based-on parent would create a cycle (itself or a descendant).
     BaseCycle,
+    /// The requested next paragraph style does not exist.
+    NextStyleNotFound,
 }
 
 impl TextStyleManagerError {
@@ -702,6 +723,7 @@ impl TextStyleManagerError {
             Self::BaseCycle => {
                 "A paragraph style cannot be based on itself or one of its descendants.".to_string()
             }
+            Self::NextStyleNotFound => "Next paragraph style not found.".to_string(),
         }
     }
 }
@@ -746,6 +768,33 @@ impl TextStyleDefinitionUpdate {
     pub fn is_noop(&self) -> bool {
         !self.definition_changed && self.frames_changed == 0
     }
+}
+
+/// Result of [`PublisherDocument::insert_next_style_paragraph_after_frame`].
+///
+/// The command appends an **independent** text frame (no flow links) after the selected frame's
+/// story, using the story head's paragraph style's Next style (or the same style when Next style
+/// is unset/unresolvable). The frame is not a paragraph inside the story.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextStyleParagraphInsertion {
+    /// ID of the newly created independent text frame.
+    pub new_frame_id: ElementId,
+    /// ID of the story's last frame before the insertion (the geometry/placement anchor).
+    pub previous_last_frame_id: ElementId,
+    /// ID of the story head whose paragraph style selected the next style.
+    pub head_frame_id: ElementId,
+    /// Page index (after any new page insertion) where the new frame was placed.
+    pub page_index: usize,
+    /// True when the placement required inserting a new page after the story's page.
+    pub created_page: bool,
+    /// Paragraph style linked on the story head.
+    pub selected_style_id: u64,
+    /// Paragraph style linked on the new frame (the Next style, or the selected style fallback).
+    pub paragraph_style_id: u64,
+    /// Name of the paragraph style linked on the new frame.
+    pub style_name: String,
+    /// True when a valid `next_style_id` was used; false when the same style was reused.
+    pub used_next_style: bool,
 }
 
 /// Partial character formatting overrides applied on top of a text frame's base [`TextStyle`].
@@ -3191,6 +3240,7 @@ impl PublisherDocument {
             style: clean_style,
             based_on: None,
             overrides: TextStyleOverrides::default(),
+            next_style_id: None,
         });
         id
     }
@@ -3233,6 +3283,19 @@ impl PublisherDocument {
                 candidate.id != id && self.text_style_can_be_based_on(id, candidate.id)
             })
             .map(|candidate| (candidate.id, candidate.name.clone()))
+            .collect()
+    }
+
+    /// Every paragraph style in stored order as a `(id, name)` candidate for the **Next style**
+    /// chooser. Unlike based-on parents, the style itself is listed (a self-reference such as
+    /// Body → Body is allowed). Empty when `id` is not a stored style.
+    pub fn text_style_next_style_candidates(&self, id: u64) -> Vec<(u64, String)> {
+        if self.text_style_by_id(id).is_none() {
+            return Vec::new();
+        }
+        self.text_styles
+            .iter()
+            .map(|style| (style.id, style.name.clone()))
             .collect()
     }
 
@@ -3455,6 +3518,67 @@ impl PublisherDocument {
         self.apply_text_style_update(id, style, based_on, true)
     }
 
+    /// Replace the effective definition, based-on parent and **Next style** reference of style
+    /// `id` in one transaction. `next_style_id` must be `None` or name an existing paragraph style
+    /// (the style itself is allowed); an unknown target returns
+    /// [`TextStyleManagerError::NextStyleNotFound`] without changing the document. A changed next
+    /// reference sets `definition_changed` but does not refresh any frame, because Next style is a
+    /// style-definition property that is not stored on frames and not inherited through `based_on`.
+    /// Everything else follows [`Self::update_text_style_definition_with_based_on`].
+    pub fn update_text_style_definition_with_based_on_and_next_style(
+        &mut self,
+        id: u64,
+        style: &TextStyle,
+        based_on: Option<u64>,
+        next_style_id: Option<u64>,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        if let Some(next_id) = next_style_id {
+            if self.text_style_by_id(next_id).is_none() {
+                return Err(TextStyleManagerError::NextStyleNotFound);
+            }
+        }
+        let previous_next_style_id = self
+            .text_style_by_id(id)
+            .ok_or(TextStyleManagerError::NotFound)?
+            .next_style_id;
+        let mut report = self.apply_text_style_update(id, style, based_on, true)?;
+        if previous_next_style_id != next_style_id {
+            if let Some(stored) = self.text_styles.iter_mut().find(|item| item.id == id) {
+                stored.next_style_id = next_style_id;
+            }
+            report.definition_changed = true;
+        }
+        Ok(report)
+    }
+
+    /// Change only the **Next style** reference of paragraph style `id` (`None` clears it). The
+    /// target must be `None` or an existing paragraph style (self is allowed). The style's own
+    /// effective `TextStyle`, based-on parent, override mask, descendants and linked frames are
+    /// untouched. Returns `definition_changed == false` (a no-op) when the reference is unchanged.
+    pub fn set_text_style_next_style(
+        &mut self,
+        id: u64,
+        next_style_id: Option<u64>,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let Some(position) = self.text_styles.iter().position(|item| item.id == id) else {
+            return Err(TextStyleManagerError::NotFound);
+        };
+        if let Some(next_id) = next_style_id {
+            if self.text_style_by_id(next_id).is_none() {
+                return Err(TextStyleManagerError::NextStyleNotFound);
+            }
+        }
+        if self.text_styles[position].next_style_id == next_style_id {
+            return Ok(TextStyleDefinitionUpdate::default());
+        }
+        self.text_styles[position].next_style_id = next_style_id;
+        Ok(TextStyleDefinitionUpdate {
+            linked_frames: 0,
+            frames_changed: 0,
+            definition_changed: true,
+        })
+    }
+
     /// Shared implementation for style definition updates. `refresh_linked_frames` is false only
     /// for `upsert_text_style`, which preserves its historical "definition only" side effects while
     /// still re-resolving descendants so inheritance stays consistent.
@@ -3496,12 +3620,21 @@ impl PublisherDocument {
             None => clean_style,
         };
         let before = &self.text_styles[position];
+        // Keep the next-style invariant on every definition update as well: a dangling next
+        // reference (only possible in corrupted in-memory data) is cleared instead of carried
+        // forward. Next style is not inherited, so descendants are not affected.
+        let next_style_valid = before
+            .next_style_id
+            .is_none_or(|next_id| self.text_style_by_id(next_id).is_some());
         let mut definition_changed = before.based_on != based_on
             || before.overrides != overrides
-            || before.style != effective_style;
+            || before.style != effective_style
+            || !next_style_valid;
+        let next_style_id = before.next_style_id.filter(|_| next_style_valid);
         self.text_styles[position].style = effective_style;
         self.text_styles[position].based_on = based_on;
         self.text_styles[position].overrides = overrides;
+        self.text_styles[position].next_style_id = next_style_id;
 
         let (descendants, changed_descendants) = self.propagate_text_style_children(id);
         if !changed_descendants.is_empty() {
@@ -3549,6 +3682,10 @@ impl PublisherDocument {
         };
         let source_name = source.name.clone();
         let mut style = source.style.clone();
+        // Next style is a style-definition property, not part of the TextStyle snapshot. The copy
+        // keeps the source's reference as-is (including a self-reference, which then points at the
+        // source style because the duplicate gets a fresh ID). It is not remapped.
+        let next_style_id = source.next_style_id;
         if self.text_styles.len() >= MAX_TEXT_STYLES {
             return Err(TextStyleManagerError::StyleLimitReached);
         }
@@ -3573,6 +3710,7 @@ impl PublisherDocument {
             style,
             based_on: None,
             overrides: TextStyleOverrides::default(),
+            next_style_id,
         });
         Ok(new_id)
     }
@@ -3670,6 +3808,9 @@ impl PublisherDocument {
         };
         self.text_styles.remove(pos);
         for style in &mut self.text_styles {
+            if style.next_style_id == Some(id) {
+                style.next_style_id = None;
+            }
             if style.based_on == Some(id) {
                 style.based_on = None;
                 style.overrides = TextStyleOverrides::default();
@@ -3692,6 +3833,286 @@ impl PublisherDocument {
             }
         }
         true
+    }
+
+    /// Insert a new independent paragraph text frame after the story containing `frame_id`, using
+    /// the story head's paragraph style's **Next style**.
+    ///
+    /// * `frame_id` must be a text frame on a normal page. Master-page frames, and stories that
+    ///   include a master-page frame, are refused. The story head must be linked to an existing
+    ///   paragraph style.
+    /// * The new frame is placed below the story's last frame (below its rotated bounding box)
+    ///   with [`NEXT_STYLE_PARAGRAPH_GAP_PT`]. Geometry (x/width), columns, gutter, padding,
+    ///   vertical alignment, hyphenation, first-line indent, opacity and layer are copied from the
+    ///   story's last frame. Rotation is reset to 0, `auto_size` to [`TextAutoSize::Fixed`],
+    ///   `artistic` to false and `text_wrap` to the default (None), so the new frame never becomes a
+    ///   wrap obstacle that changes the layout of existing text. The frame has empty text, no runs
+    ///   and no `flow_prev`/`flow_next` links.
+    /// * The new frame's height is [`NEXT_STYLE_PARAGRAPH_HEIGHT_PT`] clamped to the page content
+    ///   height. If it does not fit above the bottom margin, one new page is inserted immediately
+    ///   after the story's page (the normal page-mutation path: fresh page ID, section list
+    ///   normalized) and the frame is placed at the top of that page. At most one page is created.
+    /// * A valid `next_style_id` selects the target style; `None` or a dangling reference reuses
+    ///   the selected style. The new frame's style snapshot is the target style's stored effective
+    ///   [`TextStyle`] and its `paragraph_style_id` is the target style's ID.
+    pub fn insert_next_style_paragraph_after_frame(
+        &mut self,
+        frame_id: ElementId,
+    ) -> Result<NextStyleParagraphInsertion, String> {
+        // Resolve everything on immutable data first so a refused command never mutates the
+        // document (callers can wrap this in one undo snapshot / transaction).
+        let (
+            head_id,
+            last_id,
+            last_page_index,
+            template,
+            selected_style_id,
+            target_style_id,
+            style_name,
+            target_style,
+            used_next_style,
+        ) = {
+            let location = |id: ElementId| -> Option<(Option<usize>, &LayoutElement)> {
+                for (idx, page) in self.pages.iter().enumerate() {
+                    if let Some(elem) = page.elements.get(&id) {
+                        return Some((Some(idx), elem));
+                    }
+                }
+                self.master_page.elements.get(&id).map(|elem| (None, elem))
+            };
+            let Some((selected_page, selected)) = location(frame_id) else {
+                return Err("The selected text frame no longer exists.".to_string());
+            };
+            if selected_page.is_none() {
+                return Err(
+                    "Insert Next-Style Paragraph is not available for master-page text frames."
+                        .to_string(),
+                );
+            }
+            if !matches!(selected.payload, ElementPayload::TextFrame { .. }) {
+                return Err("Insert Next-Style Paragraph requires a text frame.".to_string());
+            }
+
+            // Walk backwards to the story head through both normal pages and the master page so a
+            // story that crosses the page/master boundary is detected and refused.
+            let mut head_id = frame_id;
+            let mut seen: HashSet<ElementId> = HashSet::from([head_id]);
+            while let Some(ElementPayload::TextFrame {
+                flow_prev: Some(prev),
+                ..
+            }) = location(head_id).map(|(_, elem)| &elem.payload)
+            {
+                let prev = *prev;
+                if !seen.insert(prev) {
+                    break;
+                }
+                let Some((prev_page, prev_elem)) = location(prev) else {
+                    break;
+                };
+                if prev_page.is_none() {
+                    return Err(
+                        "Insert Next-Style Paragraph is not available for stories that include a master-page text frame."
+                            .to_string(),
+                    );
+                }
+                if !matches!(prev_elem.payload, ElementPayload::TextFrame { .. }) {
+                    break;
+                }
+                head_id = prev;
+            }
+
+            // Walk forward to the story tail. A master-page frame, a cycle or a non-text frame is
+            // refused; a missing continuation target is treated as the end of the story.
+            let mut chain: Vec<ElementId> = vec![head_id];
+            let mut seen_forward: HashSet<ElementId> = HashSet::from([head_id]);
+            let mut cursor = head_id;
+            loop {
+                let next = match location(cursor).map(|(_, elem)| &elem.payload) {
+                    Some(ElementPayload::TextFrame { flow_next, .. }) => *flow_next,
+                    _ => None,
+                };
+                let Some(next) = next else {
+                    break;
+                };
+                if !seen_forward.insert(next) {
+                    return Err(
+                        "The story's flow links form a cycle; repair or unlink the story first."
+                            .to_string(),
+                    );
+                }
+                match location(next) {
+                    Some((Some(_), elem))
+                        if matches!(elem.payload, ElementPayload::TextFrame { .. }) =>
+                    {
+                        chain.push(next);
+                        cursor = next;
+                    }
+                    Some((None, _)) => {
+                        return Err(
+                            "Insert Next-Style Paragraph is not available for stories that include a master-page text frame."
+                                .to_string(),
+                        );
+                    }
+                    _ => break,
+                }
+            }
+            let Some(&last_id) = chain.last() else {
+                return Err("The story's last text frame could not be resolved.".to_string());
+            };
+            let Some((Some(last_page_index), last_frame)) = location(last_id) else {
+                return Err("The story's last text frame is not on a normal page.".to_string());
+            };
+            let Some((_, head_frame)) = location(head_id) else {
+                return Err("The story head could not be resolved.".to_string());
+            };
+            let ElementPayload::TextFrame {
+                paragraph_style_id, ..
+            } = &head_frame.payload
+            else {
+                return Err("The story head is not a text frame.".to_string());
+            };
+            let Some(selected_style_id) = *paragraph_style_id else {
+                return Err(
+                    "The selected frame's story is not linked to a paragraph style; apply a paragraph style first."
+                        .to_string(),
+                );
+            };
+            let Some(selected_style) = self.text_style_by_id(selected_style_id) else {
+                return Err(
+                    "The story's paragraph style no longer exists; apply a paragraph style first."
+                        .to_string(),
+                );
+            };
+            let (target_style_id, used_next_style) = match selected_style.next_style_id {
+                Some(next_id) if self.text_style_by_id(next_id).is_some() => (next_id, true),
+                _ => (selected_style_id, false),
+            };
+            let Some(target_style) = self.text_style_by_id(target_style_id) else {
+                return Err("The target paragraph style no longer exists.".to_string());
+            };
+            (
+                head_id,
+                last_id,
+                last_page_index,
+                last_frame.clone(),
+                selected_style_id,
+                target_style.id,
+                target_style.name.clone(),
+                target_style.style.clone(),
+                used_next_style,
+            )
+        };
+
+        let page_dim = self.format.dimensions_pt();
+        let content_top = self.margins.top.max(0.0);
+        let content_bottom = (page_dim.y - self.margins.bottom).max(content_top);
+        let content_height = (content_bottom - content_top).max(1.0);
+        let new_height = NEXT_STYLE_PARAGRAPH_HEIGHT_PT.min(content_height);
+        let candidate_y = template.rotated_aabb().bottom() + NEXT_STYLE_PARAGRAPH_GAP_PT;
+        let created_page = candidate_y + new_height > content_bottom + 0.001_f32;
+
+        let new_page_id = if created_page {
+            if self.pages.len() >= MAX_DOCUMENT_PAGES {
+                return Err(
+                    "Cannot add another page: the document page limit was reached.".to_string(),
+                );
+            }
+            let max_page_id = self.pages.iter().map(|page| page.id).max().unwrap_or(0);
+            Some(
+                max_page_id
+                    .checked_add(1)
+                    .filter(|id| *id < u64::MAX)
+                    .ok_or_else(|| "Cannot add a page: page ID space is exhausted.".to_string())?,
+            )
+        } else {
+            None
+        };
+
+        let max_element_id = self
+            .pages
+            .iter()
+            .chain(std::iter::once(&self.master_page))
+            .flat_map(|page| page.elements.keys().copied())
+            .max()
+            .unwrap_or(0);
+        let new_frame_id = self.next_element_id.max(max_element_id.saturating_add(1));
+        if new_frame_id == 0 {
+            return Err("Cannot add a paragraph frame: element ID space is exhausted.".to_string());
+        }
+        let Some(next_element_id) = new_frame_id.checked_add(1).filter(|id| *id < u64::MAX) else {
+            return Err("Cannot add a paragraph frame: element ID space is exhausted.".to_string());
+        };
+
+        // All fallible checks are done; mutate the document now.
+        let (target_page_index, y) = if created_page {
+            let insert_index = last_page_index + 1;
+            let page_id = new_page_id.expect("page ID allocated above");
+            self.pages.insert(
+                insert_index,
+                DocumentPage::new(page_id, format!("Page {}", insert_index + 1)),
+            );
+            // Keep the stored active page pointing at the same page content.
+            if self.active_page_idx >= insert_index {
+                self.active_page_idx += 1;
+            }
+            self.normalize_sections();
+            (insert_index, content_top)
+        } else {
+            (last_page_index, candidate_y)
+        };
+
+        let mut new_frame = template;
+        new_frame.id = new_frame_id;
+        new_frame.name = format!("{} #{}", style_name, new_frame_id);
+        new_frame.y = y;
+        new_frame.height = new_height;
+        new_frame.rotation_deg = 0.0_f32;
+        new_frame.locked = false;
+        new_frame.visible = true;
+        // Reset wrap so the invisible-at-first empty frame cannot change wrapping/layout of other
+        // text on the page (Requirement: existing text layout is not changed unless the command is
+        // used, and even then only new content is added).
+        new_frame.text_wrap = TextWrapSettings::default();
+        if let ElementPayload::TextFrame {
+            text,
+            runs,
+            style,
+            paragraph_style_id,
+            flow_prev,
+            flow_next,
+            is_overset,
+            artistic,
+            auto_size,
+            ..
+        } = &mut new_frame.payload
+        {
+            text.clear();
+            runs.clear();
+            *style = target_style;
+            *paragraph_style_id = Some(target_style_id);
+            *flow_prev = None;
+            *flow_next = None;
+            *is_overset = false;
+            *artistic = false;
+            *auto_size = TextAutoSize::Fixed;
+        } else {
+            unreachable!("the story's last frame was verified as a text frame above");
+        }
+        self.next_element_id = next_element_id;
+        self.pages[target_page_index]
+            .elements
+            .insert(new_frame_id, new_frame);
+        Ok(NextStyleParagraphInsertion {
+            new_frame_id,
+            previous_last_frame_id: last_id,
+            head_frame_id: head_id,
+            page_index: target_page_index,
+            created_page,
+            selected_style_id,
+            paragraph_style_id: target_style_id,
+            style_name,
+            used_next_style,
+        })
     }
 
     /// Look up a named text style by ID (returns the full `DocumentTextStyle`: id, name, style).
@@ -4463,6 +4884,12 @@ impl PublisherDocument {
         }
         let valid_ids: HashSet<u64> = self.text_styles.iter().map(|style| style.id).collect();
         for style in &mut self.text_styles {
+            if style
+                .next_style_id
+                .is_some_and(|next_id| !valid_ids.contains(&next_id))
+            {
+                style.next_style_id = None;
+            }
             match style.based_on {
                 Some(parent_id) if parent_id != style.id && valid_ids.contains(&parent_id) => {}
                 _ => {
@@ -4961,6 +5388,14 @@ impl PublisherDocument {
         // equal to the parent/override overlay (so reopening/saving never silently changes it).
         for (idx, text_style) in self.text_styles.iter().enumerate() {
             let context = format!("Text style #{} ('{}')", idx + 1, text_style.name);
+            if let Some(next_id) = text_style.next_style_id {
+                if !text_style_ids.contains(&next_id) {
+                    return Err(format!(
+                        "{}: next_style_id references missing text style ID {}.",
+                        context, next_id
+                    ));
+                }
+            }
             match text_style.based_on {
                 Some(parent_id) => {
                     if parent_id == text_style.id {
@@ -14028,6 +14463,7 @@ mod tests {
                 font_size: true,
                 ..Default::default()
             },
+            next_style_id: None,
         }];
         doc.repair_loaded_document().unwrap();
         let orphan = doc.text_style_by_id(1).unwrap();
@@ -14047,6 +14483,7 @@ mod tests {
                 bold: true,
                 ..Default::default()
             },
+            next_style_id: None,
         }];
         doc.repair_loaded_document().unwrap();
         let stored = doc.text_style_by_id(1).unwrap();
@@ -14073,6 +14510,7 @@ mod tests {
                 style: style_a.clone(),
                 based_on: Some(2),
                 overrides: TextStyleOverrides::overrides_from(&style_b, &style_a),
+                next_style_id: None,
             },
             DocumentTextStyle {
                 id: 2,
@@ -14080,6 +14518,7 @@ mod tests {
                 style: style_b.clone(),
                 based_on: Some(1),
                 overrides: TextStyleOverrides::overrides_from(&style_a, &style_b),
+                next_style_id: None,
             },
         ];
         doc.repair_loaded_document().unwrap();
@@ -14121,6 +14560,7 @@ mod tests {
                     font_size: true,
                     ..Default::default()
                 },
+                next_style_id: None,
             },
         ];
         doc.repair_loaded_document().unwrap();
@@ -14149,6 +14589,7 @@ mod tests {
                 bold: true,
                 ..Default::default()
             },
+            next_style_id: None,
         }];
         doc.repair_loaded_document().unwrap();
         assert_eq!(
@@ -14219,6 +14660,7 @@ mod tests {
                 bold: true,
                 ..Default::default()
             },
+            next_style_id: None,
         }];
         let err = doc.validate_for_save().unwrap_err();
         assert!(err.contains("standalone styles"), "{err}");
@@ -14241,6 +14683,7 @@ mod tests {
                 style: TextStyle::default(),
                 based_on: Some(1),
                 overrides: TextStyleOverrides::default(),
+                next_style_id: None,
             },
         ];
         let err = doc.validate_for_save().unwrap_err();
@@ -18307,6 +18750,559 @@ mod tests {
         };
         assert_eq!(style.space_before_pt, 0.0);
         assert_eq!(style.space_after_pt, MAX_TEXT_PARAGRAPH_SPACE_PT);
+    }
+
+    #[test]
+    fn text_style_next_style_serde_validation_and_repair() {
+        let mut doc = blank_doc();
+        let body = doc.upsert_text_style("Body", &TextStyle::default());
+        let heading = doc.upsert_text_style(
+            "Heading",
+            &TextStyle {
+                font_size: 24.0,
+                ..Default::default()
+            },
+        );
+        let report = doc.set_text_style_next_style(heading, Some(body)).unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(report.linked_frames, 0);
+        assert!(!report.is_noop());
+        assert_eq!(
+            doc.text_style_by_id(heading).unwrap().next_style_id,
+            Some(body)
+        );
+        // Repeating the same next style is a no-op.
+        let report = doc.set_text_style_next_style(heading, Some(body)).unwrap();
+        assert!(!report.definition_changed);
+        assert!(report.is_noop());
+        // Unknown targets and missing styles are refused without changing the style list.
+        let baseline = serde_json::to_value(&doc.text_styles).unwrap();
+        assert_eq!(
+            doc.set_text_style_next_style(heading, Some(9_999))
+                .unwrap_err(),
+            TextStyleManagerError::NextStyleNotFound
+        );
+        assert_eq!(
+            doc.set_text_style_next_style(9_999, None).unwrap_err(),
+            TextStyleManagerError::NotFound
+        );
+        assert_eq!(serde_json::to_value(&doc.text_styles).unwrap(), baseline);
+        // A self-reference is allowed (e.g. Body -> Body).
+        assert!(
+            doc.set_text_style_next_style(body, Some(body))
+                .unwrap()
+                .definition_changed
+        );
+
+        // The field is serialized and old files without it load None.
+        let value = serde_json::to_value(doc.text_style_by_id(heading).unwrap()).unwrap();
+        assert_eq!(value["next_style_id"], serde_json::json!(body));
+        let legacy: DocumentTextStyle =
+            serde_json::from_str(r#"{"id": 1, "name": "Legacy"}"#).unwrap();
+        assert_eq!(legacy.next_style_id, None);
+        assert_eq!(legacy.based_on, None);
+
+        // Full JSON roundtrip + repair keeps valid/self references.
+        let doc_json = serde_json::to_string(&doc).unwrap();
+        let mut loaded: PublisherDocument = serde_json::from_str(&doc_json).unwrap();
+        loaded.repair_loaded_document().unwrap();
+        assert_eq!(
+            loaded.text_style_by_id(heading).unwrap().next_style_id,
+            Some(body)
+        );
+        assert_eq!(
+            loaded.text_style_by_id(body).unwrap().next_style_id,
+            Some(body)
+        );
+        assert!(loaded.validate_for_save().is_ok());
+
+        // A dangling reference fails save validation and is cleared by repair; valid and self
+        // references survive, and repair is idempotent.
+        let mut doc = blank_doc();
+        let body = doc.upsert_text_style("Body", &TextStyle::default());
+        let heading = doc.upsert_text_style("Heading", &TextStyle::default());
+        doc.text_styles
+            .iter_mut()
+            .find(|style| style.id == heading)
+            .unwrap()
+            .next_style_id = Some(4_242);
+        doc.text_styles
+            .iter_mut()
+            .find(|style| style.id == body)
+            .unwrap()
+            .next_style_id = Some(body);
+        let err = doc.validate_for_save().unwrap_err();
+        assert!(err.contains("next_style_id"), "{err}");
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(doc.text_style_by_id(heading).unwrap().next_style_id, None);
+        assert_eq!(
+            doc.text_style_by_id(body).unwrap().next_style_id,
+            Some(body)
+        );
+        assert!(doc.validate_for_save().is_ok());
+        let normalized = serde_json::to_value(&doc.text_styles).unwrap();
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(serde_json::to_value(&doc.text_styles).unwrap(), normalized);
+
+        // The shared definition-update ("apply") path also clears a dangling next reference
+        // instead of carrying it forward, and reports the change.
+        let mut doc = blank_doc();
+        doc.upsert_text_style("Body", &TextStyle::default());
+        let heading = doc.upsert_text_style("Heading", &TextStyle::default());
+        doc.text_styles
+            .iter_mut()
+            .find(|style| style.id == heading)
+            .unwrap()
+            .next_style_id = Some(12_345);
+        let look = doc.text_style_by_id(heading).unwrap().style.clone();
+        let report = doc.update_text_style_definition(heading, &look).unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(doc.text_style_by_id(heading).unwrap().next_style_id, None);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn text_style_next_style_not_inherited_preserved_deleted_and_duplicated() {
+        let mut doc = blank_doc();
+        let base = doc.upsert_text_style(
+            "Base",
+            &TextStyle {
+                font_size: 12.0,
+                ..Default::default()
+            },
+        );
+        let child = doc.upsert_text_style(
+            "Child",
+            &TextStyle {
+                font_size: 20.0,
+                bold: true,
+                ..Default::default()
+            },
+        );
+        // Make Child a based-on child of Base and give Base a next style.
+        doc.set_text_style_based_on(child, Some(base)).unwrap();
+        doc.set_text_style_next_style(base, Some(child)).unwrap();
+        // Next style is a style-definition property, not a TextStyle field: a based-on child never
+        // inherits it, even when the parent changes later.
+        assert_eq!(doc.text_style_by_id(child).unwrap().next_style_id, None);
+        doc.update_text_style_definition(
+            base,
+            &TextStyle {
+                font_size: 14.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.text_style_by_id(child).unwrap().next_style_id, None);
+        // The combined definition/based-on/next update changes the next reference in one report
+        // and rejects a missing target without mutating.
+        let child_look = doc.text_style_by_id(child).unwrap().style.clone();
+        let baseline = serde_json::to_value(&doc.text_styles).unwrap();
+        assert_eq!(
+            doc.update_text_style_definition_with_based_on_and_next_style(
+                child,
+                &child_look,
+                Some(base),
+                Some(9_999),
+            )
+            .unwrap_err(),
+            TextStyleManagerError::NextStyleNotFound
+        );
+        assert_eq!(serde_json::to_value(&doc.text_styles).unwrap(), baseline);
+        let report = doc
+            .update_text_style_definition_with_based_on_and_next_style(
+                child,
+                &child_look,
+                Some(base),
+                Some(child),
+            )
+            .unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(
+            doc.text_style_by_id(child).unwrap().next_style_id,
+            Some(child)
+        );
+        assert_eq!(doc.text_style_by_id(child).unwrap().based_on, Some(base));
+
+        // Changing the based-on parent and editing the effective style both preserve the child's
+        // own next reference; a same-name upsert updates in place and also preserves it.
+        doc.set_text_style_based_on(child, None).unwrap();
+        assert_eq!(
+            doc.text_style_by_id(child).unwrap().next_style_id,
+            Some(child)
+        );
+        doc.update_text_style_definition(
+            child,
+            &TextStyle {
+                font_size: 18.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            doc.text_style_by_id(child).unwrap().next_style_id,
+            Some(child)
+        );
+        doc.upsert_text_style("Child", &TextStyle::default());
+        assert_eq!(
+            doc.text_style_by_id(child).unwrap().next_style_id,
+            Some(child)
+        );
+
+        // Duplicate copies the next reference as-is (not remapped) and remains standalone.
+        let copy = doc.duplicate_text_style(child).unwrap();
+        assert_eq!(
+            doc.text_style_by_id(copy).unwrap().next_style_id,
+            Some(child),
+            "a child self-reference in the duplicate still points at the original style"
+        );
+        assert_eq!(doc.text_style_by_id(copy).unwrap().based_on, None);
+        let base_copy = doc.duplicate_text_style(base).unwrap();
+        assert_eq!(
+            doc.text_style_by_id(base_copy).unwrap().next_style_id,
+            Some(child)
+        );
+
+        // Delete removes every reference to the deleted style (other styles keep their look).
+        assert!(doc.delete_text_style(child));
+        assert_eq!(doc.text_style_by_id(base).unwrap().next_style_id, None);
+        assert_eq!(doc.text_style_by_id(copy).unwrap().next_style_id, None);
+        assert_eq!(doc.text_style_by_id(base_copy).unwrap().next_style_id, None);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn next_style_paragraph_command_creates_independent_next_style_frame() {
+        let mut doc = blank_doc();
+        let heading_style = TextStyle {
+            font_family: "Georgia".to_string(),
+            font_size: 24.0,
+            bold: true,
+            ..Default::default()
+        };
+        let body_style = TextStyle {
+            font_family: "Arial".to_string(),
+            font_size: 12.0,
+            ..Default::default()
+        };
+        let heading = doc.upsert_text_style("Heading", &heading_style);
+        let body = doc.upsert_text_style("Body", &body_style);
+        doc.set_text_style_next_style(heading, Some(body)).unwrap();
+        let mut frame = text_element(1, "Title", 300.0, 60.0);
+        frame.x = 50.0;
+        frame.y = 100.0;
+        frame.opacity = 0.8;
+        if let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            columns,
+            column_gutter_pt,
+            padding_pt,
+            vertical_align,
+            hyphenate,
+            first_line_indent_pt,
+            ..
+        } = &mut frame.payload
+        {
+            *style = heading_style.clone();
+            *paragraph_style_id = Some(heading);
+            *columns = 2;
+            *column_gutter_pt = 12.0;
+            *padding_pt = [1.0, 2.0, 3.0, 4.0];
+            *vertical_align = VerticalAlign::Center;
+            *hyphenate = true;
+            *first_line_indent_pt = 6.0;
+        }
+        frame.text_wrap = TextWrapSettings {
+            mode: TextWrapMode::Square,
+            ..Default::default()
+        };
+        doc.pages[0].elements.insert(1, frame);
+        let source_before = serde_json::to_value(&doc.pages[0].elements[&1]).unwrap();
+        doc.next_element_id = 2;
+
+        let outcome = doc.insert_next_style_paragraph_after_frame(1).unwrap();
+        assert_eq!(outcome.selected_style_id, heading);
+        assert_eq!(outcome.paragraph_style_id, body);
+        assert_eq!(outcome.head_frame_id, 1);
+        assert_eq!(outcome.previous_last_frame_id, 1);
+        assert_eq!(outcome.page_index, 0);
+        assert!(!outcome.created_page);
+        assert!(outcome.used_next_style);
+        assert_eq!(doc.pages.len(), 1);
+        let new_elem = &doc.pages[0].elements[&outcome.new_frame_id];
+        let ElementPayload::TextFrame {
+            text,
+            runs,
+            style,
+            columns,
+            column_gutter_pt,
+            padding_pt,
+            vertical_align,
+            paragraph_style_id,
+            hyphenate,
+            flow_prev,
+            flow_next,
+            artistic,
+            auto_size,
+            first_line_indent_pt,
+            is_overset,
+        } = &new_elem.payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert!(text.is_empty());
+        assert!(runs.is_empty());
+        assert_eq!(*style, body_style);
+        assert_eq!(*paragraph_style_id, Some(body));
+        assert_eq!(*columns, 2);
+        assert_eq!(*column_gutter_pt, 12.0);
+        assert_eq!(*padding_pt, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(*vertical_align, VerticalAlign::Center);
+        assert!(*hyphenate);
+        assert_eq!(*first_line_indent_pt, 6.0);
+        assert_eq!(*flow_prev, None);
+        assert_eq!(*flow_next, None);
+        assert!(!*artistic);
+        assert_eq!(*auto_size, TextAutoSize::Fixed);
+        assert!(!*is_overset);
+        assert_eq!(new_elem.x, 50.0);
+        assert_eq!(new_elem.width, 300.0);
+        assert_eq!(new_elem.y, 100.0 + 60.0 + NEXT_STYLE_PARAGRAPH_GAP_PT);
+        assert_eq!(new_elem.height, NEXT_STYLE_PARAGRAPH_HEIGHT_PT);
+        assert_eq!(new_elem.rotation_deg, 0.0);
+        assert_eq!(new_elem.opacity, 0.8);
+        assert!(!new_elem.locked);
+        assert!(new_elem.visible);
+        assert_eq!(new_elem.layer_id, 1);
+        assert_eq!(new_elem.text_wrap, TextWrapSettings::default());
+        assert!(
+            new_elem.y >= 100.0 + 60.0,
+            "new frame must not overlap source"
+        );
+
+        // The source frame keeps its text, style, geometry and (no) links untouched.
+        assert_eq!(
+            serde_json::to_value(&doc.pages[0].elements[&1]).unwrap(),
+            source_before
+        );
+        assert_eq!(doc.next_element_id, outcome.new_frame_id + 1);
+        assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn next_style_paragraph_command_falls_back_and_refuses_bad_targets() {
+        let mut doc = blank_doc();
+        let body_style = TextStyle {
+            font_size: 14.0,
+            ..Default::default()
+        };
+        let body = doc.upsert_text_style("Body", &body_style);
+        let mut frame = text_element(1, "Text", 200.0, 50.0);
+        if let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            ..
+        } = &mut frame.payload
+        {
+            *style = body_style.clone();
+            *paragraph_style_id = Some(body);
+        }
+        doc.pages[0].elements.insert(1, frame);
+        doc.next_element_id = 2;
+
+        // No next style: the same style is reused (Word-like default).
+        let first = doc.insert_next_style_paragraph_after_frame(1).unwrap();
+        assert!(!first.used_next_style);
+        assert_eq!(first.paragraph_style_id, body);
+        let first_elem = &doc.pages[0].elements[&first.new_frame_id];
+        let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            ..
+        } = &first_elem.payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(*style, body_style);
+        assert_eq!(*paragraph_style_id, Some(body));
+
+        // A dangling next reference is treated as invalid and also falls back to the same style.
+        doc.text_styles
+            .iter_mut()
+            .find(|style| style.id == body)
+            .unwrap()
+            .next_style_id = Some(9_876);
+        let second = doc
+            .insert_next_style_paragraph_after_frame(first.new_frame_id)
+            .unwrap();
+        assert!(!second.used_next_style);
+        assert_eq!(second.paragraph_style_id, body);
+        doc.repair_loaded_document().unwrap();
+        assert_eq!(doc.text_style_by_id(body).unwrap().next_style_id, None);
+
+        // An unlinked frame is refused without changing the document.
+        doc.pages[0]
+            .elements
+            .insert(50, text_element(50, "No style", 100.0, 30.0));
+        let pages_before = serde_json::to_value(&doc.pages).unwrap();
+        let err = doc.insert_next_style_paragraph_after_frame(50).unwrap_err();
+        assert!(err.contains("not linked"), "{err}");
+        assert_eq!(serde_json::to_value(&doc.pages).unwrap(), pages_before);
+
+        // A master-page frame is refused without changing pages or the master page.
+        let mut master_frame = text_element(60, "Master", 100.0, 30.0);
+        if let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            ..
+        } = &mut master_frame.payload
+        {
+            *style = body_style.clone();
+            *paragraph_style_id = Some(body);
+        }
+        doc.master_page.elements.insert(60, master_frame);
+        let pages_before = serde_json::to_value(&doc.pages).unwrap();
+        let master_before = serde_json::to_value(&doc.master_page).unwrap();
+        let err = doc.insert_next_style_paragraph_after_frame(60).unwrap_err();
+        assert!(err.contains("master"), "{err}");
+        assert_eq!(serde_json::to_value(&doc.pages).unwrap(), pages_before);
+        assert_eq!(
+            serde_json::to_value(&doc.master_page).unwrap(),
+            master_before
+        );
+
+        // Selecting a story whose tail link crosses onto the master page is also refused.
+        let mut normal = text_element(70, "Head", 100.0, 30.0);
+        if let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            flow_next,
+            ..
+        } = &mut normal.payload
+        {
+            *style = body_style;
+            *paragraph_style_id = Some(body);
+            *flow_next = Some(60);
+        }
+        doc.pages[0].elements.insert(70, normal);
+        let pages_before = serde_json::to_value(&doc.pages).unwrap();
+        let err = doc.insert_next_style_paragraph_after_frame(70).unwrap_err();
+        assert!(err.contains("master"), "{err}");
+        assert_eq!(serde_json::to_value(&doc.pages).unwrap(), pages_before);
+    }
+
+    #[test]
+    fn next_style_paragraph_command_places_after_story_tail_with_page_sections() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages.push(DocumentPage::new(3, "Page 3".to_string()));
+        add_section(&mut doc, 0, numbering(PageNumberFormat::Decimal, 1, true));
+        add_section(&mut doc, 2, numbering(PageNumberFormat::Decimal, 5, true));
+        let heading = doc.upsert_text_style(
+            "Heading",
+            &TextStyle {
+                font_size: 24.0,
+                ..Default::default()
+            },
+        );
+        let body_style = TextStyle {
+            font_size: 12.0,
+            ..Default::default()
+        };
+        let body = doc.upsert_text_style("Body", &body_style);
+        doc.set_text_style_next_style(heading, Some(body)).unwrap();
+
+        // Head on page 1, continuation tail on page 2 near the bottom margin.
+        let mut head = text_element(1, "Title", 250.0, 40.0);
+        head.x = 40.0;
+        head.y = 50.0;
+        if let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            flow_next,
+            ..
+        } = &mut head.payload
+        {
+            *style = doc.text_style_by_id(heading).unwrap().style.clone();
+            *paragraph_style_id = Some(heading);
+            *flow_next = Some(2);
+        }
+        let mut tail = text_element(2, "", 320.0, 60.0);
+        tail.x = 70.0;
+        tail.y = 700.0;
+        if let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            flow_prev,
+            ..
+        } = &mut tail.payload
+        {
+            *style = doc.text_style_by_id(heading).unwrap().style.clone();
+            *paragraph_style_id = Some(heading);
+            *flow_prev = Some(1);
+        }
+        doc.pages[0].elements.insert(1, head);
+        doc.pages[1].elements.insert(2, tail);
+        doc.next_element_id = 3;
+
+        // Selecting the head resolves the head's paragraph style (Heading -> Body) and places the
+        // new frame after the story's tail, not after the selected head frame.
+        let outcome = doc.insert_next_style_paragraph_after_frame(1).unwrap();
+        assert!(outcome.used_next_style);
+        assert!(outcome.created_page);
+        assert_eq!(outcome.head_frame_id, 1);
+        assert_eq!(outcome.previous_last_frame_id, 2);
+        assert_eq!(outcome.selected_style_id, heading);
+        assert_eq!(outcome.paragraph_style_id, body);
+        assert_eq!(outcome.page_index, 2);
+        assert_eq!(doc.pages.len(), 4);
+        // A new page (new ID) was inserted immediately after the story's page; the old page 3
+        // moved down and kept its ID, so the section start still resolves to it.
+        assert_eq!(doc.pages[1].id, 2);
+        assert_eq!(doc.pages[2].id, 4);
+        assert_eq!(doc.pages[3].id, 3);
+        assert_eq!(doc.pages[2].label, "Page 3");
+        assert_eq!(doc.sections.len(), 2);
+        assert_eq!(doc.sections[0].start_page_id, 1);
+        assert_eq!(doc.sections[1].start_page_id, 3);
+        assert_eq!(doc.sections[1].page_numbering.start_number, 5);
+        assert_eq!(doc.section_start_page_idx(1), Some(3));
+        // The stored active page still points at the same page (page 1).
+        assert_eq!(doc.active_page_idx, 0);
+
+        let new_elem = &doc.pages[2].elements[&outcome.new_frame_id];
+        assert_eq!(new_elem.x, 70.0);
+        assert_eq!(new_elem.width, 320.0);
+        assert_eq!(new_elem.y, doc.margins.top);
+        assert_eq!(new_elem.height, NEXT_STYLE_PARAGRAPH_HEIGHT_PT);
+        let ElementPayload::TextFrame {
+            style,
+            paragraph_style_id,
+            flow_prev,
+            flow_next,
+            text,
+            ..
+        } = &new_elem.payload
+        else {
+            panic!("expected TextFrame");
+        };
+        assert!(text.is_empty());
+        assert_eq!(*style, body_style);
+        assert_eq!(*paragraph_style_id, Some(body));
+        assert_eq!(*flow_prev, None);
+        assert_eq!(*flow_next, None);
+        // Existing frames/pages keep their geometry and links.
+        assert_eq!(doc.pages[0].elements[&1].y, 50.0);
+        assert_eq!(doc.pages[1].elements[&2].y, 700.0);
+        let ElementPayload::TextFrame { flow_next, .. } = &doc.pages[1].elements[&2].payload else {
+            panic!("expected TextFrame");
+        };
+        assert_eq!(
+            *flow_next, None,
+            "new frame must not be threaded onto the story"
+        );
+        assert!(doc.validate_for_save().is_ok());
     }
 }
 

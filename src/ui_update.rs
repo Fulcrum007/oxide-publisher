@@ -1036,8 +1036,11 @@ impl OxidePublisherApp {
             StyleManagerAction::ApplyChanges => {
                 let edited = self.style_manager_style.clone();
                 let based_on = self.style_manager_based_on;
+                let next_style = self.style_manager_next_style;
                 if self
-                    .update_text_style_definition_with_based_on(style_id, &edited, based_on)
+                    .update_text_style_definition_with_based_on_and_next_style(
+                        style_id, &edited, based_on, next_style,
+                    )
                     .is_ok()
                 {
                     self.style_manager_load_editor();
@@ -2117,6 +2120,13 @@ impl eframe::App for OxidePublisherApp {
                     }
                     if ui_kit::menu_item(ui, icons::PLUS, "Heading (32 pt)", None).clicked() {
                         self.insert_heading();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::TEXT, "Next-Style Paragraph (new frame)", None)
+                        .on_hover_text("Create a new independent text frame after the selected frame's story using its paragraph style's Next style; set Next style in Style Manager. Use it after a heading.")
+                        .clicked()
+                    {
+                        self.insert_next_style_paragraph();
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(
@@ -3620,6 +3630,7 @@ impl eframe::App for OxidePublisherApp {
         let mut sb_thread_text_frames = false;
         let mut sb_unlink_text_frames = false;
         let mut sb_continue_story_next_page = false;
+        let mut sb_insert_next_style_paragraph = false;
         let mut sb_set_text_hyphenation: Option<bool> = None;
         let mut sb_import_table_csv = false;
         let mut sb_paste_table_clipboard = false;
@@ -4343,6 +4354,19 @@ impl eframe::App for OxidePublisherApp {
                                                         ui.label("B:");
                                                         if ui.add(egui::DragValue::new(&mut padding_pt[2]).speed(0.5).clamp_range(0.0..=50.0).suffix(" pt")).changed() { clear_editing_text_id = true; ui.ctx().request_repaint(); }
                                                     });
+                                                    ui.separator();
+                                                    ui.add_enabled_ui(!sb_master, |ui| {
+                                                        if ui_kit::secondary_button(ui, &pal, Some(icons::TEXT), "Insert Next-Style Paragraph")
+                                                            .on_hover_text("Creates a new independent text frame below this story using the paragraph style's Next style — not an in-frame paragraph. Use it after a heading; set Next style in Style Manager. If Next style is none or missing, the same style is reused.")
+                                                            .clicked()
+                                                        {
+                                                            sb_insert_next_style_paragraph = true;
+                                                        }
+                                                    });
+                                                    ui.label(ui_kit::text_muted(
+                                                        &pal,
+                                                        "Next style inserts a new independent frame after this story (new page if it does not fit); it does not add a paragraph inside this frame.",
+                                                    ));
                                                 });
                                                 }
                                                 // Text Flow: story role, threading, unlink and hyphenation.
@@ -4396,6 +4420,19 @@ impl eframe::App for OxidePublisherApp {
                                                                 sb_continue_story_next_page = true;
                                                             }
                                                         });
+                                                        ui.add_enabled_ui(
+                                                            !sb_master
+                                                                && flow.selected_text_count == 1
+                                                                && flow.selected_editable_text_count == 1,
+                                                            |ui| {
+                                                                if ui_kit::secondary_button(ui, &pal, Some(icons::TEXT), "Insert Next-Style Paragraph")
+                                                                    .on_hover_text("Creates a new independent text frame after this story using the head paragraph style's Next style — not an in-frame paragraph. Use it after a heading; set Next style in Style Manager. If Next style is none or missing, the same style is reused.")
+                                                                    .clicked()
+                                                                {
+                                                                    sb_insert_next_style_paragraph = true;
+                                                                }
+                                                            },
+                                                        );
                                                         ui.add_enabled_ui(flow.selected_linked_count > 0, |ui| {
                                                             if ui_kit::ghost_button(ui, &pal, Some(icons::LINK_BREAK), "Unlink")
                                                                 .on_hover_text("Break the flow links; story text remains in the head frame")
@@ -6000,6 +6037,9 @@ impl eframe::App for OxidePublisherApp {
         }
         if sb_continue_story_next_page {
             let _ = self.continue_story_on_next_page();
+        }
+        if sb_insert_next_style_paragraph {
+            let _ = self.insert_next_style_paragraph();
         }
         if let Some(enabled) = sb_set_text_hyphenation {
             let _ = self.set_selected_text_hyphenation(enabled);
@@ -8976,6 +9016,9 @@ impl eframe::App for OxidePublisherApp {
             let base_candidates = selected_id
                 .map(|id| self.doc.text_style_base_candidates(id))
                 .unwrap_or_default();
+            let next_candidates: Vec<(u64, String)> = selected_id
+                .map(|id| self.doc.text_style_next_style_candidates(id))
+                .unwrap_or_default();
             let font_families = self.system_font_list.clone();
             egui::Window::new(format!("{}  Style Manager", icons::SWATCHES))
                 .id(egui::Id::new("Oxide Style Manager"))
@@ -8987,7 +9030,7 @@ impl eframe::App for OxidePublisherApp {
                 .show(ctx, |ui| {
                     ui.label(ui_kit::text_muted(
                         &pal,
-                        "Named paragraph styles. Edits (including Based on) are staged in this window and applied only when you click Rename or Apply Changes; the definition, inheritance and every linked frame update in one undo step. Based-on paragraph style inheritance and paragraph Space before/Space after are supported; next-style and keep/tabs controls are not part of this window. Character styles have their own Character Style Manager (Character Styles inspector or View menu).",
+                        "Named paragraph styles. Edits (including Based on and Next style) are staged in this window and applied only when you click Rename or Apply Changes; the definition, inheritance and every linked frame update in one undo step. Next style is used by Insert Next-Style Paragraph to create a new independent frame after a story; it is a style-definition property (not a TextStyle field and not inherited through Based on), and this app has no paragraph-by-paragraph styles. Keep/tabs controls are not part of this window. Character styles have their own Character Style Manager (Character Styles inspector or View menu).",
                     ));
                     ui.separator();
                     ui.horizontal_top(|ui| {
@@ -9038,7 +9081,9 @@ impl eframe::App for OxidePublisherApp {
                                     || self.style_manager_style
                                         != self.style_manager_base_style
                                     || self.style_manager_based_on
-                                        != self.style_manager_base_based_on;
+                                        != self.style_manager_base_based_on
+                                    || self.style_manager_next_style
+                                        != self.style_manager_base_next_style;
                                 ui.horizontal(|ui| {
                                     ui.label(ui_kit::text_label("Name:"));
                                     let name_response = ui.add(
@@ -9070,7 +9115,7 @@ impl eframe::App for OxidePublisherApp {
                                 if staged_dirty {
                                     ui.label(ui_kit::text_accent(
                                         &pal,
-                                        "Staged changes — click Rename for the name and Apply Changes for the style/based-on.",
+                                        "Staged changes — click Rename for the name and Apply Changes for the style/based-on/next style.",
                                     ));
                                 } else {
                                     ui.label(ui_kit::text_muted(&pal, "No staged changes."));
@@ -9144,6 +9189,46 @@ impl eframe::App for OxidePublisherApp {
                                         "Standalone style (no based-on parent).",
                                     ));
                                 }
+                                ui.add_space(SPACE_1);
+                                ui.horizontal(|ui| {
+                                    ui.label(ui_kit::text_label("Next style:"));
+                                    let selected_next = match self.style_manager_next_style {
+                                        Some(next_id) => self
+                                            .doc
+                                            .text_style_by_id(next_id)
+                                            .map(|style| style.name.clone())
+                                            .unwrap_or_else(|| {
+                                                "Missing next style (apply to clear)".to_string()
+                                            }),
+                                        None => "None (same style)".to_string(),
+                                    };
+                                    let next_buffer = &mut self.style_manager_next_style;
+                                    egui::ComboBox::from_id_source("style_manager_next_style_cb")
+                                        .selected_text(selected_next)
+                                        .width(210.0_f32)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                next_buffer,
+                                                None,
+                                                "None (same style)",
+                                            );
+                                            for (candidate_id, candidate_name) in &next_candidates {
+                                                ui.selectable_value(
+                                                    next_buffer,
+                                                    Some(*candidate_id),
+                                                    candidate_name,
+                                                );
+                                            }
+                                        });
+                                    ui.label(ui_kit::text_muted(
+                                        &pal,
+                                        "Staged; click Apply Changes",
+                                    ));
+                                });
+                                ui.label(ui_kit::text_muted(
+                                    &pal,
+                                    "Next style is a style-definition property for Insert Next-Style Paragraph (new independent frame after the story), not a TextStyle override. None (or a missing style) reuses this style; a style may point to itself. It is not inherited through Based on.",
+                                ));
                                 ui.add_space(SPACE_1);
                                 let style = &mut self.style_manager_style;
                                 egui::ScrollArea::vertical()
@@ -10208,7 +10293,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.23.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.24.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10365,7 +10450,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.23.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.24.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10457,8 +10542,8 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
                                         ui.label("• Paragraph spacing (Inspector -> Text & Typography and the Style Manager): Space before and Space after add a vertical gap of after + before at every paragraph transition in a story. The gap counts toward line/frame/column flow, overflow and auto-size, but is suppressed before the story's first paragraph, after its last paragraph and at the top of a new frame/column; it is not extra lines and does not change caret source offsets.");
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
-                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography (including Space before/Space after), choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override), duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next-style and keep/widow/tab controls are not implemented yet.");
-                                        ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the seven tri-state override fields (Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, next-style, keep/widow/tabs and table/object styles are not implemented yet.");
+                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography (including Space before/Space after), choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override) and a Next style, duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next style is stored on the paragraph style and used by Insert -> Next-Style Paragraph (or the Text & Typography / Text Flow button), which creates a new independent frame after the story with that style; true per-paragraph styles and Enter-based next-style inside one frame are not implemented because the app has no paragraph model. Keep/widow/tab controls are not implemented yet.");
+                                        ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the seven tri-state override fields (Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, keep/widow/tabs and table/object styles are not implemented yet.");
                                         ui.label("• While inline editing a text frame, inline character runs preview their family/size/color/bold/italic/underline/strike styling. The editor still uses egui wrapping and a fixed line height, so hyphenation, wrap obstacles, columns, first-line/hanging indent and paragraph spacing are not previewed until editing ends.");
                                         ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; the inline editor overlay does not preview the wrap (the committed page and exports show it).");

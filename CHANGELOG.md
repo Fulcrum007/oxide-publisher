@@ -1,5 +1,56 @@
 # Changelog
 
+## [1.24.0] — Next style metadata and next-style paragraph workflow (2026-12-16)
+
+Thirteenth phase of the in-process gap work. No DLLs/dependencies/support files. No schema bump;
+`DocumentTextStyle` gains optional `next_style_id` (serde default None, omitted when None).
+
+### Model
+- `DocumentTextStyle.next_style_id: Option<u64>` is a style-definition property (not a TextStyle
+  field, not inherited through Based on; self allowed; duplicate copies the reference; missing/
+  dangling targets are cleared on repair/delete and rejected by validation). Content fingerprints
+  and dirty state include it. Style Manager stages **Next style** with Apply Changes; "None (same
+  style)" reuses the style.
+- No true per-paragraph style model: Next style is consumed by the frame command only, not by Enter
+  inside a frame. Documented residual.
+
+### Insert Next-Style Paragraph (new frame)
+- New command (Insert menu, Text & Typography and Text Flow buttons): requires one selected
+  unlocked TextFrame on a normal page. Resolves the story head/tail across links and uses the head
+  paragraph style's valid Next style (or same style when none/missing). Creates one **independent**
+  empty text frame after the story's last frame, with the target style snapshot, target
+  paragraph_style_id, no runs/links; copies width/x/columns/padding/vertical align/hyphenate/first-
+  line indent/opacity/layer from the story's last frame. Rotation reset to 0, auto-size Fixed,
+  artistic false, wrap None (so existing text layout isn't disturbed), height 96 pt clamped to page
+  content, 12 pt gap below the last frame's rotated AABB.
+- If it doesn't fit, inserts exactly one new page after the story's page, preserves page sections
+  and active page/selection, and places the frame at the top margin. Refuses master-page frames/
+  stories crossing masters, unlinked/missing styles, non-text/multi/locked selections.
+- New frame is selected and inline editing starts; one undo snapshot on success; dirty/preflight
+  invalidated. Does not auto-thread/flow or add a paragraph inside the source frame.
+- 7 new tests (604 total): serde/validation/repair, not-inherited/preserved/deleted/duplicated,
+  command geometry/independence/style fallback/refusals, tail placement with page sections and
+  insertion mid-document, content fingerprint/JSON, target-frame predicates. fmt/clippy clean.
+
+### Live verification
+- Loaded a fixture with Heading 1 → Next style Body, selected the heading, and invoked Insert →
+  Next-Style Paragraph (new frame). A new empty **Body #8** frame (11 pt, width same, 96 pt high,
+  below the heading) was created on Page 1, selected, and inline editing started; status reported
+  "Inserted next-style paragraph 'Body' as a new independent frame on Page 1 — type to add text".
+  View → Style Manager showed Heading 1 with **Next style: Body**.
+- Installer smoke: silent install → `oxide-diag 1.24.0` → silent uninstall.
+
+### Known residuals
+- Frame-based only: no per-paragraph styles, no Enter-based next-style, no splitting a
+  multi-paragraph frame by style, no automatic threading/flow of the new frame. New frame is
+  independent; placement adds at most one page; rotation/wrap are reset; style changes don't
+  auto-apply except through the command. Command one-undo is app-level/live-verified, not
+  app-instance unit-tested. Style Manager staged next selection is covered via model ops/load-sync
+  tests and live UI.
+- Remaining phases: true per-paragraph styles and keep/widow/tabs; editable spreads/full sections;
+  full WYSIWYG; PDF/UA (embedded fonts, lists, table thead/Scope/Headers/Summary, outlines,
+  reading-order controls); continuous table reflow; named history, comments and advanced Find/paste.
+
 ## [1.23.0] — Semantic heading/table tags in tagged PDF (2026-12-16)
 
 Twelfth phase of the in-process gap work. No DLLs/dependencies/support files; no layout/model/UI

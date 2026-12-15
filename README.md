@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.23.0
+# Oxide Studio Publisher Pro 1.24.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -61,7 +61,12 @@ Text & Typography and the Paragraph Style Manager, with based-on inheritance ove
 keeps prior layouts unchanged. Version 1.23 upgrades opt-in **Tagged PDF** with semantic heading
 roles (`/H1`..`/H6`, `/Title`, `/Subtitle` from linked paragraph style names) and real
 `/Table` → `/TR` → `/TH`/`/TD` structure (row-major, merged-cell spans, empty cells, header-row
-selection); it is still not PDF/UA because fonts remain non-embedded. Version 1.5 "Productivity"
+selection); it is still not PDF/UA because fonts remain non-embedded. Version 1.24 adds **Next style**
+on paragraph styles (a style-definition property, not inherited through Based on) and **Insert →
+Next-Style Paragraph (new frame)**: after the selected frame's story it creates a new independent
+text frame with the next style (same style if none), selects it and starts inline editing; it reuses
+the story-head style and creates one page if the frame does not fit. True per-paragraph styles and
+Enter-based next-style inside one frame remain future work. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -254,7 +259,12 @@ and the HIG/Fluent rationale.
   and shadow except shadow blur), then Rename / Apply Changes update the definition and every
   linked frame in one undo step. Duplicate, Apply to Selection, Update from Selection and Delete
   reuse the existing link/unlink behavior. Name collisions, empty names, the 128-style cap and
-  no-op edits are rejected without a snapshot.
+  no-op edits are rejected without a snapshot. **Next style** (v1.24) is a style-definition property
+  (not inherited through Based on; self allowed; dangling refs cleared by repair/delete) used by
+  **Insert → Next-Style Paragraph (new frame)** and the Text & Typography / Text Flow buttons. The
+  command resolves the story head's style, creates one independent empty frame after the story's
+  last frame with the next style (or same style if none), starts inline editing, and inserts one
+  page if it does not fit; it does not add an in-frame paragraph or auto-thread the new frame.
   **Based on** inheritance: the Style Manager can link a style to another paragraph style via a
   None/eligible-parent chooser. Effective values are stored in the style snapshot; a per-field
   override mask records what the child changed, so editing the parent propagates every non-
@@ -276,7 +286,8 @@ and the HIG/Fluent rationale.
   adds after+next-before vertical gaps at paragraph transitions inside a story; enabled in the
   Text & Typography inspector and Paragraph Style Manager; gaps count toward overflow, columns,
   frames and auto-size, but are suppressed before the first paragraph, after the last and at
-  frame/column tops. Next-style, keep-with-next/together, widows/orphans, custom tab stops and
+  frame/column tops. Next style is implemented as a frame-based command above; true per-paragraph
+  styles, Enter-based next-style, keep-with-next/together, widows/orphans, custom tab stops and
   table/object styles are not implemented yet. Word DOCX `basedOn` chains and Word paragraph
   spacing mapping remain flattened/frame-placement-based rather than mapped onto these fields.
 - **Hyphenation**: optional English hyphenation per story (embedded en-US Knuth–Liang patterns,
@@ -365,7 +376,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 597 unit tests at the time of writing
+cargo test                              # 604 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -500,7 +511,8 @@ configured. Without a certificate the artifacts are unsigned.
     updates linked frames; continuation frames always follow their head frame, so applying a
     paragraph style to a continuation is not offered (select the head). Style definitions are
     `TextStyle` snapshots with optional based-on inheritance and per-field override masks (v1.15);
-    next-style and nested/object styles are not implemented, and deleting a style unlinks its
+    true per-paragraph styles and nested/object styles are not implemented (Next style exists as a
+    frame-based command; v1.24), and deleting a style unlinks its
     frames. **Character styles** override the seven character fields (family, size, colour, bold,
     italic, underline, strikethrough) and are stored as UTF-8 byte-range runs on the story head;
     runs follow typing, Find/Replace and spellcheck edits. A text selection remains usable for
@@ -720,11 +732,11 @@ configured. Without a certificate the artifacts are unsigned.
       auto-grow/shrink after content edits only when the per-table auto-fit mode is enabled
       (v1.21); legacy tables keep stored heights and Auto-fit Rows remains manual.
   - **v1.14 style-manager and editor-preview limits**:
-    - **Style Manager** edits named paragraph style definitions only: based-on inheritance and the
-      Character Style Manager exist, but next-style, table/object styles and paragraph
-      spacing/keep/tabs do not. Name/definition/base edits are staged and applied with one undo;
-      shadow blur is
-      preserved rather than editable; deletion is immediate (undoable) with no confirmation dialog.
+    - **Style Manager** edits named paragraph style definitions only: based-on inheritance,
+      the Character Style Manager and a frame-based Next style exist, but true per-paragraph
+      next-style, table/object styles and keep/widow/tab controls do not. Name/definition/base
+      edits are staged and applied with one undo; shadow blur is preserved rather than editable;
+      deletion is immediate (undoable) with no confirmation dialog.
       Usage counts include linked frames on pages/master; the manager does not rewrite frames that
       were detached or carry direct overrides. Changing a style uses the existing resolved
       `TextStyle`; all other style fields and runs are preserved.
@@ -739,7 +751,8 @@ configured. Without a certificate the artifacts are unsigned.
   - **v1.15 based-on inheritance limits**:
     - Inheritance is paragraph-style-only and uses a bool mask per field (`shadow` atomic); there
       is no per-field "reset to parent" button (setting a field equal to the parent clears its
-      override on Apply Changes), no next-style, and no inheritance UI for character/table/object
+      override on Apply Changes), no true per-paragraph next-style (only the frame-based Next
+      style command), and no inheritance UI for character/table/object
       styles. Word DOCX `basedOn` chains remain flattened at import. Changing a base keeps the
       current effective look by turning differing fields into overrides; this can produce many
       overrides when attaching an existing style. Load repair normalizes stale effective snapshots
@@ -829,7 +842,8 @@ configured. Without a certificate the artifacts are unsigned.
       page reflow/merge fragments after later edits remains out of scope.
   - **v1.22 paragraph spacing limits**:
     - Spacing is **style/story-level** (`space_before_pt`/`space_after_pt` on TextStyle), so every
-      paragraph in a story shares it; per-paragraph styles/next-style are not implemented. The gap
+      paragraph in a story shares it; true per-paragraph styles and Enter-based next-style are
+      not implemented (Next style exists as the frame-based command, v1.24). The gap
       is `after(previous) + before(next)` at each paragraph transition; no gap before the first/after
       the last paragraph, and none at the top of a new frame/column. It is not scaled by auto-shrink
       and counts toward flow/overflow/auto-size as vertical distance only (no extra spans or source
@@ -853,8 +867,25 @@ configured. Without a certificate the artifacts are unsigned.
       order is still paint order (master then page); no user control or accessibility checker
       beyond missing-alt. Still **not PDF/UA** (fonts non-embedded), no bookmarks/outlines, and
       tagged export remains single-page vector only. Untagged/N-up/raster output unchanged.
-  - **Still external/backlog after v1.23:** next-style, per-paragraph styles, keep-with-next/
-    together, widow/orphan control, custom tab stops, table/cell/object styles, continuous table
+  - **v1.24 next-style limits**:
+    - **Frame-based only**: `next_style_id` is used by Insert → Next-Style Paragraph (new frame) to
+      create one independent empty text frame after the selected story's last frame using the
+      story-head paragraph style's Next style; no true per-paragraph style model exists, Enter inside
+      one frame never applies Next style, and multi-paragraph frames are not split by style. The
+      command uses the head style (even if a continuation frame has another link), starts inline
+      editing, copies width/x/columns/padding/vertical align/hyphenate/first-line indent/opacity/
+      layer from the story's last frame, resets rotation/wrap/auto-size to fixed, and selects the new
+      frame. If the source is on the master page, or the story crosses master pages, it refuses.
+    - Placement uses a 12 pt gap below the last frame's rotated AABB with a 96 pt frame height
+      clamped to page content; if it doesn't fit, exactly one new page is inserted after the story's
+      page and the frame goes at the top margin. No auto-flow/threading is created, rotation is not
+      copied, text wrap is reset so existing text layout is not disturbed, only one page is created,
+      and new paragraph frames are not part of the source story. Next refs allow self; missing refs
+      are cleared on repair/delete and not inherited through Based on; duplicate copies the
+      reference as-is. One-undo is app-level/live-verified, not app-instance unit-tested.
+  - **Still external/backlog after v1.24:** true per-paragraph styles/Enter-based next-style,
+    keep-with-next/together, widow/orphan control, custom tab stops, table/cell/object styles,
+    continuous table
     reflow/merge, editable spreads, automatic page flow on overflow, per-section headers/footers
     and page setups/odd-even/first-page variants, multiple master pages, fields/TOC/cross-
     references/footnotes, comments/track changes, resize-handle snapping, advanced formatting/

@@ -140,6 +140,66 @@ fn hash_shadow_content<H: Hasher>(h: &mut H, shadow: &ShadowEffect) {
     shadow.color.hash(h);
 }
 
+fn hash_text_style_content<H: Hasher>(h: &mut H, style: &TextStyle) {
+    style.font_family.hash(h);
+    style.font_size.to_bits().hash(h);
+    style.line_height_factor.to_bits().hash(h);
+    style.space_after_pt.to_bits().hash(h);
+    style.space_before_pt.to_bits().hash(h);
+    style.color.hash(h);
+    std::mem::discriminant(&style.align).hash(h);
+    style.bold.hash(h);
+    style.italic.hash(h);
+    style.underline.hash(h);
+    style.strikethrough.hash(h);
+    style.outline_width.to_bits().hash(h);
+    style.outline_color.hash(h);
+    hash_shadow_content(h, &style.shadow);
+    style.auto_shrink_to_fit.hash(h);
+}
+
+fn hash_text_style_overrides<H: Hasher>(h: &mut H, overrides: &TextStyleOverrides) {
+    overrides.font_family.hash(h);
+    overrides.font_size.hash(h);
+    overrides.line_height_factor.hash(h);
+    overrides.space_after_pt.hash(h);
+    overrides.space_before_pt.hash(h);
+    overrides.color.hash(h);
+    overrides.align.hash(h);
+    overrides.bold.hash(h);
+    overrides.italic.hash(h);
+    overrides.underline.hash(h);
+    overrides.strikethrough.hash(h);
+    overrides.outline_width.hash(h);
+    overrides.outline_color.hash(h);
+    overrides.shadow.hash(h);
+    overrides.auto_shrink_to_fit.hash(h);
+}
+
+fn hash_document_text_style_content<H: Hasher>(h: &mut H, style: &DocumentTextStyle) {
+    style.id.hash(h);
+    style.name.hash(h);
+    style.based_on.hash(h);
+    // Next style is a style-definition property included in content_json; it must dirty the
+    // document exactly like the other style-definition fields.
+    style.next_style_id.hash(h);
+    hash_text_style_content(h, &style.style);
+    hash_text_style_overrides(h, &style.overrides);
+}
+
+fn hash_document_character_style_content<H: Hasher>(h: &mut H, style: &DocumentCharacterStyle) {
+    style.id.hash(h);
+    style.name.hash(h);
+    let overrides = &style.overrides;
+    hash_opt_string(h, &overrides.font_family);
+    overrides.font_size.map(f32::to_bits).hash(h);
+    overrides.color.hash(h);
+    overrides.bold.hash(h);
+    overrides.italic.hash(h);
+    overrides.underline.hash(h);
+    overrides.strikethrough.hash(h);
+}
+
 fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
     elem.id.hash(h);
     elem.name.hash(h);
@@ -406,6 +466,14 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
     doc.csv_headers.hash(&mut h);
     doc.csv_rows.hash(&mut h);
     hash_opt_string(&mut h, &doc.author);
+    doc.text_styles.len().hash(&mut h);
+    for style in &doc.text_styles {
+        hash_document_text_style_content(&mut h, style);
+    }
+    doc.character_styles.len().hash(&mut h);
+    for style in &doc.character_styles {
+        hash_document_character_style_content(&mut h, style);
+    }
     let ps_json = serde_json::to_string(print_setup).unwrap_or_default();
     ps_json.hash(&mut h);
     h.finish()
@@ -1143,6 +1211,10 @@ pub struct OxidePublisherApp {
     pub(crate) style_manager_base_style: TextStyle,
     /// Stored based-on parent the staged parent choice was loaded from.
     pub(crate) style_manager_base_based_on: Option<u64>,
+    /// Staged paragraph style chosen as the Next style (applied with "Apply Changes").
+    pub(crate) style_manager_next_style: Option<u64>,
+    /// Stored Next style the staged choice was loaded from.
+    pub(crate) style_manager_base_next_style: Option<u64>,
     /// Last result/error message shown inside the Style Manager window.
     pub(crate) style_manager_status: String,
     /// Non-modal Character Style Manager window (named character style editor).
@@ -1979,6 +2051,8 @@ impl OxidePublisherApp {
             style_manager_base_name: String::new(),
             style_manager_base_style: TextStyle::default(),
             style_manager_base_based_on: None,
+            style_manager_next_style: None,
+            style_manager_base_next_style: None,
             style_manager_status: String::new(),
             show_character_style_manager: false,
             character_style_manager_selected_id: None,
@@ -11191,17 +11265,20 @@ impl OxidePublisherApp {
                     style.name.clone(),
                     style.style.clone(),
                     style.based_on,
+                    style.next_style_id,
                 )
             })
         });
         match stored {
-            Some((id, name, style, based_on)) => {
+            Some((id, name, style, based_on, next_style_id)) => {
                 self.style_manager_name_buffer = name.clone();
                 self.style_manager_style = style.clone();
                 self.style_manager_based_on = based_on;
+                self.style_manager_next_style = next_style_id;
                 self.style_manager_base_name = name;
                 self.style_manager_base_style = style;
                 self.style_manager_base_based_on = based_on;
+                self.style_manager_base_next_style = next_style_id;
                 self.style_manager_loaded_id = Some(id);
             }
             None => {
@@ -11209,9 +11286,11 @@ impl OxidePublisherApp {
                 self.style_manager_name_buffer.clear();
                 self.style_manager_style = TextStyle::default();
                 self.style_manager_based_on = None;
+                self.style_manager_next_style = None;
                 self.style_manager_base_name.clear();
                 self.style_manager_base_style = TextStyle::default();
                 self.style_manager_base_based_on = None;
+                self.style_manager_base_next_style = None;
                 self.style_manager_loaded_id = None;
             }
         }
@@ -11246,16 +11325,20 @@ impl OxidePublisherApp {
         let stored_name = stored.name.clone();
         let stored_style = stored.style.clone();
         let stored_based_on = stored.based_on;
+        let stored_next_style = stored.next_style_id;
         let stored_changed = stored_name != self.style_manager_base_name
             || stored_style != self.style_manager_base_style
-            || stored_based_on != self.style_manager_base_based_on;
+            || stored_based_on != self.style_manager_base_based_on
+            || stored_next_style != self.style_manager_base_next_style;
         if stored_changed {
             let text_staged_dirty = self.style_manager_name_buffer != self.style_manager_base_name
                 || self.style_manager_style != self.style_manager_base_style;
             let base_staged_dirty = self.style_manager_based_on != self.style_manager_base_based_on;
+            let next_staged_dirty =
+                self.style_manager_next_style != self.style_manager_base_next_style;
             // Unmodified editor buffers follow the newly stored name/effective style; a staged
-            // parent choice is never discarded by that refresh. Modified text edits stay staged,
-            // with only the baseline moved (existing behavior).
+            // parent/next-style choice is never discarded by that refresh. Modified text edits stay
+            // staged, with only the baseline moved (existing behavior).
             if !text_staged_dirty {
                 self.style_manager_name_buffer = stored_name.clone();
                 self.style_manager_style = stored_style.clone();
@@ -11263,8 +11346,12 @@ impl OxidePublisherApp {
             self.style_manager_base_name = stored_name;
             self.style_manager_base_style = stored_style;
             self.style_manager_base_based_on = stored_based_on;
+            self.style_manager_base_next_style = stored_next_style;
             if !base_staged_dirty {
                 self.style_manager_based_on = stored_based_on;
+            }
+            if !next_staged_dirty {
+                self.style_manager_next_style = stored_next_style;
             }
         }
         // A staged based-on choice can go stale when its parent is deleted or another style's
@@ -11277,6 +11364,19 @@ impl OxidePublisherApp {
                         if self.doc.text_style_can_be_based_on(id, stored_parent) =>
                     {
                         Some(stored_parent)
+                    }
+                    _ => None,
+                };
+            }
+        }
+        // A staged next style can go stale when its target style is deleted while the window is
+        // open. Never leave the staged buffer pointing at a missing style; fall back to what the
+        // document now stores (or "same style" when that is missing too).
+        if let Some(next_id) = self.style_manager_next_style {
+            if self.doc.text_style_by_id(next_id).is_none() {
+                self.style_manager_next_style = match self.style_manager_base_next_style {
+                    Some(stored_next) if self.doc.text_style_by_id(stored_next).is_some() => {
+                        Some(stored_next)
                     }
                     _ => None,
                 };
@@ -11343,7 +11443,7 @@ impl OxidePublisherApp {
             return Err(TextStyleManagerError::NotFound);
         };
         self.update_text_style_definition_with_based_on_and_name(
-            style_id, &name, &current, edited, based_on,
+            style_id, &name, &current, edited, based_on, None,
         )
     }
 
@@ -11366,7 +11466,36 @@ impl OxidePublisherApp {
             return Err(TextStyleManagerError::NotFound);
         };
         self.update_text_style_definition_with_based_on_and_name(
-            style_id, &name, &current, edited, based_on,
+            style_id, &name, &current, edited, based_on, None,
+        )
+    }
+
+    /// Apply the Style Manager's staged effective style, staged "Based on" parent and staged
+    /// "Next style" reference in one transaction (one undo snapshot). The next-style reference is
+    /// validated before the clone is committed; changing it never refreshes frames and never
+    /// inherits through based-on. A no-op does not create an undo snapshot.
+    pub fn update_text_style_definition_with_based_on_and_next_style(
+        &mut self,
+        style_id: u64,
+        edited: &TextStyle,
+        based_on: Option<u64>,
+        next_style_id: Option<u64>,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let Some((name, current)) = self
+            .doc
+            .text_style_by_id(style_id)
+            .map(|style| (style.name.clone(), style.style.clone()))
+        else {
+            self.style_manager_error(TextStyleManagerError::NotFound);
+            return Err(TextStyleManagerError::NotFound);
+        };
+        self.update_text_style_definition_with_based_on_and_name(
+            style_id,
+            &name,
+            &current,
+            edited,
+            based_on,
+            Some(next_style_id),
         )
     }
 
@@ -11377,17 +11506,26 @@ impl OxidePublisherApp {
         current: &TextStyle,
         edited: &TextStyle,
         based_on: Option<u64>,
+        next_style: Option<Option<u64>>,
     ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
         let merged = Self::merge_style_manager_text_style(current, edited);
-        let (updated, report) = match Self::try_style_manager_document(&self.doc, |doc| {
-            doc.update_text_style_definition_with_based_on(style_id, &merged, based_on)
-        }) {
-            Ok(result) => result,
-            Err(err) => {
-                self.style_manager_error(err);
-                return Err(err);
-            }
-        };
+        let (updated, report) =
+            match Self::try_style_manager_document(&self.doc, |doc| match next_style {
+                Some(next_style_id) => doc
+                    .update_text_style_definition_with_based_on_and_next_style(
+                        style_id,
+                        &merged,
+                        based_on,
+                        next_style_id,
+                    ),
+                None => doc.update_text_style_definition_with_based_on(style_id, &merged, based_on),
+            }) {
+                Ok(result) => result,
+                Err(err) => {
+                    self.style_manager_error(err);
+                    return Err(err);
+                }
+            };
         if report.is_noop() {
             self.style_manager_status = format!(
                 "No changes: \"{}\" and its linked frames already match.",
@@ -11403,6 +11541,56 @@ impl OxidePublisherApp {
                 "Updated paragraph style \"{}\" and refreshed {} linked frame(s).",
                 name, report.linked_frames
             )
+        };
+        self.style_manager_status = message.clone();
+        self.notify(message);
+        Ok(report)
+    }
+
+    /// Change only a paragraph style's **Next style** reference (`None` clears it) through the
+    /// same validated, one-snapshot path as "Apply Changes". The target must be `None` or an
+    /// existing paragraph style (self is allowed). No linked frame changes; a no-op creates no
+    /// undo snapshot.
+    pub fn set_text_style_next_style(
+        &mut self,
+        style_id: u64,
+        next_style_id: Option<u64>,
+    ) -> Result<TextStyleDefinitionUpdate, TextStyleManagerError> {
+        let Some(name) = self
+            .doc
+            .text_style_by_id(style_id)
+            .map(|style| style.name.clone())
+        else {
+            self.style_manager_error(TextStyleManagerError::NotFound);
+            return Err(TextStyleManagerError::NotFound);
+        };
+        let (updated, report) = match Self::try_style_manager_document(&self.doc, |doc| {
+            doc.set_text_style_next_style(style_id, next_style_id)
+        }) {
+            Ok(result) => result,
+            Err(err) => {
+                self.style_manager_error(err);
+                return Err(err);
+            }
+        };
+        if report.is_noop() {
+            self.style_manager_status =
+                format!("No changes: next style for \"{}\" already matches.", name);
+            return Ok(report);
+        }
+        self.commit_style_manager_change(updated);
+        let next_name = next_style_id
+            .and_then(|next_id| self.doc.text_style_by_id(next_id))
+            .map(|style| style.name.clone());
+        let message = match next_name {
+            Some(next_name) => format!(
+                "Paragraph style \"{}\" now uses \"{}\" as its next style for Insert Next-Style Paragraph.",
+                name, next_name
+            ),
+            None => format!(
+                "Paragraph style \"{}\" has no next style; Insert Next-Style Paragraph will reuse the same style.",
+                name
+            ),
         };
         self.style_manager_status = message.clone();
         self.notify(message);
@@ -12435,6 +12623,156 @@ impl OxidePublisherApp {
                 "existing page,"
             }
         ));
+        true
+    }
+
+    /// Resolve the single selected TextFrame for `Insert Next-Style Paragraph`. Requires exactly
+    /// one selected element, on the active normal page, that is an editable text frame (not the
+    /// master page). Shared by the command and its unit tests.
+    fn next_style_paragraph_target_frame(
+        doc: &PublisherDocument,
+        editing_master_page: bool,
+        selected_id: Option<ElementId>,
+        selected_ids: &std::collections::BTreeSet<ElementId>,
+    ) -> Result<ElementId, String> {
+        if editing_master_page {
+            return Err(
+                "Insert Next-Style Paragraph is not available while editing the master page."
+                    .to_string(),
+            );
+        }
+        let mut ids: std::collections::BTreeSet<ElementId> = selected_ids.clone();
+        if let Some(id) = selected_id {
+            ids.insert(id);
+        }
+        if ids.is_empty() {
+            return Err("Select one text frame to insert a next-style paragraph.".to_string());
+        }
+        if ids.len() != 1 {
+            return Err(
+                "Select exactly one text frame to insert a next-style paragraph.".to_string(),
+            );
+        }
+        let Some(&frame_id) = ids.iter().next() else {
+            unreachable!("one selected id was verified above");
+        };
+        let Some(page) = doc.pages.get(doc.active_page_idx) else {
+            return Err("Select a text frame on the current page.".to_string());
+        };
+        let Some(elem) = page.elements.get(&frame_id) else {
+            return Err("Select a text frame on the current page.".to_string());
+        };
+        if !matches!(elem.payload, ElementPayload::TextFrame { .. }) {
+            return Err("Insert Next-Style Paragraph requires a text frame.".to_string());
+        }
+        let layer_allows_edit = doc
+            .layers
+            .iter()
+            .find(|layer| layer.id == elem.layer_id)
+            .map(|layer| layer.visible && !layer.locked)
+            .unwrap_or(true);
+        if elem.locked || !layer_allows_edit {
+            return Err(
+                "Cannot insert a next-style paragraph from a locked text frame; unlock it first."
+                    .to_string(),
+            );
+        }
+        Ok(frame_id)
+    }
+
+    /// Insert a new **independent** paragraph text frame after the selected text frame's story,
+    /// using that story head's paragraph style's Next style (or the same style when Next style is
+    /// unset/unresolvable). This is a frame-based Next style, not an in-frame paragraph: the new
+    /// frame has no flow links, starts empty and gets the next style's effective snapshot and
+    /// `paragraph_style_id`.
+    ///
+    /// The command requires exactly one selected, unlocked TextFrame on a normal page (never while
+    /// editing the master page, and a story that includes the master page is refused). The work is
+    /// done on a clone first: a refused command leaves the document, selection and undo stack
+    /// untouched. On success there is exactly one undo snapshot; the new frame is selected (and
+    /// inline editing starts on it), its page becomes the active page (a new page is created after
+    /// the story's page only when the frame does not fit), and dirty/preflight state is invalidated.
+    pub fn insert_next_style_paragraph(&mut self) -> bool {
+        let frame_id = match Self::next_style_paragraph_target_frame(
+            &self.doc,
+            self.doc.editing_master_page,
+            self.selected_id,
+            &self.selected_ids,
+        ) {
+            Ok(frame_id) => frame_id,
+            Err(err) => {
+                self.notify(format!("Insert Next-Style Paragraph: {}", err));
+                return false;
+            }
+        };
+        // Mutate a clone first so a refused story/placement cannot leave a partial page or frame,
+        // change selection or add an undo snapshot.
+        let mut draft = self.doc.clone();
+        let outcome = match draft.insert_next_style_paragraph_after_frame(frame_id) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                self.notify(format!("Insert Next-Style Paragraph: {}", err));
+                return false;
+            }
+        };
+
+        self.snapshot_for_undo();
+        self.doc = draft;
+        self.doc.active_page_idx = outcome
+            .page_index
+            .min(self.doc.pages.len().saturating_sub(1));
+        self.doc.editing_master_page = false;
+        self.selected_page_indices.clear();
+        self.selected_page_indices.insert(self.doc.active_page_idx);
+        self.page_selection_anchor = Some(self.doc.active_page_idx);
+        self.scroll_to_page_idx = Some(self.doc.active_page_idx);
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.select_single(Some(outcome.new_frame_id));
+        self.active_tool = ToolKind::Pointer;
+        // Start inline editing on the new empty frame with the same state as Insert Heading/Body
+        // Text: safe here because the frame is empty, unlocked and already selected.
+        self.editing_text_id = Some(outcome.new_frame_id);
+        self.just_started_text_edit = true;
+        self.text_edit_selection = None;
+        self.text_edit_frame_id = None;
+        self.text_edit_caret = None;
+        self.text_edit_preferred_frame = None;
+        self.text_edit_seed_fresh = true;
+        self.print_preview_tex = None;
+        self.eyedropper_page_buffer = None;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        let page_label = self
+            .doc
+            .pages
+            .get(outcome.page_index)
+            .map(|page| page.label.clone())
+            .unwrap_or_else(|| format!("Page {}", outcome.page_index + 1));
+        let message = if outcome.used_next_style {
+            format!(
+                "Inserted next-style paragraph \"{}\" as a new independent frame on {} — type to add text{}",
+                outcome.style_name,
+                page_label,
+                if outcome.created_page {
+                    " (new page created)"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            format!(
+                "Inserted paragraph \"{}\" as a new independent frame on {} (no next style set; reused the same style) — type to add text{}",
+                outcome.style_name,
+                page_label,
+                if outcome.created_page {
+                    " (new page created)"
+                } else {
+                    ""
+                }
+            )
+        };
+        self.notify(message);
         true
     }
 
@@ -15564,6 +15902,134 @@ mod app_tests {
             CharacterStyleOverrides::default()
         );
         assert_eq!(doc.content_json(&PrintSetupSettings::default()), baseline);
+    }
+
+    #[test]
+    fn content_fingerprint_and_json_track_text_style_next_style() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        let body = doc.upsert_text_style("Body", &TextStyle::default());
+        let heading = doc.upsert_text_style(
+            "Heading",
+            &TextStyle {
+                font_size: 24.0,
+                ..Default::default()
+            },
+        );
+        let ps = PrintSetupSettings::default();
+        let base_fingerprint = content_fingerprint(&doc, &ps);
+        let base_json = doc.content_json(&ps);
+
+        let report = doc.set_text_style_next_style(heading, Some(body)).unwrap();
+        assert!(report.definition_changed);
+        let with_next_fingerprint = content_fingerprint(&doc, &ps);
+        let with_next_json = doc.content_json(&ps);
+        assert_ne!(
+            with_next_fingerprint, base_fingerprint,
+            "changing a style's next style must dirty the document"
+        );
+        assert_ne!(with_next_json, base_json);
+        assert!(with_next_json.contains("\"next_style_id\":"));
+
+        // Clearing it restores both the JSON and the structural fingerprint.
+        let report = doc.set_text_style_next_style(heading, None).unwrap();
+        assert!(report.definition_changed);
+        assert_eq!(content_fingerprint(&doc, &ps), base_fingerprint);
+        assert_eq!(doc.content_json(&ps), base_json);
+    }
+
+    #[test]
+    fn next_style_paragraph_target_frame_requires_one_editable_text_frame() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::LetterPortrait);
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "Body frame"));
+        let shape = LayoutElement {
+            id: 2,
+            name: "Box".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::Shape {
+                kind: ShapeKind::Rectangle { corner_radius: 0.0 },
+                fill: FillStyle::Solid([200, 200, 200, 255]),
+                stroke: StrokeStyle::default(),
+                shadow: ShadowEffect::default(),
+            },
+        };
+        doc.pages[0].elements.insert(2, shape);
+        doc.master_page
+            .elements
+            .insert(3, text_element_for_test(3, "Master frame"));
+        let ids = |items: &[ElementId]| -> std::collections::BTreeSet<ElementId> {
+            items.iter().copied().collect()
+        };
+
+        let err =
+            OxidePublisherApp::next_style_paragraph_target_frame(&doc, false, None, &ids(&[]))
+                .unwrap_err();
+        assert!(err.contains("Select one text frame"), "{err}");
+        assert_eq!(
+            OxidePublisherApp::next_style_paragraph_target_frame(&doc, false, Some(1), &ids(&[1]))
+                .unwrap(),
+            1
+        );
+        // Two selected objects (even if only one is text) are refused.
+        let err = OxidePublisherApp::next_style_paragraph_target_frame(
+            &doc,
+            false,
+            Some(1),
+            &ids(&[1, 2]),
+        )
+        .unwrap_err();
+        assert!(err.contains("exactly one"), "{err}");
+        // Non-text selections are refused.
+        let err =
+            OxidePublisherApp::next_style_paragraph_target_frame(&doc, false, Some(2), &ids(&[2]))
+                .unwrap_err();
+        assert!(err.contains("requires a text frame"), "{err}");
+        // Master-page editing is refused before looking at the selection.
+        let err =
+            OxidePublisherApp::next_style_paragraph_target_frame(&doc, true, Some(1), &ids(&[1]))
+                .unwrap_err();
+        assert!(err.contains("master page"), "{err}");
+        // A master-page element is not on the active normal page.
+        let err =
+            OxidePublisherApp::next_style_paragraph_target_frame(&doc, false, Some(3), &ids(&[3]))
+                .unwrap_err();
+        assert!(err.contains("current page"), "{err}");
+        // Locked frames and frames on locked layers are refused.
+        doc.pages[0].elements.get_mut(&1).unwrap().locked = true;
+        let err =
+            OxidePublisherApp::next_style_paragraph_target_frame(&doc, false, Some(1), &ids(&[1]))
+                .unwrap_err();
+        assert!(err.contains("locked"), "{err}");
+        doc.pages[0].elements.get_mut(&1).unwrap().locked = false;
+        doc.layers
+            .iter_mut()
+            .find(|layer| layer.id == 1)
+            .unwrap()
+            .locked = true;
+        let err =
+            OxidePublisherApp::next_style_paragraph_target_frame(&doc, false, Some(1), &ids(&[1]))
+                .unwrap_err();
+        assert!(err.contains("locked"), "{err}");
+        doc.layers
+            .iter_mut()
+            .find(|layer| layer.id == 1)
+            .unwrap()
+            .locked = false;
+        assert_eq!(
+            OxidePublisherApp::next_style_paragraph_target_frame(&doc, false, Some(1), &ids(&[1]))
+                .unwrap(),
+            1
+        );
     }
 }
 
