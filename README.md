@@ -59,7 +59,8 @@ cargo test                              # 179 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
-cargo run --release --bin oxide-diag -- version
+cargo run --release                                  # launches the GUI (default-run)
+cargo run --release --bin oxide-diag -- version     # console diagnostics binary
 ```
 
 `oxide-diag` is a console binary that does not open a window:
