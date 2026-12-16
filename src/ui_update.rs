@@ -3500,6 +3500,9 @@ impl OxidePublisherApp {
             Some(DtpAction::MakeImageLocal) => {
                 self.make_selected_image_local();
             }
+            Some(DtpAction::FitFrameToImage) => self.fit_picture_frame_to_image(),
+            Some(DtpAction::FillFrameWithImage) => self.fill_picture_frame_with_image(),
+            Some(DtpAction::ResetPicture) => self.reset_picture_to_original(),
             Some(DtpAction::ResetCrop) => self.reset_selected_crop(),
             Some(DtpAction::RemoveBg(bg)) => self.remove_bg_for_selected(bg),
             Some(DtpAction::AddTableRow) => self.table_add_row(),
@@ -10396,7 +10399,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.38.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.39.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10553,7 +10556,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.38.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.39.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10662,7 +10665,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Picture Frames & Non-Destructive Cropping").font(semibold_font(12.5_f32)));
                                         ui.label("• Drag & drop image files (PNG, JPG, WebP, SVG, HEIC/HEIF, TIFF, BMP, GIF) directly onto the canvas, or double-click a Picture Frame to browse.");
-                                        ui.label("• Dropping, pasting, or inserting an external image copies it into `<stem>_assets` beside a saved project (or the app-data `clipboard_assets` folder for an unsaved project), preserving the basename and adding `_2`, `_3`... on collisions. Existing linked paths outside app-data asset folders are not auto-copied on open/save. A single drop fills an editable empty Picture Frame, replaces an editable filled frame's image (crop reset and alt/decorative cleared; flip and color mode kept), or creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. In View -> Assets & Fonts you can uncheck Copy external images into project assets to link file-based imports instead; right-click a linked picture and choose Make Local to copy it into the current project (one undo). Saving a project also collects images still in app-data clipboard/processed/DOCX asset folders into `<stem>_assets`.");
+                                        ui.label("• Dropping, pasting, or inserting an external image copies it into `<stem>_assets` beside a saved project (or the app-data `clipboard_assets` folder for an unsaved project), preserving the basename and adding `_2`, `_3`... on collisions. Existing linked paths outside app-data asset folders are not auto-copied on open/save. A single drop fills an editable empty Picture Frame, replaces an editable filled frame's image (crop reset and alt/decorative cleared; flip and color mode kept), or creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. In View -> Assets & Fonts you can uncheck Copy external images into project assets to link file-based imports instead; right-click a linked picture and choose Make Local to copy it into the current project (one undo). Saving a project also collects images still in app-data clipboard/processed/DOCX asset folders into `<stem>_assets`.");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
                                     }

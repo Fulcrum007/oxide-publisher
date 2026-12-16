@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.39.0] — Fit Frame, Fill Frame and Reset Picture (2026-12-17)
+
+Image-handling increment 4. No new deps/DLLs/schema.
+
+### Named image commands
+- Picture context menu now has **Fit Frame to Image**: clears the crop and resizes the frame
+  height to the full, uncropped image aspect at the current width, keeping the frame's top-left
+  position. This is an explicit geometry change, never automatic.
+- **Fill Frame with Image**: keeps frame geometry and sets a centered proportional crop so the
+  image covers the frame. The required crop is clamped to the existing 95% combined limit; when
+  that limit is hit the status explicitly says the frame aspect is extreme rather than claiming a
+  perfect fill. Uses the full source image, ignoring previous crop.
+- **Reset Picture (Crop & Flips)**: clears crop and both flips and expands the frame to the full
+  source image extent (same full-image placement logic as Reset Cropping, with flips cleared).
+- All three update effective DPI and preflight/preview state, are one undo step (no-op cases do
+  not push undo), and do not modify source files. Fit/Fill/Reset are available on editable filled
+  picture frames; existing Reset Cropping, Reset Aspect Ratio and 1:1 Natural Size remain.
+
+### Tests / verification
+- 718 tests pass (+2): centered Fill crop math and 95% clamping, and a real-app test covering
+  Fill → Fit → Reset with crop/flip/geometry assertions. Existing image import, DPI, Change
+  Picture, Make Local, save collection, swap, WYSIWYG and resize tests remain green. fmt/clippy
+  clean.
+- Installer smoke: silent install → `oxide-diag 1.39.0` → silent uninstall.
+- Live-window verification remains the v1.36 clipboard-image paste check; this increment's
+  commands are covered by real-app harness tests. No new live-window check was completed.
+
+### Remaining backlog
+- Refresh from File, Open Containing Folder, orphan-asset cleanup, CF_HDROP multi-file paste,
+  path+mtime image-cache invalidation, explicit shared-asset Make Independent, and the Picture
+  Frame tool's legacy insert/replace metadata retention. Fit is provided as an explicit
+  Fit Frame to Image geometry command; letterboxed in-frame Fit is not implemented.
+
 ## [1.38.0] — Copy-vs-link preference, Make Local and project asset collection (2026-12-17)
 
 Image-handling increment 3. No new deps/DLLs/schema; image data remains external/path-based.

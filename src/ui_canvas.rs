@@ -7223,6 +7223,48 @@ impl OxidePublisherApp {
                                     }
                                     if ui_kit::menu_item(
                                         ui,
+                                        icons::NATURAL_SIZE,
+                                        "Fit Frame to Image",
+                                        None,
+                                    )
+                                    .on_hover_text(
+                                        "Clear crop and resize the frame height to the full image aspect (keeps width/position)",
+                                    )
+                                    .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::FitFrameToImage);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(
+                                        ui,
+                                        icons::CROP,
+                                        "Fill Frame with Image",
+                                        None,
+                                    )
+                                    .on_hover_text(
+                                        "Crop the image proportionally to fill this frame; frame geometry unchanged",
+                                    )
+                                    .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::FillFrameWithImage);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(
+                                        ui,
+                                        icons::RESET_ROTATION,
+                                        "Reset Picture (Crop & Flips)",
+                                        None,
+                                    )
+                                    .on_hover_text(
+                                        "Clear crop and both flips and restore the full source image extent",
+                                    )
+                                    .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::ResetPicture);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(
+                                        ui,
                                         icons::CROP,
                                         if self.is_crop_mode {
                                             "Done Cropping"
@@ -7510,6 +7552,9 @@ impl OxidePublisherApp {
                 DtpAction::MakeImageLocal => {
                     self.make_selected_image_local();
                 }
+                DtpAction::FitFrameToImage => self.fit_picture_frame_to_image(),
+                DtpAction::FillFrameWithImage => self.fill_picture_frame_with_image(),
+                DtpAction::ResetPicture => self.reset_picture_to_original(),
                 DtpAction::ResetCrop => self.reset_selected_crop(),
                 DtpAction::RemoveBg(bg) => self.remove_bg_for_selected(bg),
                 DtpAction::ToggleCropMode => self.toggle_crop_mode(),
@@ -24601,6 +24646,75 @@ mod tests {
             panic!("restored path");
         };
         assert_eq!(std::path::Path::new(path), source.as_path());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_fit_fill_and_reset_picture_commands() {
+        let dir = image_import_temp_dir("fit_fill_reset");
+        let source = image_import_png(&dir.join("src"), "photo.png", 50, 40, [120, 160, 210, 255]);
+        let frame = swap_test_picture_frame(
+            1,
+            100.0,
+            &source.to_string_lossy(),
+            "Photo",
+            ImageCrop::default(),
+            ImageColorMode::Original,
+            false,
+            false,
+        );
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        harness.app.select_single(Some(1));
+        harness.run(Vec::new());
+
+        // 50×40 into a 200×120 frame: centered top/bottom crop (2:3 frame vs 5:4 image).
+        harness.app.fill_picture_frame_with_image();
+        let frame = &harness.app.doc.pages[0].elements[&1];
+        let ElementPayload::PictureFrame { crop, .. } = &frame.payload else {
+            panic!("picture");
+        };
+        assert!((crop.top - 0.125).abs() < 0.0001 && (crop.bottom - 0.125).abs() < 0.0001);
+        assert_eq!((frame.width, frame.height), (200.0, 120.0));
+
+        // Fit clears crop and sizes the frame to the full 5:4 image at the current width.
+        harness.app.fit_picture_frame_to_image();
+        let frame = &harness.app.doc.pages[0].elements[&1];
+        let ElementPayload::PictureFrame { crop, .. } = &frame.payload else {
+            panic!("picture");
+        };
+        assert_eq!(*crop, ImageCrop::default());
+        assert!((frame.width - 200.0).abs() < 0.001 && (frame.height - 160.0).abs() < 0.001);
+
+        if let ElementPayload::PictureFrame {
+            crop,
+            flip_h,
+            flip_v,
+            ..
+        } = &mut harness.app.doc.pages[0]
+            .elements
+            .get_mut(&1)
+            .unwrap()
+            .payload
+        {
+            crop.top = 0.1;
+            crop.bottom = 0.1;
+            *flip_h = true;
+            *flip_v = true;
+        }
+        harness.app.reset_picture_to_original();
+        let frame = &harness.app.doc.pages[0].elements[&1];
+        let ElementPayload::PictureFrame {
+            crop,
+            flip_h,
+            flip_v,
+            ..
+        } = &frame.payload
+        else {
+            panic!("picture");
+        };
+        assert_eq!(*crop, ImageCrop::default());
+        assert!(!flip_h && !flip_v);
+        assert!((frame.height - 200.0).abs() < 1.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

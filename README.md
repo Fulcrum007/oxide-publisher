@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.38.0
+# Oxide Studio Publisher Pro 1.39.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -111,7 +111,9 @@ source DPI metadata for natural new-frame size (96-DPI fallback) and makes Chang
 filled frame use the same crop-reset/alt-clear rules as drop-on-filled. Version 1.38 adds the
 copy-vs-link import preference (Assets & Fonts), a **Make Local** command for linked pictures,
 automatic collection of app-data clipboard/processed/imported-DOCX images into `<stem>_assets`
-when a project is saved, and the linked/local source status in the picture context menu. Version 1.5 "Productivity"
+when a project is saved, and the linked/local source status in the picture context menu. Version
+1.39 adds explicit **Fit Frame to Image**, **Fill Frame with Image**, and **Reset Picture** commands
+that clear the crop before fitting or restore the full image placement. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -154,7 +156,11 @@ and the HIG/Fluent rationale.
   image paths outside those app-data folders are not relocated. New-frame natural size reads PNG
   pHYs, JPEG JFIF/EXIF and TIFF source DPI metadata (scalar, fallback 96 DPI); filled-frame
   Change Picture (double-click/Choose Image) resets crop and clears alt/decorative like drop
-  replacement. See limitations for remaining link/copy controls and the Picture Frame tool's
+  replacement. Picture-frame context commands add **Fit Frame to Image** (clear crop and resize the
+  frame height to the full image aspect, keeping width/position), **Fill Frame with Image** (centered
+  proportional crop, frame geometry unchanged, clamped and reported at extreme aspects), and
+  **Reset Picture** (clear crop and both flips and restore the full image extent). See limitations
+  for remaining refresh/cache controls and the Picture Frame tool's
   legacy replace behavior.
 - **Rotated-frame resize fix (v1.34.1)**: single-frame resizing is now always computed from the
   drag-start geometry, so rotated text/picture frames keep their opposite corner fixed instead of
@@ -515,7 +521,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 716 unit tests at the time of writing
+cargo test                              # 718 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -1140,7 +1146,7 @@ configured. Without a certificate the artifacts are unsigned.
   not relocate images already in an older project's `<stem>_assets`. Source DPI metadata is honored
   for PNG, JPEG (JFIF/EXIF) and TIFF where present; other formats and invalid/implausible values
   use the 96-DPI fallback. Clipboard paste reads only the first CF_HDROP image. Refresh from File,
-  Open Containing Folder, named Fit/Fill commands, orphan-asset cleanup and explicit shared-asset
+  Open Containing Folder, orphan-asset cleanup and explicit shared-asset
   Make Independent remain on the backlog; the existing **Package Project with Images (Portable)**
   command provides Pack-for-Sharing-style copying. Normal Save still does not embed images.
   Picture-replace via double-click/Choose Image uses crop-reset/alt-clear; the Picture Frame tool's

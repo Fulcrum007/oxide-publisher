@@ -1043,6 +1043,48 @@ fn natural_image_size_from_source(
     ((nat_w * scale).max(1.0_f32), (nat_h * scale).max(1.0_f32))
 }
 
+/// Centered crop that makes an image's remaining aspect match the existing frame. The bool is
+/// true when the required crop exceeded the editor's 95% combined-crop limit and was clamped.
+fn picture_fill_frame_crop(
+    image_width: f32,
+    image_height: f32,
+    frame_width: f32,
+    frame_height: f32,
+) -> Option<(ImageCrop, bool)> {
+    if !(image_width.is_finite()
+        && image_height.is_finite()
+        && frame_width.is_finite()
+        && frame_height.is_finite())
+        || image_width <= 0.0
+        || image_height <= 0.0
+        || frame_width <= 0.0
+        || frame_height <= 0.0
+    {
+        return None;
+    }
+    const MAX_TOTAL_CROP: f32 = 0.95_f32;
+    let image_aspect = image_width / image_height;
+    let frame_aspect = frame_width / frame_height;
+    let mut crop = ImageCrop::default();
+    if image_aspect > frame_aspect {
+        let total = 1.0_f32 - frame_aspect / image_aspect;
+        let clamped = total > MAX_TOTAL_CROP;
+        let side = total.min(MAX_TOTAL_CROP) * 0.5_f32;
+        crop.left = side;
+        crop.right = side;
+        Some((crop, clamped))
+    } else if image_aspect < frame_aspect {
+        let total = 1.0_f32 - image_aspect / frame_aspect;
+        let clamped = total > MAX_TOTAL_CROP;
+        let side = total.min(MAX_TOTAL_CROP) * 0.5_f32;
+        crop.top = side;
+        crop.bottom = side;
+        Some((crop, clamped))
+    } else {
+        Some((crop, false))
+    }
+}
+
 /// A validated batch of managed image copies. Dropping without [`Self::commit`] removes only the
 /// files this batch created, so failed or abandoned imports leave no managed copies behind.
 struct PreparedImageFiles {
@@ -1147,6 +1189,9 @@ pub enum DtpAction {
     ResetOriginalSize,
     ChooseImage,
     MakeImageLocal,
+    FitFrameToImage,
+    FillFrameWithImage,
+    ResetPicture,
     ResetCrop,
     RemoveBg(IdBackdrop),
     AddTableRow,
@@ -10521,6 +10566,205 @@ impl OxidePublisherApp {
         }
     }
 
+    /// Resize the selected picture frame to the full uncropped image aspect (keeping the current
+    /// width and frame position) and clear its crop. This is an explicit "Fit Frame to Image"
+    /// geometry change; it is never applied implicitly.
+    pub fn fit_picture_frame_to_image(&mut self) {
+        let Some(id) = self.selected_id else {
+            return;
+        };
+        let Some((orig_w, orig_h)) = ({
+            let page = if self.doc.editing_master_page {
+                &self.doc.master_page
+            } else {
+                &self.doc.pages[self.doc.active_page_idx]
+            };
+            page.elements.get(&id).and_then(|elem| {
+                if let ElementPayload::PictureFrame {
+                    image_path: Some(path),
+                    ..
+                } = &elem.payload
+                {
+                    Self::fast_image_dimensions(path)
+                } else {
+                    None
+                }
+            })
+        }) else {
+            self.notify("No readable image is linked to the selected picture frame");
+            return;
+        };
+        if orig_w == 0 || orig_h == 0 {
+            return;
+        }
+        self.snapshot_for_undo();
+        let mut changed = false;
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                let frame_width = elem.width;
+                if let ElementPayload::PictureFrame {
+                    image_path: Some(ref path),
+                    crop,
+                    effective_dpi,
+                    ..
+                } = &mut elem.payload
+                {
+                    let new_height = (frame_width * orig_h as f32 / orig_w as f32)
+                        .round()
+                        .max(10.0_f32);
+                    elem.height = new_height;
+                    *crop = ImageCrop::default();
+                    if let Some((ow, oh)) = Self::fast_image_dimensions(path) {
+                        *effective_dpi =
+                            calculate_effective_dpi(ow, oh, frame_width, new_height, crop);
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.mark_image_import_changed();
+            self.notify("Fit Frame to Image (crop cleared)");
+        } else {
+            self.undo_stack.pop();
+        }
+    }
+
+    /// Crop the selected picture proportionally to fill the existing frame (centered overflow).
+    /// Frame geometry is unchanged; extreme aspect mismatches clamp at the 95% crop limit and say
+    /// so instead of silently assuming a perfect fill.
+    pub fn fill_picture_frame_with_image(&mut self) {
+        let Some(id) = self.selected_id else {
+            return;
+        };
+        let info = {
+            let page = if self.doc.editing_master_page {
+                &self.doc.master_page
+            } else {
+                &self.doc.pages[self.doc.active_page_idx]
+            };
+            page.elements.get(&id).and_then(|elem| {
+                if let ElementPayload::PictureFrame {
+                    image_path: Some(path),
+                    crop,
+                    ..
+                } = &elem.payload
+                {
+                    Self::fast_image_dimensions(path)
+                        .map(|dims| (dims, *crop, elem.width, elem.height))
+                } else {
+                    None
+                }
+            })
+        };
+        let Some(((ow, oh), old_crop, width, height)) = info else {
+            self.notify("No readable image is linked to the selected picture frame");
+            return;
+        };
+        let Some((new_crop, clamped)) =
+            picture_fill_frame_crop(ow as f32, oh as f32, width, height)
+        else {
+            return;
+        };
+        if new_crop == old_crop {
+            self.notify("Image already fills the frame");
+            return;
+        }
+        self.snapshot_for_undo();
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                if let ElementPayload::PictureFrame {
+                    image_path: Some(ref path),
+                    crop,
+                    effective_dpi,
+                    ..
+                } = &mut elem.payload
+                {
+                    *crop = new_crop;
+                    if let Some((iw, ih)) = Self::fast_image_dimensions(path) {
+                        *effective_dpi = calculate_effective_dpi(iw, ih, width, height, crop);
+                    }
+                }
+            }
+        }
+        self.mark_image_import_changed();
+        self.notify(if clamped {
+            "Fill Frame (crop limited to 95%; frame aspect is extreme)"
+        } else {
+            "Fill Frame (centered proportional crop)"
+        });
+    }
+
+    /// Clear crop and both flips and expand the frame to the full source image extent (the same
+    /// full-image placement used by Reset Cropping). Frame geometry changes only when this explicit
+    /// reset command is invoked.
+    pub fn reset_picture_to_original(&mut self) {
+        let Some(id) = self.selected_id else {
+            return;
+        };
+        self.snapshot_for_undo();
+        let mut changed = false;
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                let base_rect = elem.rect();
+                let mut full_rect = None;
+                let mut new_w = 0.0_f32;
+                let mut new_h = 0.0_f32;
+                if let ElementPayload::PictureFrame {
+                    image_path,
+                    crop,
+                    effective_dpi,
+                    flip_h,
+                    flip_v,
+                    ..
+                } = &mut elem.payload
+                {
+                    let full =
+                        crate::ui_canvas::picture_full_rect(base_rect, crop, *flip_h, *flip_v);
+                    new_w = full.width().max(10.0_f32);
+                    new_h = full.height().max(10.0_f32);
+                    *flip_h = false;
+                    *flip_v = false;
+                    *crop = ImageCrop::default();
+                    full_rect = Some(full);
+                    if let Some(ref path) = image_path {
+                        if let Some((ow, oh)) = Self::fast_image_dimensions(path) {
+                            *effective_dpi = calculate_effective_dpi(ow, oh, new_w, new_h, crop);
+                        }
+                    }
+                    changed = true;
+                }
+                if let Some(full) = full_rect {
+                    elem.x = full.min.x;
+                    elem.y = full.min.y;
+                    elem.width = new_w;
+                    elem.height = new_h;
+                }
+            }
+        }
+        if changed {
+            self.mark_image_import_changed();
+            self.notify("Reset Picture (crop and flips cleared)");
+        } else {
+            self.undo_stack.pop();
+        }
+    }
+
     pub fn reset_image_to_original_size(&mut self) {
         if let Some(id) = self.selected_id {
             self.snapshot_for_undo();
@@ -17227,6 +17471,33 @@ mod app_tests {
         assert!((clamped_w - 300.0_f32).abs() < 0.001_f32);
         assert!((clamped_h - 150.0_f32).abs() < 0.001_f32);
         assert!((clamped_w / clamped_h - 2.0_f32).abs() < 0.0001_f32);
+    }
+
+    #[test]
+    fn picture_fill_frame_crop_is_centered_and_limited() {
+        let (wide, clamped) = picture_fill_frame_crop(400.0, 200.0, 100.0, 100.0).unwrap();
+        assert!(!clamped);
+        assert!((wide.left - 0.25).abs() < 0.0001 && (wide.right - 0.25).abs() < 0.0001);
+        assert_eq!(wide.top, 0.0);
+        assert_eq!(wide.bottom, 0.0);
+
+        let (tall, clamped) = picture_fill_frame_crop(200.0, 400.0, 100.0, 100.0).unwrap();
+        assert!(!clamped);
+        assert!((tall.top - 0.25).abs() < 0.0001 && (tall.bottom - 0.25).abs() < 0.0001);
+        assert_eq!(tall.left, 0.0);
+        assert_eq!(tall.right, 0.0);
+
+        let (same, clamped) = picture_fill_frame_crop(300.0, 200.0, 150.0, 100.0).unwrap();
+        assert!(!clamped);
+        assert_eq!(
+            (same.left, same.right, same.top, same.bottom),
+            (0.0, 0.0, 0.0, 0.0)
+        );
+
+        let (extreme, clamped) = picture_fill_frame_crop(4000.0, 100.0, 100.0, 100.0).unwrap();
+        assert!(clamped);
+        assert!((extreme.left - 0.475).abs() < 0.0001 && (extreme.right - 0.475).abs() < 0.0001);
+        assert!(picture_fill_frame_crop(0.0, 100.0, 100.0, 100.0).is_none());
     }
 }
 
