@@ -736,6 +736,15 @@ impl OxidePublisherApp {
         any_dialog_flag(&self.dialog_flags())
     }
 
+    /// Text-frame property controls clear the inline editor when they change. A control can
+    /// commit on focus loss a frame after the user has already started a new edit, so ignore a
+    /// commit while that new edit is still acquiring focus.
+    pub(crate) fn clear_editing_text_for_property_change(&mut self) {
+        if !self.just_started_text_edit {
+            self.editing_text_id = None;
+        }
+    }
+
     /// Escape closes the topmost dialog / prompt. Returns true if something was closed.
     /// The recovery prompt is mandatory (Recover / Discard only), so Escape is ignored there.
     fn cancel_top_dialog(&mut self) -> bool {
@@ -1178,6 +1187,14 @@ impl OxidePublisherApp {
 
 impl eframe::App for OxidePublisherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update_ui(ctx);
+    }
+}
+
+impl OxidePublisherApp {
+    /// Full application UI update, independent of the eframe frame handle so tests can drive the
+    /// real panel/canvas stack headlessly.
+    pub(crate) fn update_ui(&mut self, ctx: &egui::Context) {
         let pal = self.palette();
         // True when any dialog / confirmation prompt is open. This single flag gates every
         // global shortcut, disables all background panels and drives the modal backdrop.
@@ -3424,7 +3441,7 @@ impl eframe::App for OxidePublisherApp {
             self.settle_inspector_edit(ctx, edit, propagate);
         }
         if topbar_clear_editing_text {
-            self.editing_text_id = None;
+            self.clear_editing_text_for_property_change();
         }
         if topbar_add_page {
             self.page_add_blank(None);
@@ -6015,7 +6032,7 @@ impl eframe::App for OxidePublisherApp {
             self.settle_inspector_edit(ctx, edit, propagate);
         }
         if clear_editing_text_id {
-            self.editing_text_id = None;
+            self.clear_editing_text_for_property_change();
         }
         if let Some((lid, now_locked)) = sb_lock_changed {
             self.snapshot_for_undo();
@@ -10348,7 +10365,7 @@ impl eframe::App for OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.28.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.29.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10505,7 +10522,7 @@ impl eframe::App for OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.28.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.29.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10599,7 +10616,7 @@ impl eframe::App for OxidePublisherApp {
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
                                         ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography (including Space before/Space after), choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override) and a Next style, duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next style is stored on the paragraph style and used by Insert -> Next-Style Paragraph (or the Text & Typography / Text Flow button), which creates a new independent frame after the story with that style; true per-paragraph styles and Enter-based next-style inside one frame are not implemented because the app has no paragraph model. Keep/widow/tab controls are not implemented yet.");
                                         ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the seven tri-state override fields (Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, keep/widow/tabs and table/object styles are not implemented yet.");
-                                        ui.label("• While inline editing, eligible standalone single-column text frames now show the committed rich layout while typing: hyphenation, wrap obstacles, first-line/hanging indent, paragraph spacing, left/center/right/justified alignment, Top/Center/Bottom vertical alignment, character runs, shadow/outline, auto-shrink-to-fit, FitHeight/FitBoth auto-size, artistic/no-wrap (when fitted lines fit) and empty frames, with caret/selection/click geometry following the same line breaks. Threaded/multi-column/token/tab/overflowing/rotated frames and some empty/indent/artistic edge cases still use the previous egui wrapping with a fixed line height and do not preview those features until editing ends; auto-size growth can lag/clip for one repaint.");
+                                        ui.label("• While inline editing, eligible standalone text frames (including multi-column) now show the committed rich layout while typing: hyphenation, wrap obstacles, first-line/hanging indent, paragraph spacing, left/center/right/justified alignment, Top/Center/Bottom vertical alignment, character runs, shadow/outline, auto-shrink-to-fit, FitHeight/FitBoth auto-size, artistic/no-wrap (when fitted lines fit) and empty frames, with caret/selection/click geometry following the same line breaks. Multi-column frames get column-aware click/drag selection and visual Up/Down/Home/End navigation; single-click edit starts retry focus until typing/clipboard works. Threaded/token/tab/overflowing/rotated frames and some empty/indent/artistic edge cases still use the previous egui wrapping with a fixed line height; auto-size growth can lag/clip for one repaint.");
                                         ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; eligible standalone fixed text frames preview the wrap while editing (rich underlay), while fallback (threaded/multi-column/empty-with-obstacles/etc.) editor overlays do not — the committed page and exports always show it.");
                                         ui.label("• Two-Tone Typography: Add a Text Outline (rendered cleanly behind glyph fills with rounded joints) and Text Drop Shadow.");

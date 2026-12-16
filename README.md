@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.28.0
+# Oxide Studio Publisher Pro 1.29.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -80,8 +80,11 @@ justified lines (stretched whitespace glyph/caret geometry) and auto-shrink-to-f
 stories, multi-column, tokens/tabs, artistic/no-wrap, overflow and auto-size still fall back.
 Version 1.28 extends WYSIWYG to auto-size frames (FitHeight/FitBoth) and artistic/no-wrap frames
 when the fitted lines fit; live fitting uses the same natural-size math as the committed auto-size
-pass. Threaded stories, multi-column, tokens/tabs, overflow and stale/out-of-box artistic lines
-still fall back. Version 1.5 "Productivity"
+pass. Threaded stories, tokens/tabs, overflow and stale/out-of-box artistic lines still fall back. Version 1.29
+adds **multi-column WYSIWYG editing** for standalone frames:
+column-aware click/drag selection, visual Up/Down/Home/End across columns, and keyboard focus
+retry/guard fixes so single-click typing and clipboard paste work in the editor. Version 1.5
+"Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -156,9 +159,15 @@ and the HIG/Fluent rationale.
     indices are untouched; runs are rendered only when their sections contiguously tile the raw
     story, otherwise the editor safely falls back to the base style. Token expansion never applies
     raw run offsets to expanded preview text.
-  - **WYSIWYG inline layout (v1.26–v1.28 increments)**: for eligible **standalone** TextFrame
-    stories (one frame, no flow links) that are single-column, unrotated and contain no `{#tokens`,
-    tabs or placeholder hints, the editor paints the committed rich layout as an underlay.
+  - **WYSIWYG inline layout (v1.26–v1.29 increments)**: for eligible **standalone** TextFrame
+    stories (one frame, no flow links) that are unrotated and contain no `{#tokens`, tabs or
+    placeholder hints, the editor paints the committed rich layout as an underlay. Multi-column
+    frames (1..=6 columns) are included: the editor rect spans all columns and a column-aware
+    interaction layer maps clicks/drags/double-click selection, visual Up/Down and Home/End across
+    columns (plus Shift variants and Ctrl+Home/End) to the rich rows while typing/Backspace/delete,
+    horizontal arrows, clipboard, undo/redo and IME remain native TextEdit behavior. Single-click
+    editing queues focus and retries until the TextEdit actually receives it, so typing/clipboard
+    paste work immediately; property commits that land on the first editor frame do not cancel it.
     Hyphenation, soft hyphens (including used breaks), wrap obstacles, first-line/hanging indent
     (when it stays in the content box), paragraph spacing, left/center/right/**justified**
     alignment, Top/Center/Bottom vertical alignment, character runs, per-span shadow/outline/
@@ -172,10 +181,10 @@ and the HIG/Fluent rationale.
     span width, and the underlay is repainted before TextEdit so cursor/selection stay visible.
     For FitHeight/FitBoth, the layouter re-fits the live string with the same natural-size helper as
     the committed auto-size pass so mapped rows use the geometry the next pass will store. Overflow/
-    negative-indent content, lines outside the effective content box, threaded/rotated/multi-column/
-    token/tab frames, empty frames with obstacles/unusable width, and layouts whose final fitted
-    geometry still overflows fall back to the previous egui editor. The underlay may lag a mutation
-    by one repaint while TextEdit's galley follows the live string.
+    negative-indent content, lines outside the effective content box, threaded/rotated/token/tab
+    frames, empty frames with obstacles/unusable width, and layouts whose final fitted geometry
+    still overflows fall back to the previous egui editor. The underlay may lag a mutation by one
+    repaint while TextEdit's galley follows the live string.
   - **Undo stays clean while browsing text**: clicking text only captures a pending undo base;
     it is pushed on the first real mutation (typing or placeholder clearing), so clicking through
     unedited frames does not fill the undo history. Creating a text frame pushes one snapshot for
@@ -418,7 +427,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 631 unit tests at the time of writing
+cargo test                              # 643 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -946,33 +955,44 @@ configured. Without a certificate the artifacts are unsigned.
       on return), and content overflow from active-page elements can paint above the facing preview.
       Preview textures use the shared 96-DPI rasterizer/hash invalidation and one-page cache; not
       persisted in `.oxpub`; app-level event/drawing/cache behavior is live-verified only.
-  - **v1.28 WYSIWYG editor limits**:
-    - The committed-layout path is automatic for standalone single-frame, single-column, unrotated
-      stories without `{#tokens`, tabs or placeholder hints whose lines fit the effective content
-      box (no vertical/horizontal overflow or hanging indent entering padding), including empty
-      frames, Top/Center/Bottom alignment, justified text, auto-shrink, FitHeight/FitBoth auto-size
-      and artistic/no-wrap frames when fitted lines fit. FitHeight/FitBoth re-fit the live string
+  - **v1.29 WYSIWYG editor limits**:
+    - The committed-layout path is automatic for standalone single-frame, unrotated stories without
+      `{#tokens`, tabs or placeholder hints whose lines fit the effective content box (no
+      vertical/horizontal overflow or hanging indent entering padding). It covers 1..=6 columns,
+      empty frames, Top/Center/Bottom alignment, justified text, auto-shrink, FitHeight/FitBoth
+      auto-size and artistic/no-wrap when fitted lines fit. FitHeight/FitBoth re-fit the live string
       with the committed natural-size helper; a mutation can leave the stored frame rect/underlay
       clipped to the pre-growth geometry for one repaint, and stale runs can reflow one frame late.
-      Still fallback: threaded/multi-column/token/tab/rotated frames, empty frames with wrap
-      obstacles/unusable width/first line not fitting, negative hanging indent entering padding,
-      overflow (vertical/horizontal), fixed-artistic or FitHeight-artistic lines wider than the
-      content box, and auto-size/auto-shrink layouts that still overflow after fitting. Master
-      token-free frames can be eligible. Per-string fallback inside the layouter hides its text for
-      that pass; the rich underlay can lag a text mutation by one repaint; formatting marks are not
-      painted while editing. Glyph rows map every raw character with zero-advance hidden glyphs for
-      dropped whitespace/soft hyphens/CR and no glyph for synthetic hyphens; row visuals stay
-      empty. The custom galley targets egui 0.27 internals with no new dependency. App-level
-      click/drag/Home/End/Up/Down/IME/clipboard/undo behavior is covered by pure galley/cursor tests
-      and headless TextEdit tests, with live testing focused on click-caret, typing, Backspace,
-      Enter, empty→text, justified/auto-shrink/Center and FitHeight/artistic auto-size—not every
-      interaction was exhaustively live-verified. Empty FitBoth frames can auto-size to a tiny
-      base-line square and render the placeholder hint wrapped; this is an auto-size/placeholder
-      limitation, not WYSIWYG geometry. Rich underlay draws committed shadow/outline; fallback
-      shadow/outline measure remains legacy. The editor still uses egui TextEdit for
+      Still fallback: threaded/token/tab/rotated frames, empty frames with wrap obstacles/unusable
+      width/first line not fitting, negative hanging indent entering padding, overflow
+      (vertical/horizontal), fixed-artistic or FitHeight-artistic lines wider than the content box,
+      and auto-size/auto-shrink layouts that still overflow after fitting. Master token-free frames
+      can be eligible.
+    - Multi-column frames use the custom galley plus a column-aware interaction layer: pointer
+      click/drag/double/triple selection is mapped through the rich layout and applied via egui's
+      TextCursorState; Up/Down/Home/End and Shift/Ctrl variants move by visual rows/columns; native
+      TextEdit pointer and vertical-navigation handlers are suppressed. An invisible non-focusable
+      overlay owns pointer input while editing; it is disabled/gated against higher-layer widgets.
+      Single-click focus is queued and retried until TextEdit actually owns focus; property-commit
+      paths ignore a just-started edit; an outside press finishes an unfocused editor. Focus
+      requests only happen in frames where the TextEdit (and its AccessKit node) exists—a real
+      AccessKit focus crash encountered during development was fixed and has regression tests.
+    - Per-string fallback inside the layouter hides its text for that pass; the rich underlay can
+      lag a text mutation by one repaint; formatting marks are not painted while editing. Glyph rows
+      map every raw character with zero-advance hidden glyphs for dropped whitespace/soft
+      hyphens/CR and no glyph for synthetic hyphens; row visuals stay empty. The custom galley
+      targets egui 0.27 internals with no new dependency. Headless real-app harness tests cover
+      single/double-click typing in 1- and 2-column frames, focus retry, pointer/caret mapping,
+      selection and AccessKit focus validity; live checks confirmed single-click typing in 1- and
+      2-column frames, clipboard paste into the editor, and double-click typing at a tested word.
+      Not every interaction was exhaustively live-verified (e.g. rapid double-click at arbitrary
+      boundary points, full drag selection, IME). Empty FitBoth frames can auto-size to a tiny
+      base-line square and render the placeholder hint wrapped—an auto-size/placeholder limitation,
+      not WYSIWYG geometry. Rich underlay draws committed shadow/outline; fallback shadow/outline
+      measure remains legacy. The editor still uses egui TextEdit for
       mutation/cursor/selection/IME/undo.
-  - **Still external/backlog after v1.28:** remaining WYSIWYG fallback coverage (threaded frames,
-    multi-column, tokens, tabs, overflow),
+  - **Still external/backlog after v1.29:** remaining WYSIWYG fallback coverage (threaded frames,
+    tokens, tabs, overflow),
     true per-paragraph styles/Enter-based next-style,
     keep-with-next/together, widow/orphan control, custom tab stops, table/cell/object styles,
     continuous table

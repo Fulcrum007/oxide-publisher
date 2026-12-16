@@ -2092,14 +2092,20 @@ fn auto_paginate_tables_in_document(doc: &mut PublisherDocument) -> AutoPaginate
 
 impl OxidePublisherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::new_with_ctx(&cc.egui_ctx)
+    }
+
+    /// Build the app against a plain egui context. The eframe constructor only needs the context;
+    /// keeping this separate lets tests drive the real UI without constructing an eframe frame.
+    pub(crate) fn new_with_ctx(ctx: &egui::Context) -> Self {
         let font_cache = FontCache::load_or_create();
         let (loaded_fonts, valid_font_families, system_font_list) =
-            setup_cleartype_fonts(&cc.egui_ctx, &font_cache);
+            setup_cleartype_fonts(ctx, &font_cache);
         let studio_settings = StudioSettings::load();
         let initial_scale = studio_settings.ui_scale.clamp(0.85_f32, 1.5_f32);
         let dark_mode = studio_settings.dark_mode;
-        apply_studio_theme(&cc.egui_ctx, dark_mode);
-        cc.egui_ctx.set_pixels_per_point(initial_scale);
+        apply_studio_theme(ctx, dark_mode);
+        ctx.set_pixels_per_point(initial_scale);
 
         let default_doc = PublisherDocument::default();
         let issues = PreflightEngine::audit(&default_doc);

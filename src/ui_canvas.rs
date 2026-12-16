@@ -8,6 +8,32 @@ use crate::*;
 use eframe::egui;
 use std::collections::BTreeMap;
 
+fn pending_inline_text_editor_focus_id(edit_id: ElementId) -> egui::Id {
+    egui::Id::new(("oxide_pending_inline_text_editor_focus", edit_id))
+}
+
+/// Queue a focus handoff for the next editor frame. This must not request focus directly: the
+/// editor widget does not exist yet in the click frame, and focusing an unrendered widget makes
+/// egui emit an AccessKit focus node that is absent from the same frame's tree.
+fn mark_pending_inline_text_editor_focus(ctx: &egui::Context, edit_id: ElementId) {
+    ctx.data_mut(|d| {
+        d.insert_temp(pending_inline_text_editor_focus_id(edit_id), true);
+    });
+}
+
+fn pending_inline_text_editor_focus(ctx: &egui::Context, edit_id: ElementId) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<bool>(pending_inline_text_editor_focus_id(edit_id))
+            .unwrap_or(false)
+    })
+}
+
+fn clear_pending_inline_text_editor_focus(ctx: &egui::Context, edit_id: ElementId) {
+    ctx.data_mut(|d| {
+        d.insert_temp(pending_inline_text_editor_focus_id(edit_id), false);
+    });
+}
+
 impl OxidePublisherApp {
     /// Resolve which frame should host the inline editor for a threaded story: the frame that
     /// contains the caret (or the last frame with content when the caret is at the story end).
@@ -3814,10 +3840,24 @@ impl OxidePublisherApp {
         if let Some(edit_id) = self.editing_text_id {
             let mut finish_editing = false;
             let mut did_focus = false;
-            let should_focus = self.just_started_text_edit;
             // Stable widget id so we can seed the TextEdit cursor at the clicked character before
             // its first frame (the default would jump to the end of the story).
             let editor_id = ui.make_persistent_id(("oxide_inline_text_editor", edit_id));
+            // A just-started edit queues focus for the frame in which the editor widget will
+            // exist. The queue is consumed as "focus this frame" but is only retired after a
+            // frame boundary confirms that the editor actually retained focus. That retry is
+            // important in a real eframe window, where the first request can be undone by a
+            // pointer press or another focus transition in the same frame.
+            let mut pending_focus = pending_inline_text_editor_focus(ui.ctx(), edit_id);
+            if self.just_started_text_edit && !pending_focus {
+                mark_pending_inline_text_editor_focus(ui.ctx(), edit_id);
+                pending_focus = true;
+            }
+            let editor_was_focused = ui.memory(|mem| mem.has_focus(editor_id));
+            if pending_focus && editor_was_focused {
+                clear_pending_inline_text_editor_focus(ui.ctx(), edit_id);
+                pending_focus = false;
+            }
             // A press inside the active editor, or inside the text area of another frame in the
             // same story, is a same-story reposition/re-focus gesture. egui's TextEdit surrenders
             // focus on any pointer press outside its widget, so don't treat that lost focus as
@@ -3848,6 +3888,11 @@ impl OxidePublisherApp {
                     })
                     .unwrap_or(false)
             };
+            let outside_pointer_press =
+                ui.input(|i| i.pointer.any_pressed()) && !keep_editing_on_pointer;
+            let should_focus = (self.just_started_text_edit || pending_focus)
+                && !outside_pointer_press
+                && ui.is_enabled();
             // Updated from the TextEdit cursor each frame; applied after the page borrow ends so a
             // stale selection never outlives its editor or ranges past the edited text.
             let mut pending_text_selection: Option<Option<TextEditSelection>> = None;
@@ -4152,7 +4197,14 @@ impl OxidePublisherApp {
                             }
                         };
 
-                        let target_wrap_w = if col_count == 1 { usable_w } else { col_w };
+                        // WYSIWYG multi-column rows carry absolute column x positions, so the edit
+                        // rect/response must span the whole content width, not one column. The
+                        // legacy/fallback editor keeps its per-column edit rect.
+                        let target_wrap_w = if wysiwyg_active || col_count == 1 {
+                            usable_w
+                        } else {
+                            col_w
+                        };
                         // WYSIWYG layouter inputs: the underlay's rich layout for the pre-edit
                         // string and everything needed to re-run it for egui's live string.
                         let wysiwyg_context = if wysiwyg_active {
@@ -4219,43 +4271,8 @@ impl OxidePublisherApp {
                         // `old_text` is the raw string the runs index. The layouter falls back to
                         // base-only styling if egui hands it a different string (see
                         // `inline_editor_use_run_styling`).
+                        let wysiwyg_interaction_context = wysiwyg_context.clone();
                         let old_text_snapshot: &str = old_text.as_str();
-                        let mut layouter = move |ui: &egui::Ui, string: &str, _wrap_width: f32| {
-                            if let Some(wysiwyg) = &wysiwyg_context {
-                                if let Some(galley) =
-                                    build_wysiwyg_editor_galley(ui, string, wysiwyg)
-                                {
-                                    return galley;
-                                }
-                            }
-                            let job = build_inline_editor_job(&InlineEditorJobSpec {
-                                context: &editor_context,
-                                text: string,
-                                wrap_max_width: target_wrap_w,
-                                halign: egui::Align::LEFT,
-                                justify: is_justified,
-                                color_override: None,
-                                decorations: true,
-                                // TextEdit re-lays out after mutating its string while the runs
-                                // still describe the pre-edit text. Until the end-of-frame run
-                                // adjustment catches up, use the base style rather than placing
-                                // run offsets on an edited string they no longer match.
-                                use_run_style: inline_editor_use_run_styling(
-                                    string,
-                                    old_text_snapshot,
-                                    &editor_context.runs,
-                                ),
-                            });
-                            if wysiwyg_context.is_some() {
-                                // egui just mutated the string out of the WYSIWYG subset. Hide the
-                                // legacy glyphs this frame: the rich underlay still paints the
-                                // pre-edit text. The next frame's plan either maps the new text or
-                                // switches wholesale to the legacy editor.
-                                return ui
-                                    .fonts(|f| galley_without_text_visuals(f.layout_job(job)));
-                            }
-                            ui.fonts(|f| f.layout_job(job))
-                        };
 
                         let text_pos = match style.align {
                             HorizontalAlign::Left | HorizontalAlign::Justified => {
@@ -4411,6 +4428,229 @@ impl OxidePublisherApp {
                             // caret) instead of waiting for the post-show request_focus.
                             ui.memory_mut(|mem| mem.request_focus(editor_id));
                         }
+                        // Multi-column WYSIWYG interaction layer. egui's native TextEdit cursor
+                        // mapping picks the first reading-order row at the pointer's y, so clicks and
+                        // Up/Down cannot distinguish rows in different columns. The rich layout's
+                        // point mapper is column-aware; this layer maps pointer/keyboard gestures
+                        // through it and suppresses TextEdit's own pointer/vertical handlers.
+                        let mut restore_events: Option<Vec<egui::Event>> = None;
+                        let mut multi_col_pointer_handled = false;
+                        let mut multi_col_pointer_focus = false;
+                        let mut multi_col_overlay_rect: Option<egui::Rect> = None;
+                        let mut suppress_text_edit_pointer = false;
+                        let mut wysiwyg_prebuilt: Option<(String, std::sync::Arc<egui::Galley>)> =
+                            None;
+                        if wysiwyg_active && col_count > 1 {
+                            if let Some(context) = wysiwyg_interaction_context.as_ref() {
+                                // The foreground overlay owns pointer hit-testing for the whole
+                                // editor (all columns). It is invisible; the rich underlay paints
+                                // the text and the TextEdit below paints cursor/selection/IME.
+                                // The geometry is rebuilt only on pointer/keyboard interaction frames
+                                // and then reused by the TextEdit layouter (see `wysiwyg_prebuilt`).
+                                let default_font = egui::TextStyle::Body.resolve(ui.style());
+                                let default_row_height =
+                                    ui.fonts(|fonts| fonts.row_height(&default_font));
+                                let overlay_rect = egui::Rect::from_min_size(
+                                    edit_rect.min,
+                                    egui::vec2(
+                                        edit_rect.width(),
+                                        edit_rect.height().max(4.0 * default_row_height),
+                                    ),
+                                );
+                                let overlay_area_id = ui.make_persistent_id((
+                                    "oxide_wysiwyg_multicolumn_overlay_area",
+                                    edit_id,
+                                ));
+                                let overlay_widget_id = ui.make_persistent_id((
+                                    "oxide_wysiwyg_multicolumn_overlay",
+                                    edit_id,
+                                ));
+                                let overlay_response = egui::Area::new(overlay_area_id)
+                                    // Above the background panel that owns the TextEdit, but below
+                                    // menus/tooltips and later middle-order modal windows.
+                                    .order(egui::Order::Middle)
+                                    .fixed_pos(edit_rect.min)
+                                    .movable(false)
+                                    .interactable(true)
+                                    .show(ui.ctx(), |ui| {
+                                        ui.interact(
+                                            overlay_rect,
+                                            overlay_widget_id,
+                                            egui::Sense {
+                                                click: true,
+                                                drag: true,
+                                                focusable: false,
+                                            },
+                                        )
+                                    })
+                                    .inner;
+                                multi_col_overlay_rect = Some(overlay_rect);
+                                if overlay_response.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                                }
+                                let pointer_claim = wysiwyg_multicolumn_pointer_claim(
+                                    ui,
+                                    editor_id,
+                                    &overlay_response,
+                                    overlay_rect,
+                                    should_focus,
+                                );
+                                let pointer_handling = pointer_claim.pointer_handled;
+                                multi_col_pointer_handled = pointer_claim.pointer_handled;
+                                multi_col_pointer_focus = pointer_claim.pointer_focus;
+                                suppress_text_edit_pointer =
+                                    pointer_claim.suppress_text_edit_pointer;
+                                let nav_requested = ui.memory(|mem| mem.has_focus(editor_id))
+                                    && ui.input(|i| {
+                                        i.events.iter().any(|event| {
+                                            matches!(
+                                                event,
+                                                egui::Event::Key {
+                                                    key,
+                                                    pressed: true,
+                                                    ..
+                                                } if matches!(
+                                                    key,
+                                                    egui::Key::ArrowUp
+                                                        | egui::Key::ArrowDown
+                                                        | egui::Key::Home
+                                                        | egui::Key::End
+                                                )
+                                            )
+                                        })
+                                    });
+                                if pointer_handling || nav_requested {
+                                    if let Some(geometry) =
+                                        build_wysiwyg_editor_geometry(ui, text.as_str(), context)
+                                    {
+                                        let mut state =
+                                            egui::widgets::text_edit::TextEditState::load(
+                                                ui.ctx(),
+                                                editor_id,
+                                            )
+                                            .unwrap_or_default();
+                                        if state.cursor.char_range().is_none() {
+                                            state.cursor.set_char_range(Some(
+                                                egui::text::CCursorRange::one(
+                                                    geometry.galley.end().ccursor,
+                                                ),
+                                            ));
+                                        }
+                                        if pointer_handling {
+                                            wysiwyg_multicolumn_apply_pointer(
+                                                ui,
+                                                &overlay_response,
+                                                &mut state,
+                                                text.as_str(),
+                                                r_screen,
+                                                context,
+                                                &geometry,
+                                            );
+                                        }
+                                        // Column-aware navigation keys are applied here; their events
+                                        // are removed only for this TextEdit's event read and restored
+                                        // afterwards for the rest of the frame.
+                                        let original_events = ui.input(|i| i.events.clone());
+                                        let mut suppressed_events: Vec<usize> = Vec::new();
+                                        if ui.memory(|mem| mem.has_focus(editor_id)) {
+                                            if let Some(mut range) = state.cursor.char_range() {
+                                                for (index, event) in
+                                                    original_events.iter().enumerate()
+                                                {
+                                                    if let egui::Event::Key {
+                                                        key,
+                                                        pressed: true,
+                                                        modifiers,
+                                                        ..
+                                                    } = event
+                                                    {
+                                                        if matches!(
+                                                            key,
+                                                            egui::Key::ArrowUp
+                                                                | egui::Key::ArrowDown
+                                                                | egui::Key::Home
+                                                                | egui::Key::End
+                                                        ) {
+                                                            if let Some(next) =
+                                                                wysiwyg_multicolumn_key_range(
+                                                                    &geometry.galley,
+                                                                    &geometry.lines,
+                                                                    &geometry.spec,
+                                                                    context.zoom,
+                                                                    range,
+                                                                    *key,
+                                                                    *modifiers,
+                                                                )
+                                                            {
+                                                                range = next;
+                                                                suppressed_events.push(index);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if !suppressed_events.is_empty() {
+                                                    state.cursor.set_char_range(Some(range));
+                                                }
+                                            }
+                                        }
+                                        state.store(ui.ctx(), editor_id);
+                                        if !suppressed_events.is_empty() {
+                                            let mut remaining = original_events.clone();
+                                            for index in suppressed_events.into_iter().rev() {
+                                                remaining.remove(index);
+                                            }
+                                            ui.input_mut(|i| i.events = remaining);
+                                            restore_events = Some(original_events);
+                                        }
+                                        wysiwyg_prebuilt =
+                                            Some((text.to_string(), geometry.galley.clone()));
+                                    }
+                                }
+                            }
+                        }
+                        let mut layouter = move |ui: &egui::Ui, string: &str, _wrap_width: f32| {
+                            // Reuse the galley already built for this frame's multi-column
+                            // pointer/keyboard interaction when the text has not changed.
+                            if let Some((prebuilt_text, prebuilt_galley)) = &wysiwyg_prebuilt {
+                                if prebuilt_text == string {
+                                    return prebuilt_galley.clone();
+                                }
+                            }
+                            if let Some(wysiwyg) = &wysiwyg_context {
+                                if let Some(galley) =
+                                    build_wysiwyg_editor_galley(ui, string, wysiwyg)
+                                {
+                                    return galley;
+                                }
+                            }
+                            let job = build_inline_editor_job(&InlineEditorJobSpec {
+                                context: &editor_context,
+                                text: string,
+                                wrap_max_width: target_wrap_w,
+                                halign: egui::Align::LEFT,
+                                justify: is_justified,
+                                color_override: None,
+                                decorations: true,
+                                // TextEdit re-lays out after mutating its string while the runs
+                                // still describe the pre-edit text. Until the end-of-frame run
+                                // adjustment catches up, use the base style rather than placing
+                                // run offsets on an edited string they no longer match.
+                                use_run_style: inline_editor_use_run_styling(
+                                    string,
+                                    old_text_snapshot,
+                                    &editor_context.runs,
+                                ),
+                            });
+                            if wysiwyg_context.is_some() {
+                                // egui just mutated the string out of the WYSIWYG subset. Hide the
+                                // legacy glyphs this frame: the rich underlay still paints the
+                                // pre-edit text. The next frame's plan either maps the new text or
+                                // switches wholesale to the legacy editor.
+                                return ui
+                                    .fonts(|f| galley_without_text_visuals(f.layout_job(job)));
+                            }
+                            ui.fonts(|f| f.layout_job(job))
+                        };
                         // The WYSIWYG galley already carries alignment in its row/glyph x
                         // positions (relative to the edit rect's top-left), so the TextEdit must
                         // place the galley at the rect origin rather than re-aligning it.
@@ -4419,18 +4659,54 @@ impl OxidePublisherApp {
                         } else {
                             halign
                         };
-                        let edit_output = egui::TextEdit::multiline(text)
-                            .id(editor_id)
-                            .layouter(&mut layouter)
-                            .horizontal_align(text_edit_halign)
-                            .margin(egui::Vec2::ZERO)
-                            .frame(false)
-                            .desired_width(target_wrap_w)
-                            // Publisher/Word-style editing: Tab advances the caret instead of
-                            // moving keyboard focus out of the text frame. Table-cell editing keeps
-                            // its Tab-to-next-cell behavior separately.
-                            .lock_focus(true)
-                            .show(&mut child_ui);
+                        // Our overlay, not TextEdit, owns pointer gestures while it is active.
+                        // Hide the pointer state from the TextEdit during its show so it neither
+                        // runs its native (row-order) pointer handler nor treats the press as a
+                        // click-elsewhere and surrenders focus. Keyboard events are unaffected, so
+                        // a keystroke delivered with the same press is still processed.
+                        let edit_output = with_text_edit_pointer_suppressed(
+                            ui,
+                            suppress_text_edit_pointer,
+                            || {
+                                egui::TextEdit::multiline(text)
+                                    .id(editor_id)
+                                    .layouter(&mut layouter)
+                                    .horizontal_align(text_edit_halign)
+                                    .margin(egui::Vec2::ZERO)
+                                    .frame(false)
+                                    .desired_width(target_wrap_w)
+                                    // Publisher/Word-style editing: Tab advances the caret
+                                    // instead of moving keyboard focus out of the text frame.
+                                    // Table-cell editing keeps its Tab-to-next-cell behavior
+                                    // separately.
+                                    .lock_focus(true)
+                                    .show(&mut child_ui)
+                            },
+                        );
+                        if let Some(events) = restore_events {
+                            ui.input_mut(|i| i.events = events);
+                        }
+                        if multi_col_pointer_focus {
+                            // The overlay owns pointer input. Keep the editor focused and make sure
+                            // the multiline focus-lock filter is installed even if TextEdit had to
+                            // be (re)focused on this press frame.
+                            ui.memory_mut(|mem| {
+                                mem.request_focus(editor_id);
+                                // Restore the same focus-lock filter TextEdit installs for the
+                                // multiline editor (arrows + Tab stay in the editor, Escape does
+                                // not), so the next frame's arrow keys cannot move focus before
+                                // TextEdit gets a chance to reinstall it.
+                                mem.set_focus_lock_filter(
+                                    editor_id,
+                                    egui::EventFilter {
+                                        horizontal_arrows: true,
+                                        vertical_arrows: true,
+                                        tab: true,
+                                        escape: false,
+                                    },
+                                );
+                            });
+                        }
                         let cursor_range = edit_output.cursor_range;
                         let resp = edit_output.response;
                         // Clicks on the actual TextEdit widget belong to the editor. For upright
@@ -4439,6 +4715,8 @@ impl OxidePublisherApp {
                         // outside their own geometry, so guard that whole card.
                         inline_editor_screen_rect = Some(if is_rotated_edit {
                             edit_rect.expand(4.0_f32)
+                        } else if let Some(overlay_rect) = multi_col_overlay_rect {
+                            resp.rect.union(overlay_rect)
                         } else {
                             resp.rect
                         });
@@ -4494,10 +4772,20 @@ impl OxidePublisherApp {
                         if child_ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             finish_editing = true;
                         }
+                        // A press outside the active editor/story is an intentional focus
+                        // change. Finish even when the editor never managed to gain focus, which
+                        // the historical lost_focus check cannot detect.
+                        if outside_pointer_press {
+                            finish_editing = true;
+                        }
                         // Losing focus (clicking the Inspector, a panel, the ruler, etc.) must end inline
                         // editing; otherwise a stale editing_text_id silently disables global shortcuts
                         // (Ctrl+Z, Delete, Ctrl+C/V, ...) until the user clicks the canvas again.
-                        if resp.lost_focus() && !should_focus && !keep_editing_on_pointer {
+                        if resp.lost_focus()
+                            && !should_focus
+                            && !keep_editing_on_pointer
+                            && !multi_col_pointer_handled
+                        {
                             finish_editing = true;
                         }
                     } else {
@@ -4515,6 +4803,7 @@ impl OxidePublisherApp {
                 self.just_started_text_edit = false;
             }
             if finish_editing {
+                clear_pending_inline_text_editor_focus(ui.ctx(), edit_id);
                 self.editing_text_id = None;
                 self.just_started_text_edit = false;
                 // Keep `text_edit_selection` so an Inspector character-style action clicked in
@@ -5065,6 +5354,7 @@ impl OxidePublisherApp {
                     self.text_edit_frame_id = None;
                     self.text_edit_caret = Some(0);
                     self.notify("Created Text Frame — type to edit (Esc to finish)");
+                    mark_pending_inline_text_editor_focus(ui.ctx(), new_id);
                     ui.ctx().request_repaint();
                 } else {
                     self.notify("Created Element on Canvas");
@@ -5585,6 +5875,9 @@ impl OxidePublisherApp {
                                         .text_frame_click_offset(id, doc_pos, ui.ctx())
                                         .unwrap_or_else(|| self.fallback_text_edit_offset(id));
                                     self.begin_text_edit_at_frame_offset(id, raw_offset, true);
+                                    if let Some(edit_id) = self.editing_text_id {
+                                        mark_pending_inline_text_editor_focus(ui.ctx(), edit_id);
+                                    }
                                     ui.ctx().request_repaint();
                                 }
                             }
@@ -5753,9 +6046,15 @@ impl OxidePublisherApp {
                             self.text_edit_selection = None;
                             self.text_edit_frame_id = None;
                             self.text_edit_preferred_frame = Some(frame_id);
+                            if let Some(edit_id) = self.editing_text_id {
+                                mark_pending_inline_text_editor_focus(ui.ctx(), edit_id);
+                            }
                             ui.ctx().request_repaint();
                         } else if let Some((frame_id, raw_offset)) = edit_target {
                             self.begin_text_edit_at_frame_offset(frame_id, raw_offset, true);
+                            if let Some(edit_id) = self.editing_text_id {
+                                mark_pending_inline_text_editor_focus(ui.ctx(), edit_id);
+                            }
                             ui.ctx().request_repaint();
                         } else {
                             // 2. Objects win over guides: clicking any editable element selects/toggles it.
@@ -10531,10 +10830,10 @@ fn wysiwyg_text_eligible(text: &str) -> bool {
 }
 
 /// Static frame subset whose committed layout is the rich layout and can be mapped onto raw
-/// characters: one standalone, unrotated, single-column text frame. Vertical alignment
-/// (top/center/bottom), justified alignment, auto-shrink-to-fit, auto-size (FitHeight/FitBoth)
-/// and artistic/no-wrap frames are supported by the geometry below; geometric fit and live
-/// auto-size fitting are validated per string.
+/// characters: one standalone, unrotated text frame with 1..=6 columns. Vertical alignment
+/// (top/center/bottom), justified alignment, auto-shrink-to-fit, auto-size (FitHeight/FitBoth),
+/// artistic/no-wrap and multi-column frames are supported by the geometry below; geometric fit,
+/// multi-column caret/selection interaction and live auto-size fitting are validated per string.
 ///
 /// `rich_active` mirrors the canvas renderer's decision to paint this frame through the rich/flow
 /// engine. Plain frames (legacy text layout) and every feature not listed here keep the existing
@@ -10562,7 +10861,10 @@ fn wysiwyg_editor_static_eligible(
     else {
         return false;
     };
-    flow_prev.is_none() && flow_next.is_none() && *columns == 1 && wysiwyg_text_eligible(text)
+    flow_prev.is_none()
+        && flow_next.is_none()
+        && (1..=crate::rich_text::MAX_RICH_COLUMNS).contains(columns)
+        && wysiwyg_text_eligible(text)
 }
 
 /// One raw character's place in a WYSIWYG editor row.
@@ -10757,7 +11059,10 @@ fn wysiwyg_row_geometry_supported(lines: &[RichLine], spec: &FlowFrameSpec) -> b
 /// eligibility is checked by the caller; this per-string validation runs when planning the underlay
 /// and again inside the layouter, where egui may already have applied this frame's edits.
 fn wysiwyg_layout_supported(text: &str, lines: &[RichLine], spec: &FlowFrameSpec) -> bool {
-    if !wysiwyg_text_eligible(text) || spec.resolved_columns() != 1 {
+    if !wysiwyg_text_eligible(text)
+        || spec.columns == 0
+        || spec.columns > crate::rich_text::MAX_RICH_COLUMNS
+    {
         return false;
     }
     plan_wysiwyg_rows(text, lines).is_some() && wysiwyg_row_geometry_supported(lines, spec)
@@ -10845,11 +11150,7 @@ fn build_wysiwyg_galley(
     if plans.len() != input.lines.len() {
         return None;
     }
-    let zoom = if input.zoom.is_finite() {
-        input.zoom.max(0.01_f32)
-    } else {
-        1.0_f32
-    };
+    let zoom = wysiwyg_zoom(input.zoom);
     let mut rows: Vec<egui::epaint::text::Row> = Vec::with_capacity(input.lines.len());
     let mut max_right = 0.0_f32;
     let mut max_bottom = 0.0_f32;
@@ -10985,13 +11286,24 @@ fn build_wysiwyg_galley(
     Some(std::sync::Arc::new(galley))
 }
 
-/// Re-run the rich layout for `raw` and build the WYSIWYG galley. `None` means the current string
-/// cannot be mapped; the layouter hides the legacy glyphs for this frame meanwhile.
-fn build_wysiwyg_editor_galley(
+/// Live WYSIWYG geometry for the string egui currently holds.
+struct WysiwygLiveGeometry {
+    /// Spec used for this layout (auto-size frames use the live-fitted width/height).
+    spec: FlowFrameSpec,
+    /// Effective rich lines, including a synthetic empty first line for empty text.
+    lines: Vec<RichLine>,
+    /// Custom editor galley matching `lines`.
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+/// Re-run the rich layout for `raw` and build the WYSIWYG geometry (spec, effective lines and
+/// galley). `None` means the current string cannot be mapped; the layouter hides the legacy glyphs
+/// for this frame meanwhile.
+fn build_wysiwyg_editor_geometry(
     ui: &egui::Ui,
     raw: &str,
     context: &WysiwygEditorContext,
-) -> Option<std::sync::Arc<egui::Galley>> {
+) -> Option<WysiwygLiveGeometry> {
     if !wysiwyg_text_eligible(raw) {
         return None;
     }
@@ -11053,25 +11365,24 @@ fn build_wysiwyg_editor_galley(
     };
     // An empty story has no committed lines; synthesize the caret-only first line so the editor
     // can show/seed a caret and accept typing even before the first character exists.
-    let synthesized = if raw.is_empty() && layout.lines.is_empty() {
-        Some(vec![crate::rich_text::empty_story_line(
+    let lines = if raw.is_empty() && layout.lines.is_empty() {
+        vec![crate::rich_text::empty_story_line(
             &context.base_style,
             &layout_spec,
-        )?])
+        )?]
     } else {
-        None
+        layout.lines
     };
-    let lines: &[RichLine] = synthesized.as_deref().unwrap_or(&layout.lines);
-    if !wysiwyg_layout_supported(raw, lines, &layout_spec) {
+    if !wysiwyg_layout_supported(raw, &lines, &layout_spec) {
         return None;
     }
     let job = wysiwyg_galley_job(raw, &context.legacy_context.base_font_id);
-    ui.fonts(|fonts| {
+    let galley = ui.fonts(|fonts| {
         build_wysiwyg_galley(
             fonts,
             WysiwygGalleyInput {
                 text: raw,
-                lines,
+                lines: &lines,
                 zoom: context.zoom,
                 pad_left_pt: layout_spec.padding()[3],
                 pad_top_pt: layout_spec.padding()[0],
@@ -11079,7 +11390,350 @@ fn build_wysiwyg_editor_galley(
                 job,
             },
         )
+    })?;
+    Some(WysiwygLiveGeometry {
+        spec: layout_spec,
+        lines,
+        galley,
     })
+}
+
+/// Build only the editor galley for the layouter.
+fn build_wysiwyg_editor_galley(
+    ui: &egui::Ui,
+    raw: &str,
+    context: &WysiwygEditorContext,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    build_wysiwyg_editor_geometry(ui, raw, context).map(|geometry| geometry.galley)
+}
+
+/// Canvas zoom sanitized the same way the custom galley normalizes it.
+fn wysiwyg_zoom(zoom: f32) -> f32 {
+    if zoom.is_finite() {
+        zoom.max(0.01_f32)
+    } else {
+        1.0_f32
+    }
+}
+
+/// Convert a frame-local document point to a raw caret character index using the rich layout's
+/// column-aware point mapping and the editor galley's row structure. The returned CCursor is
+/// forced onto the chosen rich line's row (via `prefer_next_row`), which is what makes clicks in
+/// later columns land in those columns instead of the first reading-order row at that y.
+fn wysiwyg_multicolumn_pointer_cursor(
+    galley: &egui::Galley,
+    text: &str,
+    lines: &[RichLine],
+    frame_point: egui::Pos2,
+    measurer: &dyn crate::rich_text::RichTextMeasurer,
+) -> Option<egui::text::CCursor> {
+    if lines.is_empty() || galley.rows.len() != lines.len() {
+        return None;
+    }
+    if text.is_empty() {
+        return Some(egui::text::CCursor {
+            index: 0,
+            prefer_next_row: false,
+        });
+    }
+    let (line_index, byte) = crate::rich_text::source_line_offset_at_point_with_source(
+        text,
+        lines,
+        frame_point.x,
+        frame_point.y,
+        measurer,
+    )?;
+    let char_index = raw_byte_to_char_index(text, byte);
+    let row = galley.rows.get(line_index)?;
+    let row_start: usize = galley.rows[..line_index]
+        .iter()
+        .map(|row| row.char_count_including_newline())
+        .sum();
+    let glyph_count = row.char_count_excluding_newline();
+    // The mapper returns a caret boundary on the chosen line; keep it on that line even when the
+    // same raw offset is also the start of the next row (hyphenation / wraps without dropped space).
+    if char_index < row_start || char_index > row_start + glyph_count {
+        return None;
+    }
+    let column = char_index - row_start;
+    Some(egui::text::CCursor {
+        index: row_start + column,
+        prefer_next_row: column == 0,
+    })
+}
+
+/// Apply a pointer gesture to the persisted TextEdit cursor, mapping through the rich layout. The
+/// TextEdit itself is shown without pointer state afterwards, so this is the only pointer-to-caret
+/// path while the multi-column overlay is active.
+fn wysiwyg_multicolumn_apply_pointer(
+    ui: &egui::Ui,
+    overlay_response: &egui::Response,
+    state: &mut egui::widgets::text_edit::TextEditState,
+    text: &str,
+    frame_rect: egui::Rect,
+    context: &WysiwygEditorContext,
+    geometry: &WysiwygLiveGeometry,
+) {
+    let Some(pointer_pos) = ui.input(|i| i.pointer.interact_pos()) else {
+        return;
+    };
+    let zoom = if context.zoom.is_finite() && context.zoom > 0.0 {
+        context.zoom
+    } else {
+        1.0_f32
+    };
+    let frame_point = egui::pos2(
+        (pointer_pos.x - frame_rect.left()) / zoom,
+        (pointer_pos.y - frame_rect.top()) / zoom,
+    );
+    let measurer = EguiRichTextMeasurer {
+        ctx: ui.ctx(),
+        valid_font_families: &context.valid_font_families,
+        zoom: context.zoom,
+    };
+    let Some(ccursor) = wysiwyg_multicolumn_pointer_cursor(
+        &geometry.galley,
+        text,
+        &geometry.lines,
+        frame_point,
+        &measurer,
+    ) else {
+        return;
+    };
+    let cursor_at_pointer = geometry.galley.from_ccursor(ccursor);
+    if state.cursor.pointer_interaction(
+        ui,
+        overlay_response,
+        cursor_at_pointer,
+        &geometry.galley,
+        overlay_response.dragged(),
+    ) {
+        if let Some(range) = state.cursor.range(&geometry.galley) {
+            state.cursor.set_char_range(Some(range.as_ccursor_range()));
+        }
+    }
+}
+
+/// Direction for the column-aware vertical cursor movement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WysiwygVerticalMove {
+    Up,
+    Down,
+}
+
+/// Column left edge relative to the content origin, in editor-galley pixels.
+fn wysiwyg_column_left(column: usize, spec: &FlowFrameSpec, zoom: f32) -> f32 {
+    column as f32 * (spec.column_width() + spec.column_gutter()) * zoom
+}
+
+/// Raw character index at the start of `row`.
+fn wysiwyg_row_start_char(galley: &egui::Galley, row: usize) -> usize {
+    galley.rows[..row]
+        .iter()
+        .map(|row| row.char_count_including_newline())
+        .sum()
+}
+
+/// Column-aware Up/Down: move to the previous/next visual line in reading order (the next line in
+/// the same column, crossing to the previous/next column at column boundaries) while preserving
+/// the caret's horizontal position **relative to its column**. This fixes the native row-index
+/// mapping, which compares an absolute x across columns. At the first/last line this matches
+/// egui's native begin/end behavior.
+fn wysiwyg_vertical_cursor(
+    galley: &egui::Galley,
+    lines: &[RichLine],
+    spec: &FlowFrameSpec,
+    zoom: f32,
+    cursor: egui::text::CCursor,
+    direction: WysiwygVerticalMove,
+) -> egui::text::CCursor {
+    if galley.rows.is_empty() || lines.len() != galley.rows.len() {
+        return cursor;
+    }
+    let current = galley.from_ccursor(cursor);
+    let current_row = current.rcursor.row.min(galley.rows.len() - 1);
+    let target_row = match direction {
+        WysiwygVerticalMove::Up => {
+            if current_row == 0 {
+                return galley.begin().ccursor;
+            }
+            current_row - 1
+        }
+        WysiwygVerticalMove::Down => {
+            if current_row + 1 >= galley.rows.len() {
+                return galley.end().ccursor;
+            }
+            current_row + 1
+        }
+    };
+    let zoom = wysiwyg_zoom(zoom);
+    let current_column = lines.get(current_row).map(|line| line.column).unwrap_or(0);
+    let target_column = lines.get(target_row).map(|line| line.column).unwrap_or(0);
+    let cursor_x = galley.pos_from_cursor(&current).center().x;
+    let relative_x = cursor_x - wysiwyg_column_left(current_column, spec, zoom);
+    let target_x = wysiwyg_column_left(target_column, spec, zoom) + relative_x;
+    let target = &galley.rows[target_row];
+    let column = target
+        .char_at(target_x)
+        .min(target.char_count_excluding_newline());
+    egui::text::CCursor {
+        index: wysiwyg_row_start_char(galley, target_row) + column,
+        prefer_next_row: column == 0,
+    }
+}
+
+/// Visual-line Home/End for a multi-column galley. `ctrl` jumps to the story start/end, matching
+/// egui's native Ctrl+Home/End.
+fn wysiwyg_line_cursor(
+    galley: &egui::Galley,
+    cursor: egui::text::CCursor,
+    end: bool,
+    ctrl: bool,
+) -> egui::text::CCursor {
+    if galley.rows.is_empty() {
+        return cursor;
+    }
+    if ctrl {
+        return if end {
+            galley.end().ccursor
+        } else {
+            galley.begin().ccursor
+        };
+    }
+    let current = galley.from_ccursor(cursor);
+    let row_index = current.rcursor.row.min(galley.rows.len() - 1);
+    let row = &galley.rows[row_index];
+    let row_start = wysiwyg_row_start_char(galley, row_index);
+    if end {
+        egui::text::CCursor {
+            index: row_start + row.char_count_excluding_newline(),
+            prefer_next_row: false,
+        }
+    } else {
+        egui::text::CCursor {
+            index: row_start,
+            prefer_next_row: true,
+        }
+    }
+}
+
+/// Apply a multi-column navigation key to a selection range. Returns `None` for keys this layer
+/// does not own (typing, deletion, horizontal arrows, clipboard and undo stay with TextEdit).
+fn wysiwyg_multicolumn_key_range(
+    galley: &egui::Galley,
+    lines: &[RichLine],
+    spec: &FlowFrameSpec,
+    zoom: f32,
+    range: egui::text::CCursorRange,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> Option<egui::text::CCursorRange> {
+    let new_primary = match key {
+        egui::Key::ArrowUp => {
+            if modifiers.command {
+                galley.begin().ccursor
+            } else {
+                wysiwyg_vertical_cursor(
+                    galley,
+                    lines,
+                    spec,
+                    zoom,
+                    range.primary,
+                    WysiwygVerticalMove::Up,
+                )
+            }
+        }
+        egui::Key::ArrowDown => {
+            if modifiers.command {
+                galley.end().ccursor
+            } else {
+                wysiwyg_vertical_cursor(
+                    galley,
+                    lines,
+                    spec,
+                    zoom,
+                    range.primary,
+                    WysiwygVerticalMove::Down,
+                )
+            }
+        }
+        egui::Key::Home => wysiwyg_line_cursor(galley, range.primary, false, modifiers.ctrl),
+        egui::Key::End => wysiwyg_line_cursor(galley, range.primary, true, modifiers.ctrl),
+        _ => return None,
+    };
+    let mut next = range;
+    next.primary = new_primary;
+    if !modifiers.shift {
+        next.secondary = new_primary;
+    }
+    Some(next)
+}
+
+/// Show the inline TextEdit with its pointer state temporarily replaced. The multi-column
+/// overlay owns pointer input; hiding the pointer from TextEdit prevents its native (row-order)
+/// pointer handler from running and prevents a press on the overlay from being treated as a
+/// "click elsewhere" that surrenders focus. Keyboard events are untouched.
+fn with_text_edit_pointer_suppressed<R>(
+    ui: &egui::Ui,
+    suppress_pointer: bool,
+    add_contents: impl FnOnce() -> R,
+) -> R {
+    if !suppress_pointer {
+        return add_contents();
+    }
+    let saved_pointer = ui.input_mut(|i| std::mem::take(&mut i.pointer));
+    let result = add_contents();
+    ui.input_mut(|i| i.pointer = saved_pointer);
+    result
+}
+
+/// Focus/suppression decision for a multi-column editor frame.
+struct WysiwygPointerClaim {
+    pointer_handled: bool,
+    pointer_focus: bool,
+    suppress_text_edit_pointer: bool,
+}
+
+/// Decide whether the overlay owns this frame's pointer gesture and whether TextEdit's pointer
+/// state must be hidden during its show. A press on the overlay must focus the editor before
+/// TextEdit runs so that even a keystroke delivered with the press keeps focus. Presses inside the
+/// editor rect also re-focus the editor when the overlay is not in the previous frame's hit-test
+/// yet (for example, the first editor frame or an extra-fast double-click), while foreground layers
+/// and disabled UIs are left alone so menus, dialogs, and other fields keep their focus.
+fn wysiwyg_multicolumn_pointer_claim(
+    ui: &egui::Ui,
+    editor_id: egui::Id,
+    overlay_response: &egui::Response,
+    overlay_rect: egui::Rect,
+    should_focus: bool,
+) -> WysiwygPointerClaim {
+    let ui_enabled = ui.is_enabled();
+    let any_pressed = ui_enabled && ui.input(|i| i.pointer.any_pressed());
+    let pointer_handling = ui_enabled
+        && ((overlay_response.hovered() && any_pressed)
+            || overlay_response.dragged()
+            || overlay_response.clicked()
+            || overlay_response.double_clicked()
+            || overlay_response.triple_clicked());
+    let press_pos = ui.input(|i| i.pointer.interact_pos());
+    // A foreground menu/popup above the editor may own the press, so only layers above the overlay
+    // suppress the fallback focus. Disabled UIs (modals) are also left alone.
+    let press_over_higher_layer = press_pos
+        .and_then(|pos| ui.ctx().layer_id_at(pos))
+        .is_some_and(|layer| layer.order > egui::Order::Middle);
+    let press_inside_editor = any_pressed
+        && !press_over_higher_layer
+        && press_pos.is_some_and(|pos| overlay_rect.contains(pos));
+    let pointer_focus = pointer_handling || press_inside_editor;
+    let suppress_text_edit_pointer = pointer_handling || (should_focus && press_inside_editor);
+    if pointer_focus {
+        ui.memory_mut(|mem| mem.request_focus(editor_id));
+    }
+    WysiwygPointerClaim {
+        pointer_handled: pointer_handling,
+        pointer_focus,
+        suppress_text_edit_pointer,
+    }
 }
 
 /// Clone a laid-out galley and blank its text visuals. Used for the one-frame fallback when egui
@@ -13837,6 +14491,30 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn wysiwyg_test_multicolumn_frame(
+        id: ElementId,
+        text: &str,
+        columns: usize,
+        width: f32,
+        height: f32,
+        style: TextStyle,
+        padding: [f32; 4],
+        gutter: f32,
+    ) -> LayoutElement {
+        let mut frame = wysiwyg_test_frame(id, text, width, height, style, padding);
+        if let ElementPayload::TextFrame {
+            columns: frame_columns,
+            column_gutter_pt,
+            ..
+        } = &mut frame.payload
+        {
+            *frame_columns = columns;
+            *column_gutter_pt = gutter;
+        }
+        frame
+    }
+
     fn wysiwyg_test_doc(
         frames: Vec<LayoutElement>,
         character_styles: Vec<DocumentCharacterStyle>,
@@ -13896,6 +14574,21 @@ mod tests {
             }
         }
         rebuilt
+    }
+
+    /// AccessKit's consumer asserts that the focused node id is present in the same tree update.
+    /// Focus is only safe to request in a frame where the target widget is actually rendered.
+    fn assert_accesskit_focus_is_valid(output: &egui::FullOutput) {
+        if let Some(update) = &output.platform_output.accesskit_update {
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .any(|(node_id, _)| *node_id == update.focus),
+                "AccessKit focus {:?} is missing from the emitted node set",
+                update.focus
+            );
+        }
     }
 
     fn wysiwyg_test_galley(
@@ -14063,6 +14756,18 @@ mod tests {
         }
         assert!(wysiwyg_editor_static_eligible(&supported, 1, true));
 
+        // Multi-column standalone frames are supported for 1..=6 columns.
+        for columns in 2..=crate::rich_text::MAX_RICH_COLUMNS {
+            let mut multi = frame();
+            if let ElementPayload::TextFrame { columns: count, .. } = &mut multi.payload {
+                *count = columns;
+            }
+            assert!(
+                wysiwyg_editor_static_eligible(&multi, 1, true),
+                "{columns} columns must use the WYSIWYG editor"
+            );
+        }
+
         // Each unsupported frame feature falls back to the existing editor.
         let assert_rejected = |label: &str, mutate: &dyn Fn(&mut LayoutElement)| {
             let mut elem = frame();
@@ -14072,9 +14777,14 @@ mod tests {
                 "{label} must fall back to the legacy editor"
             );
         };
-        assert_rejected("two columns", &|elem| {
+        assert_rejected("zero columns", &|elem| {
             if let ElementPayload::TextFrame { columns, .. } = &mut elem.payload {
-                *columns = 2;
+                *columns = 0;
+            }
+        });
+        assert_rejected("too many columns", &|elem| {
+            if let ElementPayload::TextFrame { columns, .. } = &mut elem.payload {
+                *columns = crate::rich_text::MAX_RICH_COLUMNS + 1;
             }
         });
         assert_rejected("token text", &|elem| {
@@ -14817,6 +15527,19 @@ mod tests {
             let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 4, 1.0);
             assert!(approx(layout.lines[0].x, spec.padding()[3] + 12.0, 0.01));
             assert!(wysiwyg_layout_supported(indented, &layout.lines, &spec));
+
+            // Multi-column vertical overflow still falls back: the final column's lines extend
+            // past the content box even though the columns themselves are supported.
+            let long = "word ".repeat(120);
+            let frame =
+                wysiwyg_test_multicolumn_frame(5, &long, 2, 160.0, 40.0, base_style, [4.0; 4], 8.0);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 5, 1.0);
+            assert!(layout.lines.iter().any(|line| line.column == 1));
+            assert!(layout.lines.last().is_some_and(
+                |line| line.y + line.height > spec.padding()[0] + spec.content_height()
+            ));
+            assert!(!wysiwyg_layout_supported(&long, &layout.lines, &spec));
         });
     }
 
@@ -16012,5 +16735,1422 @@ mod tests {
                 &spec
             ));
         });
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_rows_pointer_and_navigation_follow_columns() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.2,
+                ..TextStyle::default()
+            };
+            // Five explicit paragraphs, short enough to stay on one row, with a frame that holds
+            // three rows per column: 3 rows in column 0 and 2 rows in column 1.
+            let text = "alpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa";
+            let frame = wysiwyg_test_multicolumn_frame(
+                1,
+                text,
+                2,
+                260.0,
+                60.0,
+                base_style.clone(),
+                [4.0; 4],
+                12.0,
+            );
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            let lines = layout.lines;
+            assert_eq!(
+                lines.len(),
+                5,
+                "expected three rows in column 0 and two in column 1"
+            );
+            assert_eq!(lines.iter().filter(|line| line.column == 0).count(), 3);
+            assert_eq!(lines.iter().filter(|line| line.column == 1).count(), 2);
+            assert!(wysiwyg_layout_supported(text, &lines, &spec));
+            let (plans, starts) = wysiwyg_test_plans(text, &lines);
+            let galley = wysiwyg_test_galley(ctx, text, &lines, &spec, 1.0);
+            assert_eq!(galley.rows.len(), plans.len());
+            for (row, line) in galley.rows.iter().zip(&lines) {
+                assert!(approx(row.rect.left(), line.x - spec.padding()[3], 0.01));
+                assert!(approx(
+                    row.rect.right(),
+                    line.x + line.width - spec.padding()[3],
+                    0.01
+                ));
+                assert!(approx(row.rect.top(), line.y - spec.padding()[0], 0.01));
+                assert!(approx(
+                    row.rect.bottom(),
+                    line.y + line.height - spec.padding()[0],
+                    0.01
+                ));
+            }
+
+            let families: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let measurer = EguiRichTextMeasurer {
+                ctx,
+                valid_font_families: &families,
+                zoom: 1.0,
+            };
+            // Clicking the left edge and the middle of every row must choose that row, even when
+            // another column has a row at the same y.
+            for (index, line) in lines.iter().enumerate() {
+                let row_mid_y = line.y + line.height * 0.5;
+                for x in [line.x + 0.05, line.x + line.width * 0.5] {
+                    let point = egui::pos2(x, row_mid_y);
+                    let cursor =
+                        wysiwyg_multicolumn_pointer_cursor(&galley, text, &lines, point, &measurer)
+                            .unwrap_or_else(|| panic!("row {index} point {point:?} must map"));
+                    let mapped = galley.from_ccursor(cursor);
+                    assert_eq!(
+                        mapped.rcursor.row, index,
+                        "row {index} in column {} must not map to another column's row",
+                        line.column
+                    );
+                    if x <= line.x + 0.05 {
+                        let expected = raw_byte_to_char_index(text, line.source_start);
+                        assert_eq!(
+                            cursor.index, expected,
+                            "left edge of row {index} must map to its source start"
+                        );
+                    }
+                }
+            }
+
+            // Clicking below the last row of the final column, at a y where earlier columns still
+            // have text, resolves to the end of the final column rather than mid-story column 0.
+            let last_col0_index = lines.iter().rposition(|line| line.column == 0).unwrap();
+            let last_col1_index = lines.iter().rposition(|line| line.column == 1).unwrap();
+            let col0_bottom = lines[last_col0_index].y + lines[last_col0_index].height;
+            let col1_bottom = lines[last_col1_index].y + lines[last_col1_index].height;
+            assert!(col0_bottom > col1_bottom + 1.0);
+            let x = spec.padding()[3]
+                + spec.column_width()
+                + spec.column_gutter()
+                + spec.column_width() * 0.5;
+            let y = (col0_bottom + col1_bottom) * 0.5;
+            let column_end = wysiwyg_multicolumn_pointer_cursor(
+                &galley,
+                text,
+                &lines,
+                egui::pos2(x, y),
+                &measurer,
+            )
+            .expect("click below the final column");
+            assert_eq!(galley.from_ccursor(column_end).rcursor.row, last_col1_index);
+            let expected_byte =
+                crate::rich_text::source_offset_at_point_with_source(text, &lines, x, y, &measurer)
+                    .expect("rich mapper resolves the final column");
+            assert_eq!(
+                column_end.index,
+                raw_byte_to_char_index(text, expected_byte)
+            );
+
+            // A click below every column resolves to the true end of the story.
+            let max_bottom = lines
+                .iter()
+                .map(|line| line.y + line.height)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let story_end = wysiwyg_multicolumn_pointer_cursor(
+                &galley,
+                text,
+                &lines,
+                egui::pos2(spec.padding()[3] + 5.0, max_bottom + 5.0),
+                &measurer,
+            )
+            .expect("click below all text");
+            assert_eq!(galley.from_ccursor(story_end).rcursor.row, lines.len() - 1);
+            assert_eq!(story_end.index, text.chars().count());
+
+            // Up/Down preserve the caret's x relative to its column and cross column boundaries
+            // through the first/last row of the adjacent column.
+            let first_col1_index = lines.iter().position(|line| line.column == 1).unwrap();
+            assert_eq!(last_col0_index + 1, first_col1_index);
+            let cursor_for = |row_index: usize, relative_x: f32| -> egui::text::CCursor {
+                let row = &galley.rows[row_index];
+                let column = lines[row_index].column;
+                let x = wysiwyg_column_left(column, &spec, 1.0) + relative_x;
+                let caret = row.char_at(x).min(row.char_count_excluding_newline());
+                egui::text::CCursor {
+                    index: starts[row_index] + caret,
+                    prefer_next_row: caret == 0,
+                }
+            };
+            let boundary_rel = 0.25
+                * galley.rows[last_col0_index]
+                    .rect
+                    .width()
+                    .min(galley.rows[first_col1_index].rect.width());
+            assert!(boundary_rel > 0.0);
+            let down_source = cursor_for(last_col0_index, boundary_rel);
+            let down_source_x = galley
+                .pos_from_cursor(&galley.from_ccursor(down_source))
+                .center()
+                .x
+                - wysiwyg_column_left(0, &spec, 1.0);
+            let down = wysiwyg_vertical_cursor(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                down_source,
+                WysiwygVerticalMove::Down,
+            );
+            let down_cursor = galley.from_ccursor(down);
+            assert_eq!(down_cursor.rcursor.row, first_col1_index);
+            let expected_down_column = galley.rows[first_col1_index]
+                .char_at(wysiwyg_column_left(1, &spec, 1.0) + down_source_x)
+                .min(galley.rows[first_col1_index].char_count_excluding_newline());
+            assert_eq!(down_cursor.rcursor.column, expected_down_column);
+
+            let up_source = cursor_for(first_col1_index, boundary_rel);
+            let up_source_x = galley
+                .pos_from_cursor(&galley.from_ccursor(up_source))
+                .center()
+                .x
+                - wysiwyg_column_left(1, &spec, 1.0);
+            let up = wysiwyg_vertical_cursor(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                up_source,
+                WysiwygVerticalMove::Up,
+            );
+            let up_cursor = galley.from_ccursor(up);
+            assert_eq!(up_cursor.rcursor.row, last_col0_index);
+            let expected_up_column = galley.rows[last_col0_index]
+                .char_at(wysiwyg_column_left(0, &spec, 1.0) + up_source_x)
+                .min(galley.rows[last_col0_index].char_count_excluding_newline());
+            assert_eq!(up_cursor.rcursor.column, expected_up_column);
+
+            let second_col1_index = first_col1_index + 1;
+            assert_eq!(lines[second_col1_index].column, 1);
+            let column_rel = 0.25
+                * galley.rows[first_col1_index]
+                    .rect
+                    .width()
+                    .min(galley.rows[second_col1_index].rect.width());
+            let within_column = wysiwyg_vertical_cursor(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                cursor_for(first_col1_index, column_rel),
+                WysiwygVerticalMove::Down,
+            );
+            assert_eq!(
+                galley.from_ccursor(within_column).rcursor.row,
+                second_col1_index
+            );
+
+            let row0_width = galley.rows[0].rect.width();
+            let top = wysiwyg_vertical_cursor(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                cursor_for(0, row0_width * 0.5),
+                WysiwygVerticalMove::Up,
+            );
+            assert_eq!(top.index, 0);
+            assert_eq!(galley.from_ccursor(top).rcursor.row, 0);
+
+            let last_row_index = galley.rows.len() - 1;
+            let bottom = wysiwyg_vertical_cursor(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                cursor_for(
+                    last_row_index,
+                    galley.rows[last_row_index].rect.width() * 0.5,
+                ),
+                WysiwygVerticalMove::Down,
+            );
+            assert_eq!(bottom.index, text.chars().count());
+            assert_eq!(galley.from_ccursor(bottom).rcursor.row, last_row_index);
+
+            // Home/End stay on the visual row; Ctrl+Home/End jump to story bounds. Shift keeps the
+            // existing selection anchor.
+            let row = first_col1_index;
+            let glyphs = galley.rows[row].char_count_excluding_newline();
+            let interior_column = (glyphs / 2).min(glyphs.saturating_sub(1));
+            let interior = egui::text::CCursor {
+                index: starts[row] + interior_column,
+                prefer_next_row: interior_column == 0,
+            };
+            let one = egui::text::CCursorRange::one(interior);
+            let home = wysiwyg_multicolumn_key_range(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                one,
+                egui::Key::Home,
+                egui::Modifiers::default(),
+            )
+            .expect("Home is owned by the multi-column layer");
+            assert_eq!(
+                home.primary,
+                egui::text::CCursor {
+                    index: starts[row],
+                    prefer_next_row: true
+                }
+            );
+            assert_eq!(home.secondary, home.primary);
+            let end = wysiwyg_multicolumn_key_range(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                one,
+                egui::Key::End,
+                egui::Modifiers::default(),
+            )
+            .expect("End is owned by the multi-column layer");
+            assert_eq!(
+                end.primary,
+                egui::text::CCursor {
+                    index: starts[row] + glyphs,
+                    prefer_next_row: false
+                }
+            );
+            let ctrl = egui::Modifiers {
+                ctrl: true,
+                ..egui::Modifiers::default()
+            };
+            let ctrl_home = wysiwyg_multicolumn_key_range(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                one,
+                egui::Key::Home,
+                ctrl,
+            )
+            .expect("Ctrl+Home");
+            assert_eq!(ctrl_home.primary, galley.begin().ccursor);
+            let ctrl_end = wysiwyg_multicolumn_key_range(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                one,
+                egui::Key::End,
+                ctrl,
+            )
+            .expect("Ctrl+End");
+            assert_eq!(ctrl_end.primary, galley.end().ccursor);
+
+            let anchor = egui::text::CCursor {
+                index: starts[0],
+                prefer_next_row: true,
+            };
+            let selection = egui::text::CCursorRange {
+                primary: interior,
+                secondary: anchor,
+            };
+            let shift = egui::Modifiers {
+                shift: true,
+                ..egui::Modifiers::default()
+            };
+            let shifted_down = wysiwyg_multicolumn_key_range(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                selection,
+                egui::Key::ArrowDown,
+                shift,
+            )
+            .expect("Shift+Down");
+            let plain_down = wysiwyg_multicolumn_key_range(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                one,
+                egui::Key::ArrowDown,
+                egui::Modifiers::default(),
+            )
+            .expect("Down");
+            assert_eq!(shifted_down.secondary, anchor);
+            assert_eq!(shifted_down.primary, plain_down.primary);
+            let ctrl_shift = egui::Modifiers {
+                ctrl: true,
+                shift: true,
+                ..egui::Modifiers::default()
+            };
+            let shifted_end = wysiwyg_multicolumn_key_range(
+                &galley,
+                &lines,
+                &spec,
+                1.0,
+                selection,
+                egui::Key::End,
+                ctrl_shift,
+            )
+            .expect("Ctrl+Shift+End");
+            assert_eq!(shifted_end.primary, galley.end().ccursor);
+            assert_eq!(shifted_end.secondary, anchor);
+        });
+    }
+
+    #[test]
+    fn wysiwyg_empty_multicolumn_story_builds_the_caret_in_the_first_column() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.25,
+                ..TextStyle::default()
+            };
+            let frame = wysiwyg_test_multicolumn_frame(
+                1,
+                "",
+                2,
+                200.0,
+                80.0,
+                base_style.clone(),
+                [4.0, 5.0, 6.0, 7.0],
+                10.0,
+            );
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert!(layout.lines.is_empty());
+            let context = wysiwyg_test_context(
+                spec.clone(),
+                crate::model::TextAutoSize::Fixed,
+                base_style,
+                "",
+            );
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let geometry = build_wysiwyg_editor_geometry(ui, "", &context)
+                    .expect("empty multi-column geometry");
+                assert_eq!(geometry.lines.len(), 1);
+                assert_eq!(geometry.lines[0].column, 0);
+                assert!(approx(geometry.lines[0].x, spec.padding()[3], 0.01));
+                assert_eq!(geometry.galley.rows.len(), 1);
+                assert!(approx(geometry.galley.rows[0].rect.left(), 0.0, 0.01));
+                let families: std::collections::HashSet<String> = std::collections::HashSet::new();
+                let measurer = EguiRichTextMeasurer {
+                    ctx,
+                    valid_font_families: &families,
+                    zoom: 1.0,
+                };
+                let cursor = wysiwyg_multicolumn_pointer_cursor(
+                    &geometry.galley,
+                    "",
+                    &geometry.lines,
+                    egui::pos2(spec.padding()[3] + 2.0, spec.padding()[0] + 2.0),
+                    &measurer,
+                )
+                .expect("empty multi-column pointer mapping");
+                assert_eq!(cursor.index, 0);
+                assert_eq!(geometry.galley.from_ccursor(cursor).rcursor.row, 0);
+            });
+        });
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_text_edit_resolves_seeded_cursor_and_selection_rows() {
+        let ctx = egui::Context::default();
+        let base_style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.2,
+            ..TextStyle::default()
+        };
+        let text = "alpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa";
+        let frame = wysiwyg_test_multicolumn_frame(
+            1,
+            text,
+            2,
+            260.0,
+            60.0,
+            base_style.clone(),
+            [4.0; 4],
+            12.0,
+        );
+        let doc = wysiwyg_test_doc(vec![frame], vec![]);
+        let (lines, spec) = {
+            let mut lines: Vec<RichLine> = Vec::new();
+            let mut spec_out: Option<FlowFrameSpec> = None;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+                lines = layout.lines.clone();
+                spec_out = Some(spec);
+            });
+            (lines, spec_out.expect("flow spec"))
+        };
+        assert_eq!(lines.iter().filter(|line| line.column == 1).count(), 2);
+        let (_plans, starts) = wysiwyg_test_plans(text, &lines);
+        let target_row = lines.iter().position(|line| line.column == 1).unwrap();
+        let context = wysiwyg_test_context(
+            spec.clone(),
+            crate::model::TextAutoSize::Fixed,
+            base_style,
+            text,
+        );
+        let editor_id = egui::Id::new("wysiwyg_multicolumn_editor_test");
+        let mut edit_text = text.to_string();
+        let mut observed = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let mut state = egui::widgets::text_edit::TextEditState::default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange {
+                primary: egui::text::CCursor {
+                    index: starts[target_row],
+                    prefer_next_row: true,
+                },
+                secondary: egui::text::CCursor {
+                    index: starts[0],
+                    prefer_next_row: true,
+                },
+            }));
+            state.store(ctx, editor_id);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.memory_mut(|mem| mem.request_focus(editor_id));
+                let mut layouter = |ui: &egui::Ui, string: &str, _wrap_width: f32| {
+                    build_wysiwyg_editor_galley(ui, string, &context)
+                        .expect("multi-column live string maps onto the rich layout")
+                };
+                let output = egui::TextEdit::multiline(&mut edit_text)
+                    .id(editor_id)
+                    .layouter(&mut layouter)
+                    .horizontal_align(egui::Align::LEFT)
+                    .margin(egui::Vec2::ZERO)
+                    .frame(false)
+                    .desired_width(spec.content_width())
+                    .show(ui);
+                observed = output.cursor_range.map(|range| {
+                    (
+                        range.primary.rcursor.row,
+                        range.secondary.rcursor.row,
+                        output.galley.rows.len(),
+                    )
+                });
+                assert_eq!(output.galley.job.text, text);
+            });
+        });
+        assert_eq!(
+            observed,
+            Some((target_row, 0, lines.len())),
+            "TextEdit must resolve both ends of a cross-column selection through the custom rows"
+        );
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_fit_height_live_geometry_uses_both_columns() {
+        let ctx = egui::Context::default();
+        let text = "alpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa";
+        let base_style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.2,
+            ..TextStyle::default()
+        };
+        let mut frame = wysiwyg_test_multicolumn_frame(
+            1,
+            text,
+            2,
+            200.0,
+            20.0,
+            base_style.clone(),
+            [4.0; 4],
+            10.0,
+        );
+        if let ElementPayload::TextFrame { auto_size, .. } = &mut frame.payload {
+            *auto_size = crate::model::TextAutoSize::FitHeight;
+        }
+        let mut doc = wysiwyg_test_doc(vec![frame], vec![]);
+        let before = doc.pages[0].elements[&1].height;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let _ = wysiwyg_test_autosize(ctx, &mut doc);
+        });
+        let after = doc.pages[0].elements[&1].height;
+        assert!(after > before + 1.0, "FitHeight must grow the frame");
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert_eq!(layout.lines.len(), 5);
+            assert!(layout.lines.iter().any(|line| line.column == 0));
+            assert!(layout.lines.iter().any(|line| line.column == 1));
+            assert!(wysiwyg_layout_supported(text, &layout.lines, &spec));
+            let context = wysiwyg_test_context(
+                spec.clone(),
+                crate::model::TextAutoSize::FitHeight,
+                base_style,
+                text,
+            );
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let geometry = build_wysiwyg_editor_geometry(ui, text, &context)
+                    .expect("live FitHeight multi-column geometry");
+                assert_eq!(geometry.lines.len(), layout.lines.len());
+                assert!(geometry.lines.iter().any(|line| line.column == 1));
+                assert!(approx(geometry.spec.height, spec.height, 0.01));
+                assert_eq!(geometry.galley.rows.len(), geometry.lines.len());
+            });
+        });
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_overlay_blocks_native_text_edit_hover() {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(50.0, 40.0), egui::vec2(140.0, 70.0));
+        let pointer_pos = rect.center();
+        let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let area_id = egui::Id::new("wysiwyg_multicolumn_overlay_hover_area");
+        let overlay_id = egui::Id::new("wysiwyg_multicolumn_overlay_hover_widget");
+        let editor_id = egui::Id::new("wysiwyg_multicolumn_overlay_hover_editor");
+        let mut text = "alpha beta\ngamma delta".to_string();
+        let mut overlay_hovered = false;
+        let mut text_hovered = false;
+        let mut text_rect = egui::Rect::NOTHING;
+        for _ in 0..2 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..egui::RawInput::default()
+            };
+            input.events.push(egui::Event::PointerMoved(pointer_pos));
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let overlay_response = egui::Area::new(area_id)
+                        .order(egui::Order::Middle)
+                        .fixed_pos(rect.min)
+                        .movable(false)
+                        .show(ctx, |ui| {
+                            ui.interact(
+                                rect,
+                                overlay_id,
+                                egui::Sense {
+                                    click: true,
+                                    drag: true,
+                                    focusable: false,
+                                },
+                            )
+                        })
+                        .inner;
+                    let text_response = ui.put(
+                        rect,
+                        egui::TextEdit::multiline(&mut text)
+                            .id(editor_id)
+                            .frame(false)
+                            .desired_width(rect.width()),
+                    );
+                    overlay_hovered = overlay_response.hovered();
+                    text_hovered = text_response.hovered();
+                    text_rect = text_response.rect;
+                });
+                let screen = ctx.screen_rect();
+                egui::Area::new(egui::Id::new("overlay_hover_test_modal_backdrop"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(screen.min)
+                    .interactable(false)
+                    .show(ctx, |_ui| {});
+            });
+        }
+        assert!(
+            text_rect.contains(pointer_pos),
+            "the pointer must be over the TextEdit so only the overlay explains the miss"
+        );
+        assert!(
+            overlay_hovered,
+            "the foreground overlay must receive the pointer hit"
+        );
+        assert!(
+            !text_hovered,
+            "the TextEdit must not be hovered while the interactive overlay owns the editor"
+        );
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_pointer_mapping_handles_wrapped_text_whitespace_and_soft_hyphens() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.2,
+                ..TextStyle::default()
+            };
+            let phrase = "alpha  beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega super\u{ad}califragilistic";
+            let text = format!("{phrase} {phrase} {phrase}");
+            let frame = wysiwyg_test_multicolumn_frame(
+                1,
+                &text,
+                2,
+                260.0,
+                220.0,
+                base_style,
+                [4.0; 4],
+                10.0,
+            );
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            let lines = layout.lines;
+            assert!(
+                lines.iter().any(|line| line.column == 1),
+                "wrapped text must flow into the second column"
+            );
+            assert!(wysiwyg_layout_supported(&text, &lines, &spec));
+            let galley = wysiwyg_test_galley(ctx, &text, &lines, &spec, 1.0);
+            let families: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let measurer = EguiRichTextMeasurer {
+                ctx,
+                valid_font_families: &families,
+                zoom: 1.0,
+            };
+            for (index, line) in lines.iter().enumerate() {
+                let y = line.y + line.height * 0.5;
+                for x in [line.x + 0.05, line.x + line.width * 0.5] {
+                    let cursor = wysiwyg_multicolumn_pointer_cursor(
+                        &galley,
+                        &text,
+                        &lines,
+                        egui::pos2(x, y),
+                        &measurer,
+                    )
+                    .unwrap_or_else(|| {
+                        panic!("wrapped row {index} at ({x}, {y}) must map onto its source row")
+                    });
+                    assert_eq!(galley.from_ccursor(cursor).rcursor.row, index);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_initial_focus_survives_overlay_and_accepts_typing() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let base_style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.2,
+            ..TextStyle::default()
+        };
+        let text = "alpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa";
+        let frame = wysiwyg_test_multicolumn_frame(
+            1,
+            text,
+            2,
+            260.0,
+            60.0,
+            base_style.clone(),
+            [4.0; 4],
+            12.0,
+        );
+        let doc = wysiwyg_test_doc(vec![frame], vec![]);
+        let spec = {
+            let mut spec_out: Option<FlowFrameSpec> = None;
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                let (_layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+                spec_out = Some(spec);
+            });
+            assert_accesskit_focus_is_valid(&output);
+            spec_out.expect("flow spec")
+        };
+        let context = wysiwyg_test_context(
+            spec.clone(),
+            crate::model::TextAutoSize::Fixed,
+            base_style,
+            text,
+        );
+        let editor_id = egui::Id::new("wysiwyg_multicolumn_focus_editor");
+        let area_id = egui::Id::new("wysiwyg_multicolumn_focus_area");
+        let overlay_id = egui::Id::new("wysiwyg_multicolumn_focus_overlay");
+        let rect = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(260.0, 80.0));
+        let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let pointer_pos = rect.center();
+        // Warm up the canvas widget and then start editing with a real single click on it, as
+        // the canvas's clicked() handler does at the end of its frame.
+        let mut click_started_editing = false;
+        for click_frame in 0..2 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..egui::RawInput::default()
+            };
+            input.events.push(egui::Event::PointerMoved(pointer_pos));
+            if click_frame == 1 {
+                input.events.push(egui::Event::PointerButton {
+                    pos: pointer_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                });
+                input.events.push(egui::Event::PointerButton {
+                    pos: pointer_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (canvas_response, _painter) =
+                        ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+                    if click_frame == 1 && canvas_response.clicked() {
+                        click_started_editing = true;
+                    }
+                });
+                let screen = ctx.screen_rect();
+                egui::Area::new(egui::Id::new("focus_test_modal_backdrop"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(screen.min)
+                    .interactable(false)
+                    .show(ctx, |_ui| {});
+            });
+            assert_accesskit_focus_is_valid(&output);
+        }
+        assert!(
+            click_started_editing,
+            "the simulated canvas single click must start editing"
+        );
+        let mut edit_text = text.to_string();
+        let mut observed: Vec<(bool, bool, bool)> = Vec::new();
+        let mut texts: Vec<String> = Vec::new();
+        let mut claimed_pointer = false;
+        for frame_index in 0..4 {
+            let should_focus = frame_index == 0;
+            let mut input = egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..egui::RawInput::default()
+            };
+            input.events.push(egui::Event::PointerMoved(pointer_pos));
+            if frame_index == 0 {
+                // Also exercise a keystroke arriving in the editor's very first frame.
+                input.events.push(egui::Event::PointerButton {
+                    pos: pointer_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                });
+                input.events.push(egui::Event::Text("A".to_string()));
+                input.events.push(egui::Event::PointerButton {
+                    pos: pointer_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            if frame_index == 2 {
+                input.events.push(egui::Event::PointerButton {
+                    pos: pointer_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                });
+                input.events.push(egui::Event::Text("X".to_string()));
+                input.events.push(egui::Event::PointerButton {
+                    pos: pointer_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            if frame_index == 3 {
+                input.events.push(egui::Event::Text("Y".to_string()));
+            }
+            let output = ctx.run(input, |ctx| {
+                if should_focus {
+                    let mut state = egui::widgets::text_edit::TextEditState::default();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor {
+                            index: 0,
+                            prefer_next_row: false,
+                        })));
+                    state.store(ctx, editor_id);
+                    ctx.memory_mut(|mem| mem.request_focus(editor_id));
+                }
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _canvas =
+                        ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
+                    let overlay_response = egui::Area::new(area_id)
+                        .order(egui::Order::Middle)
+                        .fixed_pos(rect.min)
+                        .movable(false)
+                        .show(ctx, |ui| {
+                            ui.interact(
+                                rect,
+                                overlay_id,
+                                egui::Sense {
+                                    click: true,
+                                    drag: true,
+                                    focusable: false,
+                                },
+                            )
+                        })
+                        .inner;
+                    let pointer_claim = wysiwyg_multicolumn_pointer_claim(
+                        ui,
+                        editor_id,
+                        &overlay_response,
+                        rect,
+                        should_focus,
+                    );
+                    if pointer_claim.pointer_handled && pointer_claim.suppress_text_edit_pointer {
+                        claimed_pointer = true;
+                    }
+                    let mut child_ui = ui.child_ui(rect, egui::Layout::top_down(egui::Align::LEFT));
+                    child_ui.set_clip_rect(rect);
+                    let mut layouter = |ui: &egui::Ui, string: &str, _wrap_width: f32| {
+                        build_wysiwyg_editor_galley(ui, string, &context)
+                            .expect("multi-column galley")
+                    };
+                    let output = with_text_edit_pointer_suppressed(
+                        ui,
+                        pointer_claim.suppress_text_edit_pointer,
+                        || {
+                            egui::TextEdit::multiline(&mut edit_text)
+                                .id(editor_id)
+                                .layouter(&mut layouter)
+                                .horizontal_align(egui::Align::LEFT)
+                                .margin(egui::Vec2::ZERO)
+                                .frame(false)
+                                .desired_width(spec.content_width())
+                                .lock_focus(true)
+                                .show(&mut child_ui)
+                        },
+                    );
+                    if should_focus {
+                        output.response.request_focus();
+                    }
+                    observed.push((
+                        output.response.has_focus(),
+                        output.cursor_range.is_some(),
+                        ctx.memory(|mem| mem.has_focus(editor_id)),
+                    ));
+                    texts.push(edit_text.clone());
+                });
+                let screen = ctx.screen_rect();
+                egui::Area::new(egui::Id::new("focus_test_modal_backdrop"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(screen.min)
+                    .interactable(false)
+                    .show(ctx, |_ui| {});
+            });
+            assert_accesskit_focus_is_valid(&output);
+        }
+        assert!(
+            claimed_pointer,
+            "a press on the overlay must be claimed and suppress TextEdit's pointer handling"
+        );
+        assert!(
+            observed.iter().all(|&(response, cursor, memory)| response && cursor && memory),
+            "focused TextEdit with a caret must persist across the initial overlay frames: {observed:?}"
+        );
+        assert_eq!(
+            texts,
+            vec![
+                "Aalpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa".to_string(),
+                "Aalpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa".to_string(),
+                "AXalpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa".to_string(),
+                "AXYalpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa".to_string(),
+            ],
+            "typing on the first editor frame and on an overlay-press frame must be inserted"
+        );
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_overlay_click_moves_caret_in_the_clicked_column() {
+        let ctx = egui::Context::default();
+        let base_style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.2,
+            ..TextStyle::default()
+        };
+        let text = "alpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa";
+        let frame = wysiwyg_test_multicolumn_frame(
+            1,
+            text,
+            2,
+            260.0,
+            60.0,
+            base_style.clone(),
+            [4.0; 4],
+            12.0,
+        );
+        let doc = wysiwyg_test_doc(vec![frame], vec![]);
+        let (lines, spec, galley) = {
+            let mut lines: Vec<RichLine> = Vec::new();
+            let mut spec_out: Option<FlowFrameSpec> = None;
+            let mut galley_out = None;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+                galley_out = Some(wysiwyg_test_galley(ctx, text, &layout.lines, &spec, 1.0));
+                lines = layout.lines;
+                spec_out = Some(spec);
+            });
+            (
+                lines,
+                spec_out.expect("flow spec"),
+                galley_out.expect("editor galley"),
+            )
+        };
+        let first_col1_index = lines.iter().position(|line| line.column == 1).unwrap();
+        assert_eq!(lines.iter().filter(|line| line.column == 1).count(), 2);
+        let geometry = WysiwygLiveGeometry {
+            spec: spec.clone(),
+            lines: lines.clone(),
+            galley,
+        };
+        let context = wysiwyg_test_context(
+            spec.clone(),
+            crate::model::TextAutoSize::Fixed,
+            base_style,
+            text,
+        );
+        let frame_rect =
+            egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(260.0, 120.0));
+        let target_line = &lines[first_col1_index];
+        let frame_point = egui::pos2(
+            target_line.x + target_line.width * 0.5,
+            target_line.y + target_line.height * 0.5,
+        );
+        let pointer_pos = egui::pos2(
+            frame_rect.left() + frame_point.x,
+            frame_rect.top() + frame_point.y,
+        );
+        let area_id = egui::Id::new("wysiwyg_multicolumn_click_area");
+        let overlay_id = egui::Id::new("wysiwyg_multicolumn_click_overlay");
+        let mut state = egui::widgets::text_edit::TextEditState::default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor {
+                index: 0,
+                prefer_next_row: false,
+            })));
+        let mut observed = None;
+        for frame_index in 0..3 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                ..egui::RawInput::default()
+            };
+            input.events.push(egui::Event::PointerMoved(pointer_pos));
+            if frame_index == 2 {
+                input.events.push(egui::Event::PointerButton {
+                    pos: pointer_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let overlay_response = egui::Area::new(area_id)
+                        .order(egui::Order::Middle)
+                        .fixed_pos(frame_rect.min)
+                        .movable(false)
+                        .show(ctx, |ui| {
+                            ui.interact(
+                                frame_rect,
+                                overlay_id,
+                                egui::Sense {
+                                    click: true,
+                                    drag: true,
+                                    focusable: false,
+                                },
+                            )
+                        })
+                        .inner;
+                    if frame_index == 2 {
+                        wysiwyg_multicolumn_apply_pointer(
+                            ui,
+                            &overlay_response,
+                            &mut state,
+                            text,
+                            frame_rect,
+                            &context,
+                            &geometry,
+                        );
+                        let families: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        let measurer = EguiRichTextMeasurer {
+                            ctx,
+                            valid_font_families: &families,
+                            zoom: 1.0,
+                        };
+                        let expected = wysiwyg_multicolumn_pointer_cursor(
+                            &geometry.galley,
+                            text,
+                            &geometry.lines,
+                            frame_point,
+                            &measurer,
+                        )
+                        .expect("pointer maps onto a column row");
+                        observed = state
+                            .cursor
+                            .char_range()
+                            .map(|range| (range.primary, expected));
+                    }
+                });
+            });
+        }
+        let (primary, expected) = observed.expect("the overlay press must set the caret");
+        assert_eq!(
+            primary.index, expected.index,
+            "clicking the second column must place the caret at the rich-mapped offset"
+        );
+        assert_eq!(
+            geometry.galley.from_ccursor(primary).rcursor.row,
+            first_col1_index,
+            "the caret must land on the clicked second-column row"
+        );
+        assert_eq!(
+            state.cursor.char_range().unwrap().secondary,
+            primary,
+            "a plain click must collapse any selection"
+        );
+    }
+
+    #[test]
+    fn inline_text_editor_focus_is_deferred_until_the_accesskit_node_exists() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let edit_id: ElementId = 4242;
+        let editor_id = egui::Id::new("pending_accesskit_focus_editor");
+        let mut text = "alpha".to_string();
+
+        // This is the click frame that starts editing. The editor widget is not rendered yet, so
+        // only a pending focus marker may be set. Requesting focus here would make egui publish an
+        // AccessKit focus id that is absent from this frame's node set.
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            mark_pending_inline_text_editor_focus(ctx, edit_id);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("no editor yet");
+            });
+        });
+        assert!(
+            output.platform_output.accesskit_update.is_some(),
+            "AccessKit must be generating updates for this regression test"
+        );
+        assert_accesskit_focus_is_valid(&output);
+
+        // The editor frame sees the marker, requests focus before showing the widget (so its
+        // AccessKit node is part of the same update), and the editor takes focus. The marker stays
+        // armed until a later frame boundary confirms the focus actually stuck.
+        let mut pending_at_start = false;
+        let mut focused = false;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            pending_at_start = pending_inline_text_editor_focus(ctx, edit_id);
+            if pending_at_start {
+                ctx.memory_mut(|mem| mem.request_focus(editor_id));
+            }
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let response = ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .id(editor_id)
+                        .frame(false)
+                        .desired_width(100.0),
+                );
+                focused = response.has_focus();
+            });
+        });
+        assert!(pending_at_start, "the queued focus marker must be seen");
+        assert!(
+            focused,
+            "the editor must own focus in the frame it is shown"
+        );
+        assert_accesskit_focus_is_valid(&output);
+
+        // Once the next frame starts with the editor still focused, the retry marker is retired;
+        // normal frames do not keep requesting focus.
+        let mut pending_again = false;
+        let mut cleared = false;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            pending_again = pending_inline_text_editor_focus(ctx, edit_id);
+            if pending_again && ctx.memory(|mem| mem.has_focus(editor_id)) {
+                clear_pending_inline_text_editor_focus(ctx, edit_id);
+                cleared = true;
+            }
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .id(editor_id)
+                        .frame(false)
+                        .desired_width(100.0),
+                );
+            });
+        });
+        assert!(
+            pending_again,
+            "focus confirmation is observed a frame later"
+        );
+        assert!(cleared, "retained focus must retire the marker");
+        assert!(
+            !pending_inline_text_editor_focus(&ctx, edit_id),
+            "queued focus must be cleared after confirmation"
+        );
+    }
+
+    fn primary_click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]
+    }
+
+    struct RealAppHarness {
+        ctx: egui::Context,
+        app: OxidePublisherApp,
+        screen_rect: egui::Rect,
+        time: f64,
+    }
+
+    impl RealAppHarness {
+        fn new(columns: usize) -> Self {
+            Self::create(columns, true)
+        }
+
+        fn new_without_accesskit(columns: usize) -> Self {
+            Self::create(columns, false)
+        }
+
+        fn create(columns: usize, accesskit: bool) -> Self {
+            let ctx = egui::Context::default();
+            if accesskit {
+                ctx.enable_accesskit();
+            }
+            let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+            app.show_recovery_prompt = false;
+            let text = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi \
+                        omicron pi rho sigma tau upsilon phi chi psi omega. The quick brown fox \
+                        jumps over the lazy dog. "
+                .repeat(3);
+            let mut frame = wysiwyg_test_multicolumn_frame(
+                1,
+                &text,
+                columns,
+                400.0,
+                260.0,
+                TextStyle::default(),
+                [2.0; 4],
+                18.0,
+            );
+            frame.x = 100.0;
+            frame.y = 100.0;
+            if let crate::model::ElementPayload::TextFrame { runs, .. } = &mut frame.payload {
+                // Force the rich/flow path so multi-column frames use the WYSIWYG interaction layer.
+                runs.push(crate::model::TextStyleRun {
+                    start: 0,
+                    end: 5,
+                    style_id: 1,
+                });
+            }
+            let doc = wysiwyg_test_doc(
+                vec![frame],
+                vec![crate::model::DocumentCharacterStyle {
+                    id: 1,
+                    name: "Strong".to_string(),
+                    overrides: crate::model::CharacterStyleOverrides {
+                        bold: Some(true),
+                        ..Default::default()
+                    },
+                }],
+            );
+            app.tabs[0].doc = doc.clone();
+            app.doc = doc;
+            app.first_frame_fit = true;
+            let mut harness = Self {
+                ctx,
+                app,
+                screen_rect: egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1000.0),
+                ),
+                time: 0.0,
+            };
+            for _ in 0..5 {
+                if !harness.app.first_frame_fit {
+                    break;
+                }
+                harness.run(Vec::new());
+            }
+            assert!(
+                !harness.app.first_frame_fit,
+                "viewport must settle before clicking"
+            );
+            harness
+        }
+
+        fn run(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            let Self {
+                ctx,
+                app,
+                screen_rect,
+                time,
+            } = self;
+            *time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(*screen_rect),
+                focused: true,
+                events,
+                time: Some(*time),
+                ..egui::RawInput::default()
+            };
+            let output = ctx.run(input, |ctx| app.update_ui(ctx));
+            assert_accesskit_focus_is_valid(&output);
+            output
+        }
+
+        fn text_frame_click_point(&self) -> egui::Pos2 {
+            let elem = self.app.doc.pages[self.app.doc.active_page_idx]
+                .elements
+                .get(&1)
+                .expect("text frame");
+            let crate::model::ElementPayload::TextFrame {
+                columns,
+                column_gutter_pt,
+                padding_pt,
+                ..
+            } = &elem.payload
+            else {
+                panic!("fixture element must be a text frame");
+            };
+            let content_w = elem.width - padding_pt[1] - padding_pt[3];
+            let column_w = if *columns > 1 {
+                (content_w - column_gutter_pt * (*columns - 1) as f32) / *columns as f32
+            } else {
+                content_w
+            };
+            let content_h = elem.height - padding_pt[0] - padding_pt[2];
+            let doc_pos = egui::pos2(
+                elem.x
+                    + padding_pt[3]
+                    + (*columns - 1) as f32 * (column_w + column_gutter_pt)
+                    + column_w * 0.5,
+                elem.y + padding_pt[0] + content_h * 0.4,
+            );
+            self.app.viewport.doc_to_screen(doc_pos)
+        }
+
+        fn text(&self) -> String {
+            match &self.app.doc.pages[self.app.doc.active_page_idx]
+                .elements
+                .get(&1)
+                .expect("text frame")
+                .payload
+            {
+                crate::model::ElementPayload::TextFrame { text, .. } => text.clone(),
+                _ => panic!("fixture element must be a text frame"),
+            }
+        }
+    }
+
+    #[test]
+    fn real_app_inline_editing_accepts_typing_after_single_and_double_clicks() {
+        // Q does not occur in the fixture text.
+        let cases = [
+            (1, false, false),
+            (1, true, false),
+            (1, true, true),
+            (2, false, false),
+            (2, true, false),
+            (2, true, true),
+        ];
+        for (columns, double_click, settle_between_clicks) in cases {
+            let mut harness = RealAppHarness::new(columns);
+            let target = harness.text_frame_click_point();
+            harness.run(vec![egui::Event::PointerMoved(target)]);
+            harness.run(primary_click_events(target));
+            assert!(
+                harness.app.editing_text_id.is_some(),
+                "single click must start editing (columns={columns})"
+            );
+            if double_click {
+                if settle_between_clicks {
+                    harness.run(Vec::new());
+                }
+                harness.run(primary_click_events(target));
+            }
+            harness.run(vec![egui::Event::Text("Q".to_string())]);
+            let after = harness.text();
+            assert!(
+                after.contains('Q'),
+                "typing must reach the editor (columns={columns}, double_click={double_click}, settle_between_clicks={settle_between_clicks})"
+            );
+            assert!(
+                harness.ctx.wants_keyboard_input(),
+                "the editor must keep keyboard focus (columns={columns}, double_click={double_click}, settle_between_clicks={settle_between_clicks})"
+            );
+            assert!(
+                harness.app.editing_text_id.is_some(),
+                "editing must remain active (columns={columns}, double_click={double_click}, settle_between_clicks={settle_between_clicks})"
+            );
+        }
+    }
+
+    #[test]
+    fn real_app_inline_editor_retries_focus_after_the_first_request_is_lost() {
+        let mut harness = RealAppHarness::new_without_accesskit(2);
+        let target = harness.text_frame_click_point();
+        harness.run(vec![egui::Event::PointerMoved(target)]);
+        harness.run(primary_click_events(target));
+        // First editor frame: focus is requested and acquired, but the marker intentionally stays
+        // armed until the next frame boundary confirms it.
+        harness.run(Vec::new());
+        let editor_id = harness
+            .ctx
+            .memory(|mem| mem.focused())
+            .expect("editor must have focus after its first frame");
+        assert!(
+            pending_inline_text_editor_focus(&harness.ctx, 1),
+            "the retry marker must remain armed until focus is confirmed"
+        );
+
+        // Simulate a same-frame focus transition undoing the first request before it is observed
+        // at the next frame boundary. AccessKit is disabled here because the thief has no widget
+        // node; the AccessKit-valid focus handoff is covered by the other tests.
+        harness
+            .ctx
+            .memory_mut(|mem| mem.request_focus(egui::Id::new("inline_focus_thief")));
+        harness.run(Vec::new());
+        assert_eq!(
+            harness.ctx.memory(|mem| mem.focused()),
+            Some(editor_id),
+            "the editor must retry focus while the marker is armed"
+        );
+        assert!(pending_inline_text_editor_focus(&harness.ctx, 1));
+
+        // A frame that starts with the editor focused confirms and retires the marker.
+        harness.run(Vec::new());
+        assert!(!pending_inline_text_editor_focus(&harness.ctx, 1));
+
+        harness.run(vec![egui::Event::Text("Q".to_string())]);
+        assert!(
+            harness.text().contains('Q'),
+            "typing must work after the focus retry"
+        );
+        assert!(harness.app.editing_text_id.is_some());
+    }
+
+    #[test]
+    fn property_commit_does_not_cancel_a_just_started_text_edit() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.editing_text_id = Some(1);
+        app.just_started_text_edit = true;
+        app.clear_editing_text_for_property_change();
+        assert_eq!(
+            app.editing_text_id,
+            Some(1),
+            "a property commit from the edit-start frame must not cancel the edit"
+        );
+        app.just_started_text_edit = false;
+        app.clear_editing_text_for_property_change();
+        assert_eq!(app.editing_text_id, None);
     }
 }

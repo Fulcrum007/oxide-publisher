@@ -1,5 +1,65 @@
 # Changelog
 
+## [1.29.0] — WYSIWYG editor: multi-column and focus/accessibility hardening (2026-12-16)
+
+Fourth WYSIWYG increment. No new deps/DLLs/schema; fallback for unsupported frames unchanged.
+
+### Multi-column WYSIWYG
+- Eligibility now supports standalone multi-column frames (1..=6 columns); edit rect/response span
+  the full content width, rich rows keep their column x/y, and empty multi-column stories synthesize
+  a column-0 caret row. Auto-size/artistic/justified/vertical/auto-shrink/empty still apply when
+  geometry fits; overflow/tokens/tabs/threads/rotation remain fallback.
+- Added a column-aware interaction layer active for columns>1: an invisible non-focusable overlay
+  owns pointer input while editing (gated against disabled UI/higher-layer widgets); clicks/drags/
+  double/triple-click selection map through the rich layout via new
+  `source_line_offset_at_point_with_source` and are applied through egui's TextCursorState,
+  preserving native word/drag/shift semantics. Up/Down cross visual rows/columns preserving
+  column-relative x; Home/End go to visual row bounds; Ctrl+Home/End go to story bounds; Shift
+  variants keep the selection anchor. Native TextEdit pointer and vertical navigation handlers are
+  suppressed; typing/Backspace/Delete, horizontal/word navigation, clipboard, undo/redo, Tab lock
+  and IME stay native. Geometry is rebuilt only on interaction frames and reused for typing frames.
+- New `rich_text::source_line_offset_at_point_with_source` chooses the line and source offset.
+
+### Focus/AccessKit stability (found by live testing during this increment)
+- Single-click edit starts must acquire real keyboard focus without requesting focus for a TextEdit
+  node that does not exist yet: an intermediate direct-focus fix caused an AccessKit consumer panic
+  (`self.nodes.contains_key(&self.focus)`), reproduced live and fixed. Focus is now queued from the
+  edit-start action and requested only in frames where the TextEdit (and its AccessKit node) is
+  rendered.
+- Focus is now **retry-until-confirmed** rather than one-shot: an editor that loses the initial
+  request in the same frame refocuses on later editor frames (only while editing); the pending
+  marker retires after a later frame starts with the editor focused. A focused property control
+  committing on focus-loss no longer cancels a just-started inline edit (`just_started_text_edit`
+  guard). An outside press finishes an editor that never gained focus so shortcuts cannot stay
+  disabled. Multi-column overlay presses request focus even before the overlay is in the previous
+  frame's hit-test. AccessKit focus-node validity is asserted in tests.
+- Added a private real-app test harness (`new_with_ctx`/`update_ui` + AccessKit validation) and
+  tests for single/double-click typing in 1- and 2-column frames, focus retry, a property-commit
+  guard, plus existing geometry/caret tests. 643 tests total; fmt/clippy clean.
+
+### Live verification
+- Opened a 2-column standalone frame, single-clicked column 2 and typed: text inserted at the caret
+  and the editor stayed active; no crash. Ctrl+V with "ZZZ" pasted into the editor (text ended
+  `missing.wZZZ`) rather than creating a new canvas frame.
+- Single-column control: single-click + typing inserted the character; detected the same initial
+  focus path works. Double-click typing in the 2-column frame worked at a tested word. The AccessKit
+  panic and focus-loss regression found in intermediate builds are fixed in the final build.
+- Installer smoke: silent install → `oxide-diag 1.29.0` → silent uninstall.
+
+### Known residuals
+- Still fallback: threaded stories, tokens `{#`, tabs, rotated frames, vertical/horizontal overflow,
+  hanging indent into padding, fixed-artistic/FitHeight-artistic over-wide lines, empty frames with
+  obstacles/unusable width, FitHeight/FitBoth cases still overflowing after fitting. No overflow
+  scroll/clip. Multi-column geometry is not internal-scrolling.
+- Focus/pointer behavior is tested via a real-app headless harness and live single/double-clicks,
+  but a rapid double-click at arbitrary row boundaries, full drag selection, IME composition, and
+  every modifier combination were not exhaustively live-verified. The overlay cursor/selection can
+  lag one frame on a press frame. Auto-size stale-rect clipping and one-frame underlay lag remain.
+  Empty FitBoth placeholder wrap remains an auto-size/placeholder limitation. The editor still uses
+  egui TextEdit for mutation/cursor/selection/IME/undo.
+- Remaining WYSIWYG work: threaded frames, tokens/tabs/overflow and further interaction hardening;
+  then reassess other phases.
+
 ## [1.28.0] — WYSIWYG editor: auto-size and artistic/no-wrap (2026-12-16)
 
 Third WYSIWYG increment. No new deps/DLLs/schema; prior fallback editor behavior remains for

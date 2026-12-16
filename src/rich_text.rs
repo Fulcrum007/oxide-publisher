@@ -702,7 +702,7 @@ pub fn source_offset_at_point(
     y: f32,
     measurer: &dyn RichTextMeasurer,
 ) -> Option<usize> {
-    source_offset_at_point_impl(None, lines, x, y, measurer)
+    source_offset_at_point_impl(None, lines, x, y, measurer).map(|(_, offset)| offset)
 }
 
 /// Source-aware variant of [`source_offset_at_point`]: `source` is the story text the lines were
@@ -718,6 +718,20 @@ pub fn source_offset_at_point_with_source(
     y: f32,
     measurer: &dyn RichTextMeasurer,
 ) -> Option<usize> {
+    source_offset_at_point_impl(Some(source), lines, x, y, measurer).map(|(_, offset)| offset)
+}
+
+/// Source-aware caret mapping that also returns the index of the [`RichLine`] chosen for the
+/// point. The offset behaves exactly like [`source_offset_at_point_with_source`]; callers that
+/// build their own caret/row geometry (for example the multi-column inline editor) use the line
+/// index to place the caret in the chosen column instead of the first row at that y.
+pub fn source_line_offset_at_point_with_source(
+    source: &str,
+    lines: &[RichLine],
+    x: f32,
+    y: f32,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<(usize, usize)> {
     source_offset_at_point_impl(Some(source), lines, x, y, measurer)
 }
 
@@ -727,7 +741,7 @@ fn source_offset_at_point_impl(
     x: f32,
     y: f32,
     measurer: &dyn RichTextMeasurer,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
     if lines.is_empty() {
         return None;
     }
@@ -756,8 +770,16 @@ fn source_offset_at_point_impl(
                 col_bottom = col_bottom.max(line_top(line) + line_height(line));
             }
             if col_bottom.is_finite() && y > col_bottom {
-                if let Some(last) = lines.iter().rev().find(|line| line.column == col) {
-                    return line_caret_source_offsets(source, last).last().copied();
+                if let Some((last_index, last)) = lines
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, line)| line.column == col)
+                {
+                    return line_caret_source_offsets(source, last)
+                        .last()
+                        .copied()
+                        .map(|offset| (last_index, offset));
                 }
             }
         }
@@ -792,13 +814,14 @@ fn source_offset_at_point_impl(
     let line = &lines[chosen];
     let carets = line_caret_source_offsets(source, line);
     if below_all {
-        return carets.last().copied();
+        return carets.last().copied().map(|offset| (chosen, offset));
     }
     let caret = nearest_caret_index(line, x, measurer);
     carets
         .get(caret)
         .copied()
         .or_else(|| carets.last().copied())
+        .map(|offset| (chosen, offset))
 }
 
 /// Band top of a line, sanitized to a finite value.
@@ -2508,13 +2531,11 @@ impl FrameGeometry {
 /// the inline editor synthesizes the first-line geometry from the frame spec: padding, first-line
 /// indent, horizontal alignment and vertical alignment, using the sanitized base line height.
 /// Empty text is never auto-shrunk, so the base font size is used even when `spec.auto_shrink` is
-/// set. Returns `None` when the position would depend on line-band-specific wrap obstacles, when
-/// the frame is multi-column, or when the content width is unusable; callers keep their legacy
-/// editor fallback in those cases. Artistic/no-wrap frames use the same empty first line.
+/// set. For multi-column frames this is the first line of column 0 (where an empty story starts).
+/// Returns `None` when the position would depend on line-band-specific wrap obstacles or when the
+/// content width is unusable; callers keep their legacy editor fallback in those cases.
+/// Artistic/no-wrap frames use the same empty first line.
 pub fn empty_story_line(base: &TextStyle, spec: &FlowFrameSpec) -> Option<RichLine> {
-    if spec.resolved_columns() != 1 {
-        return None;
-    }
     if spec
         .wrap_obstacles
         .iter()
@@ -6270,6 +6291,28 @@ mod tests {
         assert_eq!(source_offset_at_point(lines, 10.0, 17.0, &m), Some(4));
         // Column 1, second line: x=61 is the boundary after 'l' -> source 13.
         assert_eq!(source_offset_at_point(lines, 61.0, 17.0, &m), Some(13));
+        // The line-index variant exposes the chosen row for caret/selection layers that build
+        // their own column-aware galley.
+        assert_eq!(
+            source_line_offset_at_point_with_source(
+                "l1\nl2\nl3\nl4\nl5\nl6\nl7",
+                lines,
+                10.0,
+                17.0,
+                &m
+            ),
+            Some((1, 4))
+        );
+        assert_eq!(
+            source_line_offset_at_point_with_source(
+                "l1\nl2\nl3\nl4\nl5\nl6\nl7",
+                lines,
+                61.0,
+                17.0,
+                &m
+            ),
+            Some((4, 13))
+        );
         // Same y in both columns: horizontal distance picks the nearer column.
         assert_eq!(source_offset_at_point(lines, 20.0, 7.0, &m), Some(2)); // right of "l1" (ends 15)
         assert_eq!(source_offset_at_point(lines, 40.0, 7.0, &m), Some(9)); // left of "l4" (starts 56)
@@ -6297,6 +6340,10 @@ mod tests {
         let lines = &layout.lines;
         assert_eq!(source_offset_at_point(lines, 60.0, 30.0, &m), Some(14));
         assert_eq!(source_offset_at_point(lines, 56.0, 30.0, &m), Some(14));
+        assert_eq!(
+            source_line_offset_at_point_with_source("l1\nl2\nl3\nl4\nl5", lines, 60.0, 30.0, &m),
+            Some((4, 14))
+        );
         // A click within column 1's text still maps inside l4/l5.
         assert_eq!(source_offset_at_point(lines, 60.0, 7.0, &m), Some(10));
         // Below every line (including column 0) still resolves to the story end.
@@ -8309,8 +8356,9 @@ mod tests {
         close(unshrunk.height, 15.0);
         spec.auto_shrink = false;
 
-        // Obstacles (line-band-specific) and multi-column frames have no safe synthetic first
-        // line: the caller keeps the legacy editor. Artistic/no-wrap uses the same empty line.
+        // Obstacles (line-band-specific) have no safe synthetic first line: the caller keeps the
+        // legacy editor. Multi-column frames start in column 0; artistic/no-wrap uses the same
+        // empty first line.
         let mut blocked = spec.clone();
         blocked.wrap_obstacles = vec![obstacle(
             10.0,
@@ -8323,7 +8371,11 @@ mod tests {
         assert!(empty_story_line(&base, &blocked).is_none());
         let mut two_columns = spec.clone();
         two_columns.columns = 2;
-        assert!(empty_story_line(&base, &two_columns).is_none());
+        let multi_column =
+            empty_story_line(&base, &two_columns).expect("multi-column empty first line");
+        close(multi_column.x, 7.0);
+        close(multi_column.y, 4.0);
+        close(multi_column.width, 0.0);
         let mut no_wrap = spec.clone();
         no_wrap.no_wrap = true;
         let no_wrap_line =
