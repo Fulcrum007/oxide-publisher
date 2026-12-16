@@ -46,6 +46,7 @@ const MAX_IMAGE_PIXELS: usize = 100_000_000;
 const MAX_IMAGE_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_CLIPBOARD_DIB_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SOURCE_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SVG_EDGE: u32 = 4096;
 const MAX_SVG_PIXELS: u64 = 20_000_000;
 
@@ -2606,6 +2607,252 @@ pub fn probe_image_dimensions(path: &str) -> Option<(usize, usize)> {
     load_image_bytes(path).map(|(w, h, _)| (w, h))
 }
 
+/// Reads source resolution metadata from a PNG (`pHYs`), JPEG (`JFIF` APP0 or EXIF APP1) or
+/// TIFF (XResolution/YResolution/ResolutionUnit). Returns one scalar DPI for both axes (the
+/// smaller valid axis when both are present); values outside 10..=2400 DPI are ignored. `None`
+/// means no usable metadata and callers should use the 96-DPI fallback. Only the first 4 MiB of
+/// the source is scanned, which covers normal metadata while bounding import work.
+pub(crate) fn source_image_dpi(path: &str) -> Option<f32> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_SOURCE_METADATA_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    source_dpi_from_bytes(&bytes)
+}
+
+fn source_dpi_axis(value: f32) -> Option<f32> {
+    (value.is_finite() && (10.0_f32..=2400.0_f32).contains(&value)).then_some(value)
+}
+
+fn source_dpi_scalar(x: Option<f32>, y: Option<f32>) -> Option<f32> {
+    match (x.and_then(source_dpi_axis), y.and_then(source_dpi_axis)) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        (None, None) => None,
+    }
+}
+
+fn source_dpi_from_bytes(bytes: &[u8]) -> Option<f32> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        png_source_dpi(bytes)
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        jpeg_source_dpi(bytes)
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        tiff_source_dpi(bytes)
+    } else {
+        None
+    }
+}
+
+fn png_source_dpi(bytes: &[u8]) -> Option<f32> {
+    let mut cursor = 8usize;
+    while cursor.checked_add(8)? <= bytes.len() {
+        let length = png_u32_be(bytes, cursor)? as usize;
+        let chunk_type = bytes.get(cursor + 4..cursor + 8)?;
+        let data_start = cursor.checked_add(8)?;
+        if chunk_type == b"pHYs" {
+            if length < 9 || data_start.checked_add(9)? > bytes.len() {
+                return None;
+            }
+            let x = png_u32_be(bytes, data_start)? as f32 * 0.0254_f32;
+            let y = png_u32_be(bytes, data_start + 4)? as f32 * 0.0254_f32;
+            if bytes[data_start + 8] != 1 {
+                return None;
+            }
+            return source_dpi_scalar(Some(x), Some(y));
+        }
+        if chunk_type == b"IDAT" || chunk_type == b"IEND" {
+            break;
+        }
+        let next = data_start.checked_add(length)?.checked_add(4)?;
+        if next > bytes.len() {
+            break;
+        }
+        cursor = next;
+    }
+    None
+}
+
+fn png_u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
+    let raw: [u8; 4] = bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_be_bytes(raw))
+}
+
+fn jpeg_source_dpi(bytes: &[u8]) -> Option<f32> {
+    if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut cursor = 2usize;
+    let mut jfif = None;
+    let mut exif = None;
+    while cursor + 1 < bytes.len() {
+        if bytes[cursor] != 0xFF {
+            cursor += 1;
+            continue;
+        }
+        while cursor < bytes.len() && bytes[cursor] == 0xFF {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() {
+            break;
+        }
+        let marker = bytes[cursor];
+        cursor += 1;
+        match marker {
+            0xD8 => continue,
+            0x01 | 0xD0..=0xD7 => continue,
+            0xD9 | 0xDA => break,
+            _ => {}
+        }
+        let Some(length_bytes) = bytes.get(cursor..cursor.checked_add(2)?) else {
+            break;
+        };
+        let segment_length = u16::from_be_bytes([length_bytes[0], length_bytes[1]]) as usize;
+        if segment_length < 2 {
+            break;
+        }
+        let Some(segment_end) = cursor.checked_add(segment_length) else {
+            break;
+        };
+        if segment_end > bytes.len() {
+            break;
+        }
+        let payload = &bytes[cursor + 2..segment_end];
+        if marker == 0xE0 && jfif.is_none() {
+            jfif = jfif_source_dpi(payload);
+        } else if marker == 0xE1 && exif.is_none() {
+            exif = exif_source_dpi(payload);
+        }
+        cursor = segment_end;
+    }
+    exif.or(jfif)
+}
+
+fn jfif_source_dpi(payload: &[u8]) -> Option<f32> {
+    if payload.len() < 14 || !payload.starts_with(b"JFIF\0") {
+        return None;
+    }
+    let factor = match payload[7] {
+        1 => 1.0_f32,
+        2 => 2.54_f32,
+        _ => return None,
+    };
+    let x = u16::from_be_bytes([payload[8], payload[9]]) as f32 * factor;
+    let y = u16::from_be_bytes([payload[10], payload[11]]) as f32 * factor;
+    source_dpi_scalar(Some(x), Some(y))
+}
+
+fn exif_source_dpi(payload: &[u8]) -> Option<f32> {
+    let tiff = payload.strip_prefix(b"Exif\0\0")?;
+    tiff_source_dpi(tiff)
+}
+
+fn tiff_source_dpi(bytes: &[u8]) -> Option<f32> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let little = match &bytes[..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    if tiff_u16(bytes, 2, little)? != 42 {
+        return None;
+    }
+    let ifd = tiff_u32(bytes, 4, little)? as usize;
+    let count = tiff_u16(bytes, ifd, little)? as usize;
+    let entry_base = ifd.checked_add(2)?;
+    let mut x = None;
+    let mut y = None;
+    let mut unit = None;
+    for index in 0..count.min(4096) {
+        let Some(entry) = entry_base.checked_add(index.checked_mul(12)?) else {
+            break;
+        };
+        let Some(tag) = tiff_u16(bytes, entry, little) else {
+            break;
+        };
+        let Some(value_type) = tiff_u16(bytes, entry + 2, little) else {
+            break;
+        };
+        let Some(value_count) = tiff_u32(bytes, entry + 4, little) else {
+            break;
+        };
+        if value_count != 1 {
+            continue;
+        }
+        let value_field = entry + 8;
+        match tag {
+            282 | 283 => {
+                let value = match value_type {
+                    5 => {
+                        let Some(offset) = tiff_u32(bytes, value_field, little) else {
+                            continue;
+                        };
+                        let Some(numerator) = tiff_u32(bytes, offset as usize, little) else {
+                            continue;
+                        };
+                        let Some(denominator) = tiff_u32(bytes, offset as usize + 4, little) else {
+                            continue;
+                        };
+                        if denominator == 0 {
+                            continue;
+                        }
+                        numerator as f32 / denominator as f32
+                    }
+                    4 => {
+                        let Some(value) = tiff_u32(bytes, value_field, little) else {
+                            continue;
+                        };
+                        value as f32
+                    }
+                    _ => continue,
+                };
+                if tag == 282 {
+                    x = Some(value);
+                } else {
+                    y = Some(value);
+                }
+            }
+            296 => {
+                unit = match value_type {
+                    3 => tiff_u16(bytes, value_field, little).map(u32::from),
+                    4 => tiff_u32(bytes, value_field, little),
+                    _ => None,
+                };
+            }
+            _ => {}
+        }
+    }
+    let factor = match unit.unwrap_or(2) {
+        2 => 1.0_f32,
+        3 => 2.54_f32,
+        _ => return None,
+    };
+    source_dpi_scalar(x.map(|value| value * factor), y.map(|value| value * factor))
+}
+
+fn tiff_u16(bytes: &[u8], offset: usize, little: bool) -> Option<u16> {
+    let raw: [u8; 2] = bytes.get(offset..offset.checked_add(2)?)?.try_into().ok()?;
+    Some(if little {
+        u16::from_le_bytes(raw)
+    } else {
+        u16::from_be_bytes(raw)
+    })
+}
+
+fn tiff_u32(bytes: &[u8], offset: usize, little: bool) -> Option<u32> {
+    let raw: [u8; 4] = bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    Some(if little {
+        u32::from_le_bytes(raw)
+    } else {
+        u32::from_be_bytes(raw)
+    })
+}
+
 /// Universal Multi-Format Image Loader: SVG, WebP, HEIC/HEIF, PNG, JPEG, TIFF, BMP, GIF.
 /// Returns None on any decode failure (no placeholder fallback). EXIF orientation is applied for
 /// formats decoded by the `image` crate (JPEG/TIFF/WebP); WIC/GDI+ fallbacks return pixels as-is.
@@ -3422,5 +3669,218 @@ mod tests {
         assert_eq!(saved.parent(), Some(dir.as_path()));
         assert_eq!(probe_image_dimensions(&path), Some((2, 2)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn push_u16_endian(bytes: &mut Vec<u8>, value: u16, big: bool) {
+        bytes.extend_from_slice(&if big {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        });
+    }
+
+    fn push_u32_endian(bytes: &mut Vec<u8>, value: u32, big: bool) {
+        bytes.extend_from_slice(&if big {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        });
+    }
+
+    /// Builds a minimal TIFF header/IFD carrying optional orientation plus X/Y resolution and
+    /// resolution-unit tags. Rational offsets are relative to the start of the TIFF bytes.
+    fn tiff_test_bytes(
+        x: (u32, u32),
+        y: (u32, u32),
+        unit: Option<u16>,
+        orientation: Option<u16>,
+        big_endian: bool,
+    ) -> Vec<u8> {
+        let mut tags = vec![282u16, 283u16];
+        if unit.is_some() {
+            tags.push(296);
+        }
+        if orientation.is_some() {
+            tags.push(274);
+        }
+        tags.sort_unstable();
+        let ifd_offset = 8usize;
+        let rational_start = ifd_offset + 2 + tags.len() * 12 + 4;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(if big_endian { b"MM" } else { b"II" });
+        push_u16_endian(&mut bytes, 42, big_endian);
+        push_u32_endian(&mut bytes, ifd_offset as u32, big_endian);
+        push_u16_endian(&mut bytes, tags.len() as u16, big_endian);
+        for tag in tags {
+            push_u16_endian(&mut bytes, tag, big_endian);
+            match tag {
+                274 => {
+                    push_u16_endian(&mut bytes, 3, big_endian);
+                    push_u32_endian(&mut bytes, 1, big_endian);
+                    // TIFF stores a single SHORT inline in the first two bytes of the four-byte
+                    // value/offset field (left-justified); the remaining two bytes are padding.
+                    push_u16_endian(
+                        &mut bytes,
+                        orientation.expect("orientation tag"),
+                        big_endian,
+                    );
+                    push_u16_endian(&mut bytes, 0, big_endian);
+                }
+                282 => {
+                    push_u16_endian(&mut bytes, 5, big_endian);
+                    push_u32_endian(&mut bytes, 1, big_endian);
+                    push_u32_endian(&mut bytes, rational_start as u32, big_endian);
+                }
+                283 => {
+                    push_u16_endian(&mut bytes, 5, big_endian);
+                    push_u32_endian(&mut bytes, 1, big_endian);
+                    push_u32_endian(&mut bytes, (rational_start + 8) as u32, big_endian);
+                }
+                296 => {
+                    push_u16_endian(&mut bytes, 3, big_endian);
+                    push_u32_endian(&mut bytes, 1, big_endian);
+                    push_u16_endian(&mut bytes, unit.expect("unit tag"), big_endian);
+                    push_u16_endian(&mut bytes, 0, big_endian);
+                }
+                _ => {}
+            }
+        }
+        push_u32_endian(&mut bytes, 0, big_endian);
+        push_u32_endian(&mut bytes, x.0, big_endian);
+        push_u32_endian(&mut bytes, x.1, big_endian);
+        push_u32_endian(&mut bytes, y.0, big_endian);
+        push_u32_endian(&mut bytes, y.1, big_endian);
+        bytes
+    }
+
+    fn png_test_with_phys(x_ppm: u32, y_ppm: u32, unit: u8) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.extend_from_slice(&9u32.to_be_bytes());
+        bytes.extend_from_slice(b"pHYs");
+        bytes.extend_from_slice(&x_ppm.to_be_bytes());
+        bytes.extend_from_slice(&y_ppm.to_be_bytes());
+        bytes.push(unit);
+        bytes.extend_from_slice(&[0, 0, 0, 0]);
+        bytes
+    }
+
+    fn jfif_test_payload(units: u8, x: u16, y: u16) -> Vec<u8> {
+        let mut payload = b"JFIF\0".to_vec();
+        payload.extend_from_slice(&[1, 1, units]);
+        payload.extend_from_slice(&x.to_be_bytes());
+        payload.extend_from_slice(&y.to_be_bytes());
+        payload.extend_from_slice(&[0, 0]);
+        payload
+    }
+
+    fn jpeg_test_with_segments(segments: Vec<(u8, Vec<u8>)>) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xD8];
+        for (marker, payload) in segments {
+            bytes.push(0xFF);
+            bytes.push(marker);
+            bytes.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+            bytes.extend_from_slice(&payload);
+        }
+        bytes.extend_from_slice(&[0xFF, 0xD9]);
+        bytes
+    }
+
+    #[test]
+    fn png_phys_source_dpi_uses_meter_units_and_scalar_min() {
+        let dpi =
+            source_dpi_from_bytes(&png_test_with_phys(11811, 11811, 1)).expect("pHYs 300 DPI");
+        assert!((dpi - 299.9994_f32).abs() < 0.01_f32);
+
+        let mixed = source_dpi_from_bytes(&png_test_with_phys(11811, 7874, 1)).expect("mixed pHYs");
+        assert!(
+            (mixed - 199.9996_f32).abs() < 0.01_f32,
+            "scalar chooses the smaller valid axis"
+        );
+
+        assert!(source_dpi_from_bytes(&png_test_with_phys(11811, 11811, 0)).is_none());
+        assert!(source_dpi_from_bytes(&png_test_with_phys(1, 1, 1)).is_none());
+        assert!(source_dpi_from_bytes(&png_test_with_phys(500_000, 500_000, 1)).is_none());
+    }
+
+    #[test]
+    fn jpeg_jfif_and_exif_source_dpi_headers_are_parsed() {
+        let jfif = jpeg_test_with_segments(vec![(0xE0, jfif_test_payload(1, 300, 300))]);
+        let dpi = source_dpi_from_bytes(&jfif).expect("JFIF inches");
+        assert!((dpi - 300.0_f32).abs() < 0.01_f32);
+
+        let cm = jpeg_test_with_segments(vec![(0xE0, jfif_test_payload(2, 118, 118))]);
+        let dpi = source_dpi_from_bytes(&cm).expect("JFIF centimeters");
+        assert!((dpi - 299.72_f32).abs() < 0.01_f32);
+
+        assert!(source_dpi_from_bytes(&jpeg_test_with_segments(vec![(
+            0xE0,
+            jfif_test_payload(0, 1, 1)
+        )]))
+        .is_none());
+
+        let tiff = tiff_test_bytes((300, 1), (300, 1), Some(2), None, false);
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&tiff);
+        let exif_only = jpeg_test_with_segments(vec![(0xE1, exif)]);
+        let dpi = source_dpi_from_bytes(&exif_only).expect("EXIF resolution");
+        assert!((dpi - 300.0_f32).abs() < 0.01_f32);
+
+        let mut with_both = vec![(0xE0, jfif_test_payload(0, 1, 1))];
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&tiff_test_bytes((300, 1), (300, 1), Some(2), None, false));
+        with_both.push((0xE1, exif));
+        let dpi = source_dpi_from_bytes(&jpeg_test_with_segments(with_both))
+            .expect("EXIF preferred when JFIF has no units");
+        assert!((dpi - 300.0_f32).abs() < 0.01_f32);
+    }
+
+    #[test]
+    fn tiff_source_dpi_parses_inches_centimeters_and_both_byte_orders() {
+        let little = tiff_test_bytes((300, 1), (300, 1), Some(2), None, false);
+        let dpi = source_dpi_from_bytes(&little).expect("little-endian TIFF");
+        assert!((dpi - 300.0_f32).abs() < 0.01_f32);
+
+        let big = tiff_test_bytes((118, 1), (118, 1), Some(3), None, true);
+        let dpi = source_dpi_from_bytes(&big).expect("big-endian TIFF");
+        assert!((dpi - 299.72_f32).abs() < 0.01_f32);
+
+        assert!(
+            source_dpi_from_bytes(&tiff_test_bytes((5, 1), (5, 1), Some(2), None, false)).is_none()
+        );
+        assert!(
+            source_dpi_from_bytes(&tiff_test_bytes((300, 1), (300, 1), Some(1), None, false))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn exif_orientation_still_swaps_probed_dimensions_and_file_dpi_is_read() {
+        use image::ImageEncoder as _;
+        let tiff = tiff_test_bytes((300, 1), (300, 1), Some(2), Some(6), false);
+        let img = image::RgbImage::from_fn(4, 2, |x, y| {
+            image::Rgb([(x * 50) as u8, (y * 100) as u8, 180])
+        });
+        let mut jpeg = Vec::new();
+        {
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90);
+            encoder.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(300));
+            encoder
+                .set_exif_metadata(tiff)
+                .expect("attach EXIF metadata");
+            encoder.encode_image(&img).expect("encode JPEG");
+        }
+        let path = temp_path("exif_orientation.jpg");
+        std::fs::write(&path, &jpeg).expect("write EXIF JPEG");
+        let raw = probe_image_dimensions(&path.to_string_lossy()).expect("probe dimensions");
+        assert_eq!(raw, (2, 4), "EXIF orientation 6 must swap the probed axes");
+        let (w, h, _) = load_image_bytes(&path.to_string_lossy()).expect("decode EXIF JPEG");
+        assert_eq!(
+            (w, h),
+            (2, 4),
+            "decoded dimensions must stay orientation-aware"
+        );
+        let dpi = source_image_dpi(&path.to_string_lossy()).expect("file DPI from EXIF");
+        assert!((dpi - 300.0_f32).abs() < 0.01_f32);
+        let _ = std::fs::remove_file(&path);
     }
 }

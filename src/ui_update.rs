@@ -10380,7 +10380,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.36.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.37.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10537,7 +10537,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.36.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.37.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10646,7 +10646,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Picture Frames & Non-Destructive Cropping").font(semibold_font(12.5_f32)));
                                         ui.label("• Drag & drop image files (PNG, JPG, WebP, SVG, HEIC/HEIF, TIFF, BMP, GIF) directly onto the canvas, or double-click a Picture Frame to browse.");
-                                        ui.label("• Dropping, pasting, or inserting an external image copies it into `<stem>_assets` beside a saved project (or the app-data `clipboard_assets` folder for an unsaved project), preserving the basename and adding `_2`, `_3`... on collisions. Existing linked paths are not auto-copied on open/save. A single drop fills an editable empty Picture Frame, replaces an editable filled frame's image (crop reset and alt/decorative cleared; flip and color mode kept), or creates a new frame on the page or above another object; multiple dropped files always create new frames. Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file.");
+                                        ui.label("• Dropping, pasting, or inserting an external image copies it into `<stem>_assets` beside a saved project (or the app-data `clipboard_assets` folder for an unsaved project), preserving the basename and adding `_2`, `_3`... on collisions. Existing linked paths are not auto-copied on open/save. A single drop fills an editable empty Picture Frame, replaces an editable filled frame's image (crop reset and alt/decorative cleared; flip and color mode kept), or creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file.");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
                                     }

@@ -23288,6 +23288,26 @@ mod tests {
         path
     }
 
+    fn image_import_jpeg_with_density(
+        dir: &std::path::Path,
+        name: &str,
+        width: u32,
+        height: u32,
+        density: u16,
+    ) -> std::path::PathBuf {
+        std::fs::create_dir_all(dir).expect("create image source dir");
+        let path = dir.join(name);
+        let img = image::RgbImage::from_pixel(width, height, image::Rgb([90, 150, 200]));
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90);
+            encoder.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(density));
+            encoder.encode_image(&img).expect("encode JPEG");
+        }
+        std::fs::write(&path, &bytes).expect("write test JPEG");
+        path
+    }
+
     fn image_import_project(
         harness: &mut RealAppHarness,
         dir: &std::path::Path,
@@ -23456,6 +23476,29 @@ mod tests {
                 ..
             }
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_uses_source_dpi_metadata() {
+        let dir = image_import_temp_dir("drop_dpi");
+        let source = image_import_jpeg_with_density(&dir.join("src"), "dpi.jpg", 300, 150, 300);
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(Vec::new(), Vec::new()), true);
+        let _project = image_import_project(&mut harness, &dir);
+        let page = harness.app.doc.format.dimensions_pt();
+        let drop_doc = egui::pos2(page.x * 0.5_f32, page.y * 0.5_f32);
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        let id = harness.app.selected_id.expect("dropped frame selected");
+        let frame = &harness.app.doc.pages[0].elements[&id];
+        assert!(approx(frame.width, 72.0_f32, 0.01_f32));
+        assert!(approx(frame.height, 36.0_f32, 0.01_f32));
+        let ElementPayload::PictureFrame { effective_dpi, .. } = &frame.payload else {
+            panic!("drop must insert a PictureFrame");
+        };
+        assert_eq!(*effective_dpi, 300);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -23678,6 +23721,159 @@ mod tests {
                 ..ImageCrop::default()
             }
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_change_picture_on_filled_frame_uses_drop_replacement_rules() {
+        let dir = image_import_temp_dir("change_filled");
+        let source = image_import_png(&dir.join("src"), "change.png", 80, 40, [20, 180, 90, 255]);
+        let old = image_import_png(
+            &dir.join("src"),
+            "old_choose.png",
+            32,
+            32,
+            [200, 10, 10, 255],
+        );
+        let mut frame =
+            image_import_picture_frame(1, Some(&old.to_string_lossy()), 100.0, 110.0, 170.0, 130.0);
+        if let ElementPayload::PictureFrame {
+            crop,
+            alt_text,
+            decorative,
+            color_mode,
+            flip_h,
+            flip_v,
+            ..
+        } = &mut frame.payload
+        {
+            crop.left = 0.2_f32;
+            crop.bottom = 0.1_f32;
+            *alt_text = "Stale alt text".to_string();
+            *decorative = true;
+            *color_mode = ImageColorMode::Grayscale;
+            *flip_h = true;
+            *flip_v = true;
+        }
+        let before = frame.clone();
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        harness.app.selected_id = Some(1);
+        harness.app.selected_ids.insert(1);
+        let undo_before = harness.app.undo_stack.len();
+        assert!(harness
+            .app
+            .change_picture_for_selected_from_path(&source.to_string_lossy()));
+        assert_eq!(harness.app.undo_stack.len(), undo_before + 1);
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 1);
+        assert_eq!(harness.app.selected_id, Some(1));
+        let after = &harness.app.doc.pages[0].elements[&1];
+        let ElementPayload::PictureFrame {
+            image_path,
+            alt_text,
+            decorative,
+            crop,
+            color_mode,
+            flip_h,
+            flip_v,
+            caption,
+            ..
+        } = &after.payload
+        else {
+            panic!("Change Picture must keep the PictureFrame");
+        };
+        let stored = std::path::PathBuf::from(image_path.as_deref().unwrap());
+        assert_eq!(stored.parent(), Some(assets.as_path()));
+        assert_eq!(
+            stored.file_name().and_then(|n| n.to_str()),
+            Some("change.png")
+        );
+        assert_eq!(alt_text, "");
+        assert!(!*decorative);
+        assert_eq!(*crop, ImageCrop::default());
+        assert_eq!(*color_mode, ImageColorMode::Grayscale);
+        assert!(*flip_h && *flip_v);
+        assert_eq!(caption, "Target Caption");
+        assert!(approx(after.x, before.x, 0.001_f32));
+        assert!(approx(after.y, before.y, 0.001_f32));
+        assert!(approx(after.width, before.width, 0.001_f32));
+        assert!(approx(after.height, before.height, 0.001_f32));
+        assert!(approx(after.rotation_deg, before.rotation_deg, 0.001_f32));
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.layer_id, before.layer_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_change_picture_on_empty_frame_fills_and_preserves_placeholder() {
+        let dir = image_import_temp_dir("change_empty");
+        let source = image_import_png(&dir.join("src"), "fill.png", 60, 30, [40, 50, 220, 255]);
+        let mut frame = image_import_picture_frame(1, None, 130.0, 140.0, 150.0, 110.0);
+        if let ElementPayload::PictureFrame {
+            crop,
+            alt_text,
+            decorative,
+            color_mode,
+            flip_h,
+            ..
+        } = &mut frame.payload
+        {
+            crop.left = 0.1_f32;
+            *alt_text = "Pending alt text".to_string();
+            *decorative = true;
+            *color_mode = ImageColorMode::Grayscale;
+            *flip_h = true;
+        }
+        let before = frame.clone();
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        harness.app.selected_id = Some(1);
+        harness.app.selected_ids.insert(1);
+        let undo_before = harness.app.undo_stack.len();
+        assert!(harness
+            .app
+            .change_picture_for_selected_from_path(&source.to_string_lossy()));
+        assert_eq!(harness.app.undo_stack.len(), undo_before + 1);
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 1);
+        assert_eq!(harness.app.selected_id, Some(1));
+        let after = &harness.app.doc.pages[0].elements[&1];
+        let ElementPayload::PictureFrame {
+            image_path,
+            alt_text,
+            decorative,
+            crop,
+            color_mode,
+            flip_h,
+            ..
+        } = &after.payload
+        else {
+            panic!("empty placeholder must remain a PictureFrame");
+        };
+        let stored = std::path::PathBuf::from(image_path.as_deref().unwrap());
+        assert_eq!(stored.parent(), Some(assets.as_path()));
+        assert_eq!(
+            stored.file_name().and_then(|n| n.to_str()),
+            Some("fill.png")
+        );
+        assert_eq!(alt_text, "Pending alt text");
+        assert!(*decorative);
+        assert_eq!(
+            *crop,
+            ImageCrop {
+                left: 0.1_f32,
+                ..ImageCrop::default()
+            }
+        );
+        assert_eq!(*color_mode, ImageColorMode::Grayscale);
+        assert!(*flip_h);
+        assert!(approx(after.x, before.x, 0.001_f32));
+        assert!(approx(after.y, before.y, 0.001_f32));
+        assert!(approx(after.width, before.width, 0.001_f32));
+        assert!(approx(after.height, before.height, 0.001_f32));
+        assert!(approx(after.rotation_deg, before.rotation_deg, 0.001_f32));
+        assert_eq!(after.name, before.name);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

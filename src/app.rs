@@ -1004,7 +1004,8 @@ pub struct ActiveDrawState {
     pub start_doc_pos: egui::Pos2,
 }
 
-/// Natural image size uses a deterministic 96-DPI fallback until source-DPI metadata is read.
+/// Natural image size uses source resolution metadata when present and this deterministic
+/// 96-DPI fallback otherwise.
 const IMAGE_IMPORT_FALLBACK_DPI: f32 = 96.0_f32;
 
 /// One validated external image after its bytes have been placed in the managed folder.
@@ -1013,6 +1014,33 @@ struct ImportedImageFile {
     path: String,
     width: usize,
     height: usize,
+    source_dpi: f32,
+}
+
+/// Natural picture frame size in points from pixel dimensions and one scalar source DPI, clamped
+/// to the page while preserving pixel aspect ratio. Invalid DPI values use the 96-DPI fallback.
+fn natural_image_size_from_source(
+    width: usize,
+    height: usize,
+    source_dpi: f32,
+    page_width: f32,
+    page_height: f32,
+) -> (f32, f32) {
+    let dpi = if source_dpi.is_finite() && source_dpi > 0.0_f32 {
+        source_dpi
+    } else {
+        IMAGE_IMPORT_FALLBACK_DPI
+    };
+    let page_w = page_width.max(1.0_f32);
+    let page_h = page_height.max(1.0_f32);
+    let nat_w = (width as f32 * 72.0_f32 / dpi).max(1.0_f32);
+    let nat_h = (height as f32 * 72.0_f32 / dpi).max(1.0_f32);
+    let scale = if nat_w > page_w || nat_h > page_h {
+        (page_w / nat_w).min(page_h / nat_h)
+    } else {
+        1.0_f32
+    };
+    ((nat_w * scale).max(1.0_f32), (nat_h * scale).max(1.0_f32))
 }
 
 /// A validated batch of managed image copies. Dropping without [`Self::commit`] removes only the
@@ -9279,10 +9307,14 @@ impl OxidePublisherApp {
             if copied.copied {
                 prepared.created_paths.push(copied.stored_path.clone());
             }
+            let stored_path = copied.stored_path.to_string_lossy().to_string();
+            let source_dpi = crate::win32_media::source_image_dpi(&stored_path)
+                .unwrap_or(IMAGE_IMPORT_FALLBACK_DPI);
             prepared.images.push(ImportedImageFile {
-                path: copied.stored_path.to_string_lossy().to_string(),
+                path: stored_path,
                 width,
                 height,
+                source_dpi,
             });
         }
         if prepared.images.is_empty() {
@@ -9384,16 +9416,7 @@ impl OxidePublisherApp {
 
     fn natural_picture_size_for_import(&self, image: &ImportedImageFile) -> (f32, f32) {
         let page = self.doc.format.dimensions_pt();
-        let page_w = page.x.max(1.0_f32);
-        let page_h = page.y.max(1.0_f32);
-        let nat_w = (image.width as f32 * 72.0_f32 / IMAGE_IMPORT_FALLBACK_DPI).max(1.0_f32);
-        let nat_h = (image.height as f32 * 72.0_f32 / IMAGE_IMPORT_FALLBACK_DPI).max(1.0_f32);
-        let scale = if nat_w > page_w || nat_h > page_h {
-            (page_w / nat_w).min(page_h / nat_h)
-        } else {
-            1.0_f32
-        };
-        ((nat_w * scale).max(1.0_f32), (nat_h * scale).max(1.0_f32))
+        natural_image_size_from_source(image.width, image.height, image.source_dpi, page.x, page.y)
     }
 
     /// Top-left position that centers a frame of `width` × `height` on `center` and keeps the whole
@@ -9707,35 +9730,84 @@ impl OxidePublisherApp {
         Some(ok)
     }
 
-    pub fn choose_image_for_selected(&mut self) {
+    /// Change Picture entry point (double-click / context Choose Image / toolbar Image) without a
+    /// native dialog. Filled PictureFrames use the same strict content replacement as drop-on-filled
+    /// (reset crop, clear alt/decorative, preserve flips/color/caption and all frame styling); empty
+    /// placeholders fill in place and preserve pending alt/crop/geometry.
+    pub(crate) fn change_picture_for_selected_from_path(&mut self, path: &str) -> bool {
         let Some(id) = self.selected_id else {
-            return;
+            self.notify("Select an unlocked Picture Frame before choosing an image");
+            return false;
         };
-        let Some(path) = open_image_file_dialog() else {
-            return;
-        };
-        let is_pic = self
+        let target = self
             .current_page_map()
             .and_then(|page| page.get(&id))
-            .map(|e| {
-                matches!(e.payload, ElementPayload::PictureFrame { .. })
-                    && !self.element_is_locked_for_edit(e)
-            })
-            .unwrap_or(false);
-        if !is_pic {
+            .and_then(|elem| {
+                let ElementPayload::PictureFrame { image_path, .. } = &elem.payload else {
+                    return None;
+                };
+                if self.element_is_locked_for_edit(elem) {
+                    return None;
+                }
+                let empty = image_path
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty();
+                Some(if empty {
+                    ImageImportTarget::FillEmpty(id)
+                } else {
+                    ImageImportTarget::Replace(id)
+                })
+            });
+        let Some(target) = target else {
             self.notify("Select an unlocked Picture Frame before choosing an image");
-            return;
-        }
+            return false;
+        };
         let sources = [std::path::PathBuf::from(&path)];
         let Some(mut prepared) = self.prepare_image_imports(&sources) else {
-            return;
+            return false;
         };
+        let image = prepared.images[0].clone();
+        let fname = std::path::Path::new(&image.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("image.png")
+            .to_string();
         self.clear_inline_editors();
         self.clear_transient_modes();
         self.snapshot_for_undo();
-        self.apply_loaded_image_to_element(id, &prepared.images[0].path);
+        let mutated = match target {
+            ImageImportTarget::FillEmpty(target_id) => {
+                self.fill_empty_picture_frame_from_image(target_id, &image)
+            }
+            ImageImportTarget::Replace(target_id) => {
+                self.replace_picture_frame_image_for_import(target_id, &image)
+            }
+            ImageImportTarget::New => false,
+        };
+        if !mutated {
+            self.undo_stack.pop();
+            return false;
+        }
         prepared.commit();
         self.mark_image_import_changed();
+        self.notify(match target {
+            ImageImportTarget::FillEmpty(_) => format!("Filled Picture Frame: {}", fname),
+            ImageImportTarget::Replace(_) => format!("Replaced Image: {}", fname),
+            ImageImportTarget::New => format!("Inserted Image: {}", fname),
+        });
+        true
+    }
+
+    pub fn choose_image_for_selected(&mut self) {
+        if self.selected_id.is_none() {
+            return;
+        }
+        let Some(path) = open_image_file_dialog() else {
+            return;
+        };
+        let _ = self.change_picture_for_selected_from_path(&path);
     }
 
     fn fast_image_dimensions(path: &str) -> Option<(usize, usize)> {
@@ -16998,6 +17070,24 @@ mod app_tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn natural_image_size_uses_source_dpi_and_clamps_preserving_aspect() {
+        let (w, h) = natural_image_size_from_source(300, 150, 300.0_f32, 600.0_f32, 800.0_f32);
+        assert!((w - 72.0_f32).abs() < 0.001_f32);
+        assert!((h - 36.0_f32).abs() < 0.001_f32);
+
+        let (fallback_w, fallback_h) =
+            natural_image_size_from_source(100, 50, 0.0_f32, 600.0_f32, 800.0_f32);
+        assert!((fallback_w - 75.0_f32).abs() < 0.001_f32);
+        assert!((fallback_h - 37.5_f32).abs() < 0.001_f32);
+
+        let (clamped_w, clamped_h) =
+            natural_image_size_from_source(6000, 3000, 96.0_f32, 300.0_f32, 400.0_f32);
+        assert!((clamped_w - 300.0_f32).abs() < 0.001_f32);
+        assert!((clamped_h - 150.0_f32).abs() < 0.001_f32);
+        assert!((clamped_w / clamped_h - 2.0_f32).abs() < 0.0001_f32);
     }
 }
 

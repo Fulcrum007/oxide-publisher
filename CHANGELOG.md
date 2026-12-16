@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.37.0] — Source DPI metadata and strict Change Picture (2026-12-17)
+
+Image-handling increment 2. No new deps/DLLs/schema.
+
+### Source DPI for imported images
+- Added `source_image_dpi` (Windows media helper) reading PNG `pHYs`, JPEG JFIF APP0 and EXIF
+  APP1 XResolution/YResolution/ResolutionUnit, and TIFF XResolution/YResolution/ResolutionUnit
+  (both byte orders), scanning only the first 4 MiB. One scalar DPI (the smaller valid axis) is
+  used so pixel aspect ratio is preserved; values outside 10–2400 DPI and formats without
+  metadata fall back to 96 DPI.
+- New-frame natural size uses the source DPI; explicit insert/drop/paste source dimensions and
+  effective print DPI preflight are unchanged for existing frames. Added PNG/JPEG/TIFF header and
+  natural-size tests, plus a real-app drop test using DPI-tagged PNG; EXIF orientation still
+  rotates probe dimensions.
+
+### Change Picture rules
+- `change_picture_for_selected_from_path` is the non-dialog core for double-click/context
+  Choose Image. On an editable filled PictureFrame it now matches drop-on-filled: preserve
+  geometry/rotation/name/layer/fill/stroke/shadow, reset crop, clear alt_text, decorative=false;
+  flips/color mode/caption stay. Empty placeholders fill in place and keep pending alt/crop.
+  The chosen file goes through managed-copy import; failures keep undo/document untouched.
+- The Picture Frame tool's explicit insert/replace behavior retains its historical crop/alt
+  retention and is documented as such.
+- Updated in-app Picture Frames help. 713 tests pass; fmt/clippy clean. Installer smoke:
+  silent install → `oxide-diag 1.37.0` → silent uninstall. No additional live-window check was
+  completed for this increment; the real-app harness drives full UI paths.
+
 ## [1.36.0] — Publisher-style image import, clipboard and managed assets (2026-12-17)
 
 Image-handling increment 1. No new deps/DLLs/schema; the `.oxpub` image model remains

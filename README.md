@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.36.0
+# Oxide Studio Publisher Pro 1.37.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -106,7 +106,9 @@ in-frame swap icon (or the context-menu command) exchanges their image packagesâ
 flips, alt/decorative state, DPI, caption and color modeâ€”while frame geometry and styling stay.
 Version 1.36 expands Publisher-style image handling: pointer-aware drop placement, drop-to-fill/replace
 rules, default managed copies of external images, multi-file drop creating new frames, displayed-pixel
-Copy, Copy Source, and pointer-anchored internal/external paste. Version 1.5 "Productivity"
+Copy, Copy Source, and pointer-anchored internal/external paste. Version 1.37 reads PNG/JPEG/TIFF
+source DPI metadata for natural new-frame size (96-DPI fallback) and makes Change Picture on a
+filled frame use the same crop-reset/alt-clear rules as drop-on-filled. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -142,8 +144,11 @@ and the HIG/Fluent rationale.
   crop/rotation/effects/alt, external image paste creates a new frame (or fills a selected empty
   placeholder), Copy publishes displayed crop/flip/color pixels, and **Copy Source** publishes the
   raw source file. Edits are one undo step; rejected files and copy failures leave no snapshot or
-  managed file. Existing linked image paths are not relocated. Source DPI metadata is not yet read
-  (new frames use the 96-DPI fallback); see limitations for remaining link/copy controls.
+  managed file. Existing linked image paths are not relocated. New-frame natural size reads PNG
+  pHYs, JPEG JFIF/EXIF and TIFF source DPI metadata (scalar, fallback 96 DPI); filled-frame
+  Change Picture (double-click/Choose Image) resets crop and clears alt/decorative like drop
+  replacement. See limitations for remaining link/copy controls and the Picture Frame tool's
+  legacy replace behavior.
 - **Rotated-frame resize fix (v1.34.1)**: single-frame resizing is now always computed from the
   drag-start geometry, so rotated text/picture frames keep their opposite corner fixed instead of
   drifting while a handle is dragged.
@@ -503,7 +508,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 705 unit tests at the time of writing
+cargo test                              # 713 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -1120,14 +1125,15 @@ configured. Without a certificate the artifacts are unsigned.
     palette/custom shortcuts, batch background removal/batch relink, per-row merge image tokens,
     multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level numeric
     transforms in the inspector.
-- **Image import/copy (v1.36) limits:** new external images are always copied into the managed
+- **Image import/copy (v1.36/v1.37) limits:** new external images are always copied into the managed
   project asset folder; the explicit "Link instead" choice and automatic unsaved-to-saved migration
-  are not implemented. Existing linked paths remain linked. Source PNG/JPEG/TIFF DPI metadata is not
-  read yet (natural size always uses the 96-DPI fallback). Clipboard paste reads only the first
+  are not implemented. Existing linked paths remain linked. Source DPI metadata is honored for PNG,
+  JPEG (JFIF/EXIF) and TIFF where present; other formats and invalid/implausible values use the
+  96-DPI fallback. Clipboard paste reads only the first
   CF_HDROP image, and Make Local / Refresh / Open Containing Folder, named Fit/Fill commands, and
   Pack for Sharing remain on the backlog; normal Save still does not embed images. Picture-replace
-  via an explicit Choose Image action (double-click/toolbar) keeps that action's historical
-  crop/alt retention; drop-on-filled and external paste use the new crop-reset/alt-clear rules.
+  via double-click/Choose Image now uses crop-reset/alt-clear; the Picture Frame tool's explicit
+  insert/replace action keeps its historical crop/alt retention.
   The 32-bit DIB/alpha and decode limits are unchanged; large-image caching by path+mtime is not
   yet implemented. Office/OLE private clipboard formats and remote URL fetching are intentionally
   unsupported.
