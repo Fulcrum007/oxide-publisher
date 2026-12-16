@@ -7173,7 +7173,9 @@ impl OxidePublisherApp {
                         if let Some(elem) = page.elements.get(&id) {
                             match &elem.payload {
                                 ElementPayload::PictureFrame {
-                                    lock_aspect_ratio, ..
+                                    lock_aspect_ratio,
+                                    image_path,
+                                    ..
                                 } => {
                                     ui.separator();
                                     if ui_kit::menu_item(
@@ -7189,6 +7191,35 @@ impl OxidePublisherApp {
                                     {
                                         ctx_action = Some(DtpAction::CopySource);
                                         ui.close_menu();
+                                    }
+                                    if let Some(path) = image_path.as_deref().filter(|p| !p.trim().is_empty()) {
+                                        let is_local = crate::asset_manager::image_is_managed_local(
+                                            self.current_project_path.as_deref().map(std::path::Path::new),
+                                            std::path::Path::new(path),
+                                        );
+                                        ui.label(ui_kit::text_muted(
+                                            &pal,
+                                            if is_local {
+                                                "Image source: local asset copy"
+                                            } else {
+                                                "Image source: linked file"
+                                            },
+                                        ));
+                                        if !is_local
+                                            && ui_kit::menu_item(
+                                                ui,
+                                                icons::LINK,
+                                                "Make Local",
+                                                None,
+                                            )
+                                            .on_hover_text(
+                                                "Copy this linked image into the project's managed asset folder",
+                                            )
+                                            .clicked()
+                                        {
+                                            ctx_action = Some(DtpAction::MakeImageLocal);
+                                            ui.close_menu();
+                                        }
                                     }
                                     if ui_kit::menu_item(
                                         ui,
@@ -7476,6 +7507,9 @@ impl OxidePublisherApp {
                 DtpAction::ResetAspect => self.reset_image_aspect_ratio(),
                 DtpAction::ResetOriginalSize => self.reset_image_to_original_size(),
                 DtpAction::ChooseImage => self.choose_image_for_selected(),
+                DtpAction::MakeImageLocal => {
+                    self.make_selected_image_local();
+                }
                 DtpAction::ResetCrop => self.reset_selected_crop(),
                 DtpAction::RemoveBg(bg) => self.remove_bg_for_selected(bg),
                 DtpAction::ToggleCropMode => self.toggle_crop_mode(),
@@ -24486,6 +24520,87 @@ mod tests {
             .status_notification
             .as_ref()
             .is_some_and(|(message, _)| message.contains("Image Import Failed")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_import_link_mode_keeps_source_path() {
+        let dir = image_import_temp_dir("link_mode");
+        let source = image_import_png(&dir.join("src"), "linked.png", 40, 30, [20, 120, 220, 255]);
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(Vec::new(), Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        harness.app.studio_settings.copy_external_images_to_project = false;
+        let page = harness.app.doc.format.dimensions_pt();
+        let drop_doc = egui::pos2(page.x * 0.5_f32, page.y * 0.5_f32);
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        let frame = harness.app.doc.pages[0]
+            .elements
+            .values()
+            .find(|e| matches!(e.payload, ElementPayload::PictureFrame { .. }))
+            .expect("new picture frame");
+        let ElementPayload::PictureFrame {
+            image_path: Some(path),
+            ..
+        } = &frame.payload
+        else {
+            panic!("picture path");
+        };
+        assert_eq!(std::path::Path::new(path), source.as_path());
+        assert!(
+            !image_import_assets_dir(&project)
+                .join("linked.png")
+                .exists(),
+            "link mode must not create a managed copy"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_make_selected_image_local_copies_and_undoes() {
+        let dir = image_import_temp_dir("make_local");
+        let source = image_import_png(&dir.join("src"), "linked.png", 50, 40, [200, 70, 90, 255]);
+        let frame = swap_test_picture_frame(
+            1,
+            100.0,
+            &source.to_string_lossy(),
+            "Linked image",
+            ImageCrop::default(),
+            ImageColorMode::Original,
+            false,
+            false,
+        );
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        harness.app.select_single(Some(1));
+        harness.run(Vec::new());
+        let undo_before = harness.app.undo_stack.len();
+        assert!(harness.app.make_selected_image_local());
+        let local_path = image_import_assets_dir(&project).join("linked.png");
+        let frame = &harness.app.doc.pages[0].elements[&1];
+        let ElementPayload::PictureFrame {
+            image_path: Some(path),
+            ..
+        } = &frame.payload
+        else {
+            panic!("local path");
+        };
+        assert_eq!(std::path::Path::new(path), local_path.as_path());
+        assert!(local_path.is_file());
+        assert!(source.is_file(), "source must not be moved or deleted");
+        assert_eq!(harness.app.undo_stack.len(), undo_before + 1);
+        harness.app.undo();
+        let frame = &harness.app.doc.pages[0].elements[&1];
+        let ElementPayload::PictureFrame {
+            image_path: Some(path),
+            ..
+        } = &frame.payload
+        else {
+            panic!("restored path");
+        };
+        assert_eq!(std::path::Path::new(path), source.as_path());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

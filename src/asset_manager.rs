@@ -7,7 +7,7 @@
 //! callers remain responsible for undo snapshots, dirty tracking and cache invalidation.
 
 use crate::model::{ElementId, ElementPayload, LayoutElement, PublisherDocument};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Where an asset-owning element lives. Master-page elements are not repeated per page, so the
@@ -426,6 +426,116 @@ pub fn copy_image_into_managed(
             }
         }
     }
+}
+
+/// App-data image folders whose contents belong to the user's active documents rather than a
+/// specific project. They are collected into `<stem>_assets` when a project is saved.
+pub fn managed_appdata_image_roots() -> Vec<PathBuf> {
+    vec![
+        crate::theme::app_data_path("clipboard_assets"),
+        crate::theme::app_data_path("processed_assets"),
+        crate::theme::app_data_path("imported_docx_assets"),
+    ]
+}
+
+fn canonical_path_is_within_root(path: &Path, root: &Path) -> bool {
+    let (Ok(path), Ok(root)) = (path.canonicalize(), root.canonicalize()) else {
+        return false;
+    };
+    let path = path.to_string_lossy().to_ascii_lowercase();
+    let mut root = root.to_string_lossy().to_ascii_lowercase();
+    if !root.ends_with(std::path::MAIN_SEPARATOR) {
+        root.push(std::path::MAIN_SEPARATOR);
+    }
+    path.starts_with(&root)
+}
+
+/// True when `path` is already an image inside the managed project/app-data asset folder.
+pub fn image_is_managed_local(project_path: Option<&Path>, path: &Path) -> bool {
+    canonical_path_is_within_root(path, &managed_image_directory(project_path))
+}
+
+fn update_picture_paths(
+    elements: &mut BTreeMap<ElementId, LayoutElement>,
+    mapping: &HashMap<String, String>,
+) {
+    for elem in elements.values_mut() {
+        if let ElementPayload::PictureFrame {
+            image_path: Some(path),
+            ..
+        } = &mut elem.payload
+        {
+            if let Some(new_path) = mapping.get(path) {
+                *path = new_path.clone();
+            }
+        }
+    }
+}
+
+/// Copy picture paths that currently live in app-data asset roots into the project's managed
+/// `<stem>_assets` folder, updating the document in place. Existing project assets are reused,
+/// missing files are left alone for preflight, and on failure no document path is changed and
+/// files created by this call are removed. Returns the created file paths so a later save failure
+/// can clean them up too.
+pub fn collect_managed_appdata_images_into_project(
+    doc: &mut PublisherDocument,
+    project_path: &Path,
+    roots: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let mut sources: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for elem in doc
+        .master_page
+        .elements
+        .values()
+        .chain(doc.pages.iter().flat_map(|page| page.elements.values()))
+    {
+        let ElementPayload::PictureFrame {
+            image_path: Some(path),
+            ..
+        } = &elem.payload
+        else {
+            continue;
+        };
+        let source = Path::new(path.trim());
+        if source.is_file()
+            && roots
+                .iter()
+                .any(|root| canonical_path_is_within_root(source, root))
+            && seen.insert(path.clone())
+        {
+            sources.push(path.clone());
+        }
+    }
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut mapping: HashMap<String, String> = HashMap::new();
+    let mut created: Vec<PathBuf> = Vec::new();
+    for source in &sources {
+        let copied = match copy_image_into_managed(Some(project_path), Path::new(source)) {
+            Ok(copied) => copied,
+            Err(err) => {
+                for path in &created {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(err);
+            }
+        };
+        if copied.copied {
+            created.push(copied.stored_path.clone());
+        }
+        mapping.insert(
+            source.clone(),
+            copied.stored_path.to_string_lossy().to_string(),
+        );
+    }
+    update_picture_paths(&mut doc.master_page.elements, &mapping);
+    for page in &mut doc.pages {
+        update_picture_paths(&mut page.elements, &mapping);
+    }
+    Ok(created)
 }
 
 /// A missing picture whose file name uniquely matched one candidate file.
@@ -1778,6 +1888,78 @@ mod tests {
         let result = copy_image_into_managed(Some(&project), &source);
         assert!(result.is_err());
         assert!(!dir.join("Newsletter_assets").join("photo.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collect_appdata_images_updates_page_and_master_paths() {
+        let dir = temp_test_dir("collect_appdata");
+        let app_root = dir.join("appdata");
+        std::fs::create_dir_all(&app_root).unwrap();
+        let appdata_image = app_root.join("clip_1.png");
+        std::fs::write(&appdata_image, b"appdata-bytes").unwrap();
+        let linked_image = dir.join("linked.png");
+        std::fs::write(&linked_image, b"linked-bytes").unwrap();
+        let project = dir.join("Newsletter.oxpub");
+        let mut doc = doc_with_pages(1);
+        doc.master_page.elements.insert(
+            1,
+            picture_element(1, "Master Picture", Some(&appdata_image.to_string_lossy())),
+        );
+        doc.pages[0].elements.insert(
+            2,
+            picture_element(2, "Page Picture", Some(&appdata_image.to_string_lossy())),
+        );
+        doc.pages[0].elements.insert(
+            3,
+            picture_element(3, "Linked Picture", Some(&linked_image.to_string_lossy())),
+        );
+
+        let created = collect_managed_appdata_images_into_project(
+            &mut doc,
+            &project,
+            std::slice::from_ref(&app_root),
+        )
+        .expect("collect images");
+        assert_eq!(created.len(), 1);
+        let expected = dir.join("Newsletter_assets").join("clip_1.png");
+        assert_eq!(created[0], expected);
+        assert!(expected.is_file());
+        for id in [1, 2] {
+            let elem = if id == 1 {
+                doc.master_page.elements.get(&1).unwrap()
+            } else {
+                doc.pages[0].elements.get(&2).unwrap()
+            };
+            let ElementPayload::PictureFrame {
+                image_path: Some(path),
+                ..
+            } = &elem.payload
+            else {
+                panic!("picture path missing");
+            };
+            assert_eq!(Path::new(path), expected.as_path());
+        }
+        let linked = doc.pages[0].elements.get(&3).unwrap();
+        let ElementPayload::PictureFrame {
+            image_path: Some(path),
+            ..
+        } = &linked.payload
+        else {
+            panic!("linked picture path missing");
+        };
+        assert_eq!(Path::new(path), linked_image.as_path());
+
+        // Running again is a no-op once the app-data paths have been replaced.
+        let again = collect_managed_appdata_images_into_project(
+            &mut doc,
+            &project,
+            std::slice::from_ref(&app_root),
+        )
+        .expect("second collect");
+        assert!(again.is_empty());
+        assert!(image_is_managed_local(Some(&project), &expected));
+        assert!(!image_is_managed_local(Some(&project), &linked_image));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

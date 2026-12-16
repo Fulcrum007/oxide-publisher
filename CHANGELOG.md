@@ -1,5 +1,44 @@
 # Changelog
 
+## [1.38.0] — Copy-vs-link preference, Make Local and project asset collection (2026-12-17)
+
+Image-handling increment 3. No new deps/DLLs/schema; image data remains external/path-based.
+
+### Import preference and local copies
+- Added StudioSettings `copy_external_images_to_project` (default true), exposed as an Assets &
+  Fonts checkbox: "Copy external images into project assets (uncheck to link originals)". When
+  unchecked, file-based drop/paste/insert paths link to the source file instead of creating a
+  managed copy; raster clipboard images still need a managed file. Existing linked paths are not
+  changed.
+- Added `make_selected_image_local` and a picture context-menu **Make Local** command for linked
+  editable picture frames. It copies the source into the project managed folder (or app-data
+  clipboard_assets while unsaved), updates this frame's path/asset name/effective DPI, leaves the
+  source file intact, and is one undo step. The picture context menu now shows whether the source
+  is a local asset copy or a linked file and only offers Make Local for linked files.
+
+### Project asset collection on Save
+- Saving now collects pictures whose paths are inside app-data `clipboard_assets`,
+  `processed_assets` or `imported_docx_assets` into the target project's `<stem>_assets` folder and
+  rewrites the saved/live document paths. Deduplicates repeated references, leaves missing files
+  alone for preflight, cleans up newly created files and keeps the document/undo untouched if
+  collection, validation or writing fails. Normal linked paths outside those app-data roots stay
+  linked. The live document is updated with the collected paths and saved-state baseline.
+
+### Tests / verification
+- 716 tests pass (+3): app-data image collection updates both master and page paths and skips
+  non-root links; real-app link-mode import keeps the original source and makes no copy; real-app
+  Make Local copies, updates metadata, preserves the source and undoes to the linked path. Existing
+  drop, paste, DPI, Change Picture, swap, WYSIWYG and resize tests remain green. fmt/clippy clean.
+- Installer smoke: silent install → `oxide-diag 1.38.0` → silent uninstall.
+- No new live-window check this increment; real-app tests drive the UI paths. The previous live
+  clipboard-paste check remains valid for the import pipeline.
+
+### Remaining image-handling work
+- Named Fit/Fill frame commands, Refresh from File, Open Containing Folder, orphan-asset cleanup,
+  CF_HDROP multi-file paste and path+mtime cache invalidation. Pack for Sharing is already served by
+  **Package Project with Images (Portable)**. Picture Frame tool keeps legacy insert/replace
+  metadata semantics.
+
 ## [1.37.0] — Source DPI metadata and strict Change Picture (2026-12-17)
 
 Image-handling increment 2. No new deps/DLLs/schema.

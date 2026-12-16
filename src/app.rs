@@ -1146,6 +1146,7 @@ pub enum DtpAction {
     ResetAspect,
     ResetOriginalSize,
     ChooseImage,
+    MakeImageLocal,
     ResetCrop,
     RemoveBg(IdBackdrop),
     AddTableRow,
@@ -6409,27 +6410,46 @@ impl OxidePublisherApp {
     /// document's `print_setup`/title, the dirty baseline and Recent Files only
     /// after the write (and rename) succeeded.
     fn write_document_with_title(&mut self, path: &str, title_override: Option<&str>) -> bool {
-        let doc_for_write = self.build_save_document(title_override);
+        let mut doc_for_write = self.build_save_document(title_override);
+        let asset_roots = crate::asset_manager::managed_appdata_image_roots();
+        let created_assets = match crate::asset_manager::collect_managed_appdata_images_into_project(
+            &mut doc_for_write,
+            std::path::Path::new(path),
+            &asset_roots,
+        ) {
+            Ok(created) => created,
+            Err(err) => {
+                self.notify(format!("Save Failed: {}", err));
+                return false;
+            }
+        };
+        let cleanup_created_assets = |created: &[std::path::PathBuf]| {
+            for created_path in created {
+                let _ = std::fs::remove_file(created_path);
+            }
+        };
         if let Err(err) = doc_for_write.validate_for_save() {
+            cleanup_created_assets(&created_assets);
             self.notify(format!("Save Failed: {}", err));
             return false;
         }
         let json_str = match serde_json::to_string_pretty(&doc_for_write) {
             Ok(s) => s,
             Err(err) => {
+                cleanup_created_assets(&created_assets);
                 self.notify(format!("Serialization Failed: {}", err));
                 return false;
             }
         };
         if let Err(err) = atomic_write_file(path, json_str.as_bytes()) {
+            cleanup_created_assets(&created_assets);
             self.notify(format!("Save Failed: {}", err));
             return false;
         }
         // Commit in-memory state only after the destination holds the new file.
-        self.doc.print_setup = Some(self.print_setup_settings.clone());
-        if let Some(title) = title_override {
-            self.doc.title = title.to_string();
-        }
+        // `doc_for_write` also carries any app-data images just collected into the project's
+        // managed asset folder and the validated title/print setup.
+        self.doc = doc_for_write;
         self.last_saved_state_json = self.doc.content_json(&self.print_setup_settings);
         self.invalidate_dirty_cache();
         self.studio_settings.push_recent(path);
@@ -9275,6 +9295,7 @@ impl OxidePublisherApp {
         sources: &[std::path::PathBuf],
     ) -> Option<PreparedImageFiles> {
         let project_path = self.current_project_path.clone();
+        let copy_external_files = self.studio_settings.copy_external_images_to_project;
         let mut prepared = PreparedImageFiles {
             images: Vec::new(),
             created_paths: Vec::new(),
@@ -9294,14 +9315,21 @@ impl OxidePublisherApp {
                 ));
                 continue;
             };
-            let copied = match crate::asset_manager::copy_image_into_managed(
-                project_path.as_deref().map(std::path::Path::new),
-                source,
-            ) {
-                Ok(copied) => copied,
-                Err(err) => {
-                    self.notify(format!("Image Import Failed: {}", err));
-                    return None;
+            let copied = if copy_external_files {
+                match crate::asset_manager::copy_image_into_managed(
+                    project_path.as_deref().map(std::path::Path::new),
+                    source,
+                ) {
+                    Ok(copied) => copied,
+                    Err(err) => {
+                        self.notify(format!("Image Import Failed: {}", err));
+                        return None;
+                    }
+                }
+            } else {
+                crate::asset_manager::ManagedImageCopy {
+                    stored_path: source.clone(),
+                    copied: false,
                 }
             };
             if copied.copied {
@@ -9808,6 +9836,117 @@ impl OxidePublisherApp {
             return;
         };
         let _ = self.change_picture_for_selected_from_path(&path);
+    }
+
+    /// Copy the selected linked picture into the current project's managed asset folder and
+    /// update only this frame's image path/metadata. Existing local copies are left alone.
+    pub(crate) fn make_selected_image_local(&mut self) -> bool {
+        let Some(id) = self.selected_id else {
+            self.notify("Select a Picture Frame to make it local");
+            return false;
+        };
+        let source_path = {
+            let page = if self.doc.editing_master_page {
+                &self.doc.master_page
+            } else {
+                &self.doc.pages[self.doc.active_page_idx]
+            };
+            let Some(elem) = page.elements.get(&id) else {
+                self.notify("Select a Picture Frame to make it local");
+                return false;
+            };
+            if self.element_is_locked_for_edit(elem) {
+                self.notify("Selected Picture Frame is locked");
+                return false;
+            }
+            let ElementPayload::PictureFrame {
+                image_path: Some(path),
+                ..
+            } = &elem.payload
+            else {
+                self.notify("Selected object has no image to make local");
+                return false;
+            };
+            if path.trim().is_empty() {
+                self.notify("Selected object has no image to make local");
+                return false;
+            }
+            path.clone()
+        };
+        let source = std::path::PathBuf::from(&source_path);
+        if !source.is_file() {
+            self.notify("Image file is missing; use Assets & Fonts to relink it first");
+            return false;
+        }
+        let project_path = self.current_project_path.clone();
+        if crate::asset_manager::image_is_managed_local(
+            project_path.as_deref().map(std::path::Path::new),
+            &source,
+        ) {
+            self.notify("Selected image is already a local project asset");
+            return false;
+        }
+        let copied = match crate::asset_manager::copy_image_into_managed(
+            project_path.as_deref().map(std::path::Path::new),
+            &source,
+        ) {
+            Ok(copied) => copied,
+            Err(err) => {
+                self.notify(format!("Make Local Failed: {}", err));
+                return false;
+            }
+        };
+        let new_path = copied.stored_path.to_string_lossy().to_string();
+        let new_name = copied
+            .stored_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("image")
+            .to_string();
+        self.snapshot_for_undo();
+        let updated = {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            if let Some(elem) = page.elements.get_mut(&id) {
+                if let ElementPayload::PictureFrame {
+                    image_path,
+                    asset_name,
+                    effective_dpi,
+                    crop,
+                    ..
+                } = &mut elem.payload
+                {
+                    *image_path = Some(new_path.clone());
+                    *asset_name = new_name.clone();
+                    if let Some((ow, oh)) = Self::fast_image_dimensions(&new_path) {
+                        *effective_dpi =
+                            calculate_effective_dpi(ow, oh, elem.width, elem.height, crop);
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if !updated {
+            if copied.copied {
+                let _ = std::fs::remove_file(&copied.stored_path);
+            }
+            self.undo_stack.pop();
+            self.notify("Make Local Failed: the picture frame is no longer available");
+            return false;
+        }
+        self.mark_image_import_changed();
+        self.notify(format!(
+            "Copied image into local project assets: {}",
+            new_name
+        ));
+        true
     }
 
     fn fast_image_dimensions(path: &str) -> Option<(usize, usize)> {

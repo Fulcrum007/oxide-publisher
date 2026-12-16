@@ -288,6 +288,11 @@ pub struct StudioSettings {
     /// a member still moves the whole group so groups cannot be torn apart by accident.
     #[serde(default)]
     pub auto_select_inside_groups: bool,
+    /// When true (default), external image files are copied into the project asset folder on
+    /// import. When false, file-based imports keep linking to their source path; raster clipboard
+    /// data still needs a managed file.
+    #[serde(default = "default_setting_true")]
+    pub copy_external_images_to_project: bool,
 }
 
 fn default_ui_scale() -> f32 {
@@ -319,6 +324,7 @@ impl Default for StudioSettings {
             snap_to_object_centers: true,
             snap_threshold_px: 8.5_f32,
             auto_select_inside_groups: false,
+            copy_external_images_to_project: true,
         }
     }
 }
