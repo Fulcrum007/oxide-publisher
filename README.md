@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.31.0
+# Oxide Studio Publisher Pro 1.32.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -91,7 +91,9 @@ multi-column, FitHeight/FitBoth, rotated, token/tab/overflow frames still fall b
 extends threaded WYSIWYG to **per-frame multi-column chains** (1–6 columns, including mixed
 1→3/2→3 chains), stored FitHeight/FitBoth modes on linked frames treated as fixed/ignored,
 chain-wide column-aware click/drag/selection and keyboard navigation, and anchor switching.
-Version 1.5 "Productivity"
+Version 1.32 adds **tab-character WYSIWYG** for eligible standalone/threaded frames (literal tabs
+use the committed rich engine's tab advance; typing Tab inserts one literal tab without leaving the
+editor). Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -166,9 +168,13 @@ and the HIG/Fluent rationale.
     indices are untouched; runs are rendered only when their sections contiguously tile the raw
     story, otherwise the editor safely falls back to the base style. Token expansion never applies
     raw run offsets to expanded preview text.
-  - **WYSIWYG inline layout (v1.26–v1.30 increments)**: for eligible **standalone** and **threaded**
-    TextFrame stories that are unrotated and contain no `{#tokens`, tabs or placeholder hints, the
-    editor paints the committed rich layout as an underlay. Multi-column
+  - **WYSIWYG inline layout (v1.26–v1.32 increments)**: for eligible **standalone** and **threaded**
+    TextFrame stories that are unrotated and contain no `{#tokens` or placeholder hints, the editor
+    paints the committed rich layout as an underlay. Literal tabs are supported: each raw tab maps
+    to exactly one hidden glyph using the committed engine's tab advance (the same 4× space epaint
+    advance), so caret/click/selection geometry matches, and justified whitespace spans rescale tab
+    advances with other whitespace. Pressing Tab inserts one literal `\t` without leaving the editor.
+    Multi-column
     frames (1..=6 columns) are included: the editor rect spans all columns and a column-aware
     interaction layer maps clicks/drags/double-click selection, visual Up/Down and Home/End across
     columns (plus Shift variants and Ctrl+Home/End) to the rich rows while typing/Backspace/delete,
@@ -188,14 +194,15 @@ and the HIG/Fluent rationale.
     span width, and the underlay is repainted before TextEdit so cursor/selection stay visible.
     For FitHeight/FitBoth, the layouter re-fits the live string with the same natural-size helper as
     the committed auto-size pass so mapped rows use the geometry the next pass will store. Overflow/
-    negative-indent content, lines outside the effective content box, rotated/token/tab frames,
+    negative-indent content, lines outside the effective content box, rotated/token frames,
     empty frames with obstacles/unusable width, and layouts whose final fitted geometry still
     overflows fall back to the previous egui editor. The underlay may lag a mutation by one repaint
     while TextEdit's galley follows the live string.
   - **Threaded WYSIWYG (v1.30/v1.31)**: when every frame in a linked story is an unrotated
     TextFrame (1..=6 columns per frame, including mixed chains such as 1→3 or 2→3) with
-    non-negative first-line indent, finite positive geometry, no tokens/tabs/placeholders and all
-    frames' rich lines fit their content boxes, editing uses the committed layout for the entire
+    non-negative first-line indent, finite positive geometry, no tokens/placeholders and all
+    frames' rich lines fit their content boxes (literal tabs are supported), editing uses the
+    committed layout for the entire
     chain. Stored FitHeight/FitBoth modes on linked frames are ignored as fixed by the threaded
     engine and are accepted. All frames' rows (with per-frame column geometry) are mapped into one
     custom galley; only the active anchor frame's columns are painted under the editor (other
@@ -207,7 +214,7 @@ and the HIG/Fluent rationale.
     clicking another story frame re-anchors. Same-page typing that spills into a continuation moves
     the anchor and continues; cross-page chains keep the existing page-navigation policy (typing
     does not auto-navigate pages; opening a later-page continuation edits the story head on its
-    page). Threaded tokens/tabs/placeholders, rotation, negative hanging indent, invalid column
+    page). Threaded tokens/placeholders, rotation, negative hanging indent, invalid column
     counts/widths, unsafe geometry, overflow/overset, empty frames with obstacles and mapping
     failures fall back. Cross-frame pointer-drag/Shift-click selection is not part of the overlay
     (only the active anchor's columns); keyboard navigation can cross frames. Canvas pan is
@@ -455,7 +462,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 668 unit tests at the time of writing
+cargo test                              # 675 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -983,20 +990,25 @@ configured. Without a certificate the artifacts are unsigned.
       on return), and content overflow from active-page elements can paint above the facing preview.
       Preview textures use the shared 96-DPI rasterizer/hash invalidation and one-page cache; not
       persisted in `.oxpub`; app-level event/drawing/cache behavior is live-verified only.
-  - **v1.31 WYSIWYG editor limits**:
+  - **v1.32 WYSIWYG editor limits**:
     - The committed-layout path is automatic for standalone single-frame stories (1..=6 columns,
       empty, vertical, justified, auto-shrink, FitHeight/FitBoth, artistic/no-wrap when fitted,
-      tokens/tabs/rotation excluded) and for **threaded** stories when every frame is an unrotated
-      TextFrame with 1..=6 columns, non-negative first-line indent, finite positive geometry, no
-      tokens/tabs/placeholders and all rich lines fit their content boxes. Stored FitHeight/FitBoth
-      modes on linked frames are ignored by the chain layout and accepted as fixed. Threaded stories
-      map all chain frames' rows with per-frame column geometry into one custom galley; only the
-      anchor frame's columns are painted under the editor, other frames remain normally rendered,
-      and the anchor follows typing on the same page. Empty continuation frames, 2+ frame chains,
-      mixed column counts and cross-page chains are included; cross-page chains keep the existing
-      page policy. Same-page continuation editing/typing and chain-wide keyboard anchor switching
-      are included.
-    - Still fallback: threaded tokens/tabs/placeholders, rotation, negative hanging indent, invalid
+      literal tabs, tokens/rotation excluded) and for **threaded** stories when every frame is an
+      unrotated TextFrame with 1..=6 columns, non-negative first-line indent, finite positive
+      geometry, no tokens/placeholders and all rich lines fit their content boxes. Stored
+      FitHeight/FitBoth modes on linked frames are ignored by the chain layout and accepted as
+      fixed. Threaded stories map all chain frames' rows with per-frame column geometry into one
+      custom galley; only the anchor frame's columns are painted under the editor, other frames
+      remain normally rendered, and the anchor follows typing on the same page. Empty continuation
+      frames, 2+ frame chains, mixed column counts and cross-page chains are included; cross-page
+      chains keep the existing page policy. Same-page continuation editing/typing and chain-wide
+      keyboard anchor switching are included.
+    - Literal tabs are now WYSIWYG: each raw `\t` maps one hidden glyph with the committed engine's
+      tab advance (epaint's 4× space advance), including tabs dropped as wrap whitespace (zero-width
+      glyph), adjacent/multiple tabs, leading/middle tabs, justification (tab advances rescale with
+      whitespace), columns, threads and auto-size/auto-shrink. Typing Tab inserts one literal tab
+      and keeps the editor active. This is not a custom tab-stop system; those remain future work.
+    - Still fallback: threaded tokens/placeholders, rotation, negative hanging indent, invalid
       column counts/widths, zero/non-finite/unsafe geometry, per-string overflow/overset, empty
       frames with wrap obstacles/unusable width, fixed wide-artistic over-wide lines, and after-fit
       overflow. Master token-free frames can be eligible. Per-string fallback hides text for one
@@ -1013,21 +1025,22 @@ configured. Without a certificate the artifacts are unsigned.
       finishes an unfocused editor. A canvas viewport-pan fix keeps document content stationary
       under the pointer when the context-strip height changes between selection/edit transitions.
     - Glyph rows map every raw character with zero-advance hidden glyphs for dropped whitespace/
-      soft hyphens/CR and no glyph for synthetic hyphens; row visuals stay empty. The custom galley
-      targets egui 0.27 internals with no new dependency. Headless real-app tests cover standalone
-      1-/2-column plus threaded head/continuation single/double-click typing, mixed-column keyboard
-      navigation, pointer selection/drag within anchor columns, anchor switching, auto-size-mode
-      eligibility, focus retry, AccessKit validity, cross-page multi-column mapping and pan
-      stability; live checks confirmed single-click typing in standalone multi-column, head/
-      continuation typing in threaded stories and continuation third-column typing in a mixed
-      head-1-column → 3-column thread. Not every interaction is exhaustively live-verified (rapid
-      double-click at arbitrary boundaries, full drag selection across frames, IME, cross-page
-      spill navigation). Empty FitBoth can auto-size to a tiny square and wrap the placeholder
-      hint (auto-size/placeholder limitation). Rich underlay draws committed shadow/outline;
-      fallback shadow/outline measure remains legacy. The editor still uses egui TextEdit for
-      mutation/cursor/selection/IME/undo.
-  - **Still external/backlog after v1.31:** remaining WYSIWYG fallback coverage (threaded
-    tokens, tabs, rotation, overflow),
+      soft hyphens/CR and no glyph for synthetic hyphens; tabs use a hidden tab-advance glyph
+      rather than being replaced by spaces; row visuals stay empty. The custom galley targets egui
+      0.27 internals with no new dependency. Headless real-app tests cover standalone 1-/2-column
+      plus threaded head/continuation single/double-click typing, tab click/typing/Tab-key
+      insertion, justified tab geometry, tabbed columns/threads/auto-size, mixed-column keyboard
+      navigation, pointer selection/drag within anchor columns, anchor switching, focus retry,
+      AccessKit validity, cross-page multi-column mapping and pan stability; live checks confirmed
+      standalone multi-column typing, threaded head/continuation typing, mixed-column continuation
+      typing and a tabbed standalone fixture (click inside a tab gap, type, press Tab, type). Not
+      every interaction is exhaustively live-verified (rapid double-click at arbitrary boundaries,
+      full drag selection across frames, IME, cross-page spill navigation). Empty FitBoth can
+      auto-size to a tiny square and wrap the placeholder hint (auto-size/placeholder limitation).
+      Rich underlay draws committed shadow/outline; fallback shadow/outline measure remains legacy.
+      The editor still uses egui TextEdit for mutation/cursor/selection/IME/undo.
+  - **Still external/backlog after v1.32:** remaining WYSIWYG fallback coverage (threaded
+    tokens, rotation, overflow),
     true per-paragraph styles/Enter-based next-style,
     keep-with-next/together, widow/orphan control, custom tab stops, table/cell/object styles,
     continuous table

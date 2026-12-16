@@ -1,5 +1,58 @@
 # Changelog
 
+## [1.32.0] — WYSIWYG editor: tab characters (2026-12-16)
+
+Seventh WYSIWYG increment. No new deps/DLLs/schema; tokens/overflow/rotation still fallback.
+
+### Literal tab support
+- `\t` removed from the WYSIWYG exclusions (tokens `{#...}` and placeholder hints remain
+  excluded). Tabs now flow through the existing raw-row/glyph pipeline for standalone and threaded
+  frames, continuation/column anchors, auto-size FitHeight/FitBoth (including ignored stored modes
+  on linked frames), auto-shrink, character runs, justification, multi-column and mixed-column
+  threads.
+- No custom tab stops added. The committed rich engine treats tabs as whitespace with epaint's
+  fixed tab-advance glyph (currently 4× space); each raw tab maps to exactly one hidden editor
+  glyph with that same advance. Tabs dropped as wrap whitespace remain one zero-width hidden glyph.
+  Justified whitespace spans rescale tab advances with other whitespace (natural prefix advances
+  scaled to `span.width`), so caret/click thresholds/selection endpoints and multi-tab internal
+  boundaries match `source_offset_at_point_with_source`.
+- Production logic change is the eligibility gate; the existing per-span glyph geometry already
+  mapped admitted tabs losslessly. The editor keeps the literal `\t` raw character (Tab inserts one
+  literal tab, stays focused, further typing works); the in-app help text was updated.
+- Fallback: tokens/placeholders, rotation, negative hanging indent, overflow (including an overlong
+  tab line test), invalid column counts/widths, unsafe geometry, empty frames with wrap obstacles
+  and mapping failures. Vertical/horizontal overflow was not attempted.
+- 7 new tests (675 total): tab row mapping at leading/middle/adjacent positions, justified tab
+  caret/click/selection geometry, tab mapping across multi-column and threaded frames, auto-size/
+  auto-shrink compatibility, tab overflow fallback, and real-app AccessKit-valid click/type/Tab
+  insertion. Updated three existing eligibility/fallback expectations. fmt/clippy clean.
+
+### Live verification
+- Fixture: standalone auto-size FitHeight frame, 14 pt, four lines with paragraph-leading, middle,
+  adjacent and multiple tabs ("Leading tab line", "Middle<TAB>Here", "Adjacent<TAB><TAB>Tabs",
+  "After<TAB>columns<TAB>fields"). Committed layout shows tab advances; frame auto-sized.
+- Opened the fixture, clicked in the tab gap after "Middle" and typed `w`: the character inserted at
+  that tab position, editor active, auto-size height remained 1.0278 in (no fallback flash/size
+  mismatch). Pressed Tab and typed `q`: a literal tab plus `q` appeared, editor stayed active, no
+  crash. Head/threading/mixed-column prior live checks remain.
+- Installer smoke: silent install → `oxide-diag 1.32.0` → silent uninstall.
+- Not live-exercised: justified tab stretch, tab click/selection in continuation/columns/threads,
+  Tab key inside a threaded editor, IME, drag selection. Headless real-app tests cover these.
+
+### Known residuals
+- Still fallback: tokens/placeholders, rotation, negative hanging indent, invalid column counts or
+  widths, nonpositive/unsafe geometry, vertical/horizontal overflow, empty frames with wrap
+  obstacles/unusable width, after-fit overflow and mapping failures. No overflow scrolling.
+- Custom tab stops (tab-stop positions/leaders) remain unimplemented; tabs currently use the
+  committed engine's fixed advance. Cross-frame pointer-drag/Shift-click selection is not part of
+  the threaded overlay (active anchor columns only); keyboard navigation can cross frames.
+  Cross-page chains keep existing policy. Underlay/auto-size can lag a repaint; formatting marks
+  aren't painted while editing. Editor still uses egui TextEdit plus a custom egui 0.27 Galley;
+  no new dependency. Empty FitBoth placeholder wrap remains an auto-size visual limitation.
+- Remaining WYSIWYG work: threaded tokens, rotation and overflow (recommend overflow next:
+  clipping vs scrolling, underlay/caret/hit-testing/auto-size alignment); then reassess other
+  phases.
+
 ## [1.31.0] — WYSIWYG editor: multi-column threaded stories (2026-12-16)
 
 Sixth WYSIWYG increment. No new deps/DLLs/schema; unsupported cases remain fallback.

@@ -10960,10 +10960,12 @@ fn text_is_placeholder_content(text: &str) -> bool {
 }
 
 /// Text-level constraints for the WYSIWYG editor. A token (`{#...}`) expands to different text
-/// before the committed layout runs, tabs render through a different glyph sequence, and
-/// placeholder hints are cleared on click, so all three keep the legacy editor.
+/// before the committed layout runs and placeholder hints are cleared on click, so both keep the
+/// legacy editor. Tabs stay raw characters: the rich engine measures a kept tab as egui's fixed
+/// tab-advance glyph, and the WYSIWYG rows represent every raw tab exactly once (dropped whitespace
+/// stays hidden); no custom tab stops are introduced.
 fn wysiwyg_text_eligible(text: &str) -> bool {
-    !text.contains("{#") && !text.contains('\t') && !text_is_placeholder_content(text)
+    !text.contains("{#") && !text_is_placeholder_content(text)
 }
 
 /// Static frame subset whose committed layout is the rich layout and can be mapped onto raw
@@ -11544,8 +11546,10 @@ fn build_wysiwyg_galley_inner(
                         return None;
                     }
                     // Justification widens a whitespace span's `span.width` beyond its natural
-                    // glyph advances. Rescale the natural prefix advances to that width so
-                    // caret/selection boundaries and click thresholds match the rich span's
+                    // glyph advances. This applies to spans containing tabs as well as spaces:
+                    // epaint lays each tab as its fixed-advance glyph, and the rich span may then
+                    // stretch that advance. Rescale the natural prefix advances to the span width
+                    // so caret/selection boundaries and click thresholds match the rich span's
                     // stretched geometry; non-stretched (and all non-justified) spans keep the
                     // painter's natural glyph positions unchanged.
                     let natural_width = span_galley.size().x;
@@ -15383,7 +15387,7 @@ mod tests {
             "Plain text\nwith newlines and a soft\u{AD}hyphen and spaces."
         ));
         assert!(!wysiwyg_text_eligible("Page {#page} of {#total}"));
-        assert!(!wysiwyg_text_eligible("Tab\there"));
+        assert!(wysiwyg_text_eligible("Tab\there"));
         assert!(!wysiwyg_text_eligible("Type your text content here..."));
 
         let base_style = TextStyle {
@@ -15512,11 +15516,14 @@ mod tests {
                 *text = "Page {#page}".to_string();
             }
         });
-        assert_rejected("tab text", &|elem| {
-            if let ElementPayload::TextFrame { text, .. } = &mut elem.payload {
-                *text = "a\tb".to_string();
-            }
-        });
+        let mut tab_frame = frame();
+        if let ElementPayload::TextFrame { text, .. } = &mut tab_frame.payload {
+            *text = "a\tb".to_string();
+        }
+        assert!(
+            wysiwyg_editor_static_eligible(&tab_frame, 1, true),
+            "tabs must use the WYSIWYG editor"
+        );
         assert_rejected("placeholder hint", &|elem| {
             if let ElementPayload::TextFrame { text, .. } = &mut elem.payload {
                 *text = "Add a heading".to_string();
@@ -15532,6 +15539,712 @@ mod tests {
             if let ElementPayload::TextFrame { flow_next, .. } = &mut elem.payload {
                 *flow_next = Some(2);
             }
+        });
+    }
+
+    #[test]
+    fn wysiwyg_tab_rows_map_leading_middle_and_adjacent_tabs_exactly() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.25,
+                ..TextStyle::default()
+            };
+            let text = "a\tb\tc\n\tlead\tmid\t\ttail";
+            let frame = wysiwyg_test_frame(1, text, 240.0, 120.0, base_style.clone(), [2.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert!(
+                layout.lines.len() >= 2,
+                "tabs must not collapse the line structure"
+            );
+            assert!(!layout.overflow);
+            assert!(wysiwyg_layout_supported(text, &layout.lines, &spec));
+            let (plans, _) = wysiwyg_test_plans(text, &layout.lines);
+            assert_eq!(plans_rebuild_text(&plans), text);
+            let raw_tabs = text.chars().filter(|&ch| ch == '\t').count();
+            assert_eq!(raw_tabs, 6);
+            let plan_tabs = plans
+                .iter()
+                .flat_map(|plan| plan.glyphs.iter())
+                .filter(|glyph| {
+                    matches!(
+                        glyph,
+                        WysiwygGlyphPlan::Span { ch: '\t', .. }
+                            | WysiwygGlyphPlan::Hidden { ch: '\t' }
+                    )
+                })
+                .count();
+            assert_eq!(plan_tabs, raw_tabs);
+            assert!(
+                plans.iter().any(|plan| matches!(
+                    plan.glyphs.first(),
+                    Some(WysiwygGlyphPlan::Span { ch: '\t', .. })
+                )),
+                "a paragraph-leading tab must remain a visible glyph"
+            );
+            assert!(
+                layout
+                    .lines
+                    .iter()
+                    .any(|line| line.spans.iter().any(|span| span.text == "\t\t")),
+                "adjacent tabs must stay a single whitespace span rather than becoming spaces"
+            );
+            let galley = wysiwyg_test_galley(ctx, text, &layout.lines, &spec, 1.0);
+            assert_eq!(galley.job.text, text);
+            assert_eq!(galley.rows.len(), layout.lines.len());
+            let families: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut visible_tabs = 0usize;
+            let mut hidden_tabs = 0usize;
+            for ((row, line), plan) in galley.rows.iter().zip(&layout.lines).zip(&plans) {
+                for (glyph, source) in row.glyphs.iter().zip(&plan.glyphs) {
+                    match source {
+                        WysiwygGlyphPlan::Span {
+                            span_index,
+                            char_index,
+                            ch: '\t',
+                        } => {
+                            visible_tabs += 1;
+                            let span = &line.spans[*span_index];
+                            let (job, _) = rich_span_layout_job(span, 1.0, &families);
+                            let reference = ctx.fonts(|fonts| fonts.layout_job(job));
+                            let reference_glyph = &reference.rows[0].glyphs[*char_index];
+                            assert_eq!(glyph.chr, '\t');
+                            assert!(approx(
+                                glyph.pos.x,
+                                (span.x - spec.padding()[3]) + reference_glyph.pos.x,
+                                0.02
+                            ));
+                            assert!(approx(glyph.size.x, reference_glyph.size.x, 0.02));
+                            assert!(glyph.size.x > 0.0);
+                        }
+                        WysiwygGlyphPlan::Hidden { ch: '\t' } => {
+                            hidden_tabs += 1;
+                            assert_eq!(glyph.chr, '\t');
+                            assert_eq!(glyph.size.x, 0.0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert!(visible_tabs > 0);
+            assert_eq!(visible_tabs + hidden_tabs, raw_tabs);
+            let galley_tabs = galley
+                .rows
+                .iter()
+                .flat_map(|row| row.glyphs.iter())
+                .filter(|glyph| glyph.chr == '\t')
+                .count();
+            assert_eq!(galley_tabs, raw_tabs);
+        });
+    }
+
+    #[test]
+    fn wysiwyg_justified_tabs_scale_carets_clicks_and_selection_like_rich_layout() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.2,
+                ..TextStyle::default()
+            };
+            let style = TextStyle {
+                align: HorizontalAlign::Justified,
+                ..base_style.clone()
+            };
+            let text = "one\t\ttwo\t\tthree\t\tfour\t\tfive\t\tsix\t\tseven\t\teight\t\tnine\t\tten\t\televen\t\ttwelve\t\tthirteen\t\tfourteen\t\tfifteen\t\tsixteen\t\tseventeen";
+            let frame = wysiwyg_test_frame(1, text, 220.0, 300.0, style, [3.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert!(layout.lines.len() >= 2, "text should wrap");
+            assert!(!layout.overflow);
+            assert!(wysiwyg_layout_supported(text, &layout.lines, &spec));
+            let (plans, starts) = wysiwyg_test_plans(text, &layout.lines);
+            assert_eq!(plans_rebuild_text(&plans), text);
+            let raw_tabs = text.chars().filter(|&ch| ch == '\t').count();
+            let galley = wysiwyg_test_galley(ctx, text, &layout.lines, &spec, 1.0);
+            assert_eq!(galley.rows.len(), layout.lines.len());
+            let families: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let natural_galley = |span: &RichSpan| {
+                let (job, _) = rich_span_layout_job(span, 1.0, &families);
+                ctx.fonts(|fonts| fonts.layout_job(job))
+            };
+
+            let mut stretched_tab_glyphs = 0usize;
+            let mut hidden_tabs = 0usize;
+            for ((row, line), plan) in galley.rows.iter().zip(&layout.lines).zip(&plans) {
+                for (glyph, source) in row.glyphs.iter().zip(&plan.glyphs) {
+                    match source {
+                        WysiwygGlyphPlan::Span {
+                            span_index,
+                            char_index,
+                            ch: '\t',
+                        } => {
+                            let span = &line.spans[*span_index];
+                            let reference = natural_galley(span);
+                            let natural = reference.size().x;
+                            let scale = if natural > 0.0_f32
+                                && span.width > natural + 0.05_f32
+                            {
+                                stretched_tab_glyphs += 1;
+                                span.width / natural
+                            } else {
+                                1.0_f32
+                            };
+                            let reference_glyph = &reference.rows[0].glyphs[*char_index];
+                            assert!(approx(
+                                glyph.pos.x,
+                                (span.x - spec.padding()[3]) + reference_glyph.pos.x * scale,
+                                0.02
+                            ));
+                            assert!(approx(
+                                glyph.size.x,
+                                reference_glyph.size.x * scale,
+                                0.02
+                            ));
+                        }
+                        WysiwygGlyphPlan::Hidden { ch: '\t' } => {
+                            hidden_tabs += 1;
+                            assert_eq!(glyph.chr, '\t');
+                            assert_eq!(glyph.size.x, 0.0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert!(stretched_tab_glyphs > 0, "justification must stretch tabs");
+            assert!(hidden_tabs > 0, "wrapping drops a tab gap at a line break");
+            let galley_tabs = galley
+                .rows
+                .iter()
+                .flat_map(|row| row.glyphs.iter())
+                .filter(|glyph| glyph.chr == '\t')
+                .count();
+            assert_eq!(galley_tabs, raw_tabs);
+
+            let mut stretched_gap = None;
+            for (line_index, line) in layout.lines.iter().enumerate() {
+                if line.is_last_in_paragraph {
+                    continue;
+                }
+                for (span_index, span) in line.spans.iter().enumerate() {
+                    if span.text != "\t\t" {
+                        continue;
+                    }
+                    let natural = natural_galley(span).size().x;
+                    if span.width > natural + 0.05_f32 {
+                        stretched_gap = Some((line_index, span_index));
+                        break;
+                    }
+                }
+                if stretched_gap.is_some() {
+                    break;
+                }
+            }
+            let (line_index, span_index) =
+                stretched_gap.expect("a stretched two-tab gap on a non-final justified line");
+            let line = &layout.lines[line_index];
+            let span = &line.spans[span_index];
+            let reference = natural_galley(span);
+            let natural = reference.size().x;
+            let scale = span.width / natural;
+            assert!(scale > 1.0_f32);
+            let mapped: Vec<(usize, usize)> = plans[line_index]
+                .glyphs
+                .iter()
+                .enumerate()
+                .filter_map(|(glyph_index, glyph)| match glyph {
+                    WysiwygGlyphPlan::Span {
+                        span_index: hit,
+                        char_index,
+                        ..
+                    } if *hit == span_index => Some((glyph_index, *char_index)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(mapped.len(), 2);
+            assert!(
+                mapped
+                    .iter()
+                    .all(|(_, char_index)| reference.rows[0].glyphs[*char_index].chr == '\t')
+            );
+
+            // Caret boundaries before each tab and after the last one use the same scaled
+            // advances as the rich span (and its click mapper).
+            for (glyph_index, char_index) in &mapped {
+                let raw_index = starts[line_index] + *glyph_index;
+                let cursor = galley.from_ccursor(egui::text::CCursor {
+                    index: raw_index,
+                    prefer_next_row: false,
+                });
+                assert_eq!(
+                    (cursor.rcursor.row, cursor.rcursor.column),
+                    (line_index, *glyph_index)
+                );
+                let expected_x = (span.x - spec.padding()[3])
+                    + reference.rows[0].glyphs[*char_index].pos.x * scale;
+                assert!(approx(
+                    galley.pos_from_cursor(&cursor).center().x,
+                    expected_x,
+                    0.02
+                ));
+                assert!(approx(
+                    galley.rows[line_index].x_offset(*glyph_index),
+                    expected_x,
+                    0.02
+                ));
+            }
+            let (last_glyph_index, _) = *mapped.last().expect("two mapped tabs");
+            let raw_end = starts[line_index] + last_glyph_index + 1;
+            let end_cursor = galley.from_ccursor(egui::text::CCursor {
+                index: raw_end,
+                prefer_next_row: false,
+            });
+            assert_eq!(
+                (end_cursor.rcursor.row, end_cursor.rcursor.column),
+                (line_index, last_glyph_index + 1)
+            );
+            assert!(approx(
+                galley.pos_from_cursor(&end_cursor).center().x,
+                span.x + span.width - spec.padding()[3],
+                0.02
+            ));
+            let raw_start = starts[line_index] + mapped[0].0;
+            let selected: String = text
+                .chars()
+                .skip(raw_start)
+                .take(raw_end - raw_start)
+                .collect();
+            assert_eq!(
+                selected, "\t\t",
+                "a selection spanning the two tabs must cover their raw characters exactly once"
+            );
+
+            // Click thresholds inside the stretched two-tab span agree with the committed rich
+            // caret mapping, including each internal tab boundary.
+            let measurer = EguiRichTextMeasurer {
+                ctx,
+                valid_font_families: &families,
+                zoom: 1.0,
+            };
+            let click_y = line.y + line.height * 0.5;
+            for (fraction, relative_char) in
+                [(0.1_f32, 0usize), (0.4, 1), (0.6, 1), (0.9, 2)]
+            {
+                let click_frame_x = span.x + span.width * fraction;
+                let expected_char = starts[line_index] + mapped[0].0 + relative_char;
+                let byte = crate::rich_text::source_offset_at_point_with_source(
+                    text,
+                    &layout.lines,
+                    click_frame_x,
+                    click_y,
+                    &measurer,
+                )
+                .expect("rich click mapping");
+                assert!(text.is_char_boundary(byte));
+                assert_eq!(
+                    text[..byte].chars().count(),
+                    expected_char,
+                    "rich click at fraction {fraction}"
+                );
+                let local = egui::vec2(
+                    click_frame_x - spec.padding()[3],
+                    click_y - spec.padding()[0],
+                );
+                let click = galley.cursor_from_pos(local);
+                assert_eq!(
+                    click.ccursor.index, expected_char,
+                    "editor click at fraction {fraction}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn wysiwyg_tabs_map_and_click_across_multicolumn_columns() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.25,
+                ..TextStyle::default()
+            };
+            let text = "alpha\tbeta\ngamma\tdelta\nepsilon\tzeta\neta\ttheta\niota\tkappa\nlambda\tmu\nnu\txi\nomicron\tpi\nrho\tsigma\ntau\tupsilon\nphi\tchi\npsi\tomega";
+            let frame = wysiwyg_test_multicolumn_frame(
+                1,
+                text,
+                2,
+                260.0,
+                100.0,
+                base_style.clone(),
+                [2.0; 4],
+                8.0,
+            );
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert_eq!(layout.lines.len(), 12);
+            assert!(!layout.overflow);
+            assert!(layout.lines.iter().any(|line| line.column == 1));
+            assert!(
+                layout
+                    .lines
+                    .iter()
+                    .filter(|line| line.column == 1)
+                    .any(|line| line.spans.iter().any(|span| span.text.contains('\t'))),
+                "the continuation column must contain tab spans"
+            );
+            assert!(wysiwyg_layout_supported(text, &layout.lines, &spec));
+            let (plans, starts) = wysiwyg_test_plans(text, &layout.lines);
+            assert_eq!(plans_rebuild_text(&plans), text);
+            let raw_tabs = text.chars().filter(|&ch| ch == '\t').count();
+            assert_eq!(raw_tabs, 12);
+            let galley = wysiwyg_test_galley(ctx, text, &layout.lines, &spec, 1.0);
+            let galley_tabs = galley
+                .rows
+                .iter()
+                .flat_map(|row| row.glyphs.iter())
+                .filter(|glyph| glyph.chr == '\t')
+                .count();
+            assert_eq!(galley_tabs, raw_tabs);
+
+            let families: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let line_index = layout
+                .lines
+                .iter()
+                .position(|line| {
+                    line.column == 1
+                        && line.spans.iter().any(|span| span.text.contains('\t'))
+                })
+                .expect("a tabbed line in the second column");
+            let line = &layout.lines[line_index];
+            let span_index = line
+                .spans
+                .iter()
+                .position(|span| span.text.contains('\t'))
+                .expect("tab span");
+            let span = &line.spans[span_index];
+            assert!(span.text.chars().all(|ch| ch.is_whitespace()));
+            assert!(
+                plans[line_index].glyphs.iter().any(|glyph| matches!(
+                    glyph,
+                    WysiwygGlyphPlan::Span {
+                        span_index: hit,
+                        ch: '\t',
+                        ..
+                    } if *hit == span_index
+                )),
+                "the second-column tab must map to a real editor glyph"
+            );
+            let reference = {
+                let (job, _) = rich_span_layout_job(span, 1.0, &families);
+                ctx.fonts(|fonts| fonts.layout_job(job))
+            };
+            let tab_glyph_index = plans[line_index]
+                .glyphs
+                .iter()
+                .position(|glyph| {
+                    matches!(
+                        glyph,
+                        WysiwygGlyphPlan::Span {
+                            span_index: hit,
+                            ch: '\t',
+                            ..
+                        } if *hit == span_index
+                    )
+                })
+                .expect("tab glyph");
+            let char_index = plans[line_index]
+                .glyphs
+                .iter()
+                .find_map(|glyph| match glyph {
+                    WysiwygGlyphPlan::Span {
+                        span_index: hit,
+                        char_index,
+                        ..
+                    } if *hit == span_index => Some(*char_index),
+                    _ => None,
+                })
+                .expect("tab char index");
+            let expected_x = (span.x - spec.padding()[3])
+                + reference.rows[0].glyphs[char_index].pos.x;
+            assert!(approx(
+                galley.rows[line_index].glyphs[tab_glyph_index].pos.x,
+                expected_x,
+                0.02
+            ));
+            assert!(approx(
+                galley.rows[line_index].glyphs[tab_glyph_index].size.x,
+                reference.rows[0].glyphs[char_index].size.x,
+                0.02
+            ));
+
+            let measurer = EguiRichTextMeasurer {
+                ctx,
+                valid_font_families: &families,
+                zoom: 1.0,
+            };
+            let row_start = starts[line_index];
+            let row_end = row_start + plans[line_index].glyphs.len();
+            for fraction in [0.25_f32, 0.75] {
+                let frame_point =
+                    egui::pos2(span.x + span.width * fraction, line.y + line.height * 0.5);
+                let byte = crate::rich_text::source_offset_at_point_with_source(
+                    text,
+                    &layout.lines,
+                    frame_point.x,
+                    frame_point.y,
+                    &measurer,
+                )
+                .expect("rich click mapping in the second column");
+                let expected_char = text[..byte].chars().count();
+                assert!(expected_char >= row_start && expected_char <= row_end);
+                let cursor =
+                    wysiwyg_multicolumn_pointer_cursor(&galley, text, &layout.lines, frame_point, &measurer)
+                        .expect("column-aware pointer mapping");
+                assert_eq!(cursor.index, expected_char);
+            }
+        });
+    }
+
+    #[test]
+    fn wysiwyg_tabs_map_across_threaded_anchor_and_continuation() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let text = "alpha\tbeta\ngamma\tdelta\nepsilon\tzeta\neta\ttheta\niota\tkappa\nlambda\tmu\nnu\txi\nomicron\tpi\nrho\tsigma\ntau\tupsilon\nphi\tchi\npsi\tomega";
+            let (mut doc, style) = wysiwyg_test_multicolumn_thread(text, 2, 55.0, 3, 40.0);
+            for (id, auto_size) in [
+                (1, crate::model::TextAutoSize::FitHeight),
+                (2, crate::model::TextAutoSize::FitBoth),
+            ] {
+                if let ElementPayload::TextFrame { auto_size: slot, .. } =
+                    &mut doc.pages[0]
+                        .elements
+                        .get_mut(&id)
+                        .expect("thread frame")
+                        .payload
+                {
+                    *slot = auto_size;
+                }
+            }
+            let scope = crate::text_story::StoryScope::new(&doc);
+            let (head, chain) = scope.chain(1);
+            assert_eq!(head, 1);
+            assert_eq!(chain, vec![1, 2]);
+            assert!(wysiwyg_thread_static_eligible(&scope, head, &chain));
+            let families = std::collections::HashSet::new();
+            let measurer = EguiRichTextMeasurer {
+                ctx,
+                valid_font_families: &families,
+                zoom: 1.0,
+            };
+            let layout = scope
+                .layout_chain(0, 1, &measurer)
+                .expect("tabbed thread layout");
+            assert_eq!(layout.specs.len(), 2);
+            assert!(layout.layouts.iter().all(|layout| !layout.overflow));
+            assert!(
+                layout.layouts[0]
+                    .lines
+                    .iter()
+                    .any(|line| line.spans.iter().any(|span| span.text.contains('\t'))),
+                "the head must contain tab spans"
+            );
+            assert!(
+                layout.layouts[1]
+                    .lines
+                    .iter()
+                    .any(|line| line.spans.iter().any(|span| span.text.contains('\t'))),
+                "the continuation must contain tab spans"
+            );
+            let frame_lines = wysiwyg_thread_frame_lines(
+                text,
+                &layout.specs,
+                &layout.layouts,
+                1,
+                &style,
+            )
+            .expect("tabbed thread frame rows");
+            let combined: Vec<RichLine> = frame_lines
+                .iter()
+                .flat_map(|lines| lines.iter().cloned())
+                .collect();
+            let plans =
+                plan_wysiwyg_rows(text, &combined).expect("tabbed thread row plan");
+            assert_eq!(plans_rebuild_text(&plans), text);
+            let raw_tabs = text.chars().filter(|&ch| ch == '\t').count();
+            let plan_tabs = plans
+                .iter()
+                .flat_map(|plan| plan.glyphs.iter())
+                .filter(|glyph| {
+                    matches!(
+                        glyph,
+                        WysiwygGlyphPlan::Span { ch: '\t', .. }
+                            | WysiwygGlyphPlan::Hidden { ch: '\t' }
+                    )
+                })
+                .count();
+            assert_eq!(plan_tabs, raw_tabs);
+
+            for (anchor_index, anchor_id) in [(0usize, 1), (1, 2)] {
+                let plan = build_wysiwyg_thread_plan(&scope, 1, anchor_id, 0, &measurer)
+                    .expect("tabbed thread plan");
+                assert_eq!(plan.auto_size, crate::model::TextAutoSize::Fixed);
+                let context = wysiwyg_test_thread_context(
+                    layout.specs.clone(),
+                    anchor_index,
+                    style.clone(),
+                    text,
+                );
+                let geometry = wysiwyg_test_live_thread_geometry(ctx, text, &context);
+                assert_eq!(geometry.anchor_index, anchor_index);
+                assert_eq!(geometry.frame_specs, layout.specs);
+                assert_eq!(geometry.frame_lines, frame_lines);
+                let galley_tabs = geometry
+                    .galley
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.glyphs.iter())
+                    .filter(|glyph| glyph.chr == '\t')
+                    .count();
+                assert_eq!(galley_tabs, raw_tabs);
+            }
+
+            let anchor_index = 1usize;
+            let anchor_lines = &frame_lines[anchor_index];
+            let row_offset = frame_lines[0].len();
+            let line_index = anchor_lines
+                .iter()
+                .position(|line| line.spans.iter().any(|span| span.text.contains('\t')))
+                .expect("tabbed continuation line");
+            let line = &anchor_lines[line_index];
+            let span = line
+                .spans
+                .iter()
+                .find(|span| span.text.contains('\t'))
+                .expect("continuation tab span");
+            let frame_point =
+                egui::pos2(span.x + span.width * 0.25, line.y + line.height * 0.5);
+            let byte = crate::rich_text::source_offset_at_point_with_source(
+                text,
+                anchor_lines,
+                frame_point.x,
+                frame_point.y,
+                &measurer,
+            )
+            .expect("continuation rich click mapping");
+            let expected_char = text[..byte].chars().count();
+            let context = wysiwyg_test_thread_context(
+                layout.specs.clone(),
+                anchor_index,
+                style.clone(),
+                text,
+            );
+            let geometry = wysiwyg_test_live_thread_geometry(ctx, text, &context);
+            let cursor = wysiwyg_multicolumn_pointer_cursor_in_frame(
+                &geometry.galley,
+                text,
+                anchor_lines,
+                row_offset,
+                frame_point,
+                &measurer,
+            )
+            .expect("continuation pointer mapping");
+            assert_eq!(cursor.index, expected_char);
+        });
+    }
+
+    #[test]
+    fn wysiwyg_tabs_work_with_auto_size_and_auto_shrink() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.25,
+                ..TextStyle::default()
+            };
+            let text = "A\tB\tC\n\tD\t\tE";
+            for (mode, width, height) in [
+                (crate::model::TextAutoSize::FitHeight, 120.0_f32, 20.0_f32),
+                (crate::model::TextAutoSize::FitBoth, 30.0_f32, 20.0_f32),
+            ] {
+                let mut frame =
+                    wysiwyg_test_frame(1, text, width, height, base_style.clone(), [3.0; 4]);
+                if let ElementPayload::TextFrame { auto_size, .. } = &mut frame.payload {
+                    *auto_size = mode;
+                }
+                let mut doc = wysiwyg_test_doc(vec![frame], vec![]);
+                let _ = wysiwyg_test_autosize(ctx, &mut doc);
+                let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+                assert!(!layout.overflow, "{mode:?} frame must fit after auto-size");
+                assert!(
+                    wysiwyg_layout_supported(text, &layout.lines, &spec),
+                    "{mode:?} with tabs must stay on the WYSIWYG path"
+                );
+                let (plans, _) = wysiwyg_test_plans(text, &layout.lines);
+                assert_eq!(plans_rebuild_text(&plans), text);
+                let galley = wysiwyg_test_galley(ctx, text, &layout.lines, &spec, 1.0);
+                assert_eq!(
+                    galley
+                        .rows
+                        .iter()
+                        .flat_map(|row| row.glyphs.iter())
+                        .filter(|glyph| glyph.chr == '\t')
+                        .count(),
+                    text.chars().filter(|&ch| ch == '\t').count(),
+                    "{mode:?} must preserve every raw tab"
+                );
+            }
+
+            let shrink_text = "Auto\tshrink\twith\ttabs\tfits\tsmaller.";
+            let shrink_base = TextStyle {
+                font_size: 28.0,
+                line_height_factor: 1.25,
+                ..TextStyle::default()
+            };
+            let shrink_style = TextStyle {
+                auto_shrink_to_fit: true,
+                ..shrink_base.clone()
+            };
+            let frame = wysiwyg_test_frame(2, shrink_text, 150.0, 70.0, shrink_style, [3.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 2, 1.0);
+            assert!(layout.font_size < shrink_base.font_size);
+            assert!(!layout.overflow, "the tabbed auto-shrink frame must fit");
+            assert!(wysiwyg_layout_supported(shrink_text, &layout.lines, &spec));
+            let (plans, _) = wysiwyg_test_plans(shrink_text, &layout.lines);
+            assert_eq!(plans_rebuild_text(&plans), shrink_text);
+            let galley = wysiwyg_test_galley(ctx, shrink_text, &layout.lines, &spec, 1.0);
+            assert_eq!(
+                galley
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.glyphs.iter())
+                    .filter(|glyph| glyph.chr == '\t')
+                    .count(),
+                shrink_text.chars().filter(|&ch| ch == '\t').count()
+            );
+        });
+    }
+
+    #[test]
+    fn wysiwyg_tab_overflow_still_falls_back() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.25,
+                ..TextStyle::default()
+            };
+            let text = "word\t".repeat(60);
+            let frame = wysiwyg_test_frame(1, &text, 80.0, 40.0, base_style, [4.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert!(layout.overflow);
+            assert!(
+                !wysiwyg_layout_supported(&text, &layout.lines, &spec),
+                "overflowing tab text must keep the legacy editor"
+            );
         });
     }
 
@@ -16195,8 +16908,18 @@ mod tests {
             let doc = wysiwyg_test_doc(vec![frame], vec![]);
             let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
             assert!(wysiwyg_layout_supported("short", &layout.lines, &spec));
-            // Ineligible text is rejected even when its layout is otherwise mappable.
-            assert!(!wysiwyg_layout_supported("short\t", &layout.lines, &spec));
+            // Tabs are mappable raw characters; tokens remain ineligible even when the layout is
+            // otherwise well-formed.
+            let tab_text = "short\there";
+            let tab_frame =
+                wysiwyg_test_frame(1, tab_text, 120.0, 80.0, base_style.clone(), [4.0; 4]);
+            let tab_doc = wysiwyg_test_doc(vec![tab_frame], vec![]);
+            let (tab_layout, tab_spec) = wysiwyg_test_rich_layout(ctx, &tab_doc, 1, 1.0);
+            assert!(wysiwyg_layout_supported(
+                tab_text,
+                &tab_layout.lines,
+                &tab_spec
+            ));
             assert!(!wysiwyg_layout_supported("{#page}", &layout.lines, &spec));
 
             // Vertical overflow: lines extend below the content box.
@@ -19263,14 +19986,14 @@ mod tests {
             "token stories remain fallback"
         );
         assert!(
-            !wysiwyg_test_thread_eligible_after(&|doc| {
+            wysiwyg_test_thread_eligible_after(&|doc| {
                 if let ElementPayload::TextFrame { text, .. } =
                     &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
                 {
                     *text = "tab\there".to_string();
                 }
             }),
-            "tab stories remain fallback"
+            "tab stories must use the WYSIWYG editor"
         );
         assert!(
             !wysiwyg_test_thread_eligible_after(&|doc| {
@@ -20306,6 +21029,149 @@ mod tests {
         let after = harness.text();
         assert_ne!(before, after);
         assert!(after.contains('Q'));
+        assert_eq!(harness.app.editing_text_id, Some(1));
+    }
+
+    #[test]
+    fn real_app_tabs_click_type_and_insert_tab_in_wysiwyg() {
+        let text = "alpha\tbeta\tgamma";
+        let base_style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut frame = wysiwyg_test_frame(1, text, 240.0, 80.0, base_style, [2.0; 4]);
+        frame.x = 50.0;
+        frame.y = 50.0;
+        if let ElementPayload::TextFrame { runs, .. } = &mut frame.payload {
+            // Force the committed rich/flow path for this otherwise simple frame.
+            runs.push(crate::model::TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            });
+        }
+        let doc = wysiwyg_test_doc(
+            vec![frame],
+            vec![crate::model::DocumentCharacterStyle {
+                id: 1,
+                name: "Accent".to_string(),
+                overrides: crate::model::CharacterStyleOverrides {
+                    color: Some([200, 40, 40, 255]),
+                    ..Default::default()
+                },
+            }],
+        );
+        let measure_ctx = egui::Context::default();
+        let _ = measure_ctx.run(egui::RawInput::default(), |_ctx| {});
+        let (layout, _) = wysiwyg_test_rich_layout(&measure_ctx, &doc, 1, 1.0);
+        assert_eq!(
+            layout.lines.len(),
+            1,
+            "the tabbed fixture should stay on one line"
+        );
+        let line = &layout.lines[0];
+        let tab_span = line
+            .spans
+            .iter()
+            .find(|span| span.text.contains('\t'))
+            .expect("tab span");
+        let elem = &doc.pages[0].elements[&1];
+        let frame_origin = egui::pos2(elem.x, elem.y);
+        let point_at = |fraction: f32| {
+            egui::pos2(
+                frame_origin.x + tab_span.x + tab_span.width * fraction,
+                frame_origin.y + line.y + line.height * 0.5,
+            )
+        };
+        let first_doc = point_at(0.75);
+        let second_doc = point_at(0.25);
+
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let expected_first = harness
+            .app
+            .text_frame_click_offset(1, first_doc, &harness.ctx)
+            .expect("first tab click mapping");
+        let first_screen = harness.app.viewport.doc_to_screen(first_doc);
+        harness.run(vec![egui::Event::PointerMoved(first_screen)]);
+        harness.run(primary_click_events(first_screen));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        assert_eq!(harness.app.text_edit_caret, Some(expected_first));
+        assert!(harness.ctx.wants_keyboard_input());
+        for _ in 0..10 {
+            harness.run(Vec::new());
+        }
+
+        let expected_second = harness
+            .app
+            .text_frame_click_offset(1, second_doc, &harness.ctx)
+            .expect("second tab click mapping");
+        assert_ne!(expected_first, expected_second);
+        let second_screen = harness.app.viewport.doc_to_screen(second_doc);
+        harness.run(vec![egui::Event::PointerMoved(second_screen)]);
+        harness.run(primary_click_events(second_screen));
+        harness.run(Vec::new());
+        assert_eq!(
+            harness.app.text_edit_caret,
+            Some(expected_second),
+            "the native editor click inside a tab must match the committed rich offset"
+        );
+
+        let before_x = harness.text();
+        let after_x = format!(
+            "{}{}{}",
+            &before_x[..expected_second],
+            'X',
+            &before_x[expected_second..]
+        );
+        harness.run(vec![egui::Event::Text("X".to_string())]);
+        assert_eq!(harness.text(), after_x);
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        harness.run(Vec::new());
+        let caret_after_x = expected_second + 1;
+        assert_eq!(harness.app.text_edit_caret, Some(caret_after_x));
+
+        let expected_after_tab = format!(
+            "{}{}{}",
+            &after_x[..caret_after_x],
+            '\t',
+            &after_x[caret_after_x..]
+        );
+        harness.run(vec![
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        assert_eq!(
+            harness.text(),
+            expected_after_tab,
+            "the Tab key must insert one raw tab character and keep the editor alive"
+        );
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert!(harness.ctx.wants_keyboard_input());
+
+        let caret_after_tab = caret_after_x + 1;
+        let expected_after_y = format!(
+            "{}{}{}",
+            &expected_after_tab[..caret_after_tab],
+            'Y',
+            &expected_after_tab[caret_after_tab..]
+        );
+        harness.run(vec![egui::Event::Text("Y".to_string())]);
+        assert_eq!(harness.text(), expected_after_y);
         assert_eq!(harness.app.editing_text_id, Some(1));
     }
 
