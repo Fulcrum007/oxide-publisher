@@ -1,7 +1,7 @@
 use crate::icons;
-use crate::rich_text::{FlowFrameSpec, RichLine, RichSpan, StyledRange};
+use crate::rich_text::{FlowFrameSpec, RichFrameLayout, RichLine, RichSpan, StyledRange};
 use crate::text_layout::{self, TextMeasurer};
-use crate::text_story::StoryFrameLayout;
+use crate::text_story::{StoryChainLayout, StoryFrameLayout};
 use crate::theme::tokens::*;
 use crate::ui_kit;
 use crate::*;
@@ -248,6 +248,18 @@ impl OxidePublisherApp {
         self.active_snap_lines_y.clear();
 
         // ANCHOR VIEWPORT ORIGIN TO VISIBLE CANVAS RECT
+        // A selection or inline-edit start can change the height of the wrapping context strip
+        // above us, moving the canvas rect between two clicks of a double-click. Keep the document
+        // stationary on screen across that layout change so the second click still lands on the
+        // same frame and the editor does not end before typing can reach it. Initial Fit/scroll
+        // layout stays authoritative because first_frame_fit is handled just below.
+        let previous_canvas_origin = self.viewport.canvas_origin;
+        if !self.first_frame_fit
+            && previous_canvas_origin != egui::Pos2::ZERO
+            && previous_canvas_origin != canvas_rect.min
+        {
+            self.viewport.pan += previous_canvas_origin - canvas_rect.min;
+        }
         self.viewport.canvas_origin = canvas_rect.min;
 
         // Keep modal canvas state consistent (stale editors, crop mode, guide selection).
@@ -3924,11 +3936,33 @@ impl OxidePublisherApp {
                     })
                     .unwrap_or_default()
             };
-            // Phase 5 WYSIWYG (first safe increment): for a standalone text frame whose committed
-            // canvas text is the rich layout, capture that layout (for the underlay) and the exact
-            // flow spec before the mutable page borrow. Everything outside the supported subset
-            // leaves `wysiwyg_plan` empty and keeps the existing egui editor path unchanged.
-            let wysiwyg_plan: Option<WysiwygEditorPlan> = if edit_anchor
+            // Phase 5 WYSIWYG: capture the committed rich layout for the active anchor frame (the
+            // underlay), all frame specs for a threaded story, and the mapping source before the
+            // mutable page borrow. Everything outside the supported subset leaves `wysiwyg_plan`
+            // empty and keeps the existing egui editor path unchanged.
+            let story_chain = story_scope.chain(edit_id).1;
+            let wysiwyg_plan: Option<WysiwygEditorPlan> = if story_chain.len() > 1 {
+                if elements_map.contains_key(&edit_id) {
+                    if let Some((anchor_id, _)) = edit_anchor {
+                        let measurer = EguiRichTextMeasurer {
+                            ctx: ui.ctx(),
+                            valid_font_families: &self.valid_font_families,
+                            zoom: self.viewport.zoom,
+                        };
+                        build_wysiwyg_thread_plan(
+                            &story_scope,
+                            edit_id,
+                            anchor_id,
+                            self.doc.active_page_idx,
+                            &measurer,
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else if edit_anchor
                 .map(|(anchor_id, _)| anchor_id)
                 .unwrap_or(edit_id)
                 == edit_id
@@ -3941,7 +3975,7 @@ impl OxidePublisherApp {
                                 &self.doc,
                                 elements_map,
                             );
-                        let chain_len = story_scope.chain(edit_id).1.len();
+                        let chain_len = story_chain.len();
                         wysiwyg_editor_static_eligible(elem, chain_len, rich_active)
                     })
                     .and_then(|elem| {
@@ -3978,6 +4012,8 @@ impl OxidePublisherApp {
                             underlay,
                             raw_text: text.clone(),
                             auto_size: *auto_size,
+                            chain_specs: Vec::new(),
+                            anchor_index: 0,
                         })
                     })
             } else {
@@ -4069,6 +4105,10 @@ impl OxidePublisherApp {
                         let wysiwyg_active = wysiwyg_plan
                             .as_ref()
                             .is_some_and(|plan| plan.raw_text == old_text);
+                        let wysiwyg_thread = wysiwyg_active
+                            && wysiwyg_plan
+                                .as_ref()
+                                .is_some_and(|plan| plan.chain_specs.len() > 1);
 
                         let font_family = resolve_safe_font_family(
                             &self.valid_font_families,
@@ -4210,6 +4250,8 @@ impl OxidePublisherApp {
                         let wysiwyg_context = if wysiwyg_active {
                             wysiwyg_plan.as_ref().map(|plan| WysiwygEditorContext {
                                 spec: plan.spec.clone(),
+                                chain_specs: plan.chain_specs.clone(),
+                                anchor_index: plan.anchor_index,
                                 auto_size: plan.auto_size,
                                 base_style: style.clone(),
                                 runs: editor_context.runs.clone(),
@@ -4226,19 +4268,20 @@ impl OxidePublisherApp {
                         // that frame's first visible line sits at the frame top. The editor clip
                         // then shows exactly the part of the story that belongs to this frame;
                         // typing at the bottom naturally spills into the next linked frame.
-                        let anchor_scroll = if anchor_id != edit_id && !is_rotated_edit {
-                            let mut start = anchor_start_byte.min(text.len());
-                            while start > 0 && !text.is_char_boundary(start) {
-                                start -= 1;
-                            }
-                            let char_idx = text[..start].chars().count();
-                            // Use the row that *starts* at this character; `pos_from_ccursor`
-                            // returns the previous row for a character exactly at a wrap boundary,
-                            // which would show the last line of the previous frame here.
-                            galley_row_top_for_char(&measure_galley, char_idx)
-                        } else {
-                            0.0_f32
-                        };
+                        let anchor_scroll =
+                            if !wysiwyg_active && anchor_id != edit_id && !is_rotated_edit {
+                                let mut start = anchor_start_byte.min(text.len());
+                                while start > 0 && !text.is_char_boundary(start) {
+                                    start -= 1;
+                                }
+                                let char_idx = text[..start].chars().count();
+                                // Use the row that *starts* at this character; `pos_from_ccursor`
+                                // returns the previous row for a character exactly at a wrap boundary,
+                                // which would show the last line of the previous frame here.
+                                galley_row_top_for_char(&measure_galley, char_idx)
+                            } else {
+                                0.0_f32
+                            };
                         // WYSIWYG rows carry the rich line's final y (including center/bottom
                         // vertical alignment) relative to the content top, so the edit rect must
                         // start at the content top rather than applying the legacy vertical shift.
@@ -4249,8 +4292,11 @@ impl OxidePublisherApp {
                         };
                         let edit_top = base_top - anchor_scroll;
                         let edit_left = r_screen.left() + pad_l;
-                        let edit_bottom =
-                            (r_screen.bottom() - pad_b).max(edit_top + text_h.max(20.0_f32));
+                        let edit_bottom = if wysiwyg_thread {
+                            (r_screen.bottom() - pad_b).max(edit_top + 20.0_f32)
+                        } else {
+                            (r_screen.bottom() - pad_b).max(edit_top + text_h.max(20.0_f32))
+                        };
                         let mut edit_rect = egui::Rect::from_min_max(
                             egui::pos2(edit_left, edit_top),
                             egui::pos2(edit_left + target_wrap_w, edit_bottom),
@@ -4264,6 +4310,8 @@ impl OxidePublisherApp {
                         }
                         let edit_clip = if is_rotated_edit {
                             canvas_rect
+                        } else if wysiwyg_thread {
+                            edit_rect.intersect(canvas_rect)
                         } else {
                             r_screen.intersect(canvas_rect)
                         };
@@ -4717,6 +4765,8 @@ impl OxidePublisherApp {
                             edit_rect.expand(4.0_f32)
                         } else if let Some(overlay_rect) = multi_col_overlay_rect {
                             resp.rect.union(overlay_rect)
+                        } else if wysiwyg_thread {
+                            resp.rect.intersect(edit_rect)
                         } else {
                             resp.rect
                         });
@@ -10800,10 +10850,11 @@ fn build_inline_editor_job(spec: &InlineEditorJobSpec<'_>) -> egui::text::Layout
 // Phase 5 WYSIWYG inline editor: committed rich layout as the editor's geometry
 // ============================================================================
 
-/// Captured before the mutable page borrow: the frame's exact flow spec, the committed rich
-/// layout for the pre-edit text (painted as the underlay; an empty story gets one synthetic
-/// caret-only line with no spans) and the raw text that layout came from. The layouter re-runs the
-/// rich engine for the live string, so cursor/selection geometry never lags an in-frame edit.
+/// Captured before the mutable page borrow. `spec` is the active anchor frame's flow spec and
+/// `underlay` its committed rich layout for the pre-edit text (painted as the underlay; an empty
+/// story gets one synthetic caret-only line with no spans). Threaded stories also carry every
+/// chain frame's spec and the anchor's index. The layouter re-runs the rich engine across the
+/// whole chain for the live string, so cursor/selection geometry never lags an in-frame edit.
 struct WysiwygEditorPlan {
     spec: FlowFrameSpec,
     underlay: StoryFrameLayout,
@@ -10811,6 +10862,77 @@ struct WysiwygEditorPlan {
     /// Auto-size mode of the frame; the layouter recomputes fitted dimensions live for the string
     /// egui currently holds, then lays that string out with the fitted spec.
     auto_size: crate::model::TextAutoSize,
+    /// All flow specs for a threaded story in story order; empty for the standalone editor path.
+    chain_specs: Vec<FlowFrameSpec>,
+    /// Index of the active caret/underlay frame in `chain_specs` (0 for standalone).
+    anchor_index: usize,
+}
+
+/// Capture the pre-edit thread plan for one active anchor frame. The story head supplies the raw
+/// text/style body and runs; every chain frame supplies its own spec/layout, and the anchor frame
+/// supplies the underlay lines actually painted under the editor.
+fn build_wysiwyg_thread_plan(
+    scope: &crate::text_story::StoryScope<'_>,
+    head_id: ElementId,
+    anchor_id: ElementId,
+    render_page_index: usize,
+    measurer: &dyn crate::rich_text::RichTextMeasurer,
+) -> Option<WysiwygEditorPlan> {
+    let (story_head, chain) = scope.chain(head_id);
+    if story_head != head_id || chain.len() < 2 {
+        return None;
+    }
+    if !wysiwyg_thread_static_eligible(scope, head_id, &chain) {
+        return None;
+    }
+    let head_elem = scope.element(head_id)?;
+    let ElementPayload::TextFrame {
+        text,
+        style,
+        auto_size,
+        ..
+    } = &head_elem.payload
+    else {
+        return None;
+    };
+    let chain_layout: StoryChainLayout =
+        scope.layout_chain(render_page_index, head_id, measurer)?;
+    if chain_layout.chain.len() != chain.len()
+        || chain_layout.specs.len() != chain.len()
+        || chain_layout.layouts.len() != chain.len()
+    {
+        return None;
+    }
+    let anchor_index = chain_layout.chain.iter().position(|id| *id == anchor_id)?;
+    let frame_lines = wysiwyg_thread_frame_lines(
+        text,
+        &chain_layout.specs,
+        &chain_layout.layouts,
+        anchor_index,
+        style,
+    )?;
+    let spec = chain_layout.specs.get(anchor_index)?.clone();
+    let anchor_layout = chain_layout.layouts.get(anchor_index)?;
+    let underlay = StoryFrameLayout {
+        head_id,
+        frame_index: anchor_index,
+        chain_len: chain.len(),
+        is_continuation: anchor_index > 0,
+        empty_story: chain_layout.empty_story,
+        lines: frame_lines.get(anchor_index)?.clone(),
+        font_size: anchor_layout.font_size,
+        overflow: anchor_layout.overflow,
+        has_more: anchor_layout.has_more,
+        base_style: style.clone(),
+    };
+    Some(WysiwygEditorPlan {
+        spec,
+        underlay,
+        raw_text: text.clone(),
+        auto_size: *auto_size,
+        chain_specs: chain_layout.specs,
+        anchor_index,
+    })
 }
 
 /// Placeholder hint text inserted by the app; the editor clears it on the first click, so it must
@@ -10867,6 +10989,68 @@ fn wysiwyg_editor_static_eligible(
         && wysiwyg_text_eligible(text)
 }
 
+/// Static subset for threaded WYSIWYG stories. Each linked frame must stay in the simple geometry
+/// envelope: one column, unrotated, fixed size, no negative hanging indent, and every linked frame
+/// must exist. Story text is the head frame's raw text; continuation payload text is ignored by
+/// the story engine and therefore not part of this mapping. Overflow is checked per string by the
+/// layout validation below.
+///
+/// Cross-page chains are accepted. The editor stays hosted on the story head's active page and
+/// does not auto-navigate when the caret moves into a continuation on another page; that preserves
+/// the existing threaded editor's anchor/page behavior.
+fn wysiwyg_thread_static_eligible(
+    scope: &crate::text_story::StoryScope<'_>,
+    head_id: ElementId,
+    chain: &[ElementId],
+) -> bool {
+    if chain.len() < 2 {
+        return false;
+    }
+    let Some(head_elem) = scope.element(head_id) else {
+        return false;
+    };
+    let ElementPayload::TextFrame { text, .. } = &head_elem.payload else {
+        return false;
+    };
+    if !wysiwyg_text_eligible(text) {
+        return false;
+    }
+    for id in chain {
+        let Some(elem) = scope.element(*id) else {
+            return false;
+        };
+        if !elem.rotation_deg.is_finite() || elem.rotation_deg.abs() > 0.001_f32 {
+            return false;
+        }
+        if !elem.width.is_finite()
+            || !elem.height.is_finite()
+            || elem.width <= 0.0_f32
+            || elem.height <= 0.0_f32
+        {
+            return false;
+        }
+        let ElementPayload::TextFrame {
+            columns,
+            auto_size,
+            first_line_indent_pt,
+            ..
+        } = &elem.payload
+        else {
+            return false;
+        };
+        if *columns != 1 {
+            return false;
+        }
+        if *auto_size != crate::model::TextAutoSize::Fixed {
+            return false;
+        }
+        if !first_line_indent_pt.is_finite() || *first_line_indent_pt < 0.0_f32 {
+            return false;
+        }
+    }
+    true
+}
+
 /// One raw character's place in a WYSIWYG editor row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WysiwygGlyphPlan {
@@ -10900,6 +11084,11 @@ struct WysiwygRowPlan {
 /// character). The returned rows rebuild the raw text exactly; `None` means the layout cannot be
 /// represented losslessly and the caller must fall back to the legacy editor.
 fn plan_wysiwyg_rows(text: &str, lines: &[RichLine]) -> Option<Vec<WysiwygRowPlan>> {
+    let lines: Vec<&RichLine> = lines.iter().collect();
+    plan_wysiwyg_rows_refs(text, &lines)
+}
+
+fn plan_wysiwyg_rows_refs(text: &str, lines: &[&RichLine]) -> Option<Vec<WysiwygRowPlan>> {
     let mut rows: Vec<WysiwygRowPlan> = Vec::with_capacity(lines.len());
     let mut previous_end = 0usize;
     for line in lines {
@@ -11068,12 +11257,64 @@ fn wysiwyg_layout_supported(text: &str, lines: &[RichLine], spec: &FlowFrameSpec
     plan_wysiwyg_rows(text, lines).is_some() && wysiwyg_row_geometry_supported(lines, spec)
 }
 
+/// Validate and return the effective rich lines for every frame of a threaded WYSIWYG story. The
+/// combined lines must cover the complete raw story exactly once, every frame's lines must stay
+/// inside that frame's content box, and an empty story keeps one synthetic caret-only line in its
+/// active anchor frame. Any overflow (including the last frame's overset marker) falls back.
+fn wysiwyg_thread_frame_lines(
+    text: &str,
+    specs: &[FlowFrameSpec],
+    layouts: &[RichFrameLayout],
+    anchor_index: usize,
+    base_style: &TextStyle,
+) -> Option<Vec<Vec<RichLine>>> {
+    if specs.len() != layouts.len()
+        || specs.len() < 2
+        || anchor_index >= specs.len()
+        || !wysiwyg_text_eligible(text)
+    {
+        return None;
+    }
+    if layouts.iter().any(|layout| layout.overflow) {
+        return None;
+    }
+    let mut frame_lines: Vec<Vec<RichLine>> =
+        layouts.iter().map(|layout| layout.lines.clone()).collect();
+    if text.is_empty() {
+        for (index, lines) in frame_lines.iter_mut().enumerate() {
+            if index == anchor_index {
+                *lines = vec![crate::rich_text::empty_story_line(
+                    base_style,
+                    &specs[anchor_index],
+                )?];
+            } else {
+                lines.clear();
+            }
+        }
+    }
+    for (lines, spec) in frame_lines.iter().zip(specs.iter()) {
+        if !lines.is_empty() && !wysiwyg_row_geometry_supported(lines, spec) {
+            return None;
+        }
+    }
+    let combined: Vec<RichLine> = frame_lines
+        .iter()
+        .flat_map(|lines| lines.iter().cloned())
+        .collect();
+    plan_wysiwyg_rows(text, &combined)?;
+    Some(frame_lines)
+}
+
 /// Captured inputs the WYSIWYG layouter needs to re-run the committed rich layout for whatever
 /// string egui currently holds (before or after an in-frame mutation).
 #[derive(Clone)]
 struct WysiwygEditorContext {
     /// Exact flow spec of this frame (geometry, columns, hyphenation, obstacles, ...).
     spec: FlowFrameSpec,
+    /// Full chain specs for a threaded story, in story order; empty for standalone frames.
+    chain_specs: Vec<FlowFrameSpec>,
+    /// Active caret frame index within `chain_specs`.
+    anchor_index: usize,
     /// Auto-size mode of the frame (Fixed / FitHeight / FitBoth). Fit modes re-fit width/height
     /// inside the layouter for the live string, mirroring the next auto-size pass.
     auto_size: crate::model::TextAutoSize,
@@ -11126,6 +11367,28 @@ struct WysiwygGalleyInput<'a> {
     job: egui::text::LayoutJob,
 }
 
+/// One frame's row source for a multi-frame (threaded) editor galley.
+struct WysiwygGalleyFrameInput<'a> {
+    lines: &'a [RichLine],
+    pad_left_pt: f32,
+    pad_top_pt: f32,
+    /// Screen-pixel y of this frame's content origin relative to the active anchor frame's content
+    /// origin. Frames before the anchor are negative and frames after it are positive.
+    y_offset_px: f32,
+}
+
+/// Inputs for the generalized (one or more frame) WYSIWYG galley builder.
+struct WysiwygGalleyMultiInput<'a> {
+    text: &'a str,
+    frames: &'a [WysiwygGalleyFrameInput<'a>],
+    zoom: f32,
+    valid_font_families: &'a std::collections::HashSet<String>,
+    job: egui::text::LayoutJob,
+    /// For threaded stories, keep the TextEdit's reported size/rect pinned to the active anchor
+    /// frame's content rect while rows for other frames sit outside it.
+    fixed_rect: Option<egui::Rect>,
+}
+
 /// Build an editor [`egui::Galley`] whose rows follow the rich layout's visual lines exactly.
 ///
 /// Row geometry (x/width/y/height) is the rich line box relative to the content origin; glyph
@@ -11138,25 +11401,76 @@ fn build_wysiwyg_galley(
     fonts: &egui::text::Fonts,
     input: WysiwygGalleyInput<'_>,
 ) -> Option<std::sync::Arc<egui::Galley>> {
-    if input.lines.is_empty() {
+    let WysiwygGalleyInput {
+        text,
+        lines,
+        zoom,
+        pad_left_pt,
+        pad_top_pt,
+        valid_font_families,
+        job,
+    } = input;
+    let frame = WysiwygGalleyFrameInput {
+        lines,
+        pad_left_pt,
+        pad_top_pt,
+        y_offset_px: 0.0_f32,
+    };
+    build_wysiwyg_galley_inner(
+        fonts,
+        WysiwygGalleyMultiInput {
+            text,
+            frames: std::slice::from_ref(&frame),
+            zoom,
+            valid_font_families,
+            job,
+            fixed_rect: None,
+        },
+    )
+}
+
+fn build_wysiwyg_galley_inner(
+    fonts: &egui::text::Fonts,
+    input: WysiwygGalleyMultiInput<'_>,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    let WysiwygGalleyMultiInput {
+        text,
+        frames,
+        zoom,
+        valid_font_families,
+        job,
+        fixed_rect,
+    } = input;
+    if frames.is_empty() {
         return None;
     }
     // egui's caret/selection indices are char indices into the job text; it must be the exact
     // raw string the rows were planned from.
-    if input.job.text != input.text {
+    if job.text != text {
         return None;
     }
-    let plans = plan_wysiwyg_rows(input.text, input.lines)?;
-    if plans.len() != input.lines.len() {
+    let mut all_lines: Vec<&RichLine> = Vec::new();
+    let mut row_frames: Vec<&WysiwygGalleyFrameInput<'_>> = Vec::new();
+    for frame in frames {
+        for line in frame.lines {
+            all_lines.push(line);
+            row_frames.push(frame);
+        }
+    }
+    if all_lines.is_empty() {
         return None;
     }
-    let zoom = wysiwyg_zoom(input.zoom);
-    let mut rows: Vec<egui::epaint::text::Row> = Vec::with_capacity(input.lines.len());
+    let plans = plan_wysiwyg_rows_refs(text, &all_lines)?;
+    if plans.len() != all_lines.len() {
+        return None;
+    }
+    let zoom = wysiwyg_zoom(zoom);
+    let mut rows: Vec<egui::epaint::text::Row> = Vec::with_capacity(all_lines.len());
     let mut max_right = 0.0_f32;
     let mut max_bottom = 0.0_f32;
-    for (line, plan) in input.lines.iter().zip(plans.iter()) {
-        let row_left = (line.x - input.pad_left_pt) * zoom;
-        let row_top = (line.y - input.pad_top_pt) * zoom;
+    for ((line, plan), frame) in all_lines.iter().zip(plans.iter()).zip(row_frames.iter()) {
+        let row_left = (line.x - frame.pad_left_pt) * zoom;
+        let row_top = frame.y_offset_px + (line.y - frame.pad_top_pt) * zoom;
         let row_right = row_left + line.width * zoom;
         let row_bottom = row_top + line.height * zoom;
         if !(row_left.is_finite()
@@ -11174,7 +11488,7 @@ fn build_wysiwyg_galley(
             if let WysiwygGlyphPlan::Span { span_index, .. } = glyph {
                 let span = line.spans.get(*span_index)?;
                 if span_galleys[*span_index].is_none() {
-                    let (job, _) = rich_span_layout_job(span, zoom, input.valid_font_families);
+                    let (job, _) = rich_span_layout_job(span, zoom, valid_font_families);
                     span_galleys[*span_index] = Some(fonts.layout_job(job));
                 }
             }
@@ -11214,12 +11528,12 @@ fn build_wysiwyg_galley(
                         // same distribution the rich caret mapping uses for widened whitespace.
                         let scale = target_width / natural_width;
                         (
-                            (span.x - input.pad_left_pt) * zoom + reference.pos.x * scale,
+                            (span.x - frame.pad_left_pt) * zoom + reference.pos.x * scale,
                             reference.size.x * scale,
                         )
                     } else {
                         (
-                            (span.x - input.pad_left_pt) * zoom + reference.pos.x,
+                            (span.x - frame.pad_left_pt) * zoom + reference.pos.x,
                             reference.size.x,
                         )
                     };
@@ -11271,13 +11585,15 @@ fn build_wysiwyg_galley(
         });
     }
     let galley = egui::Galley {
-        job: std::sync::Arc::new(input.job),
+        job: std::sync::Arc::new(job),
         rows,
         elided: false,
-        rect: egui::Rect::from_min_max(
-            egui::pos2(0.0_f32, 0.0_f32),
-            egui::pos2(max_right.max(0.0_f32), max_bottom.max(0.0_f32)),
-        ),
+        rect: fixed_rect.unwrap_or_else(|| {
+            egui::Rect::from_min_max(
+                egui::pos2(0.0_f32, 0.0_f32),
+                egui::pos2(max_right.max(0.0_f32), max_bottom.max(0.0_f32)),
+            )
+        }),
         mesh_bounds: egui::Rect::NOTHING,
         num_vertices: 0,
         num_indices: 0,
@@ -11304,6 +11620,9 @@ fn build_wysiwyg_editor_geometry(
     raw: &str,
     context: &WysiwygEditorContext,
 ) -> Option<WysiwygLiveGeometry> {
+    if context.chain_specs.len() > 1 {
+        return build_wysiwyg_thread_geometry(ui, raw, context);
+    }
     if !wysiwyg_text_eligible(raw) {
         return None;
     }
@@ -11394,6 +11713,111 @@ fn build_wysiwyg_editor_geometry(
     Some(WysiwygLiveGeometry {
         spec: layout_spec,
         lines,
+        galley,
+    })
+}
+
+/// Threaded live geometry: lay out every linked frame, then build one editor galley whose rows
+/// contain all frames in story order. The active anchor frame's rows sit at its content origin;
+/// rows from frames before/after it are shifted out of the visible edit clip by at least one
+/// anchor-content height. The galley's reported rect stays pinned to the anchor frame so the
+/// TextEdit does not grow to the whole story height.
+fn build_wysiwyg_thread_geometry(
+    ui: &egui::Ui,
+    raw: &str,
+    context: &WysiwygEditorContext,
+) -> Option<WysiwygLiveGeometry> {
+    if !wysiwyg_text_eligible(raw)
+        || context.chain_specs.len() < 2
+        || context.anchor_index >= context.chain_specs.len()
+    {
+        return None;
+    }
+    let anchor_index = context.anchor_index;
+    let use_runs = inline_editor_use_run_styling(raw, &context.run_indexed_text, &context.runs);
+    let styled: Vec<StyledRange> = if use_runs {
+        crate::model::resolve_text_runs(
+            raw,
+            &context.base_style,
+            &context.runs,
+            &context.character_styles,
+        )
+        .into_iter()
+        .map(|(start, end, style)| StyledRange { start, end, style })
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let measurer = EguiRichTextMeasurer {
+        ctx: ui.ctx(),
+        valid_font_families: &context.valid_font_families,
+        zoom: context.zoom,
+    };
+    let layouts = crate::rich_text::layout_rich_frames(
+        raw,
+        &context.base_style,
+        &styled,
+        &context.chain_specs,
+        &measurer,
+    );
+    let frame_lines = wysiwyg_thread_frame_lines(
+        raw,
+        &context.chain_specs,
+        &layouts,
+        anchor_index,
+        &context.base_style,
+    )?;
+    let anchor_spec = context.chain_specs.get(anchor_index)?.clone();
+    let anchor_lines = frame_lines.get(anchor_index)?.clone();
+    let zoom = wysiwyg_zoom(context.zoom);
+    let content_width = anchor_spec.content_width() * zoom;
+    let content_height = anchor_spec.content_height() * zoom;
+    let fixed_rect =
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(content_width, content_height));
+    let mut offsets = vec![0.0_f32; context.chain_specs.len()];
+    // Keep at least one anchor-content height between non-anchor rows and the anchor's content
+    // window, so raw native TextEdit pointer mapping cannot choose a neighboring frame's row when
+    // clicking in empty space below/above the anchor frame's lines.
+    let gap = content_height;
+    let mut y = 0.0_f32;
+    for index in (0..anchor_index).rev() {
+        y -= context.chain_specs[index].height.max(0.0_f32) * zoom + gap;
+        offsets[index] = y;
+    }
+    let mut y = 0.0_f32;
+    for (index, offset) in offsets.iter_mut().enumerate().skip(anchor_index + 1) {
+        y += context.chain_specs[index - 1].height.max(0.0_f32) * zoom + gap;
+        *offset = y;
+    }
+    let galley_frames: Vec<WysiwygGalleyFrameInput<'_>> = context
+        .chain_specs
+        .iter()
+        .zip(frame_lines.iter())
+        .enumerate()
+        .map(|(index, (spec, lines))| WysiwygGalleyFrameInput {
+            lines,
+            pad_left_pt: spec.padding()[3],
+            pad_top_pt: spec.padding()[0],
+            y_offset_px: offsets[index],
+        })
+        .collect();
+    let job = wysiwyg_galley_job(raw, &context.legacy_context.base_font_id);
+    let galley = ui.fonts(|fonts| {
+        build_wysiwyg_galley_inner(
+            fonts,
+            WysiwygGalleyMultiInput {
+                text: raw,
+                frames: &galley_frames,
+                zoom: context.zoom,
+                valid_font_families: &context.valid_font_families,
+                job,
+                fixed_rect: Some(fixed_rect),
+            },
+        )
+    })?;
+    Some(WysiwygLiveGeometry {
+        spec: anchor_spec,
+        lines: anchor_lines,
         galley,
     })
 }
@@ -14625,6 +15049,8 @@ mod tests {
     ) -> WysiwygEditorContext {
         WysiwygEditorContext {
             spec,
+            chain_specs: Vec::new(),
+            anchor_index: 0,
             auto_size,
             base_style: base_style.clone(),
             runs: Vec::new(),
@@ -14634,6 +15060,60 @@ mod tests {
             run_indexed_text: run_indexed_text.to_string(),
             legacy_context: inline_editor_test_context(base_style, Vec::new(), Vec::new(), &[]),
         }
+    }
+
+    fn link_wysiwyg_test_frames(prev: &mut LayoutElement, next: &mut LayoutElement) {
+        let (prev_id, next_id) = (prev.id, next.id);
+        if let ElementPayload::TextFrame { flow_next, .. } = &mut prev.payload {
+            *flow_next = Some(next_id);
+        }
+        if let ElementPayload::TextFrame { flow_prev, .. } = &mut next.payload {
+            *flow_prev = Some(prev_id);
+        }
+    }
+
+    fn wysiwyg_test_two_frame_thread(head_text: &str) -> (PublisherDocument, TextStyle) {
+        let style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut head = wysiwyg_test_frame(1, head_text, 180.0, 40.0, style.clone(), [4.0; 4]);
+        let mut continuation = wysiwyg_test_frame(2, "", 180.0, 80.0, style.clone(), [4.0; 4]);
+        head.x = 50.0;
+        head.y = 50.0;
+        continuation.x = 260.0;
+        continuation.y = 50.0;
+        link_wysiwyg_test_frames(&mut head, &mut continuation);
+        (wysiwyg_test_doc(vec![head, continuation], vec![]), style)
+    }
+
+    const WYSIWYG_THREAD_TEXT: &str = "alpha beta gamma delta epsilon zeta eta theta iota kappa \
+        lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+
+    fn wysiwyg_test_thread_context(
+        specs: Vec<FlowFrameSpec>,
+        anchor_index: usize,
+        base_style: TextStyle,
+        run_indexed_text: &str,
+    ) -> WysiwygEditorContext {
+        let mut context = wysiwyg_test_context(
+            specs[anchor_index].clone(),
+            crate::model::TextAutoSize::Fixed,
+            base_style,
+            run_indexed_text,
+        );
+        context.chain_specs = specs;
+        context.anchor_index = anchor_index;
+        context
+    }
+
+    fn wysiwyg_test_thread_eligible_after(mutate: &dyn Fn(&mut PublisherDocument)) -> bool {
+        let (mut doc, _) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        mutate(&mut doc);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head, chain) = scope.chain(1);
+        head == 1 && chain.len() >= 2 && wysiwyg_thread_static_eligible(&scope, head, &chain)
     }
 
     fn wysiwyg_test_autosize(ctx: &egui::Context, doc: &mut PublisherDocument) -> usize {
@@ -14679,7 +15159,7 @@ mod tests {
         );
         assert!(
             !wysiwyg_editor_static_eligible(&frame(), 2, true),
-            "threaded stories must stay on the legacy editor"
+            "the standalone eligibility helper must stay scoped to one frame; threads use the chain check"
         );
 
         // Rich-only features the row mapping covers remain eligible.
@@ -15614,6 +16094,8 @@ mod tests {
         let target_row = 1usize;
         let context = WysiwygEditorContext {
             spec: spec.clone(),
+            chain_specs: Vec::new(),
+            anchor_index: 0,
             auto_size: crate::model::TextAutoSize::Fixed,
             base_style: base_style.clone(),
             runs: Vec::new(),
@@ -16255,6 +16737,8 @@ mod tests {
         };
         let context = WysiwygEditorContext {
             spec: spec.clone(),
+            chain_specs: Vec::new(),
+            anchor_index: 0,
             auto_size: crate::model::TextAutoSize::Fixed,
             base_style: line_style.clone(),
             runs: Vec::new(),
@@ -17919,6 +18403,38 @@ mod tests {
             Self::create(columns, false)
         }
 
+        fn from_doc(doc: crate::model::PublisherDocument, accesskit: bool) -> Self {
+            let ctx = egui::Context::default();
+            if accesskit {
+                ctx.enable_accesskit();
+            }
+            let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+            app.show_recovery_prompt = false;
+            app.tabs[0].doc = doc.clone();
+            app.doc = doc;
+            app.first_frame_fit = true;
+            let mut harness = Self {
+                ctx,
+                app,
+                screen_rect: egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1000.0),
+                ),
+                time: 0.0,
+            };
+            for _ in 0..5 {
+                if !harness.app.first_frame_fit {
+                    break;
+                }
+                harness.run(Vec::new());
+            }
+            assert!(
+                !harness.app.first_frame_fit,
+                "viewport must settle before clicking"
+            );
+            harness
+        }
+
         fn create(columns: usize, accesskit: bool) -> Self {
             let ctx = egui::Context::default();
             if accesskit {
@@ -18007,9 +18523,13 @@ mod tests {
         }
 
         fn text_frame_click_point(&self) -> egui::Pos2 {
+            self.frame_click_point(1)
+        }
+
+        fn frame_click_point(&self, id: ElementId) -> egui::Pos2 {
             let elem = self.app.doc.pages[self.app.doc.active_page_idx]
                 .elements
-                .get(&1)
+                .get(&id)
                 .expect("text frame");
             let crate::model::ElementPayload::TextFrame {
                 columns,
@@ -18138,6 +18658,471 @@ mod tests {
     }
 
     #[test]
+    fn real_app_threaded_editing_accepts_clicks_in_head_and_continuation() {
+        for anchor_id in [1, 2] {
+            let (doc, _style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+            let mut harness = RealAppHarness::from_doc(doc, true);
+            let target = harness.frame_click_point(anchor_id);
+            harness.run(vec![egui::Event::PointerMoved(target)]);
+            harness.run(primary_click_events(target));
+            harness.run(Vec::new());
+            assert_eq!(
+                harness.app.editing_text_id,
+                Some(1),
+                "threaded editing must target the story head"
+            );
+            assert_eq!(
+                harness.app.text_edit_frame_id,
+                Some(anchor_id),
+                "the clicked frame must host the inline editor"
+            );
+            harness.run(vec![egui::Event::Text("Q".to_string())]);
+            assert!(
+                harness.text().contains('Q'),
+                "typing must reach the editor when anchored in frame {anchor_id}"
+            );
+            assert_eq!(harness.app.editing_text_id, Some(1));
+        }
+    }
+
+    #[test]
+    fn real_app_threaded_typing_redistributes_rows_and_follows_the_caret_frame() {
+        let style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut head = wysiwyg_test_frame(1, "", 180.0, 80.0, style.clone(), [4.0; 4]);
+        let mut continuation = wysiwyg_test_frame(2, "", 180.0, 200.0, style.clone(), [4.0; 4]);
+        head.x = 50.0;
+        head.y = 50.0;
+        continuation.x = 260.0;
+        continuation.y = 50.0;
+        link_wysiwyg_test_frames(&mut head, &mut continuation);
+        let doc = wysiwyg_test_doc(vec![head, continuation], vec![]);
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let target = harness.frame_click_point(1);
+        harness.run(vec![egui::Event::PointerMoved(target)]);
+        harness.run(primary_click_events(target));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+
+        let typed = "x".repeat(180);
+        harness.run(vec![egui::Event::Text(typed.clone())]);
+        assert_eq!(
+            harness.text(),
+            typed,
+            "typing must edit the story head even when rows span multiple frames"
+        );
+        // The caret is now beyond the head frame's capacity. Resolving the next frame moves the
+        // editor anchor to the continuation while preserving the single story edit session.
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(
+            harness.app.text_edit_frame_id,
+            Some(2),
+            "the editor must follow the caret into the continuation frame"
+        );
+        harness.run(vec![egui::Event::Text("Z".to_string())]);
+        assert!(
+            harness.text().ends_with('Z'),
+            "typing must keep working after the anchor switches frames"
+        );
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(2));
+        // The active page did not change; anchor following stays on the head's page for same-page
+        // threads.
+        assert_eq!(harness.app.doc.active_page_idx, 0);
+    }
+
+    #[test]
+    fn real_app_thread_continuation_double_click_survives_context_strip_layout_shift() {
+        let (doc, _style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let screen_target = {
+            let frame = &harness.app.doc.pages[0].elements[&2];
+            harness
+                .app
+                .viewport
+                .doc_to_screen(egui::pos2(frame.x + frame.width * 0.5, frame.y + 12.0))
+        };
+        let expected_doc = harness.app.viewport.screen_to_doc(screen_target);
+        harness.run(vec![egui::Event::PointerMoved(screen_target)]);
+        harness.run(primary_click_events(screen_target));
+        let origin_after_first_click = harness.app.viewport.canvas_origin;
+        harness.run(primary_click_events(screen_target));
+        let origin_after_second_click = harness.app.viewport.canvas_origin;
+        harness.run(Vec::new());
+        assert_ne!(
+            origin_after_first_click, origin_after_second_click,
+            "fixture must exercise a context-strip height change after the first click"
+        );
+        assert_eq!(
+            harness.app.editing_text_id,
+            Some(1),
+            "the second click of the double-click must not end the edit"
+        );
+        assert_eq!(harness.app.text_edit_frame_id, Some(2));
+        assert!(harness.ctx.wants_keyboard_input());
+        let mapped_after = harness.app.viewport.screen_to_doc(screen_target);
+        assert!(
+            (mapped_after - expected_doc).length() < 0.01_f32,
+            "the document under the pointer must stay fixed across the layout change"
+        );
+        harness.run(vec![egui::Event::Text("w".to_string())]);
+        assert!(
+            harness.text().contains('w'),
+            "typing must reach the continuation editor after the layout change"
+        );
+        assert_eq!(harness.app.editing_text_id, Some(1));
+    }
+
+    #[test]
+    fn wysiwyg_thread_geometry_refits_rows_when_the_string_changes() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let (doc, style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("thread chain layout");
+        let long_context = wysiwyg_test_thread_context(
+            chain_layout.specs.clone(),
+            0,
+            style.clone(),
+            WYSIWYG_THREAD_TEXT,
+        );
+        let short_text = "alpha beta";
+        let short_context =
+            wysiwyg_test_thread_context(chain_layout.specs.clone(), 0, style.clone(), short_text);
+        let mut short_geometry = None;
+        let mut long_geometry = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                short_geometry = build_wysiwyg_editor_geometry(ui, short_text, &short_context);
+                long_geometry =
+                    build_wysiwyg_editor_geometry(ui, WYSIWYG_THREAD_TEXT, &long_context);
+            });
+        });
+        let short_geometry = short_geometry.expect("short live geometry");
+        let long_geometry = long_geometry.expect("long live geometry");
+        assert_eq!(short_geometry.galley.job.text, short_text);
+        assert_eq!(long_geometry.galley.job.text, WYSIWYG_THREAD_TEXT);
+        assert!(
+            short_geometry.galley.rows.len() < long_geometry.galley.rows.len(),
+            "typing must change how rows are distributed across the chain"
+        );
+        let head_content_height = chain_layout.specs[0].content_height();
+        assert!(short_geometry
+            .galley
+            .rows
+            .iter()
+            .all(|row| row.rect.min.y < head_content_height));
+        assert!(long_geometry
+            .galley
+            .rows
+            .iter()
+            .any(|row| row.rect.min.y >= head_content_height));
+    }
+
+    #[test]
+    fn wysiwyg_thread_empty_story_and_empty_continuation_keep_caret_rows() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let families = std::collections::HashSet::new();
+
+        let (doc, style) = wysiwyg_test_two_frame_thread("");
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("empty thread layout");
+        assert!(chain_layout
+            .layouts
+            .iter()
+            .all(|layout| layout.lines.is_empty() && !layout.overflow));
+        let frame_lines =
+            wysiwyg_thread_frame_lines("", &chain_layout.specs, &chain_layout.layouts, 0, &style)
+                .expect("empty thread must still map a caret row");
+        assert_eq!(frame_lines[0].len(), 1);
+        assert!(frame_lines[0][0].spans.is_empty());
+        assert!(frame_lines[1].is_empty());
+        let plan =
+            build_wysiwyg_thread_plan(&scope, 1, 1, 0, &measurer).expect("empty thread plan");
+        assert_eq!(plan.underlay.lines, frame_lines[0]);
+        assert_eq!(plan.underlay.frame_index, 0);
+
+        let context = wysiwyg_test_thread_context(chain_layout.specs, 0, style.clone(), "");
+        let mut geometry = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                geometry = build_wysiwyg_editor_geometry(ui, "", &context);
+            });
+        });
+        let geometry = geometry.expect("empty thread live geometry");
+        assert_eq!(geometry.galley.rows.len(), 1);
+        assert_eq!(geometry.galley.job.text, "");
+        assert_eq!(geometry.lines, frame_lines[0]);
+
+        // A continuation frame may legitimately hold no rows while all text still fits in the head.
+        let short_text = "alpha beta";
+        let (short_doc, short_style) = wysiwyg_test_two_frame_thread(short_text);
+        let short_scope = crate::text_story::StoryScope::new(&short_doc);
+        let short_layout = short_scope
+            .layout_chain(0, 1, &measurer)
+            .expect("short thread layout");
+        assert!(!short_layout.layouts[0].lines.is_empty());
+        assert!(short_layout.layouts[1].lines.is_empty());
+        assert!(short_layout.layouts.iter().all(|layout| !layout.overflow));
+        let short_lines = wysiwyg_thread_frame_lines(
+            short_text,
+            &short_layout.specs,
+            &short_layout.layouts,
+            0,
+            &short_style,
+        )
+        .expect("short thread mapping");
+        assert!(!short_lines[0].is_empty());
+        assert!(short_lines[1].is_empty());
+        let short_plan =
+            build_wysiwyg_thread_plan(&short_scope, 1, 1, 0, &measurer).expect("short thread plan");
+        assert_eq!(short_plan.underlay.lines, short_lines[0]);
+    }
+
+    #[test]
+    fn wysiwyg_thread_static_eligibility_is_narrow() {
+        assert!(wysiwyg_test_thread_eligible_after(&|_| {}));
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                if let ElementPayload::TextFrame { columns, .. } = &mut doc.pages[0]
+                    .elements
+                    .get_mut(&2)
+                    .expect("continuation")
+                    .payload
+                {
+                    *columns = 2;
+                }
+            }),
+            "threaded multi-column remains fallback"
+        );
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                doc.pages[0]
+                    .elements
+                    .get_mut(&2)
+                    .expect("continuation")
+                    .rotation_deg = 15.0;
+            }),
+            "rotated thread frames remain fallback"
+        );
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                if let ElementPayload::TextFrame { auto_size, .. } = &mut doc.pages[0]
+                    .elements
+                    .get_mut(&2)
+                    .expect("continuation")
+                    .payload
+                {
+                    *auto_size = crate::model::TextAutoSize::FitHeight;
+                }
+            }),
+            "threaded auto-size remains fallback"
+        );
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                if let ElementPayload::TextFrame {
+                    first_line_indent_pt,
+                    ..
+                } = &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+                {
+                    *first_line_indent_pt = -4.0;
+                }
+            }),
+            "negative hanging indent remains fallback"
+        );
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                if let ElementPayload::TextFrame { text, .. } =
+                    &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+                {
+                    *text = "Page {#page}".to_string();
+                }
+            }),
+            "token stories remain fallback"
+        );
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                if let ElementPayload::TextFrame { text, .. } =
+                    &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+                {
+                    *text = "tab\there".to_string();
+                }
+            }),
+            "tab stories remain fallback"
+        );
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                if let ElementPayload::TextFrame { text, .. } =
+                    &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+                {
+                    *text = "Add a heading".to_string();
+                }
+            }),
+            "placeholder hints remain fallback"
+        );
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                doc.pages[0]
+                    .elements
+                    .get_mut(&2)
+                    .expect("continuation")
+                    .width = 0.0;
+            }),
+            "zero-width thread frames remain fallback"
+        );
+
+        // Cross-page chains are still eligible: page following is explicitly not automatic, so
+        // the active-page anchor behavior is preserved rather than changed by the WYSIWYG path.
+        let (mut doc, _) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let continuation = doc.pages[0].elements.remove(&2).expect("continuation");
+        doc.pages
+            .push(crate::model::DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1].elements.insert(2, continuation);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head, chain) = scope.chain(1);
+        assert_eq!(head, 1);
+        assert_eq!(chain, vec![1, 2]);
+        assert!(wysiwyg_thread_static_eligible(&scope, 1, &chain));
+    }
+
+    #[test]
+    fn wysiwyg_thread_overflow_falls_back_to_the_legacy_editor() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let (mut doc, style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        doc.pages[0]
+            .elements
+            .get_mut(&2)
+            .expect("continuation")
+            .height = 10.0;
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head, chain) = scope.chain(1);
+        assert_eq!(head, 1);
+        assert!(wysiwyg_thread_static_eligible(&scope, head, &chain));
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("overflow thread layout");
+        assert!(
+            chain_layout.layouts.iter().any(|layout| layout.overflow),
+            "the test story must overflow the tiny continuation"
+        );
+        assert!(wysiwyg_thread_frame_lines(
+            WYSIWYG_THREAD_TEXT,
+            &chain_layout.specs,
+            &chain_layout.layouts,
+            0,
+            &style,
+        )
+        .is_none());
+        assert!(build_wysiwyg_thread_plan(&scope, 1, 1, 0, &measurer).is_none());
+    }
+
+    #[test]
+    fn real_app_cross_page_thread_typing_stays_on_the_active_page() {
+        let style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut head = wysiwyg_test_frame(1, "", 180.0, 80.0, style.clone(), [4.0; 4]);
+        let mut continuation = wysiwyg_test_frame(2, "", 180.0, 200.0, style.clone(), [4.0; 4]);
+        head.x = 50.0;
+        head.y = 50.0;
+        continuation.x = 50.0;
+        continuation.y = 50.0;
+        link_wysiwyg_test_frames(&mut head, &mut continuation);
+        let mut doc = wysiwyg_test_doc(vec![head, continuation], vec![]);
+        let continuation = doc.pages[0].elements.remove(&2).expect("continuation");
+        doc.pages
+            .push(crate::model::DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1].elements.insert(2, continuation);
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let target = harness.frame_click_point(1);
+        harness.run(vec![egui::Event::PointerMoved(target)]);
+        harness.run(primary_click_events(target));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+
+        let typed = "y".repeat(180);
+        harness.run(vec![egui::Event::Text(typed.clone())]);
+        assert_eq!(harness.text(), typed);
+        harness.run(Vec::new());
+        assert_eq!(
+            harness.app.doc.active_page_idx, 0,
+            "typing into an off-page continuation must not navigate away from the head page"
+        );
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        // Confirm the story really did spill onto page 2; the editor staying on page 1 is the
+        // existing cross-page anchor behavior, not a missing layout row.
+        let scope = crate::text_story::StoryScope::new(&harness.app.doc);
+        let measurer = EguiRichTextMeasurer {
+            ctx: &harness.ctx,
+            valid_font_families: &harness.app.valid_font_families,
+            zoom: harness.app.viewport.zoom,
+        };
+        let continuation_layout = scope
+            .layout_frame(harness.app.doc.active_page_idx, 2, &measurer)
+            .expect("off-page continuation layout");
+        assert!(
+            !continuation_layout.lines.is_empty(),
+            "the typed story must flow onto the continuation page"
+        );
+    }
+
+    #[test]
+    fn real_app_clicking_an_off_page_continuation_edits_on_the_head_page() {
+        let (mut doc, _style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let continuation = doc.pages[0].elements.remove(&2).expect("continuation");
+        doc.pages
+            .push(crate::model::DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1].elements.insert(2, continuation);
+        doc.active_page_idx = 1;
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let target = harness.frame_click_point(2);
+        harness.run(vec![egui::Event::PointerMoved(target)]);
+        harness.run(primary_click_events(target));
+        harness.run(Vec::new());
+        assert_eq!(
+            harness.app.doc.active_page_idx, 0,
+            "editing a cross-page continuation must open on the story head's page"
+        );
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        harness.run(vec![egui::Event::Text("Q".to_string())]);
+        assert!(harness.text().contains('Q'));
+        assert_eq!(harness.app.editing_text_id, Some(1));
+    }
+
+    #[test]
     fn property_commit_does_not_cancel_a_just_started_text_edit() {
         let ctx = egui::Context::default();
         let mut app = OxidePublisherApp::new_with_ctx(&ctx);
@@ -18152,5 +19137,384 @@ mod tests {
         app.just_started_text_edit = false;
         app.clear_editing_text_for_property_change();
         assert_eq!(app.editing_text_id, None);
+    }
+
+    #[test]
+    fn wysiwyg_thread_rows_cover_the_story_across_frames() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let (doc, style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head, chain) = scope.chain(1);
+        assert_eq!(head, 1);
+        assert_eq!(chain, vec![1, 2]);
+        assert!(wysiwyg_thread_static_eligible(&scope, 1, &chain));
+
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("thread chain layout");
+        assert_eq!(chain_layout.chain, chain);
+        assert_eq!(chain_layout.specs.len(), 2);
+        assert_eq!(chain_layout.layouts.len(), 2);
+        assert!(
+            chain_layout.layouts.iter().all(|layout| !layout.overflow),
+            "the test story must fit completely for the WYSIWYG path"
+        );
+        assert!(!chain_layout.layouts[0].lines.is_empty());
+        assert!(
+            !chain_layout.layouts[1].lines.is_empty(),
+            "the test story must spill into the continuation frame"
+        );
+
+        let frame_lines = wysiwyg_thread_frame_lines(
+            WYSIWYG_THREAD_TEXT,
+            &chain_layout.specs,
+            &chain_layout.layouts,
+            0,
+            &style,
+        )
+        .expect("thread rows must map losslessly");
+        let combined: Vec<RichLine> = frame_lines
+            .iter()
+            .flat_map(|lines| lines.iter().cloned())
+            .collect();
+        let plans = plan_wysiwyg_rows(WYSIWYG_THREAD_TEXT, &combined).expect("row plan");
+        assert_eq!(plans_rebuild_text(&plans), WYSIWYG_THREAD_TEXT);
+        assert_eq!(plans.len(), frame_lines.iter().map(Vec::len).sum::<usize>());
+
+        // Every raw code point appears exactly once: hidden glyphs cover dropped whitespace/soft
+        // hyphens, painted glyphs cover visible characters, and implicit row newlines cover the
+        // paragraph breaks. Synthetic hyphenation glyphs are not raw characters and are not in
+        // `glyphs`.
+        let glyphs: usize = plans.iter().map(|plan| plan.glyphs.len()).sum();
+        let newlines: usize = plans.iter().filter(|plan| plan.ends_with_newline).count();
+        assert_eq!(glyphs + newlines, WYSIWYG_THREAD_TEXT.chars().count());
+    }
+
+    #[test]
+    fn wysiwyg_thread_plan_selects_anchor_underlay_and_all_chain_specs() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let (doc, style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("thread chain layout");
+        let frame_lines = wysiwyg_thread_frame_lines(
+            WYSIWYG_THREAD_TEXT,
+            &chain_layout.specs,
+            &chain_layout.layouts,
+            0,
+            &style,
+        )
+        .expect("thread rows");
+
+        let head_plan = build_wysiwyg_thread_plan(&scope, 1, 1, 0, &measurer)
+            .expect("head-anchored thread plan");
+        assert_eq!(head_plan.chain_specs, chain_layout.specs);
+        assert_eq!(head_plan.anchor_index, 0);
+        assert_eq!(head_plan.spec, chain_layout.specs[0]);
+        assert_eq!(head_plan.underlay.frame_index, 0);
+        assert_eq!(head_plan.underlay.lines, frame_lines[0]);
+        assert_eq!(head_plan.raw_text, WYSIWYG_THREAD_TEXT);
+
+        let continuation_plan = build_wysiwyg_thread_plan(&scope, 1, 2, 0, &measurer)
+            .expect("continuation-anchored thread plan");
+        assert_eq!(continuation_plan.chain_specs, chain_layout.specs);
+        assert_eq!(continuation_plan.anchor_index, 1);
+        assert_eq!(continuation_plan.spec, chain_layout.specs[1]);
+        assert_eq!(continuation_plan.underlay.frame_index, 1);
+        assert_eq!(continuation_plan.underlay.lines, frame_lines[1]);
+        assert!(continuation_plan.underlay.is_continuation);
+    }
+
+    #[test]
+    fn wysiwyg_thread_rows_cover_a_three_frame_chain_and_middle_anchor() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let text = format!("{WYSIWYG_THREAD_TEXT} {WYSIWYG_THREAD_TEXT}");
+        let mut head = wysiwyg_test_frame(1, &text, 180.0, 40.0, style.clone(), [4.0; 4]);
+        let mut middle = wysiwyg_test_frame(2, "", 180.0, 40.0, style.clone(), [4.0; 4]);
+        let mut tail = wysiwyg_test_frame(3, "", 180.0, 80.0, style.clone(), [4.0; 4]);
+        head.x = 50.0;
+        head.y = 50.0;
+        middle.x = 260.0;
+        middle.y = 50.0;
+        tail.x = 470.0;
+        tail.y = 50.0;
+        link_wysiwyg_test_frames(&mut head, &mut middle);
+        link_wysiwyg_test_frames(&mut middle, &mut tail);
+        let doc = wysiwyg_test_doc(vec![head, middle, tail], vec![]);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head_id, chain) = scope.chain(1);
+        assert_eq!(head_id, 1);
+        assert_eq!(chain, vec![1, 2, 3]);
+        assert!(wysiwyg_thread_static_eligible(&scope, 1, &chain));
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("three-frame thread layout");
+        assert_eq!(chain_layout.specs.len(), 3);
+        assert!(chain_layout.layouts.iter().all(|layout| !layout.overflow));
+        assert!(
+            chain_layout
+                .layouts
+                .iter()
+                .all(|layout| !layout.lines.is_empty()),
+            "the test story must use all three frames"
+        );
+        let frame_lines = wysiwyg_thread_frame_lines(
+            &text,
+            &chain_layout.specs,
+            &chain_layout.layouts,
+            1,
+            &style,
+        )
+        .expect("three-frame row mapping");
+        let combined: Vec<RichLine> = frame_lines
+            .iter()
+            .flat_map(|lines| lines.iter().cloned())
+            .collect();
+        let plans = plan_wysiwyg_rows(&text, &combined).expect("three-frame row plan");
+        assert_eq!(plans_rebuild_text(&plans), text);
+        let glyphs: usize = plans.iter().map(|plan| plan.glyphs.len()).sum();
+        let newlines: usize = plans.iter().filter(|plan| plan.ends_with_newline).count();
+        assert_eq!(glyphs + newlines, text.chars().count());
+
+        let middle_plan = build_wysiwyg_thread_plan(&scope, 1, 2, 0, &measurer)
+            .expect("middle-anchored thread plan");
+        assert_eq!(middle_plan.chain_specs.len(), 3);
+        assert_eq!(middle_plan.anchor_index, 1);
+        assert_eq!(middle_plan.spec, chain_layout.specs[1]);
+        assert_eq!(middle_plan.underlay.frame_index, 1);
+        assert_eq!(middle_plan.underlay.lines, frame_lines[1]);
+    }
+
+    #[test]
+    fn wysiwyg_thread_mapping_preserves_per_frame_rich_features() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let rich_text =
+            "alpha beta gamma delta\nepsilon zeta eta theta iota kappa lambda mu nu xi \
+            omicron pi rho sigma tau";
+        let (mut doc, mut style) = wysiwyg_test_two_frame_thread(rich_text);
+        style.align = HorizontalAlign::Justified;
+        style.space_after_pt = 6.0;
+        doc.character_styles
+            .push(crate::model::DocumentCharacterStyle {
+                id: 1,
+                name: "Accent".to_string(),
+                overrides: crate::model::CharacterStyleOverrides {
+                    color: Some([200, 0, 0, 255]),
+                    underline: Some(true),
+                    ..Default::default()
+                },
+            });
+        if let ElementPayload::TextFrame {
+            style: head_style,
+            runs,
+            hyphenate,
+            first_line_indent_pt,
+            ..
+        } = &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+        {
+            *head_style = style.clone();
+            runs.push(crate::model::TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            });
+            *hyphenate = true;
+            *first_line_indent_pt = 5.0;
+        }
+        if let ElementPayload::TextFrame {
+            style: continuation_style,
+            hyphenate,
+            vertical_align,
+            ..
+        } = &mut doc.pages[0]
+            .elements
+            .get_mut(&2)
+            .expect("continuation")
+            .payload
+        {
+            *continuation_style = style.clone();
+            *hyphenate = true;
+            *vertical_align = VerticalAlign::Center;
+        }
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head, chain) = scope.chain(1);
+        assert_eq!(head, 1);
+        assert!(wysiwyg_thread_static_eligible(&scope, head, &chain));
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("feature-rich thread layout");
+        assert!(
+            chain_layout.layouts.iter().all(|layout| !layout.overflow),
+            "the feature-rich test story must fit completely"
+        );
+        assert!(!chain_layout.layouts[0].lines.is_empty());
+        assert!(!chain_layout.layouts[1].lines.is_empty());
+        let frame_lines = wysiwyg_thread_frame_lines(
+            rich_text,
+            &chain_layout.specs,
+            &chain_layout.layouts,
+            0,
+            &style,
+        )
+        .expect("feature-rich thread rows");
+        let combined: Vec<RichLine> = frame_lines
+            .iter()
+            .flat_map(|lines| lines.iter().cloned())
+            .collect();
+        let plans = plan_wysiwyg_rows(rich_text, &combined).expect("feature-rich row plan");
+        assert_eq!(plans_rebuild_text(&plans), rich_text);
+        assert!(plans
+            .iter()
+            .flat_map(|plan| plan.glyphs.iter())
+            .any(|glyph| matches!(glyph, WysiwygGlyphPlan::Span { .. })));
+    }
+
+    #[test]
+    fn wysiwyg_thread_geometry_keeps_only_the_anchor_frame_visible() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let (doc, style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("thread chain layout");
+        let frame_lines = wysiwyg_thread_frame_lines(
+            WYSIWYG_THREAD_TEXT,
+            &chain_layout.specs,
+            &chain_layout.layouts,
+            0,
+            &style,
+        )
+        .expect("thread rows");
+        let head_len = frame_lines[0].len();
+        let continuation_len = frame_lines[1].len();
+        let head_context = wysiwyg_test_thread_context(
+            chain_layout.specs.clone(),
+            0,
+            style.clone(),
+            WYSIWYG_THREAD_TEXT,
+        );
+        let continuation_context = wysiwyg_test_thread_context(
+            chain_layout.specs.clone(),
+            1,
+            style.clone(),
+            WYSIWYG_THREAD_TEXT,
+        );
+        let mut head_geometry = None;
+        let mut continuation_geometry = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                head_geometry =
+                    build_wysiwyg_editor_geometry(ui, WYSIWYG_THREAD_TEXT, &head_context);
+                continuation_geometry =
+                    build_wysiwyg_editor_geometry(ui, WYSIWYG_THREAD_TEXT, &continuation_context);
+            });
+        });
+
+        let head_geometry = head_geometry.expect("head-anchored geometry");
+        assert_eq!(head_geometry.spec, chain_layout.specs[0]);
+        assert_eq!(head_geometry.lines, frame_lines[0]);
+        assert_eq!(head_geometry.galley.rows.len(), head_len + continuation_len);
+        let head_rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                chain_layout.specs[0].content_width(),
+                chain_layout.specs[0].content_height(),
+            ),
+        );
+        assert_eq!(head_geometry.galley.rect, head_rect);
+        let head_content_height = chain_layout.specs[0].content_height();
+        for row in head_geometry.galley.rows.iter().take(head_len) {
+            assert!(row.rect.min.y >= -0.01_f32);
+            assert!(row.rect.max.y <= head_content_height + 0.01_f32);
+        }
+        for row in head_geometry.galley.rows.iter().skip(head_len) {
+            assert!(
+                row.rect.min.y >= head_content_height - 0.01_f32,
+                "non-anchor continuation rows must sit outside the visible anchor clip"
+            );
+        }
+        let head_chars: usize = head_geometry
+            .galley
+            .rows
+            .iter()
+            .take(head_len)
+            .map(|row| row.char_count_including_newline())
+            .sum();
+        let empty_area_click = head_geometry.galley.cursor_from_pos(egui::vec2(
+            chain_layout.specs[0].content_width() * 0.5_f32,
+            (head_content_height - 1.0_f32).max(0.0_f32),
+        ));
+        assert!(
+            empty_area_click.ccursor.index <= head_chars,
+            "clicking the empty lower area of the anchor frame must not jump into a later frame"
+        );
+
+        let continuation_geometry = continuation_geometry.expect("continuation-anchored geometry");
+        assert_eq!(continuation_geometry.spec, chain_layout.specs[1]);
+        assert_eq!(continuation_geometry.lines, frame_lines[1]);
+        assert_eq!(
+            continuation_geometry.galley.rows.len(),
+            head_len + continuation_len
+        );
+        let continuation_rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                chain_layout.specs[1].content_width(),
+                chain_layout.specs[1].content_height(),
+            ),
+        );
+        assert_eq!(continuation_geometry.galley.rect, continuation_rect);
+        let continuation_content_height = chain_layout.specs[1].content_height();
+        for row in continuation_geometry.galley.rows.iter().take(head_len) {
+            assert!(
+                row.rect.max.y <= 0.01_f32,
+                "frames before the anchor must sit above the visible anchor clip"
+            );
+        }
+        for row in continuation_geometry.galley.rows.iter().skip(head_len) {
+            assert!(row.rect.min.y >= -0.01_f32);
+            assert!(row.rect.max.y <= continuation_content_height + 0.01_f32);
+        }
     }
 }

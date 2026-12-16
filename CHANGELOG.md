@@ -1,5 +1,64 @@
 # Changelog
 
+## [1.30.0] — WYSIWYG editor: threaded stories and canvas pan stability (2026-12-16)
+
+Fifth WYSIWYG increment. No new deps/DLLs/schema; fallback behavior for unsupported cases remains.
+
+### Threaded WYSIWYG
+- Threaded stories are now supported when every frame is a single-column, unrotated, Fixed-size
+  TextFrame with non-negative first-line indent, finite positive geometry, no tokens/tabs/
+  placeholders and all rich lines fit their content boxes. Chains of 2+ frames, empty continuation
+  frames, runs, justification, hyphenation, wrap obstacles, paragraph spacing and vertical
+  alignment work when mapping is lossless.
+- All chain frames are laid out once (`StoryScope::layout_chain`); combined rows are validated
+  against the complete raw story so each code point is represented exactly once. One custom galley
+  contains rows from every frame in chain order; only the active anchor frame's rich lines are
+  painted under the editor (other frames remain normally rendered); before/after rows are offset
+  outside the edit clip with an anchor-content-height gap. Anchor follows the caret on the same
+  page; same-page typing that spills into a continuation moves the anchor and continues. Cross-page
+  chains retain existing policy (typing does not auto-navigate pages; opening a later-page
+  continuation edits the head on its page). Underlay/caret use committed rich layout.
+- Fallback remains for threaded multi-column, FitHeight/FitBoth, rotated frames, tokens/tabs/
+  placeholders, negative hanging indent, zero/non-finite/unsafe geometry, per-string overflow/
+  overset, empty frames with obstacles/unusable width, and mapping/geometry validation failures.
+  Non-head continuation payload text is ignored by the story engine and not validated.
+
+### Canvas pan stability (live-found root cause)
+- Live testing found continuation double-click editing could start but lose focus/typing: a
+  selection/edit-state change altered the top context strip height, moving the canvas origin 32 px
+  on the next frame; the second click then mapped above the continuation and ended the edit.
+  `render_pasteboard` now compensates `viewport.pan` whenever the canvas origin moves outside
+  first-frame fit, keeping document content stationary under the pointer across strip/layout
+  changes. A real-app regression test forces the strip-height change during a continuation
+  double-click and asserts the edit survives, the caret stays in the continuation, the document
+  under the pointer is unchanged and typing lands.
+- Thread mapping/geometry/eligibility, empty anchor, live row redistribution, anchor switch,
+  cross-page typing policy and off-page continuation click behavior are covered by 14 new tests
+  (657 total). fmt/clippy clean.
+
+### Live verification
+- Opened the 3-frame `v16-demo` threaded fixture. Head single-click + typing inserted `w`/`q` in
+  the head; after Esc, double-clicking the continuation text and typing inserted `w` into the
+  continuation while the editor remained active; no crash. The page no longer moved under the
+  pointer after the selection/context strip change. A later head single-click/typing pass also
+  inserted text on the final build.
+- Installer smoke: silent install → `oxide-diag 1.30.0` → silent uninstall.
+
+### Known residuals
+- Remaining fallback: threaded multi-column, threaded FitHeight/FitBoth auto-size, rotated thread
+  frames, tokens/tabs/placeholders, negative hanging indent, unsafe/zero geometry, any overflow/
+  overset, empty frames with obstacles/unusable width, after-fit overflow and mapping validation
+  failures. No overflow scrolling. Master token-free frames remain eligible in standalone mode.
+- Live testing covered head/continuation single/double-click typing and focus stability, but not
+  every cross-page spill/navigation path, rapid double-click at arbitrary boundaries, full drag
+  selection, multi-frame selection across pages, or IME. Focus retry and AccessKit safeguards remain
+  in place; underlay and auto-size stored geometry can lag one repaint; formatting marks aren't
+  painted while editing. Empty FitBoth placeholder wrap remains an auto-size/placeholder limitation.
+  The editor still uses egui TextEdit for mutation/cursor/selection/IME/undo, with a custom egui
+  0.27 Galley adapter.
+- Remaining WYSIWYG work: threaded multi-column/auto-size, tokens/tabs/overflow and broader
+  interaction verification; then reassess other phases.
+
 ## [1.29.0] — WYSIWYG editor: multi-column and focus/accessibility hardening (2026-12-16)
 
 Fourth WYSIWYG increment. No new deps/DLLs/schema; fallback for unsupported frames unchanged.

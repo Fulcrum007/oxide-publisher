@@ -23,7 +23,7 @@ use crate::model::{
     TextStyle, TextStyleRun, VerticalAlign,
 };
 use crate::rich_text::{
-    self, FlowFrameSpec, RichLine, RichTextMeasurer, StyledRange, WrapObstacle,
+    self, FlowFrameSpec, RichFrameLayout, RichLine, RichTextMeasurer, StyledRange, WrapObstacle,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -620,6 +620,19 @@ pub struct StoryScope<'a> {
     locations: std::collections::HashMap<ElementId, StoryContainer>,
 }
 
+/// Complete rich layout for every frame of a story chain, captured once from a stable document
+/// snapshot. Used by the WYSIWYG thread planner so it does not re-lay the whole story once per
+/// frame.
+#[derive(Clone, Debug)]
+pub(crate) struct StoryChainLayout {
+    pub(crate) head_id: ElementId,
+    pub(crate) chain: Vec<ElementId>,
+    pub(crate) specs: Vec<FlowFrameSpec>,
+    pub(crate) layouts: Vec<RichFrameLayout>,
+    pub(crate) head_style: TextStyle,
+    pub(crate) empty_story: bool,
+}
+
 impl<'a> StoryScope<'a> {
     /// Index every element in the document by ID. Element IDs are globally unique after model
     /// repair; if a caller passes an unrepaired duplicate, the first occurrence wins.
@@ -839,16 +852,16 @@ impl<'a> StoryScope<'a> {
         specs.get(frame_index).cloned()
     }
 
-    /// Layout `frame_id`'s portion of its story. `render_page_index` is the page currently being
-    /// rendered/edited (used for master-page token expansion and as a fallback).
-    pub fn layout_frame(
+    /// Lay out every frame of `frame_id`'s story once, preserving the chain order used by
+    /// [`Self::layout_frame`]. The caller can select a frame by its position in `chain`.
+    pub(crate) fn layout_chain(
         &self,
         render_page_index: usize,
         frame_id: ElementId,
         measurer: &dyn RichTextMeasurer,
-    ) -> Option<StoryFrameLayout> {
+    ) -> Option<StoryChainLayout> {
         let (head_id, chain) = self.chain(frame_id);
-        let frame_index = chain.iter().position(|id| *id == frame_id)?;
+        chain.iter().position(|id| *id == frame_id)?;
         let head_elem = self.element(head_id)?;
         let (head, head_links_none, head_artistic_active) = match &head_elem.payload {
             ElementPayload::TextFrame {
@@ -888,9 +901,36 @@ impl<'a> StoryScope<'a> {
         if specs.is_empty() {
             return None;
         }
-        let frame_index = frame_index.min(specs.len() - 1);
         let layouts =
             rich_text::layout_rich_frames(expanded, head.style, styled_runs, &specs, measurer);
+        Some(StoryChainLayout {
+            head_id,
+            chain,
+            specs,
+            layouts,
+            head_style: head.style.clone(),
+            empty_story,
+        })
+    }
+
+    /// Layout `frame_id`'s portion of its story. `render_page_index` is the page currently being
+    /// rendered/edited (used for master-page token expansion and as a fallback).
+    pub fn layout_frame(
+        &self,
+        render_page_index: usize,
+        frame_id: ElementId,
+        measurer: &dyn RichTextMeasurer,
+    ) -> Option<StoryFrameLayout> {
+        let StoryChainLayout {
+            head_id,
+            chain,
+            specs,
+            layouts,
+            head_style,
+            empty_story,
+        } = self.layout_chain(render_page_index, frame_id, measurer)?;
+        let frame_index = chain.iter().position(|id| *id == frame_id)?;
+        let frame_index = frame_index.min(specs.len() - 1);
         let layout = layouts.get(frame_index)?;
         Some(StoryFrameLayout {
             head_id,
@@ -902,7 +942,7 @@ impl<'a> StoryScope<'a> {
             font_size: layout.font_size,
             overflow: layout.overflow,
             has_more: layout.has_more,
-            base_style: head.style.clone(),
+            base_style: head_style,
         })
     }
 
