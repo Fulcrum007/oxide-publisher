@@ -34,6 +34,47 @@ fn clear_pending_inline_text_editor_focus(ctx: &egui::Context, edit_id: ElementI
     });
 }
 
+fn wysiwyg_scroll_editor_viewport_id(edit_id: ElementId) -> egui::Id {
+    egui::Id::new(("oxide_wysiwyg_scroll_editor_viewport", edit_id))
+}
+
+/// The active standalone single-column WYSIWYG scroll viewport, recorded for the previous frame.
+/// Used by canvas wheel handling so wheel scrolling inside the editor does not also pan the page.
+fn set_wysiwyg_scroll_editor_viewport(
+    ctx: &egui::Context,
+    edit_id: ElementId,
+    viewport: Option<egui::Rect>,
+) {
+    ctx.data_mut(|d| {
+        d.insert_temp(wysiwyg_scroll_editor_viewport_id(edit_id), viewport);
+    });
+}
+
+fn wysiwyg_scroll_editor_viewport(ctx: &egui::Context, edit_id: ElementId) -> Option<egui::Rect> {
+    ctx.data(|d| {
+        d.get_temp::<Option<egui::Rect>>(wysiwyg_scroll_editor_viewport_id(edit_id))
+            .flatten()
+    })
+}
+
+fn wysiwyg_scroll_editor_offset_id(edit_id: ElementId) -> egui::Id {
+    egui::Id::new(("oxide_wysiwyg_scroll_editor_offset", edit_id))
+}
+
+fn set_wysiwyg_scroll_editor_offset(ctx: &egui::Context, edit_id: ElementId, offset_y: f32) {
+    ctx.data_mut(|d| {
+        d.insert_temp(wysiwyg_scroll_editor_offset_id(edit_id), offset_y);
+    });
+}
+
+#[cfg(test)]
+fn wysiwyg_scroll_editor_offset(ctx: &egui::Context, edit_id: ElementId) -> f32 {
+    ctx.data(|d| {
+        d.get_temp::<f32>(wysiwyg_scroll_editor_offset_id(edit_id))
+            .unwrap_or(0.0_f32)
+    })
+}
+
 impl OxidePublisherApp {
     /// Resolve which frame should host the inline editor for a threaded story: the frame that
     /// contains the caret (or the last frame with content when the caret is at the story end).
@@ -297,13 +338,31 @@ impl OxidePublisherApp {
 
         let scroll_delta = ui.input(|i| i.raw_scroll_delta);
         if (scroll_delta.x != 0.0 || scroll_delta.y != 0.0) && response.hovered() {
-            if ui.input(|i| i.modifiers.shift) {
-                // egui-winit converts Shift+wheel into a horizontal Scroll(x + y, 0); accept both
-                // components so horizontal pan works on every platform/wheel driver.
-                self.viewport.pan.x += scroll_delta.x + scroll_delta.y;
-            } else {
-                // Ctrl+wheel / pinch arrives as Event::Zoom and is handled by `zoom_delta` above.
-                self.viewport.pan += scroll_delta;
+            // A standalone single-column WYSIWYG frame with a scroll viewport owns the wheel over
+            // its content (internal scrolling to the caret). The editor's ScrollArea consumes that
+            // wheel; do not also pan the page. Shift+wheel remains horizontal page pan, since the
+            // editor viewport only scrolls vertically.
+            let editor_owns_wheel = !ui.input(|i| i.modifiers.shift)
+                && self
+                    .editing_text_id
+                    .and_then(|edit_id| wysiwyg_scroll_editor_viewport(ui.ctx(), edit_id))
+                    .is_some_and(|viewport| {
+                        ui.input(|i| {
+                            i.pointer
+                                .hover_pos()
+                                .is_some_and(|pos| viewport.contains(pos))
+                        })
+                    });
+            if !editor_owns_wheel {
+                if ui.input(|i| i.modifiers.shift) {
+                    // egui-winit converts Shift+wheel into a horizontal Scroll(x + y, 0); accept
+                    // both components so horizontal pan works on every platform/wheel driver.
+                    self.viewport.pan.x += scroll_delta.x + scroll_delta.y;
+                } else {
+                    // Ctrl+wheel / pinch arrives as Event::Zoom and is handled by `zoom_delta`
+                    // above.
+                    self.viewport.pan += scroll_delta;
+                }
             }
         }
 
@@ -3855,6 +3914,8 @@ impl OxidePublisherApp {
             // Stable widget id so we can seed the TextEdit cursor at the clicked character before
             // its first frame (the default would jump to the end of the story).
             let editor_id = ui.make_persistent_id(("oxide_inline_text_editor", edit_id));
+            set_wysiwyg_scroll_editor_viewport(ui.ctx(), edit_id, None);
+            set_wysiwyg_scroll_editor_offset(ui.ctx(), edit_id, 0.0);
             // A just-started edit queues focus for the frame in which the editor widget will
             // exist. The queue is consumed as "focus this frame" but is only retired after a
             // frame boundary confirms that the editor actually retained focus. That retry is
@@ -4113,7 +4174,6 @@ impl OxidePublisherApp {
                             && wysiwyg_plan.as_ref().is_some_and(|plan| {
                                 wysiwyg_thread_has_multicolumn(&plan.chain_specs)
                             });
-
                         let font_family = resolve_safe_font_family(
                             &self.valid_font_families,
                             &style.font_family,
@@ -4152,6 +4212,12 @@ impl OxidePublisherApp {
                         let usable_h = metrics.content_height * zoom;
                         let col_count = metrics.column_count;
                         let col_w = metrics.column_width * zoom;
+                        // Standalone single-column WYSIWYG frames always use a vertically
+                        // scrollable content viewport (the live text can start or stop overflowing
+                        // while typing). Multi-column and threaded frames keep the existing
+                        // no-scroll layer and still fall back when their rows do not fit.
+                        let wysiwyg_scroll_editor =
+                            wysiwyg_active && !wysiwyg_thread && col_count == 1;
 
                         let halign = match style.align {
                             HorizontalAlign::Center => egui::Align::Center,
@@ -4296,7 +4362,9 @@ impl OxidePublisherApp {
                         };
                         let edit_top = base_top - anchor_scroll;
                         let edit_left = r_screen.left() + pad_l;
-                        let edit_bottom = if wysiwyg_thread {
+                        let edit_bottom = if wysiwyg_scroll_editor {
+                            (r_screen.bottom() - pad_b).max(edit_top + 1.0_f32)
+                        } else if wysiwyg_thread {
                             (r_screen.bottom() - pad_b).max(edit_top + 20.0_f32)
                         } else {
                             (r_screen.bottom() - pad_b).max(edit_top + text_h.max(20.0_f32))
@@ -4314,7 +4382,7 @@ impl OxidePublisherApp {
                         }
                         let edit_clip = if is_rotated_edit {
                             canvas_rect
-                        } else if wysiwyg_thread {
+                        } else if wysiwyg_scroll_editor || wysiwyg_thread {
                             edit_rect.intersect(canvas_rect)
                         } else {
                             r_screen.intersect(canvas_rect)
@@ -4349,7 +4417,7 @@ impl OxidePublisherApp {
                         // outline) is painted beneath the TextEdit. The TextEdit galley for this
                         // frame has blank visuals and only contributes cursor/selection/IME
                         // behavior, so the rich text is never painted twice.
-                        if wysiwyg_active {
+                        if wysiwyg_active && !wysiwyg_scroll_editor {
                             if let Some(plan) = &wysiwyg_plan {
                                 if !plan.underlay.lines.is_empty() {
                                     let underlay_metrics = canvas_frame_metrics(
@@ -4725,25 +4793,129 @@ impl OxidePublisherApp {
                         // runs its native (row-order) pointer handler nor treats the press as a
                         // click-elsewhere and surrenders focus. Keyboard events are unaffected, so
                         // a keystroke delivered with the same press is still processed.
-                        let edit_output = with_text_edit_pointer_suppressed(
-                            ui,
-                            suppress_text_edit_pointer,
-                            || {
-                                egui::TextEdit::multiline(text)
-                                    .id(editor_id)
-                                    .layouter(&mut layouter)
-                                    .horizontal_align(text_edit_halign)
-                                    .margin(egui::Vec2::ZERO)
-                                    .frame(false)
-                                    .desired_width(target_wrap_w)
-                                    // Publisher/Word-style editing: Tab advances the caret
-                                    // instead of moving keyboard focus out of the text frame.
-                                    // Table-cell editing keeps its Tab-to-next-cell behavior
-                                    // separately.
-                                    .lock_focus(true)
-                                    .show(&mut child_ui)
-                            },
-                        );
+                        let scroll_min_size = if wysiwyg_scroll_editor {
+                            egui::vec2(target_wrap_w, usable_h)
+                        } else {
+                            egui::Vec2::ZERO
+                        };
+                        let mut show_text_edit = |show_ui: &mut egui::Ui, text: &mut String| {
+                            let ctx = show_ui.ctx().clone();
+                            with_text_edit_pointer_suppressed_ctx(
+                                &ctx,
+                                suppress_text_edit_pointer,
+                                || {
+                                    egui::TextEdit::multiline(&mut *text)
+                                        .id(editor_id)
+                                        .layouter(&mut layouter)
+                                        .horizontal_align(text_edit_halign)
+                                        .margin(egui::Vec2::ZERO)
+                                        .frame(false)
+                                        .desired_width(target_wrap_w)
+                                        .min_size(scroll_min_size)
+                                        // Publisher/Word-style editing: Tab advances the caret
+                                        // instead of moving keyboard focus out of the text frame.
+                                        // Table-cell editing keeps its Tab-to-next-cell behavior
+                                        // separately.
+                                        .lock_focus(true)
+                                        .show(show_ui)
+                                },
+                            )
+                        };
+                        // Standalone single-column WYSIWYG frames use a vertically scrollable
+                        // viewport pinned to the content box. Paint the rich underlay inside that
+                        // viewport so it scrolls with the blank-visual TextEdit galley; the
+                        // normal paint-time content clip would otherwise hide overflow rows. The
+                        // fake frame rect keeps the same content origin and disables the vertical
+                        // clip inside `paint_rich_text_lines`; the ScrollArea provides the actual
+                        // viewport clip.
+                        let paint_scroll_underlay = |scroll_ui: &egui::Ui| {
+                            let Some(plan) = wysiwyg_plan.as_ref() else {
+                                return;
+                            };
+                            if plan.underlay.lines.is_empty() {
+                                return;
+                            }
+                            let content_origin = scroll_ui.cursor().min;
+                            let mut underlay_metrics = canvas_frame_metrics(
+                                plan.spec.width,
+                                plan.spec.height,
+                                plan.spec.padding_pt,
+                                plan.spec.columns,
+                                plan.spec.column_gutter_pt,
+                            );
+                            let full_bottom = plan
+                                .underlay
+                                .lines
+                                .iter()
+                                .fold(0.0_f32, |bottom, line| bottom.max(line.y + line.height));
+                            underlay_metrics.content_height = (full_bottom
+                                - underlay_metrics.padding[0])
+                                .max(underlay_metrics.content_height);
+                            let frame_rect = egui::Rect::from_min_size(
+                                egui::pos2(content_origin.x - pad_l, content_origin.y - pad_t),
+                                egui::vec2(
+                                    r_screen.width(),
+                                    (pad_t + underlay_metrics.content_height * zoom + pad_b)
+                                        .max(r_screen.height()),
+                                ),
+                            );
+                            let underlay_painter = scroll_ui.painter().with_clip_rect(edit_rect);
+                            paint_rich_text_lines(
+                                &underlay_painter,
+                                elem_op,
+                                &plan.underlay.lines,
+                                frame_rect,
+                                zoom,
+                                0.0_f32,
+                                r_screen.center(),
+                                underlay_metrics,
+                                &self.valid_font_families,
+                            );
+                        };
+                        let edit_output = if wysiwyg_scroll_editor {
+                            let mut scroll_area = egui::ScrollArea::vertical()
+                                .id_source(("oxide_wysiwyg_text_scroll", edit_id))
+                                .max_width(usable_w)
+                                .max_height(usable_h)
+                                .min_scrolled_width(0.0_f32)
+                                .min_scrolled_height(0.0_f32)
+                                .auto_shrink([false, false])
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                );
+                            if should_focus {
+                                // New edit sessions start at the top; the caret is brought into
+                                // view below if the seeded offset is in the overflow tail.
+                                scroll_area = scroll_area.vertical_scroll_offset(0.0);
+                            }
+                            let scroll_output = scroll_area.show(&mut child_ui, |scroll_ui| {
+                                paint_scroll_underlay(scroll_ui);
+                                let output = show_text_edit(scroll_ui, text);
+                                if should_focus {
+                                    if let Some(cursor_rect) =
+                                        wysiwyg_text_edit_cursor_screen_rect(&output)
+                                    {
+                                        scroll_ui.scroll_to_rect(cursor_rect, None);
+                                    }
+                                }
+                                output
+                            });
+                            set_wysiwyg_scroll_editor_offset(
+                                ui.ctx(),
+                                edit_id,
+                                scroll_output.state.offset.y,
+                            );
+                            let scrollable = scroll_output.content_size.y
+                                > scroll_output.inner_rect.height() + 0.5_f32;
+                            set_wysiwyg_scroll_editor_viewport(
+                                ui.ctx(),
+                                edit_id,
+                                scrollable.then_some(scroll_output.inner_rect),
+                            );
+                            scroll_output.inner
+                        } else {
+                            show_text_edit(&mut child_ui, text)
+                        };
                         if let Some(events) = restore_events {
                             ui.input_mut(|i| i.events = events);
                         }
@@ -4784,6 +4956,8 @@ impl OxidePublisherApp {
                             edit_rect.expand(4.0_f32)
                         } else if let Some(overlay_rect) = multi_col_overlay_rect {
                             resp.rect.union(overlay_rect)
+                        } else if wysiwyg_scroll_editor {
+                            edit_rect
                         } else if wysiwyg_thread {
                             resp.rect.intersect(edit_rect)
                         } else {
@@ -4873,6 +5047,8 @@ impl OxidePublisherApp {
             }
             if finish_editing {
                 clear_pending_inline_text_editor_focus(ui.ctx(), edit_id);
+                set_wysiwyg_scroll_editor_viewport(ui.ctx(), edit_id, None);
+                set_wysiwyg_scroll_editor_offset(ui.ctx(), edit_id, 0.0);
                 self.editing_text_id = None;
                 self.just_started_text_edit = false;
                 // Keep `text_edit_selection` so an Inspector character-style action clicked in
@@ -11236,9 +11412,30 @@ fn plan_wysiwyg_rows_refs(text: &str, lines: &[&RichLine]) -> Option<Vec<Wysiwyg
 }
 
 /// Fit check for the custom galley: every rich line box must lie inside the frame's content box.
-/// The editor maps rows relative to the content box and has no scroll, so lines that hang into the
-/// padding (e.g. a negative first-line indent), or overflow horizontally or vertically, fall back.
+/// Used for multi-column/threaded editors and direct validation, where the editor has no scroll.
 fn wysiwyg_row_geometry_supported(lines: &[RichLine], spec: &FlowFrameSpec) -> bool {
+    wysiwyg_row_geometry_supported_inner(lines, spec, false)
+}
+
+/// Scrollable fit check used by the standalone single-column editor. Horizontal and top/left
+/// spill still fall back (the viewport only scrolls vertically); lines may extend below the
+/// content box because the editor clips them to that box and scrolls internally to the caret.
+fn wysiwyg_row_geometry_scrollable_supported(lines: &[RichLine], spec: &FlowFrameSpec) -> bool {
+    if !spec.content_width().is_finite()
+        || spec.content_width() <= 0.0_f32
+        || !spec.content_height().is_finite()
+        || spec.content_height() <= 0.0_f32
+    {
+        return false;
+    }
+    wysiwyg_row_geometry_supported_inner(lines, spec, true)
+}
+
+fn wysiwyg_row_geometry_supported_inner(
+    lines: &[RichLine],
+    spec: &FlowFrameSpec,
+    allow_vertical_overflow: bool,
+) -> bool {
     if lines.is_empty() {
         return false;
     }
@@ -11261,7 +11458,10 @@ fn wysiwyg_row_geometry_supported(lines: &[RichLine], spec: &FlowFrameSpec) -> b
         let right = left + line.width;
         let top = line.y - padding[0];
         let bottom = top + line.height;
-        if left < -EPS || right > content_width + EPS || top < -EPS || bottom > content_height + EPS
+        if left < -EPS
+            || right > content_width + EPS
+            || top < -EPS
+            || (!allow_vertical_overflow && bottom > content_height + EPS)
         {
             return false;
         }
@@ -11271,7 +11471,10 @@ fn wysiwyg_row_geometry_supported(lines: &[RichLine], spec: &FlowFrameSpec) -> b
 
 /// True when the current text's rich layout can drive the WYSIWYG editor. Static frame
 /// eligibility is checked by the caller; this per-string validation runs when planning the underlay
-/// and again inside the layouter, where egui may already have applied this frame's edits.
+/// and again inside the layouter, where egui may already have applied this frame's edits. A
+/// standalone single-column frame may overflow vertically: the editor clips to the content box and
+/// scrolls internally to the caret. Horizontal overflow and multi-column/threaded overflow still
+/// fall back.
 fn wysiwyg_layout_supported(text: &str, lines: &[RichLine], spec: &FlowFrameSpec) -> bool {
     if !wysiwyg_text_eligible(text)
         || spec.columns == 0
@@ -11279,7 +11482,12 @@ fn wysiwyg_layout_supported(text: &str, lines: &[RichLine], spec: &FlowFrameSpec
     {
         return false;
     }
-    plan_wysiwyg_rows(text, lines).is_some() && wysiwyg_row_geometry_supported(lines, spec)
+    let geometry_supported = if spec.columns == 1 {
+        wysiwyg_row_geometry_scrollable_supported(lines, spec)
+    } else {
+        wysiwyg_row_geometry_supported(lines, spec)
+    };
+    plan_wysiwyg_rows(text, lines).is_some() && geometry_supported
 }
 
 /// Validate and return the effective rich lines for every frame of a threaded WYSIWYG story. The
@@ -12281,18 +12489,38 @@ fn wysiwyg_multicolumn_key_range_rows(
 /// overlay owns pointer input; hiding the pointer from TextEdit prevents its native (row-order)
 /// pointer handler from running and prevents a press on the overlay from being treated as a
 /// "click elsewhere" that surrenders focus. Keyboard events are untouched.
-fn with_text_edit_pointer_suppressed<R>(
-    ui: &egui::Ui,
+fn with_text_edit_pointer_suppressed_ctx<R>(
+    ctx: &egui::Context,
     suppress_pointer: bool,
     add_contents: impl FnOnce() -> R,
 ) -> R {
     if !suppress_pointer {
         return add_contents();
     }
-    let saved_pointer = ui.input_mut(|i| std::mem::take(&mut i.pointer));
+    let saved_pointer = ctx.input_mut(|i| std::mem::take(&mut i.pointer));
     let result = add_contents();
-    ui.input_mut(|i| i.pointer = saved_pointer);
+    ctx.input_mut(|i| i.pointer = saved_pointer);
     result
+}
+
+#[cfg(test)]
+fn with_text_edit_pointer_suppressed<R>(
+    ui: &egui::Ui,
+    suppress_pointer: bool,
+    add_contents: impl FnOnce() -> R,
+) -> R {
+    with_text_edit_pointer_suppressed_ctx(ui.ctx(), suppress_pointer, add_contents)
+}
+
+/// Screen-space caret rectangle of a shown `TextEdit`, used to scroll a standalone overflow
+/// viewport to a freshly seeded caret (egui's own auto-scroll only runs when the cursor changed
+/// during that frame).
+fn wysiwyg_text_edit_cursor_screen_rect(
+    output: &egui::widgets::text_edit::TextEditOutput,
+) -> Option<egui::Rect> {
+    let cursor = output.cursor_range?.primary;
+    let rect = output.galley.pos_from_cursor(&cursor);
+    Some(rect.translate(output.galley_pos.to_vec2()))
 }
 
 /// Focus/suppression decision for a multi-column editor frame.
@@ -15321,6 +15549,67 @@ mod tests {
     const WYSIWYG_MIXED_COLUMN_THREAD_TEXT: &str =
         "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\niota";
 
+    /// A rich-active, standalone, single-column frame whose story overflows its content box
+    /// vertically (and only vertically). The color run forces the committed rich path.
+    fn wysiwyg_test_vertical_overflow_doc() -> (PublisherDocument, String) {
+        let text = "word ".repeat(80);
+        let style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut frame = wysiwyg_test_frame(1, &text, 180.0, 60.0, style, [2.0; 4]);
+        frame.x = 50.0;
+        frame.y = 50.0;
+        if let ElementPayload::TextFrame { runs, .. } = &mut frame.payload {
+            runs.push(crate::model::TextStyleRun {
+                start: 0,
+                end: 4,
+                style_id: 1,
+            });
+        }
+        let doc = wysiwyg_test_doc(
+            vec![frame],
+            vec![crate::model::DocumentCharacterStyle {
+                id: 1,
+                name: "Accent".to_string(),
+                overrides: crate::model::CharacterStyleOverrides {
+                    color: Some([200, 40, 40, 255]),
+                    ..Default::default()
+                },
+            }],
+        );
+        (doc, text)
+    }
+
+    /// Expected raw click offset for a screen point inside the active single-column scroll
+    /// viewport. The point is converted back through the recorded viewport and scroll offset to a
+    /// frame-local point, then mapped with the same committed rich click mapper the editor targets.
+    fn wysiwyg_test_scrolled_frame_offset(
+        harness: &RealAppHarness,
+        frame_id: ElementId,
+        screen_pos: egui::Pos2,
+    ) -> Option<usize> {
+        let edit_id = harness.app.editing_text_id?;
+        let viewport = wysiwyg_scroll_editor_viewport(&harness.ctx, edit_id)?;
+        let offset = wysiwyg_scroll_editor_offset(&harness.ctx, edit_id);
+        let page = &harness.app.doc.pages[harness.app.doc.active_page_idx];
+        let elem = page.elements.get(&frame_id)?;
+        let ElementPayload::TextFrame { padding_pt, .. } = &elem.payload else {
+            return None;
+        };
+        let zoom = harness.app.viewport.zoom;
+        let frame_local = egui::pos2(
+            padding_pt[3] + (screen_pos.x - viewport.left()) / zoom,
+            padding_pt[0] + (screen_pos.y - viewport.top() + offset) / zoom,
+        );
+        harness.app.text_frame_click_offset(
+            frame_id,
+            egui::pos2(elem.x + frame_local.x, elem.y + frame_local.y),
+            &harness.ctx,
+        )
+    }
+
     fn wysiwyg_test_thread_context(
         specs: Vec<FlowFrameSpec>,
         anchor_index: usize,
@@ -16228,7 +16517,7 @@ mod tests {
     }
 
     #[test]
-    fn wysiwyg_tab_overflow_still_falls_back() {
+    fn wysiwyg_tab_vertical_overflow_uses_scrollable_rows() {
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             let base_style = TextStyle {
@@ -16241,10 +16530,16 @@ mod tests {
             let doc = wysiwyg_test_doc(vec![frame], vec![]);
             let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
             assert!(layout.overflow);
+            assert!(wysiwyg_row_geometry_scrollable_supported(
+                &layout.lines,
+                &spec
+            ));
             assert!(
-                !wysiwyg_layout_supported(&text, &layout.lines, &spec),
-                "overflowing tab text must keep the legacy editor"
+                wysiwyg_layout_supported(&text, &layout.lines, &spec),
+                "single-column overflowing tab text uses the scroll viewport"
             );
+            let (plans, _) = wysiwyg_test_plans(&text, &layout.lines);
+            assert_eq!(plans_rebuild_text(&plans), text);
         });
     }
 
@@ -16853,7 +17148,7 @@ mod tests {
     }
 
     #[test]
-    fn wysiwyg_layout_validation_rejects_padding_hanging_and_overflow() {
+    fn wysiwyg_layout_validation_allows_only_scrollable_vertical_overflow() {
         let spec = FlowFrameSpec {
             width: 100.0,
             height: 50.0,
@@ -16922,7 +17217,8 @@ mod tests {
             ));
             assert!(!wysiwyg_layout_supported("{#page}", &layout.lines, &spec));
 
-            // Vertical overflow: lines extend below the content box.
+            // Standalone single-column vertical overflow: lines extend below the content box, and
+            // the editor clips to that box while scrolling internally to the caret.
             let long = "word ".repeat(60);
             let frame = wysiwyg_test_frame(2, &long, 80.0, 40.0, base_style.clone(), [4.0; 4]);
             let doc = wysiwyg_test_doc(vec![frame], vec![]);
@@ -16930,7 +17226,8 @@ mod tests {
             assert!(layout.lines.last().is_some_and(
                 |line| line.y + line.height > spec.padding()[0] + spec.content_height()
             ));
-            assert!(!wysiwyg_layout_supported(&long, &layout.lines, &spec));
+            assert!(!wysiwyg_row_geometry_supported(&layout.lines, &spec));
+            assert!(wysiwyg_layout_supported(&long, &layout.lines, &spec));
 
             // A hanging first line reaches into the left padding: the content-origin mapping
             // cannot represent it, so the editor falls back.
@@ -17654,8 +17951,8 @@ mod tests {
             ));
             assert!(approx(glyph.ascent, reference_glyph.ascent, 0.001));
 
-            // If even the minimum auto-shrink size cannot fit, the layout still overflows and the
-            // editor keeps the legacy fallback.
+            // If even the minimum auto-shrink size cannot fit, the single-column layout still
+            // overflows vertically; the editor clips to the content box and scrolls to the caret.
             let long = "word ".repeat(80);
             let tiny = wysiwyg_test_frame(2, &long, 40.0, 24.0, style, [2.0; 4]);
             let doc = wysiwyg_test_doc(vec![tiny], vec![]);
@@ -17664,7 +17961,7 @@ mod tests {
                 layout.overflow,
                 "tiny frame should still overflow after auto-shrink"
             );
-            assert!(!wysiwyg_layout_supported(&long, &layout.lines, &spec));
+            assert!(wysiwyg_layout_supported(&long, &layout.lines, &spec));
         });
     }
 
@@ -17811,9 +18108,9 @@ mod tests {
                 &new_layout.lines,
                 &new_spec
             ));
-            // The captured (old) height cannot contain the new layout; only live re-fitting makes
-            // the edit frame valid without waiting for the next auto-size pass.
-            assert!(!wysiwyg_layout_supported(
+            // The captured (old) height cannot contain the new layout; the scroll viewport keeps
+            // the overflow editable while the live FitHeight re-fit catches up.
+            assert!(wysiwyg_layout_supported(
                 new_text,
                 &new_layout.lines,
                 &context.spec
@@ -21100,6 +21397,10 @@ mod tests {
         assert_eq!(harness.app.text_edit_frame_id, Some(1));
         assert_eq!(harness.app.text_edit_caret, Some(expected_first));
         assert!(harness.ctx.wants_keyboard_input());
+        assert!(
+            wysiwyg_scroll_editor_viewport(&harness.ctx, 1).is_none(),
+            "a fitting single-column frame must not claim an internal scroll viewport"
+        );
         for _ in 0..10 {
             harness.run(Vec::new());
         }
@@ -21173,6 +21474,304 @@ mod tests {
         harness.run(vec![egui::Event::Text("Y".to_string())]);
         assert_eq!(harness.text(), expected_after_y);
         assert_eq!(harness.app.editing_text_id, Some(1));
+    }
+
+    #[test]
+    fn real_app_vertical_overflow_keyboard_scroll_typing_wheel_and_undo() {
+        let (doc, text) = wysiwyg_test_vertical_overflow_doc();
+        let original_geometry = {
+            let elem = &doc.pages[0].elements[&1];
+            (elem.width, elem.height)
+        };
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let target = harness.frame_column_click_point(1, 0, 0.4);
+        harness.run(vec![egui::Event::PointerMoved(target)]);
+        harness.run(primary_click_events(target));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        assert!(harness.ctx.wants_keyboard_input());
+        let viewport = wysiwyg_scroll_editor_viewport(&harness.ctx, 1)
+            .expect("overflowing single-column frame should expose a scroll viewport");
+        let expected_viewport = {
+            let elem = &harness.app.doc.pages[0].elements[&1];
+            let ElementPayload::TextFrame { padding_pt, .. } = &elem.payload else {
+                panic!("fixture must be a text frame");
+            };
+            let min = harness
+                .app
+                .viewport
+                .doc_to_screen(egui::pos2(elem.x + padding_pt[3], elem.y + padding_pt[0]));
+            let max = harness.app.viewport.doc_to_screen(egui::pos2(
+                elem.x + elem.width - padding_pt[1],
+                elem.y + elem.height - padding_pt[2],
+            ));
+            egui::Rect::from_min_max(min, max)
+        };
+        assert!(approx(viewport.left(), expected_viewport.left(), 0.1));
+        assert!(approx(viewport.right(), expected_viewport.right(), 0.1));
+        assert!(approx(viewport.top(), expected_viewport.top(), 0.1));
+        assert!(approx(viewport.bottom(), expected_viewport.bottom(), 0.1));
+        assert_eq!(wysiwyg_scroll_editor_offset(&harness.ctx, 1), 0.0);
+        // The focus frame requests this follow-up repaint; running it lets egui install the
+        // multiline arrow/Tab focus filter before the first navigation key.
+        harness.run(Vec::new());
+        let arrow_down = || {
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        for _ in 0..30 {
+            harness.run(arrow_down());
+        }
+        harness.run(Vec::new());
+        assert_eq!(harness.app.text_edit_caret, Some(text.len()));
+        assert!(
+            wysiwyg_scroll_editor_offset(&harness.ctx, 1) > 1.0,
+            "following the caret into overflow must scroll the editor viewport"
+        );
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        assert!(harness.ctx.wants_keyboard_input());
+
+        harness.run(vec![egui::Event::Text("Z".to_string())]);
+        assert_eq!(harness.text(), format!("{text}Z"));
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert!(wysiwyg_scroll_editor_offset(&harness.ctx, 1) > 1.0);
+        assert_eq!(
+            {
+                let elem = &harness.app.doc.pages[0].elements[&1];
+                (elem.width, elem.height)
+            },
+            original_geometry,
+            "the overflow viewport must not expand the committed frame geometry"
+        );
+
+        let center = viewport.center();
+        harness.run(vec![egui::Event::PointerMoved(center)]);
+        let pan_before = harness.app.viewport.pan;
+        let offset_before = wysiwyg_scroll_editor_offset(&harness.ctx, 1);
+        harness.run(vec![egui::Event::Scroll(egui::vec2(0.0, 30.0))]);
+        for _ in 0..5 {
+            harness.run(Vec::new());
+        }
+        let offset_after_up = wysiwyg_scroll_editor_offset(&harness.ctx, 1);
+        assert!(
+            offset_after_up < offset_before,
+            "wheel-up over the scroll viewport must scroll the text"
+        );
+        assert_eq!(
+            harness.app.viewport.pan, pan_before,
+            "wheel over the editor viewport must not also pan the page"
+        );
+        harness.run(vec![egui::Event::Scroll(egui::vec2(0.0, -30.0))]);
+        for _ in 0..5 {
+            harness.run(Vec::new());
+        }
+        assert!(
+            wysiwyg_scroll_editor_offset(&harness.ctx, 1) > offset_after_up,
+            "wheel-down over the scroll viewport must scroll the text back"
+        );
+        assert_eq!(harness.app.viewport.pan, pan_before);
+
+        harness.app.undo();
+        assert_eq!(
+            harness.text(),
+            text,
+            "normal app undo must still revert the overflow edit"
+        );
+        assert_eq!(harness.app.editing_text_id, None);
+        assert_eq!(
+            {
+                let elem = &harness.app.doc.pages[0].elements[&1];
+                (elem.width, elem.height)
+            },
+            original_geometry
+        );
+    }
+
+    #[test]
+    fn real_app_vertical_overflow_scrolled_click_and_selection_follow_rich_geometry() {
+        let (doc, _text) = wysiwyg_test_vertical_overflow_doc();
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let target = harness.frame_column_click_point(1, 0, 0.4);
+        harness.run(vec![egui::Event::PointerMoved(target)]);
+        harness.run(primary_click_events(target));
+        harness.run(Vec::new());
+        let viewport = wysiwyg_scroll_editor_viewport(&harness.ctx, 1)
+            .expect("overflowing frame should expose a scroll viewport");
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        harness.run(Vec::new());
+        let arrow_down = || {
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        for _ in 0..30 {
+            harness.run(arrow_down());
+        }
+        harness.run(Vec::new());
+        let offset_before_pointer = wysiwyg_scroll_editor_offset(&harness.ctx, 1);
+        assert!(offset_before_pointer > 1.0);
+
+        let center = viewport.center();
+        let expected_click = wysiwyg_test_scrolled_frame_offset(&harness, 1, center)
+            .expect("scrolled click must map to a raw offset");
+        harness.run(vec![egui::Event::PointerMoved(center)]);
+        harness.run(primary_click_events(center));
+        harness.run(Vec::new());
+        assert_eq!(
+            harness.app.text_edit_caret,
+            Some(expected_click),
+            "a native click in the scrolled viewport must match the committed rich offset"
+        );
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        assert!(harness.ctx.wants_keyboard_input());
+        assert_eq!(
+            wysiwyg_scroll_editor_offset(&harness.ctx, 1),
+            offset_before_pointer
+        );
+        for _ in 0..10 {
+            harness.run(Vec::new());
+        }
+
+        let start = egui::pos2(
+            viewport.left() + viewport.width() * 0.25,
+            viewport.top() + viewport.height() * 0.2,
+        );
+        let end = egui::pos2(
+            viewport.left() + viewport.width() * 0.75,
+            viewport.top() + viewport.height() * 0.8,
+        );
+        let expected_start = wysiwyg_test_scrolled_frame_offset(&harness, 1, start)
+            .expect("scrolled drag start must map to a raw offset");
+        let expected_end = wysiwyg_test_scrolled_frame_offset(&harness, 1, end)
+            .expect("scrolled drag end must map to a raw offset");
+        let (expected_lo, expected_hi) = (
+            expected_start.min(expected_end),
+            expected_start.max(expected_end),
+        );
+        assert_ne!(expected_start, expected_end);
+        harness.run(vec![egui::Event::PointerMoved(start)]);
+        harness.run(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        harness.run(vec![egui::Event::PointerMoved(end)]);
+        harness.run(vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        harness.run(Vec::new());
+        let selection = harness
+            .app
+            .text_edit_selection
+            .expect("dragging inside the scrolled viewport must select text");
+        assert_eq!(selection.start, expected_lo);
+        assert_eq!(selection.end, expected_hi);
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        assert!(harness.ctx.wants_keyboard_input());
+        assert_eq!(
+            wysiwyg_scroll_editor_offset(&harness.ctx, 1),
+            offset_before_pointer
+        );
+    }
+
+    #[test]
+    fn real_app_vertical_overflow_start_at_end_scrolls_and_new_session_resets() {
+        let (doc, text) = wysiwyg_test_vertical_overflow_doc();
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        harness
+            .app
+            .begin_text_edit_at_frame_offset(1, text.len(), true);
+        mark_pending_inline_text_editor_focus(&harness.ctx, 1);
+        for _ in 0..8 {
+            harness.run(Vec::new());
+        }
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        assert_eq!(harness.app.text_edit_caret, Some(text.len()));
+        assert!(harness.ctx.wants_keyboard_input());
+        assert!(
+            wysiwyg_scroll_editor_offset(&harness.ctx, 1) > 1.0,
+            "starting at the overflow story end must bring the caret into view"
+        );
+        let viewport = wysiwyg_scroll_editor_viewport(&harness.ctx, 1)
+            .expect("start-at-end overflow should expose a scroll viewport");
+
+        harness.run(vec![
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, None);
+        for _ in 0..5 {
+            harness.run(Vec::new());
+        }
+
+        // Away from the selected frame's center/side resize handles.
+        let top = egui::pos2(
+            viewport.left() + viewport.width() * 0.25,
+            viewport.top() + viewport.height() * 0.25,
+        );
+        harness.run(vec![egui::Event::PointerMoved(top)]);
+        harness.run(primary_click_events(top));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(
+            wysiwyg_scroll_editor_offset(&harness.ctx, 1),
+            0.0,
+            "a fresh edit session must not inherit the previous scroll offset"
+        );
+        assert!(wysiwyg_scroll_editor_viewport(&harness.ctx, 1).is_some());
+        assert!(harness.ctx.wants_keyboard_input());
+        assert!(
+            harness.app.text_edit_caret.unwrap_or(text.len()) < text.len(),
+            "a click in the visible top region must not resolve to the story end"
+        );
     }
 
     #[test]

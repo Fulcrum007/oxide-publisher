@@ -1,5 +1,68 @@
 # Changelog
 
+## [1.33.0] — WYSIWYG editor: single-column vertical overflow (2026-12-16)
+
+Eighth WYSIWYG increment. No new deps/DLLs/schema; tokens/horizontal/threaded overflow and
+rotation still fallback.
+
+### Scrollable vertical overflow viewport
+- Scope: **standalone, single-column rich-active WYSIWYG frames with vertical overflow**. The
+  viewport is exactly the frame content box; frame width/height are never changed. Text is never
+  painted outside the frame; the normal page-time content clip still applies.
+- Editor uses an internal vertical `ScrollArea` (scrollbars hidden) with the rich underlay painted
+  inside the viewport so it scrolls with the blank-visual TextEdit galley. New edit sessions reset
+  scroll offset to 0 and bring the seeded caret into view if it starts in the overflow tail.
+- Caret follows keyboard navigation/typing and start-at-story-end; wheel over the overflowing
+  editor scrolls text and does not pan the page (Shift+wheel remains page horizontal pan). Fitting
+  single-column editors have no scroll viewport, so wheel still pans the page as before. Click/drag
+  selection maps to the scrolled rich geometry; undo/focus/AccessKit behavior is preserved.
+- Auto-size and auto-shrink preserved; a single-column frame that still overflows vertically at
+  minimum auto-shrink can use the viewport. Fitting/wide FitBoth/horizontal-overflow expectations
+  remain fallback.
+- Still fallback: horizontal overflow (including wide artistic/FitHeight no-wrap), multi-column
+  overflow, threaded overflow (including last-frame overset tails), tokens/placeholders, rotation,
+  negative hanging indent, empty frames with obstacles, invalid/unsafe geometry and mapping
+  failures. No horizontal overflow scrolling.
+- The WYSIWYG path remains gated on the frame being on the rich committed renderer; plain default
+  fixed left single-column frames without runs still use the legacy editor (which matches their
+  rendering). Tabs alone did not activate the rich path in live testing; adding a character run
+  did.
+- 3 new tests (678 total): real-app overflow keyboard/wheel/typing/undo, scrolled click/selection
+  geometry, start-at-end/new-session reset; updated overflow/validation/auto-shrink/tab-overflow
+  tests and kept thread/multi-column/horizontal/token/rotation fallbacks green. fmt/clippy clean.
+
+### Live verification
+- Fixture: standalone 350×80 pt fixed single-column frame, 14 pt, tabs and a bold character run
+  (rich trigger), 7 lines so the content box shows ~4 lines and flags overset.
+- Opened, clicked into the text: editor active and clipped to the frame. Mouse wheel over the
+  editor scrolled the text to the overflow tail (page did not pan); Ctrl+Home/End scrolled the
+  viewport to top/bottom; clicking and typing `q` in the overflow-visible text inserted it
+  ("Line six with qtext"), frame stayed 1.1111 in high (80 pt), no crash. A first test without a
+  rich trigger used the legacy editor and did not expose the scroll viewport, matching the gate.
+- Installer smoke: silent install → `oxide-diag 1.33.0` → silent uninstall.
+- Not live-exercised: scroll after drag/Shift selection, wheel-up at tail, undo shortcut live,
+  IME, multi-column/threaded hover fallbacks. Headless real-app tests cover these.
+
+### Known residuals
+- Still fallback: horizontal overflow (wide artistic/FitHeight no-wrap), multi-column vertical/
+  horizontal overflow, threaded overflow (including last-frame tails requiring reconstructed
+  overflow lines), tokens/placeholders, rotation, negative hanging indent, invalid column counts
+  or widths, unsafe geometry, empty frames with wrap obstacles, after-fit overflow and mapping
+  failures. Threaded engine currently emits only fitting lines or an overset marker, so showing
+  unseen last-frame tails would need reconstructing overflow lines rather than committed geometry.
+- Tokens are a redesign, not a simple extension: expansion inserts/removes glyphs and can wrap
+  across lines; raw caret/selection positions inside expanded tokens have no raw byte equivalents
+  and `frame_at_story_offset` returns None for `{#token}` stories. A dedicated token model (atomic
+  tokens/read-only chips, raw↔expanded mapping, wrapping/anchors/undo/IME) is needed before
+  token WYSIWYG can be safe. Recommended to leave fallback unless that scope is accepted.
+- Custom tab stops remain unimplemented (fixed epaint tab advance only). Cross-frame pointer-drag/
+  Shift-click selection is active-anchor only; keyboard navigation can cross frames. Underlay/
+  auto-size can lag a repaint; formatting marks aren't painted while editing. Editor still uses
+  egui TextEdit plus a custom egui 0.27 Galley; no new dependency. Empty FitBoth placeholder wrap
+  remains an auto-size visual limitation.
+- Remaining WYSIWYG work: threaded tokens (redesign), rotation, threaded/multi-column and
+  horizontal overflow; then reassess other phases.
+
 ## [1.32.0] — WYSIWYG editor: tab characters (2026-12-16)
 
 Seventh WYSIWYG increment. No new deps/DLLs/schema; tokens/overflow/rotation still fallback.
