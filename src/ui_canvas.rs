@@ -3951,6 +3951,30 @@ impl OxidePublisherApp {
             }
         }
 
+        // Publisher-style image swap affordance: only with exactly two filled, editable picture
+        // frames selected. Clicking either in-frame icon exchanges their image packages.
+        if let Some([a, b]) = self.swap_image_pair() {
+            for id in [a, b] {
+                if let Some(icon_rect) = self.swap_image_icon_rect(id) {
+                    let center = icon_rect.center();
+                    let radius = icon_rect.width() * 0.5_f32;
+                    painter.circle_filled(center, radius, pal.surface);
+                    painter.circle_stroke(
+                        center,
+                        radius,
+                        egui::Stroke::new(1.5_f32, pal.handle_border),
+                    );
+                    painter.text(
+                        center,
+                        egui::Align2::CENTER_CENTER,
+                        icons::FLIP_H,
+                        egui::FontId::proportional(11.0_f32),
+                        pal.handle_border,
+                    );
+                }
+            }
+        }
+
         // In-Place Microsoft Publisher-Style Inline Text Box Editing
         if let Some(edit_id) = self.editing_text_id {
             let mut finish_editing = false;
@@ -6237,8 +6261,11 @@ impl OxidePublisherApp {
 
                     // 1. Clicks on the selected element's transform/crop handles are consumed (no selection change).
                     let clicked_handle = self.selected_handle_at(pos, !self.is_crop_mode).is_some();
+                    let clicked_swap_icon = self.swap_image_icon_at(pos).is_some();
 
-                    if !clicked_handle {
+                    if clicked_swap_icon {
+                        self.swap_selected_image_contents();
+                    } else if !clicked_handle {
                         // 1b. Publisher-style direct text editing: an unmodified click inside an
                         // editable, ungrouped text frame's text area opens the inline editor at the
                         // clicked character. Border-band clicks, Shift (multi-select), Ctrl/Cmd
@@ -6996,6 +7023,7 @@ impl OxidePublisherApp {
         // Dual Drafting Rulers & Ruler Guideline Drag-Out Interaction
         // Right Click Context Menu Interaction (Active ONLY in Pointer tool mode so Eyedropper can use right-click for outlines)
         let mut ctx_action: Option<DtpAction> = None;
+        let mut swap_requested = false;
         if self.active_tool == ToolKind::Pointer {
             if response.secondary_clicked() && !in_ruler_zone && !facing_hover {
                 if let Some(pos) = response.hover_pos() {
@@ -7013,6 +7041,7 @@ impl OxidePublisherApp {
 
             // Right-clicking the facing preview must not open the active page's object menu.
             if !facing_hover {
+                let swap_available = self.swap_image_pair().is_some();
                 response.context_menu(|ui| {
                     ui.set_min_width(200.0_f32);
                     if let Some(id) = self.selected_id {
@@ -7043,6 +7072,12 @@ impl OxidePublisherApp {
                         if ui_kit::menu_item(ui, icons::COPY, "Duplicate", Some("Ctrl+D")).clicked()
                         {
                             ctx_action = Some(DtpAction::Duplicate);
+                            ui.close_menu();
+                        }
+                        if swap_available
+                            && ui_kit::menu_item(ui, icons::FLIP_H, "Swap Images", None).clicked()
+                        {
+                            swap_requested = true;
                             ui.close_menu();
                         }
                         if ui_kit::menu_item(ui, icons::TRASH, "Delete", Some("Del")).clicked() {
@@ -7388,6 +7423,9 @@ impl OxidePublisherApp {
                         }
                     }
                 });
+            }
+            if swap_requested {
+                self.swap_selected_image_contents();
             }
         } // End if self.active_tool == ToolKind::Pointer
 
@@ -8573,6 +8611,162 @@ impl OxidePublisherApp {
         } else {
             self.notify("Editing Text (Esc to finish)");
         }
+    }
+
+    /// Exactly two editable, image-filled PictureFrames are selected and none of the transient
+    /// multi-frame gestures (text edit, crop, active drag) is in progress.
+    fn swap_image_pair(&self) -> Option<[ElementId; 2]> {
+        if self.selected_ids.len() != 2
+            || self.editing_text_id.is_some()
+            || self.editing_table_cell.is_some()
+            || self.is_crop_mode
+            || self.active_drag.is_some()
+        {
+            return None;
+        }
+        let elements = if self.doc.editing_master_page {
+            &self.doc.master_page.elements
+        } else {
+            &self.doc.pages[self.doc.active_page_idx].elements
+        };
+        let mut pair = [0u64; 2];
+        let mut count = 0usize;
+        for &id in &self.selected_ids {
+            let elem = elements.get(&id)?;
+            if !self.elem_editable(elem) {
+                return None;
+            }
+            let has_image = matches!(
+                &elem.payload,
+                ElementPayload::PictureFrame {
+                    image_path: Some(path),
+                    ..
+                } if !path.trim().is_empty()
+            );
+            if !has_image || count >= 2 {
+                return None;
+            }
+            pair[count] = id;
+            count += 1;
+        }
+        (count == 2).then_some(pair)
+    }
+
+    /// Screen rect of the in-frame swap affordance for one of the two eligible images.
+    fn swap_image_icon_rect(&self, id: ElementId) -> Option<egui::Rect> {
+        let zoom = self.viewport.zoom;
+        if !(zoom.is_finite() && zoom > 0.01_f32) {
+            return None;
+        }
+        let elements = if self.doc.editing_master_page {
+            &self.doc.master_page.elements
+        } else {
+            &self.doc.pages[self.doc.active_page_idx].elements
+        };
+        let elem = elements.get(&id)?;
+        if !matches!(
+            &elem.payload,
+            ElementPayload::PictureFrame {
+                image_path: Some(path),
+                ..
+            } if !path.trim().is_empty()
+        ) {
+            return None;
+        }
+        let rect = elem.rect();
+        let inset = SWAP_ICON_INSET_PX / zoom;
+        if rect.width() <= inset * 2.0_f32 || rect.height() <= inset * 2.0_f32 {
+            return None;
+        }
+        // Center the affordance inside the frame's local top-right corner, then rotate with the
+        // frame. It stays clear of the 14px corner-handle hit radius while remaining clearly part
+        // of the selected picture.
+        let local = egui::pos2(rect.right() - inset, rect.top() + inset);
+        let world = rotate_point_about(rect.center(), local, elem.rotation_deg);
+        Some(egui::Rect::from_center_size(
+            self.viewport.doc_to_screen(world),
+            egui::vec2(SWAP_ICON_SIZE_PX, SWAP_ICON_SIZE_PX),
+        ))
+    }
+
+    /// Returns the eligible pair when a click lands on either in-frame swap icon.
+    fn swap_image_icon_at(&self, screen_pos: egui::Pos2) -> Option<[ElementId; 2]> {
+        let pair = self.swap_image_pair()?;
+        for id in pair {
+            if let Some(rect) = self.swap_image_icon_rect(id) {
+                if rect.expand(SWAP_ICON_HIT_PAD_PX).contains(screen_pos) {
+                    return Some(pair);
+                }
+            }
+        }
+        None
+    }
+
+    /// Exchange the image content packages of the two selected filled PictureFrames. Returns true
+    /// when the document was actually changed (no undo snapshot is taken for an identical no-op).
+    fn swap_selected_image_contents(&mut self) -> bool {
+        let Some([a, b]) = self.swap_image_pair() else {
+            return false;
+        };
+        let (content_a, content_b) = {
+            let elements = if self.doc.editing_master_page {
+                &self.doc.master_page.elements
+            } else {
+                &self.doc.pages[self.doc.active_page_idx].elements
+            };
+            let Some(content_a) = elements.get(&a).and_then(picture_image_content) else {
+                return false;
+            };
+            let Some(content_b) = elements.get(&b).and_then(picture_image_content) else {
+                return false;
+            };
+            (content_a, content_b)
+        };
+        if content_a == content_b {
+            return false;
+        }
+        self.snapshot_for_undo();
+        {
+            let elements = if self.doc.editing_master_page {
+                &mut self.doc.master_page.elements
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx].elements
+            };
+            if let Some(elem) = elements.get_mut(&a) {
+                write_picture_image_content(elem, content_b);
+            }
+            if let Some(elem) = elements.get_mut(&b) {
+                write_picture_image_content(elem, content_a);
+            }
+            // Effective DPI depends on the frame's displayed size and crop; refresh it when the
+            // image file is available so preflight follows the swapped image into its new frame.
+            for id in [a, b] {
+                if let Some(elem) = elements.get_mut(&id) {
+                    if let ElementPayload::PictureFrame {
+                        image_path: Some(path),
+                        crop,
+                        effective_dpi,
+                        ..
+                    } = &mut elem.payload
+                    {
+                        if let Ok((ow, oh)) = image::image_dimensions(path) {
+                            *effective_dpi = calculate_effective_dpi(
+                                ow as usize,
+                                oh as usize,
+                                elem.width,
+                                elem.height,
+                                crop,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Swapped image contents of 2 frames");
+        true
     }
 
     /// Combined document-space bounding box of the current selection. With `editable_only` the
@@ -10067,6 +10261,88 @@ impl crate::rich_text::RichTextMeasurer for EguiRichTextMeasurer<'_> {
 // ============================================================================
 // 8a. CANVAS CHROME TOKENS (selection, marquee, crop overlay)
 // ============================================================================
+
+const SWAP_ICON_SIZE_PX: f32 = 22.0_f32;
+const SWAP_ICON_INSET_PX: f32 = 20.0_f32;
+const SWAP_ICON_HIT_PAD_PX: f32 = 4.0_f32;
+
+/// The image-owned part of a PictureFrame. Exchanging these fields implements Publisher-style
+/// image swapping while leaving the frame geometry, rotation, fill/stroke/shadow, wrap, name,
+/// lock/aspect-lock state and stacking in place.
+#[derive(Clone, PartialEq)]
+struct PictureImageContent {
+    image_path: Option<String>,
+    asset_name: String,
+    effective_dpi: u32,
+    caption: String,
+    alt_text: String,
+    decorative: bool,
+    crop: ImageCrop,
+    color_mode: ImageColorMode,
+    flip_h: bool,
+    flip_v: bool,
+}
+
+fn picture_image_content(elem: &LayoutElement) -> Option<PictureImageContent> {
+    let ElementPayload::PictureFrame {
+        image_path,
+        asset_name,
+        effective_dpi,
+        caption,
+        alt_text,
+        decorative,
+        crop,
+        color_mode,
+        flip_h,
+        flip_v,
+        ..
+    } = &elem.payload
+    else {
+        return None;
+    };
+    Some(PictureImageContent {
+        image_path: image_path.clone(),
+        asset_name: asset_name.clone(),
+        effective_dpi: *effective_dpi,
+        caption: caption.clone(),
+        alt_text: alt_text.clone(),
+        decorative: *decorative,
+        crop: *crop,
+        color_mode: *color_mode,
+        flip_h: *flip_h,
+        flip_v: *flip_v,
+    })
+}
+
+fn write_picture_image_content(elem: &mut LayoutElement, content: PictureImageContent) -> bool {
+    let ElementPayload::PictureFrame {
+        image_path,
+        asset_name,
+        effective_dpi,
+        caption,
+        alt_text,
+        decorative,
+        crop,
+        color_mode,
+        flip_h,
+        flip_v,
+        ..
+    } = &mut elem.payload
+    else {
+        return false;
+    };
+    *image_path = content.image_path;
+    *asset_name = content.asset_name;
+    *effective_dpi = content.effective_dpi;
+    *caption = content.caption;
+    *alt_text = content.alt_text;
+    *decorative = content.decorative;
+    *crop = content.crop;
+    *color_mode = content.color_mode;
+    *flip_h = content.flip_h;
+    *flip_v = content.flip_v;
+    true
+}
 
 /// Visual tokens for canvas selection chrome, derived from the studio palette so light/dark
 /// parity stays auditable. Hit-testing geometry lives in `selected_handle_at` and is unchanged.
@@ -22647,6 +22923,179 @@ mod tests {
             "an empty frame with zero usable column width must fall back"
         );
         let _ = unusable_style;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn swap_test_picture_frame(
+        id: ElementId,
+        x: f32,
+        image: &str,
+        alt: &str,
+        crop: ImageCrop,
+        color_mode: ImageColorMode,
+        flip_h: bool,
+        flip_v: bool,
+    ) -> LayoutElement {
+        let mut frame = wysiwyg_test_frame(id, "", 200.0, 120.0, TextStyle::default(), [2.0; 4]);
+        frame.name = format!("Picture {id}");
+        frame.x = x;
+        frame.y = 150.0;
+        frame.rotation_deg = if id == 1 { 0.0 } else { 12.0 };
+        frame.payload = crate::model::ElementPayload::PictureFrame {
+            asset_name: image.to_string(),
+            image_path: Some(image.to_string()),
+            effective_dpi: 100 + id as u32,
+            caption: format!("Caption {id}"),
+            alt_text: alt.to_string(),
+            decorative: id == 2,
+            fill: Default::default(),
+            stroke: Default::default(),
+            corner_radius: 0.0,
+            shadow: Default::default(),
+            crop,
+            color_mode,
+            flip_h,
+            flip_v,
+            lock_aspect_ratio: id == 1,
+        };
+        frame
+    }
+
+    #[test]
+    fn real_app_swap_icon_exchanges_image_packages_only() {
+        let crop1 = ImageCrop {
+            left: 0.1,
+            right: 0.2,
+            top: 0.05,
+            bottom: 0.0,
+        };
+        let crop2 = ImageCrop {
+            left: 0.0,
+            right: 0.0,
+            top: 0.2,
+            bottom: 0.3,
+        };
+        let doc = wysiwyg_test_doc(
+            vec![
+                swap_test_picture_frame(
+                    1,
+                    100.0,
+                    "swap-a.png",
+                    "Alt A",
+                    crop1,
+                    ImageColorMode::Grayscale,
+                    true,
+                    false,
+                ),
+                swap_test_picture_frame(
+                    2,
+                    380.0,
+                    "swap-b.png",
+                    "Alt B",
+                    crop2,
+                    ImageColorMode::WashoutWatermark,
+                    false,
+                    true,
+                ),
+            ],
+            Vec::new(),
+        );
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        harness.app.selected_ids.clear();
+        harness.app.selected_ids.insert(1);
+        harness.app.selected_ids.insert(2);
+        harness.app.selected_id = Some(1);
+        harness.run(Vec::new());
+
+        assert_eq!(harness.app.swap_image_pair(), Some([1, 2]));
+        let before1 = harness.app.doc.pages[0].elements[&1].clone();
+        let before2 = harness.app.doc.pages[0].elements[&2].clone();
+        let icon = harness
+            .app
+            .swap_image_icon_rect(1)
+            .expect("two filled picture frames must expose a swap icon");
+        harness.run(vec![egui::Event::PointerMoved(icon.center())]);
+        harness.run(primary_click_events(icon.center()));
+
+        let after1 = &harness.app.doc.pages[0].elements[&1];
+        let after2 = &harness.app.doc.pages[0].elements[&2];
+        let c1 = picture_image_content(after1).expect("picture 1");
+        let c2 = picture_image_content(after2).expect("picture 2");
+        assert_eq!(c1.image_path.as_deref(), Some("swap-b.png"));
+        assert_eq!(c2.image_path.as_deref(), Some("swap-a.png"));
+        assert_eq!(c1.asset_name, "swap-b.png");
+        assert_eq!(c2.asset_name, "swap-a.png");
+        assert_eq!(c1.alt_text, "Alt B");
+        assert_eq!(c2.alt_text, "Alt A");
+        assert_eq!(c1.caption, "Caption 2");
+        assert_eq!(c2.caption, "Caption 1");
+        assert_eq!(c1.effective_dpi, 102);
+        assert_eq!(c2.effective_dpi, 101);
+        assert_eq!(c1.crop, crop2);
+        assert_eq!(c2.crop, crop1);
+        assert_eq!(c1.color_mode, ImageColorMode::WashoutWatermark);
+        assert_eq!(c2.color_mode, ImageColorMode::Grayscale);
+        assert!(c1.flip_v && !c1.flip_h);
+        assert!(c2.flip_h && !c2.flip_v);
+        assert!(c1.decorative);
+        assert!(!c2.decorative);
+
+        // Frame-owned state must stay with the frame.
+        assert_eq!(after1.x, before1.x);
+        assert_eq!(after1.y, before1.y);
+        assert_eq!(after1.width, before1.width);
+        assert_eq!(after1.height, before1.height);
+        assert_eq!(after1.rotation_deg, before1.rotation_deg);
+        assert_eq!(after1.name, before1.name);
+        assert_eq!(after2.x, before2.x);
+        assert_eq!(after2.y, before2.y);
+        assert_eq!(after2.width, before2.width);
+        assert_eq!(after2.height, before2.height);
+        assert_eq!(after2.rotation_deg, before2.rotation_deg);
+        assert_eq!(after2.name, before2.name);
+        assert!(matches!(
+            &after1.payload,
+            crate::model::ElementPayload::PictureFrame {
+                lock_aspect_ratio: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &after2.payload,
+            crate::model::ElementPayload::PictureFrame {
+                lock_aspect_ratio: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            harness.app.selected_ids.iter().copied().collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(harness.app.selected_id, Some(1));
+        assert!(harness.app.preflight_dirty);
+
+        // Eligibility is guarded: unlock/empty checks must keep the affordance hidden.
+        harness.app.doc.pages[0]
+            .elements
+            .get_mut(&2)
+            .expect("picture 2")
+            .locked = true;
+        assert!(harness.app.swap_image_pair().is_none());
+        harness.app.doc.pages[0]
+            .elements
+            .get_mut(&2)
+            .expect("picture 2")
+            .locked = false;
+        if let crate::model::ElementPayload::PictureFrame { image_path, .. } =
+            &mut harness.app.doc.pages[0]
+                .elements
+                .get_mut(&2)
+                .expect("picture 2")
+                .payload
+        {
+            *image_path = None;
+        }
+        assert!(harness.app.swap_image_pair().is_none());
     }
 
     #[test]

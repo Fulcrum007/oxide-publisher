@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.35.0] — Swap Images between two PictureFrames (2026-12-16)
+
+Feature release matching Publisher's picture-swap gesture. No new deps/DLLs/schema.
+
+### Swap Images
+- With exactly two editable, image-filled PictureFrames selected, a swap icon appears inside each
+  selected frame's top-right corner. Clicking either icon exchanges their image contents. The
+  icons are canvas-only chrome (never exported) and are hit-tested before move/resize handles.
+- Also exposed as **Swap Images** in the canvas context menu.
+- Image package exchanged: `image_path`, `asset_name`, crop, horizontal/vertical flip, alt text,
+  decorative flag, effective DPI, caption and color mode. Frame geometry, rotation, name, layer,
+  z-order, lock, lock-aspect-ratio, fill, stroke, corner radius, shadow and text-wrap settings stay
+  with their frames.
+- One undo snapshot; no image files are copied, moved or deleted. The document dirty/preflight
+  state is invalidated. Effective DPI is refreshed from the image file when available, since it
+  depends on the frame size and crop.
+- Guarded off for fewer/more than two selected objects, empty/missing image references, locked or
+  layer-locked frames, crop mode, active drags and text editing. Identical image packages are a
+  no-op (no undo entry).
+- Added a pure image-content helper plus real-app AccessKit-valid coverage that clicks the in-frame
+  icon and checks the package/frame separation and selection state. 685 tests pass; fmt/clippy
+  clean.
+
+### Verification
+- `cargo test` 685 passed; `cargo fmt --all -- --check` and
+  `cargo clippy --all-targets -- -D warnings` clean.
+- The new real-app harness test drives the full topbar/sidebar/canvas stack and the actual on-canvas
+  icon click. No live-window click was completed for this increment.
+- Installer smoke: silent install → `oxide-diag 1.35.0` → silent uninstall.
+
 ## [1.34.1] — Fix rotated single-frame resize drift (2026-12-16)
 
 Bug-fix release reported from a screen recording: resizing a rotated frame (text or picture)

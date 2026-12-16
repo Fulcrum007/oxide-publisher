@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.34.1
+# Oxide Studio Publisher Pro 1.35.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -101,6 +101,9 @@ lines (including artistic/no-wrap and FitHeight wide lines): horizontal/Shift+wh
 scroll the text within the frame, click/selection/typing stay aligned, and frame geometry is
 unchanged. Version 1.34.1 fixes rotated single-frame resize drift: resized geometry is now always
 derived from the drag-start rect so the previous frame's rotated x/y can't compound while dragging.
+Version 1.35 adds **Swap Images**: with two filled, editable PictureFrames selected, clicking either
+in-frame swap icon (or the context-menu command) exchanges their image packages—source, crop,
+flips, alt/decorative state, DPI, caption and color mode—while frame geometry and styling stay.
 Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
@@ -122,6 +125,14 @@ and the HIG/Fluent rationale.
 - Master page design, multi-page documents, Page thumbnails with rename + drag reorder, and a
   multi-tab workspace.
 - Four prepress layers, alignment/distribution, grouping, rotation, picture cropping/flipping.
+- **Swap Images (v1.35)**: select exactly two editable, image-filled PictureFrames and click the
+  in-frame swap icon (or choose **Swap Images** from the context menu). Image source, crop, flips,
+  alt/decorative flags, DPI, caption and color mode exchange while frame geometry, rotation,
+  fill/stroke/shadow, text wrap, layer and names stay; one undo step. Missing image references swap
+  too and remain visible to preflight. The icon is selection chrome and is not exported.
+- **Rotated-frame resize fix (v1.34.1)**: single-frame resizing is now always computed from the
+  drag-start geometry, so rotated text/picture frames keep their opposite corner fixed instead of
+  drifting while a handle is dragged.
 - Multi-selection inspector: geometry, opacity and matching-payload styles/fills apply to the
   whole selection with one undo step (groups keep primary-only editing; see limitations).
 - **Find & Replace** (`Ctrl+F`, Edit menu): literal search across text frames and table cells on
@@ -478,7 +489,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 684 unit tests at the time of writing
+cargo test                              # 685 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
