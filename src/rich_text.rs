@@ -2509,10 +2509,10 @@ impl FrameGeometry {
 /// indent, horizontal alignment and vertical alignment, using the sanitized base line height.
 /// Empty text is never auto-shrunk, so the base font size is used even when `spec.auto_shrink` is
 /// set. Returns `None` when the position would depend on line-band-specific wrap obstacles, when
-/// the frame is multi-column/no-wrap, or when the content width is unusable; callers keep their
-/// legacy editor fallback in those cases.
+/// the frame is multi-column, or when the content width is unusable; callers keep their legacy
+/// editor fallback in those cases. Artistic/no-wrap frames use the same empty first line.
 pub fn empty_story_line(base: &TextStyle, spec: &FlowFrameSpec) -> Option<RichLine> {
-    if spec.resolved_columns() != 1 || spec.no_wrap {
+    if spec.resolved_columns() != 1 {
         return None;
     }
     if spec
@@ -8309,8 +8309,8 @@ mod tests {
         close(unshrunk.height, 15.0);
         spec.auto_shrink = false;
 
-        // Obstacles (line-band-specific), multi-column and no-wrap frames have no safe synthetic
-        // first line: the caller keeps the legacy editor.
+        // Obstacles (line-band-specific) and multi-column frames have no safe synthetic first
+        // line: the caller keeps the legacy editor. Artistic/no-wrap uses the same empty line.
         let mut blocked = spec.clone();
         blocked.wrap_obstacles = vec![obstacle(
             10.0,
@@ -8326,6 +8326,10 @@ mod tests {
         assert!(empty_story_line(&base, &two_columns).is_none());
         let mut no_wrap = spec.clone();
         no_wrap.no_wrap = true;
-        assert!(empty_story_line(&base, &no_wrap).is_none());
+        let no_wrap_line =
+            empty_story_line(&base, &no_wrap).expect("no-wrap still has an empty first line");
+        close(no_wrap_line.x, 7.0);
+        close(no_wrap_line.y, 4.0);
+        close(no_wrap_line.height, 15.0);
     }
 }

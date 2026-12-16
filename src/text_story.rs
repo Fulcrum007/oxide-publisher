@@ -1700,6 +1700,9 @@ fn auto_size_content_height(heights: &[f32], gaps: &[f32], columns: usize) -> f3
 /// The returned size is computed with the provided measurer at the story's requested font size;
 /// auto-shrink (`TextStyle::auto_shrink_to_fit`) is not applied while measuring. This function
 /// does not mutate the document.
+///
+/// [`auto_size_dimensions_for_styled`] exposes the same calculation for already-expanded text and
+/// resolved style ranges (used by the inline editor's live auto-size geometry).
 pub fn text_frame_natural_size(
     doc: &PublisherDocument,
     elements: &BTreeMap<ElementId, LayoutElement>,
@@ -1725,55 +1728,89 @@ pub fn text_frame_natural_size(
     }
     let head = head_text(elements, frame_id)?;
     let expanded = expand_story(doc, page_index, head.text, head.runs, head.style);
-    let pad = auto_size_padding(*padding_pt);
-    let cols = auto_size_columns(*columns);
-    let gutter = auto_size_finite_nonneg(*column_gutter_pt);
-    let base_line_height = auto_size_base_line_height(head.style);
-    let fit_both = *auto_size == TextAutoSize::FitBoth;
-
-    // Measure against a left-aligned copy of the base style so alignment/justification cannot
-    // inflate line extents; paragraph alignment is an output property, not part of natural size.
-    let mut measure_style = head.style.clone();
-    measure_style.align = HorizontalAlign::Left;
-    // FitBoth measures natural unwrapped lines in a generous width; FitHeight wraps at the frame's
-    // current width, so only its height is generous.
-    let measure_width = if fit_both {
-        AUTO_SIZE_MEASURE_EXTENT_PT
-    } else if elem.width.is_finite() {
-        elem.width.max(0.0)
-    } else {
-        0.0
-    };
-    let spec = FlowFrameSpec {
-        width: measure_width,
-        height: AUTO_SIZE_MEASURE_EXTENT_PT,
+    let mut story_ids = HashSet::new();
+    story_ids.insert(frame_id);
+    let frame_spec = FlowFrameSpec {
+        width: elem.width,
+        height: elem.height,
         padding_pt: *padding_pt,
         columns: *columns,
         column_gutter_pt: *column_gutter_pt,
         vertical_align: VerticalAlign::Top,
         auto_shrink: false,
         hyphenate: head.hyphenate,
-        // FitBoth always measures natural unwrapped text; FitHeight keeps artistic no-wrap.
-        no_wrap: *artistic || fit_both,
+        no_wrap: *artistic,
+        wrap_obstacles: collect_wrap_obstacles(doc, elements, elem, &story_ids),
         first_line_indent_pt: *first_line_indent_pt,
-        wrap_obstacles: {
-            let mut story_ids = HashSet::new();
-            story_ids.insert(frame_id);
-            collect_wrap_obstacles(doc, elements, elem, &story_ids)
-        },
     };
-    let layouts = rich_text::layout_rich_frames(
+    auto_size_dimensions_for_styled(
         &expanded.text,
-        &measure_style,
+        head.style,
         &expanded.styled,
-        &[spec],
+        &frame_spec,
+        *auto_size,
         measurer,
-    );
+    )
+}
+
+/// Required `(width, height)` for an auto-size frame from already-expanded text and resolved style
+/// ranges. `frame_spec` supplies the frame's actual dimensions and layout options: its width is
+/// kept (only repaired if invalid) for [`TextAutoSize::FitHeight`]; padding, columns, gutter,
+/// hyphenation, first-line indent and wrap obstacles are measured exactly as the committed layout
+/// does; FitBoth always measures natural unwrapped lines. `base_style` is copied with left alignment
+/// for measurement so output alignment/justification cannot inflate the natural size. Measurement
+/// does not apply auto-shrink, matching [`text_frame_natural_size`]. Returns `None` for
+/// [`TextAutoSize::Fixed`] or when no layout can be produced.
+pub fn auto_size_dimensions_for_styled(
+    text: &str,
+    base_style: &TextStyle,
+    styled: &[StyledRange],
+    frame_spec: &FlowFrameSpec,
+    auto_size: TextAutoSize,
+    measurer: &dyn RichTextMeasurer,
+) -> Option<(f32, f32)> {
+    if auto_size == TextAutoSize::Fixed {
+        return None;
+    }
+    let fit_both = auto_size == TextAutoSize::FitBoth;
+    let pad = auto_size_padding(frame_spec.padding_pt);
+    let cols = auto_size_columns(frame_spec.columns);
+    let gutter = auto_size_finite_nonneg(frame_spec.column_gutter_pt);
+    let base_line_height = auto_size_base_line_height(base_style);
+
+    // Measure against a left-aligned copy of the base style so alignment/justification cannot
+    // inflate line extents; paragraph alignment is an output property, not part of natural size.
+    let mut measure_style = base_style.clone();
+    measure_style.align = HorizontalAlign::Left;
+    // FitBoth measures natural unwrapped lines in a generous width; FitHeight wraps at the frame's
+    // current width, so only its height is generous.
+    let measure_width = if fit_both {
+        AUTO_SIZE_MEASURE_EXTENT_PT
+    } else if frame_spec.width.is_finite() {
+        frame_spec.width.max(0.0)
+    } else {
+        0.0
+    };
+    let spec = FlowFrameSpec {
+        width: measure_width,
+        height: AUTO_SIZE_MEASURE_EXTENT_PT,
+        padding_pt: frame_spec.padding_pt,
+        columns: frame_spec.columns,
+        column_gutter_pt: frame_spec.column_gutter_pt,
+        vertical_align: VerticalAlign::Top,
+        auto_shrink: false,
+        hyphenate: frame_spec.hyphenate,
+        // FitBoth always measures natural unwrapped text; FitHeight keeps artistic/no-wrap.
+        no_wrap: frame_spec.no_wrap || fit_both,
+        first_line_indent_pt: frame_spec.first_line_indent_pt,
+        wrap_obstacles: frame_spec.wrap_obstacles.clone(),
+    };
+    let layouts = rich_text::layout_rich_frames(text, &measure_style, styled, &[spec], measurer);
     let layout = layouts.first()?;
     let line_heights: Vec<f32> = layout.lines.iter().map(|line| line.height).collect();
     // Paragraph spacing is part of the required height: build the same per-line gap list the
     // layout uses (a gap follows every paragraph whose last line is not the story's last line).
-    let paragraph_gap = rich_text::paragraph_spacing_gap_pt(head.style);
+    let paragraph_gap = rich_text::paragraph_spacing_gap_pt(base_style);
     let mut line_gaps = vec![0.0_f32; line_heights.len()];
     if paragraph_gap > 0.0 {
         for (index, gap) in line_gaps.iter_mut().enumerate().skip(1) {
@@ -1847,8 +1884,8 @@ pub fn text_frame_natural_size(
         ))
     } else {
         // FitHeight: the width stays fixed; only repair an invalid (non-finite/negative) width.
-        let width = if elem.width.is_finite() {
-            elem.width.max(0.0)
+        let width = if frame_spec.width.is_finite() {
+            frame_spec.width.max(0.0)
         } else {
             0.0
         };
@@ -4429,5 +4466,146 @@ mod tests {
                 .expect("head spec")
                 .auto_shrink
         );
+    }
+
+    #[test]
+    fn auto_size_dimensions_for_styled_matches_text_frame_natural_size() {
+        let m = click_measurer();
+        let mut frames = Vec::new();
+        let cases: Vec<(
+            ElementId,
+            TextAutoSize,
+            bool,
+            HorizontalAlign,
+            f32,
+            f32,
+            &str,
+        )> = vec![
+            (
+                1,
+                TextAutoSize::FitHeight,
+                false,
+                HorizontalAlign::Left,
+                0.0,
+                0.0,
+                "FitHeight wraps this text at the frame width and fits its height",
+            ),
+            (
+                2,
+                TextAutoSize::FitHeight,
+                true,
+                HorizontalAlign::Center,
+                8.0,
+                0.0,
+                "artistic fit height\nkeeps both lines",
+            ),
+            (
+                3,
+                TextAutoSize::FitBoth,
+                false,
+                HorizontalAlign::Center,
+                0.0,
+                0.0,
+                "short\nlonger line",
+            ),
+            (
+                4,
+                TextAutoSize::FitBoth,
+                true,
+                HorizontalAlign::Justified,
+                4.0,
+                6.0,
+                "artistic fit both\nis unaffected by justification",
+            ),
+            (
+                5,
+                TextAutoSize::FitBoth,
+                false,
+                HorizontalAlign::Left,
+                0.0,
+                0.0,
+                "",
+            ),
+        ];
+        for (id, mode, artistic, align, indent, spacing, text) in cases {
+            let mut frame = text_frame(id, text, 0.0, 0.0, 90.0, 30.0);
+            set_auto_size(&mut frame, mode);
+            set_artistic(&mut frame, artistic);
+            if let ElementPayload::TextFrame {
+                style,
+                first_line_indent_pt,
+                padding_pt,
+                ..
+            } = &mut frame.payload
+            {
+                style.align = align;
+                style.space_before_pt = spacing;
+                style.space_after_pt = spacing;
+                *first_line_indent_pt = indent;
+                *padding_pt = [3.0, 4.0, 5.0, 6.0];
+            }
+            frames.push(frame);
+        }
+        let (doc, map) = doc_with_elems(frames.clone());
+        for frame in &frames {
+            let ElementPayload::TextFrame {
+                text,
+                runs,
+                style,
+                auto_size,
+                artistic,
+                columns,
+                column_gutter_pt,
+                padding_pt,
+                first_line_indent_pt,
+                hyphenate,
+                ..
+            } = &frame.payload
+            else {
+                unreachable!("test frame is a text frame")
+            };
+            let expanded = expand_story(&doc, 0, text, runs, style);
+            let frame_spec = FlowFrameSpec {
+                width: frame.width,
+                height: frame.height,
+                padding_pt: *padding_pt,
+                columns: *columns,
+                column_gutter_pt: *column_gutter_pt,
+                vertical_align: VerticalAlign::Top,
+                auto_shrink: false,
+                hyphenate: *hyphenate,
+                no_wrap: *artistic,
+                wrap_obstacles: Vec::new(),
+                first_line_indent_pt: *first_line_indent_pt,
+            };
+            let via_doc = text_frame_natural_size(&doc, &map, 0, frame.id, &m)
+                .expect("committed natural size");
+            let via_styled = auto_size_dimensions_for_styled(
+                &expanded.text,
+                style,
+                &expanded.styled,
+                &frame_spec,
+                *auto_size,
+                &m,
+            )
+            .expect("live natural size");
+            assert_eq!(via_doc, via_styled, "frame {}", frame.id);
+            assert!(via_doc.0 > 0.0 && via_doc.1 > 0.0, "frame {}", frame.id);
+        }
+        // Fixed frames have no auto-size dimensions.
+        let fixed_spec = FlowFrameSpec {
+            width: 90.0,
+            height: 30.0,
+            ..FlowFrameSpec::default()
+        };
+        assert!(auto_size_dimensions_for_styled(
+            "text",
+            &TextStyle::default(),
+            &[],
+            &fixed_spec,
+            TextAutoSize::Fixed,
+            &m
+        )
+        .is_none());
     }
 }

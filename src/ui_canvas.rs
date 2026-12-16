@@ -3911,7 +3911,10 @@ impl OxidePublisherApp {
                             edit_id,
                             &measurer,
                         )?;
-                        let ElementPayload::TextFrame { text, .. } = &elem.payload else {
+                        let ElementPayload::TextFrame {
+                            text, auto_size, ..
+                        } = &elem.payload
+                        else {
                             return None;
                         };
                         // The committed engine emits no lines for an empty story. Synthesize the
@@ -3929,6 +3932,7 @@ impl OxidePublisherApp {
                             spec,
                             underlay,
                             raw_text: text.clone(),
+                            auto_size: *auto_size,
                         })
                     })
             } else {
@@ -4154,6 +4158,7 @@ impl OxidePublisherApp {
                         let wysiwyg_context = if wysiwyg_active {
                             wysiwyg_plan.as_ref().map(|plan| WysiwygEditorContext {
                                 spec: plan.spec.clone(),
+                                auto_size: plan.auto_size,
                                 base_style: style.clone(),
                                 runs: editor_context.runs.clone(),
                                 character_styles: editor_context.character_styles.clone(),
@@ -10504,6 +10509,9 @@ struct WysiwygEditorPlan {
     spec: FlowFrameSpec,
     underlay: StoryFrameLayout,
     raw_text: String,
+    /// Auto-size mode of the frame; the layouter recomputes fitted dimensions live for the string
+    /// egui currently holds, then lays that string out with the fitted spec.
+    auto_size: crate::model::TextAutoSize,
 }
 
 /// Placeholder hint text inserted by the app; the editor clears it on the first click, so it must
@@ -10523,15 +10531,16 @@ fn wysiwyg_text_eligible(text: &str) -> bool {
 }
 
 /// Static frame subset whose committed layout is the rich layout and can be mapped onto raw
-/// characters: one standalone, unrotated, single-column, fixed-size text frame that is not
-/// artistic (no-wrap). Vertical alignment (top/center/bottom), justified alignment and
-/// auto-shrink-to-fit are supported by the geometry below.
+/// characters: one standalone, unrotated, single-column text frame. Vertical alignment
+/// (top/center/bottom), justified alignment, auto-shrink-to-fit, auto-size (FitHeight/FitBoth)
+/// and artistic/no-wrap frames are supported by the geometry below; geometric fit and live
+/// auto-size fitting are validated per string.
 ///
 /// `rich_active` mirrors the canvas renderer's decision to paint this frame through the rich/flow
 /// engine. Plain frames (legacy text layout) and every feature not listed here keep the existing
 /// editor bit-for-bit. Character runs, hyphenation, wrap obstacles, first-line indent, paragraph
-/// spacing, justification, auto-shrink, shadow/outline, empty stories and master-page frames
-/// (when token-free) are supported by the row mapping below.
+/// spacing, justification, auto-shrink, auto-size, artistic/no-wrap, shadow/outline, empty stories
+/// and master-page frames (when token-free) are supported by the row mapping below.
 fn wysiwyg_editor_static_eligible(
     elem: &LayoutElement,
     chain_len: usize,
@@ -10548,19 +10557,12 @@ fn wysiwyg_editor_static_eligible(
         columns,
         flow_prev,
         flow_next,
-        artistic,
-        auto_size,
         ..
     } = &elem.payload
     else {
         return false;
     };
-    flow_prev.is_none()
-        && flow_next.is_none()
-        && *columns == 1
-        && *auto_size == crate::model::TextAutoSize::Fixed
-        && !*artistic
-        && wysiwyg_text_eligible(text)
+    flow_prev.is_none() && flow_next.is_none() && *columns == 1 && wysiwyg_text_eligible(text)
 }
 
 /// One raw character's place in a WYSIWYG editor row.
@@ -10755,7 +10757,7 @@ fn wysiwyg_row_geometry_supported(lines: &[RichLine], spec: &FlowFrameSpec) -> b
 /// eligibility is checked by the caller; this per-string validation runs when planning the underlay
 /// and again inside the layouter, where egui may already have applied this frame's edits.
 fn wysiwyg_layout_supported(text: &str, lines: &[RichLine], spec: &FlowFrameSpec) -> bool {
-    if !wysiwyg_text_eligible(text) || spec.resolved_columns() != 1 || spec.no_wrap {
+    if !wysiwyg_text_eligible(text) || spec.resolved_columns() != 1 {
         return false;
     }
     plan_wysiwyg_rows(text, lines).is_some() && wysiwyg_row_geometry_supported(lines, spec)
@@ -10767,6 +10769,9 @@ fn wysiwyg_layout_supported(text: &str, lines: &[RichLine], spec: &FlowFrameSpec
 struct WysiwygEditorContext {
     /// Exact flow spec of this frame (geometry, columns, hyphenation, obstacles, ...).
     spec: FlowFrameSpec,
+    /// Auto-size mode of the frame (Fixed / FitHeight / FitBoth). Fit modes re-fit width/height
+    /// inside the layouter for the live string, mirroring the next auto-size pass.
+    auto_size: crate::model::TextAutoSize,
     /// Head style; the rich engine sanitizes it the same way the canvas layout does.
     base_style: TextStyle,
     /// Raw-text run ranges indexing `run_indexed_text`.
@@ -11011,26 +11016,53 @@ fn build_wysiwyg_editor_galley(
         valid_font_families: &context.valid_font_families,
         zoom: context.zoom,
     };
-    let layouts = crate::rich_text::layout_rich_frames(
-        raw,
-        &context.base_style,
-        &styled,
-        std::slice::from_ref(&context.spec),
-        &measurer,
-    );
-    let layout = layouts.first()?;
+    // Live auto-size: for FitHeight/FitBoth frames, re-fit width/height for the string egui
+    // currently holds (the same calculation the next auto-size pass will apply) and lay that
+    // string out with the fitted spec. Rows and carets therefore follow the geometry the frame is
+    // about to have; the stored frame rect and underlay catch up on the next repaint, and the
+    // current frame's edit clip may clip newly grown lines for that single frame.
+    let (layout_spec, layout) = if context.auto_size == crate::model::TextAutoSize::Fixed {
+        let layouts = crate::rich_text::layout_rich_frames(
+            raw,
+            &context.base_style,
+            &styled,
+            std::slice::from_ref(&context.spec),
+            &measurer,
+        );
+        (context.spec.clone(), layouts.into_iter().next()?)
+    } else {
+        let (width, height) = crate::text_story::auto_size_dimensions_for_styled(
+            raw,
+            &context.base_style,
+            &styled,
+            &context.spec,
+            context.auto_size,
+            &measurer,
+        )?;
+        let mut live_spec = context.spec.clone();
+        live_spec.width = width;
+        live_spec.height = height;
+        let layouts = crate::rich_text::layout_rich_frames(
+            raw,
+            &context.base_style,
+            &styled,
+            std::slice::from_ref(&live_spec),
+            &measurer,
+        );
+        (live_spec, layouts.into_iter().next()?)
+    };
     // An empty story has no committed lines; synthesize the caret-only first line so the editor
     // can show/seed a caret and accept typing even before the first character exists.
     let synthesized = if raw.is_empty() && layout.lines.is_empty() {
         Some(vec![crate::rich_text::empty_story_line(
             &context.base_style,
-            &context.spec,
+            &layout_spec,
         )?])
     } else {
         None
     };
     let lines: &[RichLine] = synthesized.as_deref().unwrap_or(&layout.lines);
-    if !wysiwyg_layout_supported(raw, lines, &context.spec) {
+    if !wysiwyg_layout_supported(raw, lines, &layout_spec) {
         return None;
     }
     let job = wysiwyg_galley_job(raw, &context.legacy_context.base_font_id);
@@ -11041,8 +11073,8 @@ fn build_wysiwyg_editor_galley(
                 text: raw,
                 lines,
                 zoom: context.zoom,
-                pad_left_pt: context.spec.padding()[3],
-                pad_top_pt: context.spec.padding()[0],
+                pad_left_pt: layout_spec.padding()[3],
+                pad_top_pt: layout_spec.padding()[0],
                 valid_font_families: &context.valid_font_families,
                 job,
             },
@@ -13892,6 +13924,46 @@ mod tests {
         .expect("wysiwyg galley")
     }
 
+    fn wysiwyg_test_context(
+        spec: FlowFrameSpec,
+        auto_size: crate::model::TextAutoSize,
+        base_style: TextStyle,
+        run_indexed_text: &str,
+    ) -> WysiwygEditorContext {
+        WysiwygEditorContext {
+            spec,
+            auto_size,
+            base_style: base_style.clone(),
+            runs: Vec::new(),
+            character_styles: Vec::new(),
+            valid_font_families: std::collections::HashSet::new(),
+            zoom: 1.0,
+            run_indexed_text: run_indexed_text.to_string(),
+            legacy_context: inline_editor_test_context(base_style, Vec::new(), Vec::new(), &[]),
+        }
+    }
+
+    fn wysiwyg_test_autosize(ctx: &egui::Context, doc: &mut PublisherDocument) -> usize {
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        crate::text_story::autosize_text_frames_on_page(doc, 0, false, &measurer)
+    }
+
+    fn wysiwyg_test_set_frame_text(doc: &mut PublisherDocument, id: ElementId, text: &str) {
+        if let ElementPayload::TextFrame { text: slot, .. } = &mut doc.pages[0]
+            .elements
+            .get_mut(&id)
+            .expect("test frame")
+            .payload
+        {
+            *slot = text.to_string();
+        }
+    }
+
     #[test]
     fn wysiwyg_editor_eligibility_is_narrow_and_automatic() {
         assert!(wysiwyg_text_eligible(
@@ -13964,6 +14036,32 @@ mod tests {
             *vertical_align = VerticalAlign::Bottom;
         }
         assert!(wysiwyg_editor_static_eligible(&supported, 1, true));
+        // Increment 3: auto-size (FitHeight/FitBoth) and artistic/no-wrap frames are statically
+        // eligible; the per-string geometry check decides whether the fitted lines are safe.
+        if let ElementPayload::TextFrame {
+            auto_size,
+            artistic,
+            ..
+        } = &mut supported.payload
+        {
+            *auto_size = crate::model::TextAutoSize::FitHeight;
+            *artistic = true;
+        }
+        assert!(wysiwyg_editor_static_eligible(&supported, 1, true));
+        if let ElementPayload::TextFrame { auto_size, .. } = &mut supported.payload {
+            *auto_size = crate::model::TextAutoSize::FitBoth;
+        }
+        assert!(wysiwyg_editor_static_eligible(&supported, 1, true));
+        if let ElementPayload::TextFrame {
+            auto_size,
+            artistic,
+            ..
+        } = &mut supported.payload
+        {
+            *auto_size = crate::model::TextAutoSize::Fixed;
+            *artistic = true;
+        }
+        assert!(wysiwyg_editor_static_eligible(&supported, 1, true));
 
         // Each unsupported frame feature falls back to the existing editor.
         let assert_rejected = |label: &str, mutate: &dyn Fn(&mut LayoutElement)| {
@@ -13995,21 +14093,6 @@ mod tests {
             }
         });
         assert_rejected("rotated frame", &|elem| elem.rotation_deg = 15.0);
-        assert_rejected("fit-height auto-size", &|elem| {
-            if let ElementPayload::TextFrame { auto_size, .. } = &mut elem.payload {
-                *auto_size = crate::model::TextAutoSize::FitHeight;
-            }
-        });
-        assert_rejected("fit-both auto-size", &|elem| {
-            if let ElementPayload::TextFrame { auto_size, .. } = &mut elem.payload {
-                *auto_size = crate::model::TextAutoSize::FitBoth;
-            }
-        });
-        assert_rejected("artistic no-wrap", &|elem| {
-            if let ElementPayload::TextFrame { artistic, .. } = &mut elem.payload {
-                *artistic = true;
-            }
-        });
         assert_rejected("incoming flow link", &|elem| {
             if let ElementPayload::TextFrame { flow_prev, .. } = &mut elem.payload {
                 *flow_prev = Some(2);
@@ -14808,6 +14891,7 @@ mod tests {
         let target_row = 1usize;
         let context = WysiwygEditorContext {
             spec: spec.clone(),
+            auto_size: crate::model::TextAutoSize::Fixed,
             base_style: base_style.clone(),
             runs: Vec::new(),
             character_styles: Vec::new(),
@@ -15448,6 +15532,7 @@ mod tests {
         };
         let context = WysiwygEditorContext {
             spec: spec.clone(),
+            auto_size: crate::model::TextAutoSize::Fixed,
             base_style: line_style.clone(),
             runs: Vec::new(),
             character_styles: Vec::new(),
@@ -15494,5 +15579,438 @@ mod tests {
             Some(0),
             "TextEdit must resolve the empty-story caret through the synthesized row"
         );
+    }
+
+    #[test]
+    fn wysiwyg_auto_size_fit_height_follows_live_fitted_height() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.25,
+                ..TextStyle::default()
+            };
+            let old_text = "One short line";
+            let new_text = "This longer text wraps onto several lines so the fitted height grows";
+            let mut frame =
+                wysiwyg_test_frame(1, old_text, 120.0, 40.0, base_style.clone(), [3.0; 4]);
+            if let ElementPayload::TextFrame {
+                auto_size,
+                vertical_align,
+                first_line_indent_pt,
+                ..
+            } = &mut frame.payload
+            {
+                *auto_size = crate::model::TextAutoSize::FitHeight;
+                *vertical_align = VerticalAlign::Center;
+                *first_line_indent_pt = 8.0;
+            }
+            let mut doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let _ = wysiwyg_test_autosize(ctx, &mut doc);
+            let old_height = doc.pages[0].elements[&1].height;
+            let (old_layout, old_spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert!(wysiwyg_layout_supported(
+                old_text,
+                &old_layout.lines,
+                &old_spec
+            ));
+            let context = wysiwyg_test_context(
+                old_spec,
+                crate::model::TextAutoSize::FitHeight,
+                base_style.clone(),
+                old_text,
+            );
+
+            // Authoritative geometry after typing: run the same auto-size pass on the new text.
+            let mut new_doc = doc.clone();
+            wysiwyg_test_set_frame_text(&mut new_doc, 1, new_text);
+            let _ = wysiwyg_test_autosize(ctx, &mut new_doc);
+            let new_frame = &new_doc.pages[0].elements[&1];
+            assert!(
+                new_frame.height > old_height + 0.01,
+                "typing should grow a FitHeight frame"
+            );
+            assert!(
+                approx(new_frame.width, 120.0, 0.001),
+                "FitHeight keeps its width"
+            );
+            let (new_layout, new_spec) = wysiwyg_test_rich_layout(ctx, &new_doc, 1, 1.0);
+            assert!(new_layout.lines.len() > old_layout.lines.len());
+            assert!(wysiwyg_layout_supported(
+                new_text,
+                &new_layout.lines,
+                &new_spec
+            ));
+            // The captured (old) height cannot contain the new layout; only live re-fitting makes
+            // the edit frame valid without waiting for the next auto-size pass.
+            assert!(!wysiwyg_layout_supported(
+                new_text,
+                &new_layout.lines,
+                &context.spec
+            ));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let galley = build_wysiwyg_editor_galley(ui, new_text, &context)
+                    .expect("live FitHeight auto-size galley");
+                assert_eq!(galley.rows.len(), new_layout.lines.len());
+                for (row, line) in galley.rows.iter().zip(&new_layout.lines) {
+                    assert!(approx(
+                        row.rect.left(),
+                        line.x - new_spec.padding()[3],
+                        0.01
+                    ));
+                    assert!(approx(
+                        row.rect.right(),
+                        line.x + line.width - new_spec.padding()[3],
+                        0.01
+                    ));
+                    assert!(approx(row.rect.top(), line.y - new_spec.padding()[0], 0.01));
+                    assert!(approx(
+                        row.rect.bottom(),
+                        line.y + line.height - new_spec.padding()[0],
+                        0.01
+                    ));
+                }
+                let last_line = new_layout.lines.last().expect("new layout has lines");
+                let cursor = galley.from_ccursor(egui::text::CCursor {
+                    index: new_text.chars().count(),
+                    prefer_next_row: false,
+                });
+                assert_eq!(cursor.rcursor.row, new_layout.lines.len() - 1);
+                assert!(approx(
+                    galley.pos_from_cursor(&cursor).min.y,
+                    last_line.y - new_spec.padding()[0],
+                    0.01
+                ));
+            });
+        });
+    }
+
+    #[test]
+    fn wysiwyg_auto_size_fit_both_reflows_and_expands_for_live_text() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.2,
+                align: HorizontalAlign::Center,
+                ..TextStyle::default()
+            };
+            let old_text = "Hi";
+            let new_text = "First much longer line\nshort";
+            for artistic in [false, true] {
+                let mut frame =
+                    wysiwyg_test_frame(1, old_text, 20.0, 20.0, base_style.clone(), [3.0; 4]);
+                if let ElementPayload::TextFrame {
+                    auto_size,
+                    artistic: art,
+                    vertical_align,
+                    ..
+                } = &mut frame.payload
+                {
+                    *auto_size = crate::model::TextAutoSize::FitBoth;
+                    *art = artistic;
+                    *vertical_align = VerticalAlign::Center;
+                }
+                let mut doc = wysiwyg_test_doc(vec![frame], vec![]);
+                let _ = wysiwyg_test_autosize(ctx, &mut doc);
+                let old_width = doc.pages[0].elements[&1].width;
+                let (old_layout, old_spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+                assert!(
+                    wysiwyg_layout_supported(old_text, &old_layout.lines, &old_spec),
+                    "artistic={artistic}"
+                );
+                let context = wysiwyg_test_context(
+                    old_spec,
+                    crate::model::TextAutoSize::FitBoth,
+                    base_style.clone(),
+                    old_text,
+                );
+                let mut new_doc = doc.clone();
+                wysiwyg_test_set_frame_text(&mut new_doc, 1, new_text);
+                let _ = wysiwyg_test_autosize(ctx, &mut new_doc);
+                let new_frame = &new_doc.pages[0].elements[&1];
+                assert!(
+                    new_frame.width > old_width + 0.01,
+                    "FitBoth should expand for the wider line (artistic={artistic})"
+                );
+                let (new_layout, new_spec) = wysiwyg_test_rich_layout(ctx, &new_doc, 1, 1.0);
+                assert_eq!(new_layout.lines.len(), 2);
+                assert!(
+                    wysiwyg_layout_supported(new_text, &new_layout.lines, &new_spec),
+                    "artistic={artistic}"
+                );
+                // The old narrow width cannot contain the new first line.
+                assert!(!wysiwyg_layout_supported(
+                    new_text,
+                    &new_layout.lines,
+                    &context.spec
+                ));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let galley = build_wysiwyg_editor_galley(ui, new_text, &context)
+                        .expect("live FitBoth auto-size galley");
+                    assert_eq!(galley.rows.len(), 2);
+                    for (row, line) in galley.rows.iter().zip(&new_layout.lines) {
+                        assert!(approx(
+                            row.rect.left(),
+                            line.x - new_spec.padding()[3],
+                            0.01
+                        ));
+                        assert!(approx(
+                            row.rect.right(),
+                            line.x + line.width - new_spec.padding()[3],
+                            0.01
+                        ));
+                        assert!(approx(row.rect.top(), line.y - new_spec.padding()[0], 0.01));
+                        assert!(approx(
+                            row.rect.bottom(),
+                            line.y + line.height - new_spec.padding()[0],
+                            0.01
+                        ));
+                    }
+                    let second = &new_layout.lines[1];
+                    assert!(
+                        second.x > new_spec.padding()[3] + 1.0,
+                        "center alignment should offset the shorter line in the expanded width"
+                    );
+                    assert!(approx(
+                        galley.rows[1].rect.left(),
+                        second.x - new_spec.padding()[3],
+                        0.01
+                    ));
+                    let second_start = new_text.chars().count() - "short".chars().count();
+                    let cursor = galley.from_ccursor(egui::text::CCursor {
+                        index: second_start,
+                        prefer_next_row: true,
+                    });
+                    assert_eq!(cursor.rcursor.row, 1);
+                });
+            }
+
+            // Empty FitBoth frames auto-size to a base-line-height square content box and keep a
+            // valid caret row.
+            let mut empty = wysiwyg_test_frame(9, "", 20.0, 20.0, base_style.clone(), [3.0; 4]);
+            if let ElementPayload::TextFrame {
+                auto_size,
+                vertical_align,
+                ..
+            } = &mut empty.payload
+            {
+                *auto_size = crate::model::TextAutoSize::FitBoth;
+                *vertical_align = VerticalAlign::Center;
+            }
+            let mut doc = wysiwyg_test_doc(vec![empty], vec![]);
+            let _ = wysiwyg_test_autosize(ctx, &mut doc);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 9, 1.0);
+            assert!(layout.lines.is_empty());
+            let line = crate::rich_text::empty_story_line(&base_style, &spec)
+                .expect("empty FitBoth caret line");
+            assert!(approx(line.height, 14.4, 0.01));
+            assert!(wysiwyg_layout_supported(
+                "",
+                std::slice::from_ref(&line),
+                &spec
+            ));
+            let _ = wysiwyg_test_galley(ctx, "", std::slice::from_ref(&line), &spec, 1.0);
+        });
+    }
+
+    #[test]
+    fn wysiwyg_artistic_no_wrap_fits_and_falls_back_when_lines_exceed_content() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.2,
+                ..TextStyle::default()
+            };
+            let text = "No wrap line";
+            let mut frame = wysiwyg_test_frame(1, text, 200.0, 60.0, base_style.clone(), [3.0; 4]);
+            if let ElementPayload::TextFrame { artistic, .. } = &mut frame.payload {
+                *artistic = true;
+            }
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert_eq!(layout.lines.len(), 1);
+            assert!(spec.no_wrap);
+            assert!(wysiwyg_editor_static_eligible(
+                doc.pages[0].elements.get(&1).unwrap(),
+                1,
+                true
+            ));
+            assert!(wysiwyg_layout_supported(text, &layout.lines, &spec));
+            let galley = wysiwyg_test_galley(ctx, text, &layout.lines, &spec, 1.0);
+            let row = &galley.rows[0];
+            assert!(approx(
+                row.rect.left(),
+                layout.lines[0].x - spec.padding()[3],
+                0.01
+            ));
+            assert!(approx(
+                row.rect.right(),
+                layout.lines[0].x + layout.lines[0].width - spec.padding()[3],
+                0.01
+            ));
+            let click = galley.cursor_from_pos(row.rect.center().to_vec2());
+            assert_eq!(click.rcursor.row, 0);
+            assert!(click.ccursor.index <= text.chars().count());
+
+            // Empty artistic frames still get a safe no-wrap caret line.
+            let mut empty = wysiwyg_test_frame(2, "", 120.0, 80.0, base_style.clone(), [3.0; 4]);
+            if let ElementPayload::TextFrame { artistic, .. } = &mut empty.payload {
+                *artistic = true;
+            }
+            let doc = wysiwyg_test_doc(vec![empty], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 2, 1.0);
+            assert!(layout.lines.is_empty());
+            let line = crate::rich_text::empty_story_line(&base_style, &spec)
+                .expect("empty artistic caret line");
+            assert!(wysiwyg_layout_supported(
+                "",
+                std::slice::from_ref(&line),
+                &spec
+            ));
+            let _ = wysiwyg_test_galley(ctx, "", std::slice::from_ref(&line), &spec, 1.0);
+
+            // A fixed artistic line wider than the content box is not representable -> fallback.
+            let wide = "This artistic line is much wider than the narrow frame content box";
+            let mut narrow = wysiwyg_test_frame(3, wide, 60.0, 60.0, base_style.clone(), [3.0; 4]);
+            if let ElementPayload::TextFrame { artistic, .. } = &mut narrow.payload {
+                *artistic = true;
+            }
+            let doc = wysiwyg_test_doc(vec![narrow], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 3, 1.0);
+            assert!(layout.lines.iter().any(|line| {
+                line.x + line.width > spec.padding()[3] + spec.content_width() + 0.05
+            }));
+            assert!(!wysiwyg_layout_supported(wide, &layout.lines, &spec));
+
+            // Artistic FitHeight keeps the fixed width, so an over-wide line still falls back
+            // even though the height auto-fits it.
+            let mut fit_height =
+                wysiwyg_test_frame(4, wide, 60.0, 20.0, base_style.clone(), [3.0; 4]);
+            if let ElementPayload::TextFrame {
+                auto_size,
+                artistic,
+                ..
+            } = &mut fit_height.payload
+            {
+                *auto_size = crate::model::TextAutoSize::FitHeight;
+                *artistic = true;
+            }
+            let mut doc = wysiwyg_test_doc(vec![fit_height], vec![]);
+            let _ = wysiwyg_test_autosize(ctx, &mut doc);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 4, 1.0);
+            assert!(wysiwyg_editor_static_eligible(
+                doc.pages[0].elements.get(&4).unwrap(),
+                1,
+                true
+            ));
+            assert!(layout.lines.iter().any(|line| {
+                line.x + line.width > spec.padding()[3] + spec.content_width() + 0.05
+            }));
+            assert!(!wysiwyg_layout_supported(wide, &layout.lines, &spec));
+        });
+    }
+
+    #[test]
+    fn wysiwyg_fit_both_first_line_indent_supported_and_hanging_indent_rejected() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.2,
+                ..TextStyle::default()
+            };
+            let old_text = "Hi";
+            let new_text = "First line\nsecond";
+            let mut frame =
+                wysiwyg_test_frame(1, old_text, 20.0, 20.0, base_style.clone(), [3.0; 4]);
+            if let ElementPayload::TextFrame {
+                auto_size,
+                first_line_indent_pt,
+                ..
+            } = &mut frame.payload
+            {
+                *auto_size = crate::model::TextAutoSize::FitBoth;
+                *first_line_indent_pt = 8.0;
+            }
+            let mut doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let _ = wysiwyg_test_autosize(ctx, &mut doc);
+            let (old_layout, old_spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert!(wysiwyg_layout_supported(
+                old_text,
+                &old_layout.lines,
+                &old_spec
+            ));
+            let context = wysiwyg_test_context(
+                old_spec,
+                crate::model::TextAutoSize::FitBoth,
+                base_style.clone(),
+                old_text,
+            );
+            let mut new_doc = doc.clone();
+            wysiwyg_test_set_frame_text(&mut new_doc, 1, new_text);
+            let _ = wysiwyg_test_autosize(ctx, &mut new_doc);
+            let (new_layout, new_spec) = wysiwyg_test_rich_layout(ctx, &new_doc, 1, 1.0);
+            assert_eq!(new_layout.lines.len(), 2);
+            assert!(new_layout.lines[0].x > new_spec.padding()[3] + 1.0);
+            assert!(wysiwyg_layout_supported(
+                new_text,
+                &new_layout.lines,
+                &new_spec
+            ));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let galley = build_wysiwyg_editor_galley(ui, new_text, &context)
+                    .expect("live indented FitBoth galley");
+                assert_eq!(galley.rows.len(), 2);
+                for (row, line) in galley.rows.iter().zip(&new_layout.lines) {
+                    assert!(approx(
+                        row.rect.left(),
+                        line.x - new_spec.padding()[3],
+                        0.01
+                    ));
+                    assert!(approx(
+                        row.rect.right(),
+                        line.x + line.width - new_spec.padding()[3],
+                        0.01
+                    ));
+                    assert!(approx(row.rect.top(), line.y - new_spec.padding()[0], 0.01));
+                    assert!(approx(
+                        row.rect.bottom(),
+                        line.y + line.height - new_spec.padding()[0],
+                        0.01
+                    ));
+                }
+            });
+
+            // A hanging first line that reaches into the left padding is still rejected.
+            let hanging_text = "Hanging line\nsecond";
+            let mut hanging = wysiwyg_test_frame(
+                2,
+                hanging_text,
+                60.0,
+                40.0,
+                base_style.clone(),
+                [3.0, 3.0, 3.0, 10.0],
+            );
+            if let ElementPayload::TextFrame {
+                auto_size,
+                first_line_indent_pt,
+                ..
+            } = &mut hanging.payload
+            {
+                *auto_size = crate::model::TextAutoSize::FitBoth;
+                *first_line_indent_pt = -10.0;
+            }
+            let mut doc = wysiwyg_test_doc(vec![hanging], vec![]);
+            let _ = wysiwyg_test_autosize(ctx, &mut doc);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 2, 1.0);
+            assert!(layout.lines[0].x < spec.padding()[3]);
+            assert!(!wysiwyg_layout_supported(
+                hanging_text,
+                &layout.lines,
+                &spec
+            ));
+        });
     }
 }

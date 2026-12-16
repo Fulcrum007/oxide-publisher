@@ -1,5 +1,52 @@
 # Changelog
 
+## [1.28.0] — WYSIWYG editor: auto-size and artistic/no-wrap (2026-12-16)
+
+Third WYSIWYG increment. No new deps/DLLs/schema; prior fallback editor behavior remains for
+anything not newly eligible.
+
+### Auto-size and artistic coverage
+- Static eligibility no longer requires Fixed auto-size or non-artistic; remaining requirements:
+  standalone single-frame, single column, unrotated, no tokens/tabs/placeholder hints, rich path.
+- **FitHeight/FitBoth auto-size**: the committed natural-size calculation was extracted to
+  `text_story::auto_size_dimensions_for_styled` and reused by the editor's live layouter. For
+  FitHeight/FitBoth, the layouter re-fits the current string's width/height (including FitBoth
+  natural width and artistic no-wrap) and maps rows/carets against that geometry; the next
+  auto-size pass stores the same result. Empty FitBoth gets a base-line caret row/square.
+- **Artistic/no-wrap**: fixed artistic lines that fit are mapable; FitBoth artistic expands to
+  natural width; FitHeight artistic is eligible only when fixed-width no-wrap lines fit. Wide
+  fixed-artistic/FitHeight lines still fall back.
+- Vertical alignment, justification, auto-shrink, positive first-line indent and empty stories
+  continue to work under auto-size when the final fitted layout fits; geometry validation remains
+  per-string and rejects out-of-box lines. Natural-size extraction is behavior-preserving (existing
+  auto-size tests and a new equality test).
+- 5 new tests (631 total): FitHeight live height growth/center/indent, FitBoth live width/height
+  expansion (artistic/non-artistic, empty), artistic fixed fit/fallback, FitBoth first-line indent
+  vs hanging rejection, and committed/live natural-size equality. fmt/clippy clean.
+
+### Live verification
+- Opened a fixture with a FitHeight frame (16 pt centered) and an artistic FitBoth frame (20 pt).
+  Typed into the FitHeight frame: the frame grew to fit the new lines and the editor stayed in
+  committed rich layout; typed into the artistic frame: its width expanded to the new text.
+  No duplicate text; caret/underlay followed the typed characters. The one-repaint auto-size
+  lag/clip was not observed as a problem with a normal pause.
+- Installer smoke: silent install → `oxide-diag 1.28.0` → silent uninstall.
+
+### Known residuals
+- Still fallback: threaded stories, columns != 1, tokens `{#`, tabs, placeholder-hint frames,
+  vertical/horizontal overflow, negative hanging indent entering padding, fixed-artistic or
+  FitHeight-artistic lines wider than content, empty frames with wrap obstacles/unusable width,
+  and layouts that still overflow after fitting. No scroll/clip behavior for overflow.
+- Auto-size growth may clip/use the stale stored frame rect and underlay for one repaint while the
+  layouter already fits the next geometry; stale runs can reflow one frame late. Auto-size + wrap
+  obstacles/exotic auto-shrink combinations are not explicitly tested and fall back if geometry
+  does not fit. Empty FitBoth can auto-size to a tiny base-line square and the placeholder hint may
+  wrap (auto-size/placeholder limitation). App-level event dispatch for auto-size edits/selection/
+  IME/undo/clipboard is not exhaustively live-tested; tests cover geometry and one headless
+  TextEdit case per mode.
+- Remaining WYSIWYG work: threaded stories, columns, tokens/tabs/overflow and interaction
+  hardening; then reassess other phases.
+
 ## [1.27.0] — WYSIWYG editor: empty, vertical, justified, auto-shrink (2026-12-16)
 
 Second WYSIWYG increment. No new deps/DLLs/schema; prior fallback editor behavior remains for
