@@ -2502,6 +2502,61 @@ impl FrameGeometry {
     }
 }
 
+/// Geometry of the single caret line an editor should show for a story with **no text at all**.
+///
+/// The committed engine emits no [`RichLine`]s for an empty story (there is nothing to paint), so
+/// the inline editor synthesizes the first-line geometry from the frame spec: padding, first-line
+/// indent, horizontal alignment and vertical alignment, using the sanitized base line height.
+/// Empty text is never auto-shrunk, so the base font size is used even when `spec.auto_shrink` is
+/// set. Returns `None` when the position would depend on line-band-specific wrap obstacles, when
+/// the frame is multi-column/no-wrap, or when the content width is unusable; callers keep their
+/// legacy editor fallback in those cases.
+pub fn empty_story_line(base: &TextStyle, spec: &FlowFrameSpec) -> Option<RichLine> {
+    if spec.resolved_columns() != 1 || spec.no_wrap {
+        return None;
+    }
+    if spec
+        .wrap_obstacles
+        .iter()
+        .any(|obstacle| obstacle.sanitized().is_some())
+    {
+        return None;
+    }
+    let geo = FrameGeometry::from_spec(spec);
+    if !geo.col_w.is_finite() || geo.col_w <= EPS {
+        return None;
+    }
+    // An empty first paragraph line uses the same first-line interval as a non-empty paragraph.
+    let (align_x, align_right) = geo.line_interval(0, true, spec.first_line_indent());
+    let align_w = (align_right - align_x).max(0.0);
+    let clean = sanitize_base_style(base);
+    let mut height = clean.font_size * clean.line_height_factor;
+    if !height.is_finite() || height <= MIN_LINE_HEIGHT_PT {
+        height = MIN_LINE_HEIGHT_PT;
+    }
+    let x = match base.align {
+        HorizontalAlign::Left | HorizontalAlign::Justified => align_x,
+        HorizontalAlign::Center => align_x + align_w * 0.5,
+        HorizontalAlign::Right => align_x + align_w,
+    };
+    let y = geo.pad[0] + vertical_shift(spec.vertical_align, geo.content_h, height);
+    if !(x.is_finite() && y.is_finite() && height.is_finite()) {
+        return None;
+    }
+    Some(RichLine {
+        spans: Vec::new(),
+        x,
+        y,
+        width: 0.0,
+        height,
+        column: 0,
+        is_last_in_paragraph: true,
+        source_start: 0,
+        source_end: 0,
+        source_resume: 0,
+    })
+}
+
 /// Wrapping width for one frame: the column width, or infinity when automatic wrapping is
 /// disabled. `f32::INFINITY` makes every finite word/span fit, so the wrapper emits one line per
 /// explicit paragraph without hyphenating or character-breaking.
@@ -8191,5 +8246,86 @@ mod tests {
         assert_eq!(plain[0].font_size, 10.0);
         assert_eq!(plain[0].lines.len(), 2);
         assert!(!plain[0].overflow);
+    }
+
+    #[test]
+    fn empty_story_line_uses_padding_alignment_indent_and_vertical_align() {
+        let mut base = base_style();
+        base.font_size = 12.0;
+        base.line_height_factor = 1.25;
+        base.align = HorizontalAlign::Left;
+        let mut spec = frame(120.0, 80.0);
+        spec.padding_pt = [4.0, 5.0, 6.0, 7.0];
+        // Content box: x 7..115 (108 wide), y 4..74 (70 high); one 15pt line.
+        let line = empty_story_line(&base, &spec).expect("empty first line");
+        assert!(line.spans.is_empty());
+        close(line.x, 7.0);
+        close(line.y, 4.0);
+        close(line.width, 0.0);
+        close(line.height, 15.0);
+        assert_eq!(
+            (line.source_start, line.source_end, line.source_resume),
+            (0, 0, 0)
+        );
+
+        base.align = HorizontalAlign::Center;
+        let centered = empty_story_line(&base, &spec).expect("centered empty line");
+        close(centered.x, 7.0 + 108.0 * 0.5);
+        close(centered.y, 4.0);
+        base.align = HorizontalAlign::Right;
+        let right = empty_story_line(&base, &spec).expect("right empty line");
+        close(right.x, 7.0 + 108.0);
+        base.align = HorizontalAlign::Justified;
+        let justified = empty_story_line(&base, &spec).expect("justified empty line");
+        close(justified.x, 7.0);
+
+        // Vertical alignment shifts the caret line like any other single line.
+        base.align = HorizontalAlign::Left;
+        spec.vertical_align = VerticalAlign::Center;
+        let v_center = empty_story_line(&base, &spec).expect("vertically centered empty line");
+        close(v_center.y, 4.0 + (70.0 - 15.0) * 0.5);
+        spec.vertical_align = VerticalAlign::Bottom;
+        let v_bottom = empty_story_line(&base, &spec).expect("bottom empty line");
+        close(v_bottom.y, 4.0 + (70.0 - 15.0));
+        spec.vertical_align = VerticalAlign::Top;
+
+        // Positive first-line indent narrows the first-line interval; alignment stays inside it.
+        spec.first_line_indent_pt = 10.0;
+        base.align = HorizontalAlign::Left;
+        let indented = empty_story_line(&base, &spec).expect("indented empty line");
+        close(indented.x, 17.0);
+        base.align = HorizontalAlign::Center;
+        let indented_center = empty_story_line(&base, &spec).expect("indented centered line");
+        close(indented_center.x, 17.0 + (108.0 - 10.0) * 0.5);
+        base.align = HorizontalAlign::Right;
+        let indented_right = empty_story_line(&base, &spec).expect("indented right line");
+        close(indented_right.x, 7.0 + 108.0);
+
+        // Empty text is never auto-shrunk, so the base line height is kept even with auto-shrink.
+        spec.first_line_indent_pt = 0.0;
+        spec.auto_shrink = true;
+        base.align = HorizontalAlign::Left;
+        let unshrunk = empty_story_line(&base, &spec).expect("auto-shrink empty line");
+        close(unshrunk.height, 15.0);
+        spec.auto_shrink = false;
+
+        // Obstacles (line-band-specific), multi-column and no-wrap frames have no safe synthetic
+        // first line: the caller keeps the legacy editor.
+        let mut blocked = spec.clone();
+        blocked.wrap_obstacles = vec![obstacle(
+            10.0,
+            10.0,
+            20.0,
+            20.0,
+            TextWrapMode::Square,
+            TextWrapSide::BothSides,
+        )];
+        assert!(empty_story_line(&base, &blocked).is_none());
+        let mut two_columns = spec.clone();
+        two_columns.columns = 2;
+        assert!(empty_story_line(&base, &two_columns).is_none());
+        let mut no_wrap = spec.clone();
+        no_wrap.no_wrap = true;
+        assert!(empty_story_line(&base, &no_wrap).is_none());
     }
 }

@@ -1,5 +1,51 @@
 # Changelog
 
+## [1.27.0] — WYSIWYG editor: empty, vertical, justified, auto-shrink (2026-12-16)
+
+Second WYSIWYG increment. No new deps/DLLs/schema; prior fallback editor behavior remains for
+anything not newly eligible.
+
+### Newly committed-layout coverage
+- **Empty standalone frames**: synthesize one caret-only first line (padding, horizontal Left/
+  Center/Right, Justified, Top/Center/Bottom vertical alignment, positive first-line indent,
+  sanitized base line height; empty text is never auto-shrunk). Blank underlay; typing goes
+  through the live-string custom galley. Empty frames with wrap obstacles, unusable content width,
+  first line not fitting, negative hanging indent or auto-shrink empty still fall back.
+- **Vertical alignment Top/Center/Bottom**: WYSIWYG rows carry rich line y minus top padding and
+  TextEdit origin starts at content top, avoiding double vertical shifts; underlay still paints
+  from rich line y. Tests cover row y/caret/click for all three.
+- **Justified lines**: stretched whitespace spans rescale natural prefix advances to the rich
+  `span.width`, so glyph positions/sizes, caret/selection boundaries and click thresholds match
+  the underlay. Last lines stay natural; non-justified unchanged. Tests include single/multi-space
+  stretches, caret/selection x at boundaries, click mapping vs `source_offset_at_point_with_source`.
+- **Auto-shrink-to-fit**: eligible standalone frames use the rich layout's final fitted font size
+  for both underlay and custom galley glyphs; tests compare against reference span job and require
+  fallback when even the minimum layout overflows.
+- `rich_text::empty_story_line` helper (frame spec → caret line); wired into plan and live
+  layouter. 6 new tests (626 total); fmt/clippy clean. Existing v1.26 paths unchanged.
+
+### Live verification
+- Opened a fixture with (a) a justified, auto-shrunk, vertically centered 30 pt frame and (b) an
+  empty right/bottom-aligned, 18 pt-indented frame. Double-click/click text frames and typed in
+  both: the justified frame stayed in committed line geometry and accepted `x` at the clicked
+  caret; the empty placeholder frame cleared on click, showed its caret at the right/bottom content
+  point, and accepted `z`. The auto-shrunk/justified text remained visually fitted; auto-shrink
+  while typing and selection drag were not live-exercised.
+- Installer smoke: silent install → `oxide-diag 1.27.0` → silent uninstall.
+
+### Known residuals
+- Still fallback: threaded stories, columns != 1, FitHeight/FitBoth auto-size, artistic/no-wrap,
+  tokens `{#`, tabs, overflow (vertical/horizontal), negative hanging first-line indent entering
+  padding, empty frames with wrap obstacles/unusable width/first line not fitting, auto-shrink
+  layouts still overflowing after shrink, rotated frames and plain/legacy paths.
+- App-level event dispatch for center/bottom editing (edit-rect top, click ownership) was live
+  checked but not headless-tested; live transitions from empty→first character and auto-shrink font
+  changes while typing, justified selection drag, arbitrary stretched-gap click fractions and
+  mixed whitespace were not exhaustively tested. Empty+auto-shrink caret uses base line height
+  before typing. Underlay still lags one mutation by one repaint; formatting marks still not drawn.
+- Remaining WYSIWYG work: threaded/columns/auto-fit/auto-size/tokens/tabs/overflow/artistic and
+  hardening of selection/IME/undo/clipboard. Other phases remain per prior changelog.
+
 ## [1.26.0] — WYSIWYG inline editor, first increment (2026-12-16)
 
 Phase 5 begins. No new DLLs/dependencies/schema changes; existing frames that are not eligible keep
