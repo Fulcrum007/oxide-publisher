@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.34.0
+# Oxide Studio Publisher Pro 1.34.1
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -99,7 +99,9 @@ caret movement, and keeps caret/click/selection geometry aligned without changin
 Version 1.34 extends that viewport to **right-side horizontal overflow** for wide left-aligned
 lines (including artistic/no-wrap and FitHeight wide lines): horizontal/Shift+wheel or caret moves
 scroll the text within the frame, click/selection/typing stay aligned, and frame geometry is
-unchanged. Version 1.5 "Productivity"
+unchanged. Version 1.34.1 fixes rotated single-frame resize drift: resized geometry is now always
+derived from the drag-start rect so the previous frame's rotated x/y can't compound while dragging.
+Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -476,7 +478,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 682 unit tests at the time of writing
+cargo test                              # 684 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release

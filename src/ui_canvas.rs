@@ -6723,148 +6723,19 @@ impl OxidePublisherApp {
                                     } else {
                                         is_locked
                                     };
-                                    let aspect = (orig.width() / orig.height().max(1.0)).max(0.01);
-
-                                    if lock_ratio {
-                                        match h {
-                                            ResizeHandle::BottomRight => {
-                                                let delta = if dx.abs() > dy.abs() {
-                                                    dx
-                                                } else {
-                                                    dy * aspect
-                                                };
-                                                let new_w = (orig.width() + delta).max(min_sz);
-                                                let new_h = (new_w / aspect).max(min_sz);
-                                                elem.width = new_w;
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::TopLeft => {
-                                                let delta = if dx.abs() > dy.abs() {
-                                                    dx
-                                                } else {
-                                                    dy * aspect
-                                                };
-                                                let new_w = (orig.width() - delta).max(min_sz);
-                                                let new_h = (new_w / aspect).max(min_sz);
-                                                elem.x = orig.max.x - new_w;
-                                                elem.y = orig.max.y - new_h;
-                                                elem.width = new_w;
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::TopRight => {
-                                                let delta = if dx.abs() > dy.abs() {
-                                                    dx
-                                                } else {
-                                                    -dy * aspect
-                                                };
-                                                let new_w = (orig.width() + delta).max(min_sz);
-                                                let new_h = (new_w / aspect).max(min_sz);
-                                                elem.y = orig.max.y - new_h;
-                                                elem.width = new_w;
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::BottomLeft => {
-                                                let delta = if dx.abs() > dy.abs() {
-                                                    -dx
-                                                } else {
-                                                    dy * aspect
-                                                };
-                                                let new_w = (orig.width() + delta).max(min_sz);
-                                                let new_h = (new_w / aspect).max(min_sz);
-                                                elem.x = orig.max.x - new_w;
-                                                elem.width = new_w;
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::RightCenter => {
-                                                let new_w = (orig.width() + dx).max(min_sz);
-                                                let new_h = (new_w / aspect).max(min_sz);
-                                                let dh = new_h - orig.height();
-                                                elem.y = orig.min.y - dh * 0.5_f32;
-                                                elem.width = new_w;
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::LeftCenter => {
-                                                let new_w = (orig.width() - dx).max(min_sz);
-                                                let new_h = (new_w / aspect).max(min_sz);
-                                                let dh = new_h - orig.height();
-                                                elem.x = orig.max.x - new_w;
-                                                elem.y = orig.min.y - dh * 0.5_f32;
-                                                elem.width = new_w;
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::BottomCenter => {
-                                                let new_h = (orig.height() + dy).max(min_sz);
-                                                let new_w = (new_h * aspect).max(min_sz);
-                                                let dw = new_w - orig.width();
-                                                elem.x = orig.min.x - dw * 0.5_f32;
-                                                elem.width = new_w;
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::TopCenter => {
-                                                let new_h = (orig.height() - dy).max(min_sz);
-                                                let new_w = (new_h * aspect).max(min_sz);
-                                                let dw = new_w - orig.width();
-                                                elem.x = orig.min.x - dw * 0.5_f32;
-                                                elem.y = orig.max.y - new_h;
-                                                elem.width = new_w;
-                                                elem.height = new_h;
-                                            }
-                                            _ => {}
-                                        }
-                                    } else {
-                                        match h {
-                                            ResizeHandle::BottomRight => {
-                                                elem.width = (orig.width() + dx).max(min_sz);
-                                                elem.height = (orig.height() + dy).max(min_sz);
-                                            }
-                                            ResizeHandle::RightCenter => {
-                                                elem.width = (orig.width() + dx).max(min_sz);
-                                            }
-                                            ResizeHandle::BottomCenter => {
-                                                elem.height = (orig.height() + dy).max(min_sz);
-                                            }
-                                            ResizeHandle::TopLeft => {
-                                                let new_w = (orig.width() - dx).max(min_sz);
-                                                let new_h = (orig.height() - dy).max(min_sz);
-                                                elem.x = orig.max.x - new_w;
-                                                elem.y = orig.max.y - new_h;
-                                                elem.width = new_w;
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::TopCenter => {
-                                                let new_h = (orig.height() - dy).max(min_sz);
-                                                elem.y = orig.max.y - new_h;
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::LeftCenter => {
-                                                let new_w = (orig.width() - dx).max(min_sz);
-                                                elem.x = orig.max.x - new_w;
-                                                elem.width = new_w;
-                                            }
-                                            ResizeHandle::TopRight => {
-                                                let new_h = (orig.height() - dy).max(min_sz);
-                                                elem.y = orig.max.y - new_h;
-                                                elem.width = (orig.width() + dx).max(min_sz);
-                                                elem.height = new_h;
-                                            }
-                                            ResizeHandle::BottomLeft => {
-                                                let new_w = (orig.width() - dx).max(min_sz);
-                                                elem.x = orig.max.x - new_w;
-                                                elem.width = new_w;
-                                                elem.height = (orig.height() + dy).max(min_sz);
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                    if drag.initial_rotation.abs() > 0.001_f32 {
-                                        let orig_c = orig.center();
-                                        let lc_dx = (elem.x + elem.width * 0.5_f32) - orig_c.x;
-                                        let lc_dy = (elem.y + elem.height * 0.5_f32) - orig_c.y;
-                                        let r = drag.initial_rotation.to_radians();
-                                        let wc_dx = lc_dx * r.cos() - lc_dy * r.sin();
-                                        let wc_dy = lc_dx * r.sin() + lc_dy * r.cos();
-                                        elem.x = orig_c.x + wc_dx - elem.width * 0.5_f32;
-                                        elem.y = orig_c.y + wc_dy - elem.height * 0.5_f32;
+                                    if let Some(new_rect) = single_element_resize_rect(
+                                        orig,
+                                        drag.initial_rotation,
+                                        h,
+                                        dx,
+                                        dy,
+                                        lock_ratio,
+                                        min_sz,
+                                    ) {
+                                        elem.x = new_rect.min.x;
+                                        elem.y = new_rect.min.y;
+                                        elem.width = new_rect.width();
+                                        elem.height = new_rect.height();
                                     }
                                 }
                                 None => {
@@ -9685,6 +9556,171 @@ fn element_aspect_locked(elem: &LayoutElement, global_lock: bool) -> bool {
             lock_aspect_ratio, ..
         } => *lock_aspect_ratio,
         _ => global_lock,
+    }
+}
+
+/// Compute a single-element resize from the drag-start rect and the current local drag delta.
+///
+/// The result must always be derived from the original rect: the caller stores a rotated element's
+/// centre-shifted world rect back into `x`/`y`, so reading those fields on the next frame would
+/// feed the previous rotation correction back into the local resize and make the element spiral
+/// away while a handle is dragged. For rotated elements the new local centre shift is rotated about
+/// the original centre, keeping the opposite edge/corner fixed in world space.
+fn single_element_resize_rect(
+    orig: egui::Rect,
+    rotation_deg: f32,
+    handle: ResizeHandle,
+    dx: f32,
+    dy: f32,
+    lock_ratio: bool,
+    min_sz: f32,
+) -> Option<egui::Rect> {
+    let min_sz = min_sz.max(0.5_f32);
+    let aspect = (orig.width() / orig.height().max(1.0_f32)).max(0.01_f32);
+
+    let local = if lock_ratio {
+        match handle {
+            ResizeHandle::BottomRight => {
+                let delta = if dx.abs() > dy.abs() { dx } else { dy * aspect };
+                let new_w = (orig.width() + delta).max(min_sz);
+                let new_h = (new_w / aspect).max(min_sz);
+                egui::Rect::from_min_size(orig.min, egui::vec2(new_w, new_h))
+            }
+            ResizeHandle::TopLeft => {
+                let delta = if dx.abs() > dy.abs() { dx } else { dy * aspect };
+                let new_w = (orig.width() - delta).max(min_sz);
+                let new_h = (new_w / aspect).max(min_sz);
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.max.x - new_w, orig.max.y - new_h),
+                    egui::vec2(new_w, new_h),
+                )
+            }
+            ResizeHandle::TopRight => {
+                let delta = if dx.abs() > dy.abs() {
+                    dx
+                } else {
+                    -dy * aspect
+                };
+                let new_w = (orig.width() + delta).max(min_sz);
+                let new_h = (new_w / aspect).max(min_sz);
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.min.x, orig.max.y - new_h),
+                    egui::vec2(new_w, new_h),
+                )
+            }
+            ResizeHandle::BottomLeft => {
+                let delta = if dx.abs() > dy.abs() {
+                    -dx
+                } else {
+                    dy * aspect
+                };
+                let new_w = (orig.width() + delta).max(min_sz);
+                let new_h = (new_w / aspect).max(min_sz);
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.max.x - new_w, orig.min.y),
+                    egui::vec2(new_w, new_h),
+                )
+            }
+            ResizeHandle::RightCenter => {
+                let new_w = (orig.width() + dx).max(min_sz);
+                let new_h = (new_w / aspect).max(min_sz);
+                let dh = new_h - orig.height();
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.min.x, orig.min.y - dh * 0.5_f32),
+                    egui::vec2(new_w, new_h),
+                )
+            }
+            ResizeHandle::LeftCenter => {
+                let new_w = (orig.width() - dx).max(min_sz);
+                let new_h = (new_w / aspect).max(min_sz);
+                let dh = new_h - orig.height();
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.max.x - new_w, orig.min.y - dh * 0.5_f32),
+                    egui::vec2(new_w, new_h),
+                )
+            }
+            ResizeHandle::BottomCenter => {
+                let new_h = (orig.height() + dy).max(min_sz);
+                let new_w = (new_h * aspect).max(min_sz);
+                let dw = new_w - orig.width();
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.min.x - dw * 0.5_f32, orig.min.y),
+                    egui::vec2(new_w, new_h),
+                )
+            }
+            ResizeHandle::TopCenter => {
+                let new_h = (orig.height() - dy).max(min_sz);
+                let new_w = (new_h * aspect).max(min_sz);
+                let dw = new_w - orig.width();
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.min.x - dw * 0.5_f32, orig.max.y - new_h),
+                    egui::vec2(new_w, new_h),
+                )
+            }
+            ResizeHandle::RotateStalk => return None,
+        }
+    } else {
+        match handle {
+            ResizeHandle::BottomRight => egui::Rect::from_min_size(
+                orig.min,
+                egui::vec2(
+                    (orig.width() + dx).max(min_sz),
+                    (orig.height() + dy).max(min_sz),
+                ),
+            ),
+            ResizeHandle::RightCenter => egui::Rect::from_min_size(
+                orig.min,
+                egui::vec2((orig.width() + dx).max(min_sz), orig.height()),
+            ),
+            ResizeHandle::BottomCenter => egui::Rect::from_min_size(
+                orig.min,
+                egui::vec2(orig.width(), (orig.height() + dy).max(min_sz)),
+            ),
+            ResizeHandle::TopLeft => {
+                let new_w = (orig.width() - dx).max(min_sz);
+                let new_h = (orig.height() - dy).max(min_sz);
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.max.x - new_w, orig.max.y - new_h),
+                    egui::vec2(new_w, new_h),
+                )
+            }
+            ResizeHandle::TopCenter => {
+                let new_h = (orig.height() - dy).max(min_sz);
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.min.x, orig.max.y - new_h),
+                    egui::vec2(orig.width(), new_h),
+                )
+            }
+            ResizeHandle::LeftCenter => {
+                let new_w = (orig.width() - dx).max(min_sz);
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.max.x - new_w, orig.min.y),
+                    egui::vec2(new_w, orig.height()),
+                )
+            }
+            ResizeHandle::TopRight => {
+                let new_h = (orig.height() - dy).max(min_sz);
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.min.x, orig.max.y - new_h),
+                    egui::vec2((orig.width() + dx).max(min_sz), new_h),
+                )
+            }
+            ResizeHandle::BottomLeft => {
+                let new_w = (orig.width() - dx).max(min_sz);
+                egui::Rect::from_min_size(
+                    egui::pos2(orig.max.x - new_w, orig.min.y),
+                    egui::vec2(new_w, (orig.height() + dy).max(min_sz)),
+                )
+            }
+            ResizeHandle::RotateStalk => return None,
+        }
+    };
+
+    if rotation_deg.abs() > 0.001_f32 {
+        let world_center = rotate_point_about(orig.center(), local.center(), rotation_deg);
+        Some(egui::Rect::from_center_size(world_center, local.size()))
+    } else {
+        Some(local)
     }
 }
 
@@ -14541,6 +14577,61 @@ mod tests {
             assert_eq!(row_heights, &vec![50.0_f32, 50.0_f32]);
         } else {
             panic!("expected table payload");
+        }
+    }
+
+    #[test]
+    fn single_resize_keeps_rotated_opposite_anchor_fixed() {
+        let orig = egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(260.0, 120.0));
+        let anchors = |rect: egui::Rect, handle: ResizeHandle| match handle {
+            ResizeHandle::TopLeft => rect.right_bottom(),
+            ResizeHandle::TopCenter => rect.center_bottom(),
+            ResizeHandle::TopRight => rect.left_bottom(),
+            ResizeHandle::RightCenter => rect.left_center(),
+            ResizeHandle::BottomRight => rect.left_top(),
+            ResizeHandle::BottomCenter => rect.center_top(),
+            ResizeHandle::BottomLeft => rect.right_top(),
+            ResizeHandle::LeftCenter => rect.right_center(),
+            ResizeHandle::RotateStalk => rect.center(),
+        };
+        let handles = [
+            ResizeHandle::TopLeft,
+            ResizeHandle::TopCenter,
+            ResizeHandle::TopRight,
+            ResizeHandle::RightCenter,
+            ResizeHandle::BottomRight,
+            ResizeHandle::BottomCenter,
+            ResizeHandle::BottomLeft,
+            ResizeHandle::LeftCenter,
+        ];
+        for rotation_deg in [18.0_f32, -45.0, 90.0, 180.0, 270.0] {
+            for lock_ratio in [false, true] {
+                for handle in handles {
+                    let new_rect = single_element_resize_rect(
+                        orig,
+                        rotation_deg,
+                        handle,
+                        40.0,
+                        25.0,
+                        lock_ratio,
+                        12.0,
+                    )
+                    .expect("non-rotation handle");
+                    let before =
+                        rotate_point_about(orig.center(), anchors(orig, handle), rotation_deg);
+                    let after = rotate_point_about(
+                        new_rect.center(),
+                        anchors(new_rect, handle),
+                        rotation_deg,
+                    );
+                    assert!(
+                        pos_near(before, after, 0.02),
+                        "rotated resize must keep the opposite anchor fixed \
+                         (rotation={rotation_deg}, lock={lock_ratio}, handle={handle:?}, \
+                         before={before:?}, after={after:?})"
+                    );
+                }
+            }
         }
     }
 
@@ -22556,5 +22647,108 @@ mod tests {
             "an empty frame with zero usable column width must fall back"
         );
         let _ = unusable_style;
+    }
+
+    #[test]
+    fn real_app_single_resize_of_rotated_frame_does_not_drift_across_drag_frames() {
+        use crate::model::{ElementPayload, TextStyle};
+
+        let mut frame = wysiwyg_test_frame(
+            1,
+            "Rotated frame for resize",
+            260.0,
+            120.0,
+            TextStyle::default(),
+            [2.0; 4],
+        );
+        frame.x = 150.0;
+        frame.y = 160.0;
+        frame.rotation_deg = 18.0;
+        if let ElementPayload::TextFrame { runs, .. } = &mut frame.payload {
+            runs.push(crate::model::TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 1,
+            });
+        }
+        let doc = wysiwyg_test_doc(
+            vec![frame],
+            vec![crate::model::DocumentCharacterStyle {
+                id: 1,
+                name: "Strong".to_string(),
+                overrides: crate::model::CharacterStyleOverrides {
+                    bold: Some(true),
+                    ..Default::default()
+                },
+            }],
+        );
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        harness.app.select_single(Some(1));
+        harness.run(Vec::new());
+
+        let original = harness.app.doc.pages[0]
+            .elements
+            .get(&1)
+            .expect("frame")
+            .clone();
+        let original_anchor = rotate_point_about(
+            original.rect().center(),
+            original.rect().left_top(),
+            original.rotation_deg,
+        );
+        let start = {
+            let rect = original.rect();
+            let handle =
+                rotate_point_about(rect.center(), rect.right_bottom(), original.rotation_deg);
+            harness.app.viewport.doc_to_screen(handle)
+        };
+
+        harness.run(vec![egui::Event::PointerMoved(start)]);
+        harness.run(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        // Feed multiple frames while the button stays held. The old code fed the rotated x/y
+        // back into the next local resize and spiralled the frame away; the current code always
+        // derives the new rect from the drag-start geometry.
+        for step in 1..=12 {
+            let delta = egui::vec2(10.0 * step as f32, 7.0 * step as f32);
+            harness.run(vec![egui::Event::PointerMoved(start + delta)]);
+            if step == 3 {
+                assert!(
+                    harness.app.active_drag.is_some(),
+                    "the handle press must start a resize drag"
+                );
+                assert_eq!(harness.app.selected_id, Some(1));
+            }
+        }
+        let final_pos = start + egui::vec2(120.0, 84.0);
+        harness.run(vec![egui::Event::PointerButton {
+            pos: final_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }]);
+
+        let resized = harness.app.doc.pages[0].elements.get(&1).expect("frame");
+        assert!(
+            resized.width > original.width + 20.0,
+            "dragging the bottom-right handle outward must grow the frame (was {}, now {})",
+            original.width,
+            resized.width
+        );
+        assert!(approx(resized.rotation_deg, original.rotation_deg, 1e-4));
+        let resized_anchor = rotate_point_about(
+            resized.rect().center(),
+            resized.rect().left_top(),
+            resized.rotation_deg,
+        );
+        assert!(
+            pos_near(resized_anchor, original_anchor, 0.5),
+            "the rotated frame's opposite (top-left) world corner must stay fixed across \
+             frames; original={original_anchor:?}, resized={resized_anchor:?}"
+        );
     }
 }

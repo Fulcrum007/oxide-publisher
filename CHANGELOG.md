@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.34.1] — Fix rotated single-frame resize drift (2026-12-16)
+
+Bug-fix release reported from a screen recording: resizing a rotated frame (text or picture)
+made it drift/jump across the page, often spiralling as the handle was dragged.
+
+### Root cause
+- Single-element resize writes the rotated element's centre-shifted world rect back into its stored
+  `x`/`y`. The next drag frame read those already-rotated fields as if they were the local unrotated
+  top-left, applied the resize width/height again, and then rotated the accumulated offset again.
+  The feedback compounded per frame, producing the drift seen while dragging rotated frames. Plain
+  unrotated frames were unaffected because their x/y stayed local.
+- Extract `single_element_resize_rect` which computes the result solely from the drag-start rect,
+  local mouse delta, handle and aspect-lock state, then rotates the new local centre shift exactly
+  once about the original centre. The drag loop now calls this helper; it never feeds the previous
+  frame's rotated x/y back into the local resize. Opposite edge/corner stays fixed in world space
+  for every handle and rotation.
+
+### Tests / verification
+- New `single_resize_keeps_rotated_opposite_anchor_fixed` exercises all eight handles, rotations
+  (18°, -45°, 90°, 180°, 270°) and both aspect-lock states, asserting the opposite world-space
+  anchor stays fixed.
+- New real-app `real_app_single_resize_of_rotated_frame_does_not_drift_across_drag_frames` simulates
+  a multi-frame drag of a rotated text frame's bottom-right handle and checks growth, unchanged
+  rotation, and the top-left world anchor. 684 tests pass; fmt/clippy clean.
+- Live: rotated text frame fixture selected, bottom-right handle dragged over 12 steps; the
+  frame grew (260×80 → 367×113 pt) with rotation 18° and the opposite corner stayed fixed
+  (X/Y changed as expected while the rotated top-left world point stayed at ≈168.7,111.8 pt).
+  Rotated picture fixture similarly grew (260×160 → 367×226 pt) with its top-left world point
+  fixed at ≈181.1,143.7 pt. No compass spiralling; installer smoke silent install →
+  `oxide-diag 1.34.1` → silent uninstall.
+
 ## [1.34.0] — WYSIWYG editor: right-side horizontal overflow (2026-12-16)
 
 Ninth WYSIWYG increment. No new deps/DLLs/schema.
