@@ -1,5 +1,70 @@
 # Changelog
 
+## [1.36.0] — Publisher-style image import, clipboard and managed assets (2026-12-17)
+
+Image-handling increment 1. No new deps/DLLs/schema; the `.oxpub` image model remains
+path-based (no embedded image bytes).
+
+### Drag/drop semantics
+- Captured the pointer position from egui's dropped-file event and added a positional drop path.
+  Single-image drops target the topmost visible element under the pointer:
+  - editable empty PictureFrame: fill in place (geometry/rotation/name/layer/frame styling,
+    pending alt/decorative and crop retained);
+  - editable filled PictureFrame: replace image in place; geometry/rotation/frame styling retained,
+    crop reset to default, alt_text cleared, decorative=false; flips/color mode/caption retained;
+  - locked PictureFrame: clean no-op notification, no replacement/new frame/asset copy/undo;
+  - text frame/other object/empty page: create a new PictureFrame above/at the drop point.
+- New frames are centered on the pointer, use natural size at the 96-DPI fallback, are scaled down
+  to fit the page with aspect preserved, clamped inside the page, placed on the active layer, and
+  selected. Multiple dropped images always create new offset frames, select all, and use one undo;
+  the old selected-frames-in-reading-order population was removed. Master pages use the same rules.
+- Canvas text/table editing finishes before the image is imported. Unsupported/undecodable files
+  are rejected before snapshot or managed copying; copy failures remove files created by the batch
+  and leave the document/undo/dirty state untouched.
+
+### Managed asset copies
+- External drop/paste/insert files copy by default into `<project-stem>_assets` beside a saved
+  project, or app-data `clipboard_assets` for an unsaved project. Existing managed files are reused
+  if identical; otherwise basenames are preserved with `_2`, `_3`... suffixing. Sources are never
+  moved/deleted; existing linked paths are untouched on open/save. Copy failures abort without
+  leftover files. Raster clipboard images save directly into the managed folder.
+- CF_HDROP (file-list) clipboard paste now scans the file list for the first supported image and
+  routes it through managed copying. CF_HDROP multi-file paste still imports only the first image.
+
+### Copy/paste and replacement
+- Normal picture Copy publishes the **displayed** state (crop, flip, color mode) as PNG/DIB;
+  structured internal clipboard still keeps full original metadata. Added context-menu **Copy
+  Source** publishing the raw source file. Cut removes only the frame and never deletes assets.
+- Internal single-image paste creates a new frame at the pointer (or viewport center) with original
+  crop/rotation/effects/alt/decorative/color/flips/path, selected and one undo step; it never
+  overwrites a filled frame. External image paste creates a new frame, or fills a selected editable
+  empty placeholder; filled/locked frames are not overwritten. Text/table editing is finished
+  before placement; on Windows an image-only clipboard poll now also applies while a canvas text
+  edit is active so it cannot silently replace text.
+- Picture Frame tool / Choose Image / Watermark / Polaroid external files use managed copies;
+  Choose Image retains its historical in-place crop/alt retention (see residuals).
+
+### Tests / verification
+- 705 tests pass (685 baseline + 20 new): OS drop pointer capture, pointer-centered new frame,
+  fill/replace/reset/alt-clear, drop-on-text, locked target no-op, rejected file no snapshot,
+  multi-file drop/new frames/name collisions, external paste, internal paste metadata/pointer,
+  image-tool managed copy, master page, unsaved app-data assets, copy failure cleanup, managed
+  directory/collision/reuse helpers, displayed crop/flip/color pixels. Existing WYSIWYG, swap and
+  rotated-resize tests remain green. fmt/clippy clean.
+- Installer smoke: silent install → `oxide-diag 1.36.0` → silent uninstall.
+- No additional live-window drag test was completed for this increment; the real-app harness covers
+  the OS drop path, pointer placement and the topbar/sidebar/canvas integration.
+
+### Remaining image-handling work
+- Explicit "Link instead" choice, unsaved-to-saved asset migration / Make Local, Refresh from File,
+  Open Containing Folder and orphan-asset cleanup. Saved projects still use `<stem>_assets`;
+  unsaved projects keep app-data clipboard_assets references until a later local-copy operation.
+- Source DPI metadata for PNG/JPEG/TIFF (natural size currently always uses the 96-DPI fallback),
+  named Fit/Fill frame commands, Pack for Sharing consolidation, CF_HDROP multi-file paste, and
+  path+mtime image-cache invalidation. EXIF orientation is already applied by the image loader.
+  Background-removal outputs stay in app-data processed_assets; DOCX-extracted images stay in
+  imported_docx_assets.
+
 ## [1.35.0] — Swap Images between two PictureFrames (2026-12-16)
 
 Feature release matching Publisher's picture-swap gesture. No new deps/DLLs/schema.

@@ -241,6 +241,7 @@ impl OxidePublisherApp {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let canvas_rect = response.rect;
+        self.last_canvas_rect = Some(canvas_rect);
         let pal = self.palette();
         // Affinity-style frame-to-text sizing: keep standalone auto-size/artistic text frames in
         // sync with their content before layout, hit-testing and painting. Skip while a drag is in
@@ -7177,6 +7178,20 @@ impl OxidePublisherApp {
                                     ui.separator();
                                     if ui_kit::menu_item(
                                         ui,
+                                        icons::IMAGE_FILE,
+                                        "Copy Source",
+                                        None,
+                                    )
+                                    .on_hover_text(
+                                        "Copy the original source image to the clipboard without crop, flip or color mode",
+                                    )
+                                    .clicked()
+                                    {
+                                        ctx_action = Some(DtpAction::CopySource);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(
+                                        ui,
                                         icons::CROP,
                                         if self.is_crop_mode {
                                             "Done Cropping"
@@ -7440,9 +7455,12 @@ impl OxidePublisherApp {
                 DtpAction::AlignVCenter => self.align_selected_v_center(),
                 DtpAction::AlignBottom => self.align_selected_bottom(),
                 DtpAction::Copy => self.copy_selected(Some(ui.ctx())),
+                DtpAction::CopySource => {
+                    self.copy_selected_source();
+                }
                 DtpAction::Cut => self.cut_selected(Some(ui.ctx())),
                 // Context-menu Paste must honour OS clipboard text too (right-click has no Event::Paste).
-                DtpAction::Paste => self.paste_with_os_text(),
+                DtpAction::Paste => self.paste_with_os_text(ui.ctx()),
                 DtpAction::Duplicate => self.duplicate_selected(),
                 DtpAction::Delete => self.delete_selected(),
                 DtpAction::BringToFront => self.bring_to_front(),
@@ -8392,7 +8410,7 @@ impl OxidePublisherApp {
     }
 
     /// Topmost visible element under a document point (reverse paint order), editable or locked.
-    fn top_visible_element_at(&self, doc_pos: egui::Pos2) -> Option<ElementId> {
+    pub(crate) fn top_visible_element_at(&self, doc_pos: egui::Pos2) -> Option<ElementId> {
         let page = if self.doc.editing_master_page {
             &self.doc.master_page
         } else {
@@ -9165,6 +9183,13 @@ fn effective_crop_sides(crop: &ImageCrop) -> CropSides {
         top,
         bottom,
     }
+}
+
+/// Effective crop fractions `(left, right, top, bottom)` exactly as the canvas renderer
+/// interprets them. Shared with clipboard copy-out so "Copy" publishes the displayed aperture.
+pub(crate) fn effective_crop_fractions(crop: &ImageCrop) -> (f32, f32, f32, f32) {
+    let c = effective_crop_sides(crop);
+    (c.left, c.right, c.top, c.bottom)
 }
 
 /// Full (uncropped) picture rectangle in the same coordinate space as
@@ -20361,6 +20386,38 @@ mod tests {
             output
         }
 
+        fn run_with_dropped_files(
+            &mut self,
+            events: Vec<egui::Event>,
+            dropped: Vec<std::path::PathBuf>,
+        ) -> egui::FullOutput {
+            let Self {
+                ctx,
+                app,
+                screen_rect,
+                time,
+            } = self;
+            *time += 0.05;
+            let dropped_files = dropped
+                .into_iter()
+                .map(|path| egui::DroppedFile {
+                    path: Some(path),
+                    ..Default::default()
+                })
+                .collect();
+            let input = egui::RawInput {
+                screen_rect: Some(*screen_rect),
+                focused: true,
+                events,
+                dropped_files,
+                time: Some(*time),
+                ..egui::RawInput::default()
+            };
+            let output = ctx.run(input, |ctx| app.update_ui(ctx));
+            assert_accesskit_focus_is_valid(&output);
+            output
+        }
+
         fn text_frame_click_point(&self) -> egui::Pos2 {
             self.frame_click_point(1)
         }
@@ -23199,5 +23256,1040 @@ mod tests {
             "the rotated frame's opposite (top-left) world corner must stay fixed across \
              frames; original={original_anchor:?}, resized={resized_anchor:?}"
         );
+    }
+
+    fn image_import_temp_dir(tag: &str) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "oxide_image_import_{}_{}_{}",
+            tag,
+            std::process::id(),
+            nonce
+        ));
+        std::fs::create_dir_all(&dir).expect("create image import test dir");
+        dir
+    }
+
+    fn image_import_png(
+        dir: &std::path::Path,
+        name: &str,
+        width: u32,
+        height: u32,
+        rgba: [u8; 4],
+    ) -> std::path::PathBuf {
+        std::fs::create_dir_all(dir).expect("create image source dir");
+        let path = dir.join(name);
+        image::RgbaImage::from_pixel(width, height, image::Rgba(rgba))
+            .save(&path)
+            .expect("save test PNG");
+        path
+    }
+
+    fn image_import_project(
+        harness: &mut RealAppHarness,
+        dir: &std::path::Path,
+    ) -> std::path::PathBuf {
+        let project = dir.join("Album.oxpub");
+        harness.app.current_project_path = Some(project.to_string_lossy().to_string());
+        project
+    }
+
+    fn image_import_assets_dir(project: &std::path::Path) -> std::path::PathBuf {
+        let stem = project
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("Album");
+        project
+            .parent()
+            .expect("project parent")
+            .join(format!("{}_assets", stem))
+    }
+
+    fn image_import_screen(harness: &RealAppHarness, doc_pos: egui::Pos2) -> egui::Pos2 {
+        harness.app.viewport.doc_to_screen(doc_pos)
+    }
+
+    fn image_import_picture_frame(
+        id: ElementId,
+        image_path: Option<&str>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> LayoutElement {
+        let mut frame = wysiwyg_test_frame(id, "", width, height, TextStyle::default(), [0.0; 4]);
+        frame.x = x;
+        frame.y = y;
+        frame.name = "Import Target".to_string();
+        frame.rotation_deg = 17.0;
+        frame.payload = ElementPayload::PictureFrame {
+            asset_name: image_path
+                .and_then(|path| std::path::Path::new(path).file_name())
+                .and_then(|name| name.to_str())
+                .unwrap_or("placeholder.png")
+                .to_string(),
+            image_path: image_path.map(str::to_string),
+            effective_dpi: 55,
+            caption: "Target Caption".to_string(),
+            alt_text: "Pending alt text".to_string(),
+            decorative: false,
+            fill: FillStyle::Solid([44, 55, 66, 255]),
+            stroke: StrokeStyle {
+                color: [11, 22, 33, 255],
+                width: 2.5_f32,
+                dashed: false,
+                dotted: false,
+                dash_pattern: DashPattern::Solid,
+            },
+            corner_radius: 4.0_f32,
+            shadow: ShadowEffect {
+                enabled: true,
+                offset_x: 3.0_f32,
+                offset_y: 4.0_f32,
+                blur: 5.0_f32,
+                color: [0, 0, 0, 90],
+            },
+            crop: ImageCrop::default(),
+            color_mode: ImageColorMode::Original,
+            flip_h: false,
+            flip_v: false,
+            lock_aspect_ratio: true,
+        };
+        frame
+    }
+
+    fn image_import_payload_json(payload: &ElementPayload) -> String {
+        serde_json::to_string(payload).expect("serialize element payload")
+    }
+
+    #[test]
+    fn real_app_image_drop_new_frame_at_pointer_natural_size_clamp_and_managed_copy() {
+        let dir = image_import_temp_dir("drop_new");
+        let source = image_import_png(&dir.join("src"), "photo.png", 100, 50, [210, 20, 30, 255]);
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(Vec::new(), Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        let page = harness.app.doc.format.dimensions_pt();
+        let undo_before = harness.app.undo_stack.len();
+
+        let drop_doc = egui::pos2(page.x * 0.5_f32, page.y * 0.5_f32);
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        let first_id = harness.app.selected_id.expect("new frame selected");
+        let first = harness.app.doc.pages[0]
+            .elements
+            .get(&first_id)
+            .expect("new picture frame");
+        let ElementPayload::PictureFrame {
+            image_path,
+            effective_dpi,
+            ..
+        } = &first.payload
+        else {
+            panic!("drop must insert a PictureFrame");
+        };
+        let stored = std::path::PathBuf::from(image_path.as_deref().unwrap_or(""));
+        assert_eq!(stored.parent(), Some(assets.as_path()));
+        assert_eq!(
+            stored.file_name().and_then(|n| n.to_str()),
+            Some("photo.png")
+        );
+        assert!(stored.is_file());
+        assert_eq!(*effective_dpi, 96);
+        assert!(approx(first.width, 75.0_f32, 0.01_f32));
+        assert!(approx(first.height, 37.5_f32, 0.01_f32));
+        assert!(approx(first.x + first.width * 0.5_f32, drop_doc.x, 0.1_f32));
+        assert!(approx(
+            first.y + first.height * 0.5_f32,
+            drop_doc.y,
+            0.1_f32
+        ));
+        assert_eq!(
+            harness.app.selected_ids.iter().copied().collect::<Vec<_>>(),
+            vec![first_id]
+        );
+        assert_eq!(harness.app.undo_stack.len(), undo_before + 1);
+        assert!(source.is_file(), "drop copies the source, never moves it");
+
+        // A drop near the bottom-right corner keeps the whole natural-size frame on the page.
+        let near_corner = egui::pos2(page.x - 5.0_f32, page.y - 5.0_f32);
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, near_corner)),
+        );
+        let second_id = harness.app.selected_id.expect("second new frame selected");
+        let second = &harness.app.doc.pages[0].elements[&second_id];
+        assert!(approx(second.x + second.width, page.x, 0.2_f32));
+        assert!(approx(second.y + second.height, page.y, 0.2_f32));
+        assert!(second.x >= 0.0_f32 && second.y >= 0.0_f32);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_os_drop_captures_pointer_for_placement() {
+        let dir = image_import_temp_dir("os_drop_pointer");
+        let source = image_import_png(&dir.join("src"), "pointer.png", 60, 30, [15, 25, 35, 255]);
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(Vec::new(), Vec::new()), true);
+        let _project = image_import_project(&mut harness, &dir);
+        let page = harness.app.doc.format.dimensions_pt();
+        let drop_doc = egui::pos2(page.x * 0.55_f32, page.y * 0.45_f32);
+        let drop_screen = image_import_screen(&harness, drop_doc);
+        harness.run(vec![egui::Event::PointerMoved(drop_screen)]);
+        harness.run_with_dropped_files(Vec::new(), vec![source.clone()]);
+        let id = harness.app.selected_id.expect("dropped frame selected");
+        let frame = &harness.app.doc.pages[0].elements[&id];
+        assert!(approx(frame.x + frame.width * 0.5_f32, drop_doc.x, 0.2_f32));
+        assert!(approx(
+            frame.y + frame.height * 0.5_f32,
+            drop_doc.y,
+            0.2_f32
+        ));
+        assert!(matches!(
+            frame.payload,
+            ElementPayload::PictureFrame {
+                image_path: Some(_),
+                ..
+            }
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_fills_empty_picture_frame_preserving_placeholder() {
+        let dir = image_import_temp_dir("drop_fill");
+        let source = image_import_png(&dir.join("src"), "fill.png", 120, 80, [20, 200, 40, 255]);
+        let mut frame = image_import_picture_frame(1, None, 120.0, 140.0, 200.0, 120.0);
+        if let ElementPayload::PictureFrame {
+            crop,
+            color_mode,
+            flip_h,
+            alt_text,
+            decorative,
+            ..
+        } = &mut frame.payload
+        {
+            crop.left = 0.1_f32;
+            *color_mode = ImageColorMode::Grayscale;
+            *flip_h = true;
+            *alt_text = "Pending alt text".to_string();
+            *decorative = true;
+        }
+        let before = frame.clone();
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        let drop_doc = egui::pos2(
+            before.x + before.width * 0.5_f32,
+            before.y + before.height * 0.5_f32,
+        );
+        let undo_before = harness.app.undo_stack.len();
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 1);
+        assert_eq!(harness.app.selected_id, Some(1));
+        let after = harness.app.doc.pages[0].elements.get(&1).expect("target");
+        let ElementPayload::PictureFrame {
+            image_path,
+            alt_text,
+            decorative,
+            crop,
+            color_mode,
+            flip_h,
+            effective_dpi,
+            ..
+        } = &after.payload
+        else {
+            panic!("target must remain a PictureFrame");
+        };
+        let stored = std::path::PathBuf::from(image_path.as_deref().unwrap());
+        assert_eq!(stored.parent(), Some(assets.as_path()));
+        assert_eq!(
+            stored.file_name().and_then(|n| n.to_str()),
+            Some("fill.png")
+        );
+        assert_eq!(alt_text, "Pending alt text");
+        assert!(*decorative);
+        assert_eq!(
+            *crop,
+            ImageCrop {
+                left: 0.1_f32,
+                ..ImageCrop::default()
+            }
+        );
+        assert_eq!(*color_mode, ImageColorMode::Grayscale);
+        assert!(*flip_h);
+        assert!(*effective_dpi > 0);
+        assert!(approx(after.x, before.x, 0.001_f32));
+        assert!(approx(after.y, before.y, 0.001_f32));
+        assert!(approx(after.width, before.width, 0.001_f32));
+        assert!(approx(after.height, before.height, 0.001_f32));
+        assert!(approx(after.rotation_deg, before.rotation_deg, 0.001_f32));
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.layer_id, before.layer_id);
+        assert_eq!(
+            harness.app.selected_ids.iter().copied().collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert_eq!(harness.app.undo_stack.len(), undo_before + 1);
+
+        harness.app.undo();
+        let restored = harness.app.doc.pages[0].elements.get(&1).expect("restored");
+        let ElementPayload::PictureFrame {
+            image_path,
+            alt_text,
+            crop,
+            ..
+        } = &restored.payload
+        else {
+            panic!("undo must restore placeholder");
+        };
+        assert!(image_path.is_none());
+        assert_eq!(alt_text, "Pending alt text");
+        assert_eq!(
+            *crop,
+            ImageCrop {
+                left: 0.1_f32,
+                ..ImageCrop::default()
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_replaces_filled_picture_image_clears_crop_and_accessibility() {
+        let dir = image_import_temp_dir("drop_replace");
+        let source = image_import_png(&dir.join("src"), "new.png", 64, 64, [30, 40, 220, 255]);
+        let old = image_import_png(&dir.join("src"), "old.png", 32, 32, [200, 200, 10, 255]);
+        let mut frame =
+            image_import_picture_frame(1, Some(&old.to_string_lossy()), 90.0, 100.0, 180.0, 140.0);
+        if let ElementPayload::PictureFrame {
+            crop,
+            alt_text,
+            decorative,
+            color_mode,
+            flip_h,
+            flip_v,
+            ..
+        } = &mut frame.payload
+        {
+            crop.left = 0.2_f32;
+            crop.bottom = 0.1_f32;
+            *alt_text = "Stale alt text".to_string();
+            *decorative = true;
+            *color_mode = ImageColorMode::Grayscale;
+            *flip_h = true;
+            *flip_v = true;
+        }
+        let before = frame.clone();
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        let drop_doc = egui::pos2(
+            before.x + before.width * 0.5_f32,
+            before.y + before.height * 0.5_f32,
+        );
+        let undo_before = harness.app.undo_stack.len();
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 1);
+        let after = harness.app.doc.pages[0].elements.get(&1).expect("target");
+        let ElementPayload::PictureFrame {
+            image_path,
+            alt_text,
+            decorative,
+            crop,
+            color_mode,
+            flip_h,
+            flip_v,
+            caption,
+            fill,
+            stroke,
+            shadow,
+            corner_radius,
+            lock_aspect_ratio,
+            ..
+        } = &after.payload
+        else {
+            panic!("target must remain a PictureFrame");
+        };
+        let stored = std::path::PathBuf::from(image_path.as_deref().unwrap());
+        assert_eq!(stored.parent(), Some(assets.as_path()));
+        assert_eq!(stored.file_name().and_then(|n| n.to_str()), Some("new.png"));
+        assert_eq!(stored, assets.join("new.png"));
+        assert_eq!(alt_text, "");
+        assert!(!*decorative);
+        assert_eq!(*crop, ImageCrop::default());
+        assert_eq!(*color_mode, ImageColorMode::Grayscale);
+        assert!(*flip_h && *flip_v);
+        assert_eq!(caption, "Target Caption");
+        assert!(approx(after.x, before.x, 0.001_f32));
+        assert!(approx(after.y, before.y, 0.001_f32));
+        assert!(approx(after.width, before.width, 0.001_f32));
+        assert!(approx(after.height, before.height, 0.001_f32));
+        assert!(approx(after.rotation_deg, before.rotation_deg, 0.001_f32));
+        assert_eq!(after.name, before.name);
+        assert_eq!(after.layer_id, before.layer_id);
+        let ElementPayload::PictureFrame {
+            fill: before_fill,
+            stroke: before_stroke,
+            shadow: before_shadow,
+            corner_radius: before_corner_radius,
+            lock_aspect_ratio: before_lock_aspect_ratio,
+            ..
+        } = &before.payload
+        else {
+            panic!("fixture must be a picture frame");
+        };
+        assert_eq!(fill, before_fill);
+        assert_eq!(stroke, before_stroke);
+        assert_eq!(shadow, before_shadow);
+        assert_eq!(corner_radius, before_corner_radius);
+        assert_eq!(lock_aspect_ratio, before_lock_aspect_ratio);
+        assert_eq!(after.text_wrap, before.text_wrap);
+        assert_eq!(harness.app.undo_stack.len(), undo_before + 1);
+
+        harness.app.undo();
+        let restored = harness.app.doc.pages[0].elements.get(&1).expect("restored");
+        let ElementPayload::PictureFrame {
+            image_path,
+            alt_text,
+            crop,
+            ..
+        } = &restored.payload
+        else {
+            panic!("undo must restore previous image package");
+        };
+        assert_eq!(image_path.as_deref(), Some(old.to_string_lossy().as_ref()));
+        assert_eq!(alt_text, "Stale alt text");
+        assert_eq!(
+            *crop,
+            ImageCrop {
+                left: 0.2_f32,
+                bottom: 0.1_f32,
+                ..ImageCrop::default()
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_on_text_creates_new_frame_and_clears_editing() {
+        let dir = image_import_temp_dir("drop_text");
+        let source = image_import_png(&dir.join("src"), "above.png", 80, 40, [80, 80, 80, 255]);
+        let mut text = wysiwyg_test_frame(
+            1,
+            "Keep this text",
+            220.0,
+            120.0,
+            TextStyle::default(),
+            [2.0; 4],
+        );
+        text.x = 110.0;
+        text.y = 120.0;
+        let before_text = text.clone();
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![text], Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        harness.app.selected_id = Some(1);
+        harness.app.selected_ids.insert(1);
+        harness.app.editing_text_id = Some(1);
+        harness.app.editing_table_cell = Some((1, 0, 0));
+        let drop_doc = egui::pos2(
+            before_text.x + before_text.width * 0.5_f32,
+            before_text.y + before_text.height * 0.5_f32,
+        );
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        assert_eq!(harness.app.editing_text_id, None);
+        assert_eq!(harness.app.editing_table_cell, None);
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 2);
+        let text_after = harness.app.doc.pages[0].elements.get(&1).expect("text");
+        let ElementPayload::TextFrame {
+            text: text_value, ..
+        } = &text_after.payload
+        else {
+            panic!("text frame must remain a text frame");
+        };
+        assert_eq!(text_value, "Keep this text");
+        let new_id = harness.app.selected_id.expect("new image selected");
+        assert_ne!(new_id, 1);
+        assert!(harness.app.selected_ids.contains(&new_id));
+        let new_frame = &harness.app.doc.pages[0].elements[&new_id];
+        let ElementPayload::PictureFrame { image_path, .. } = &new_frame.payload else {
+            panic!("drop on text must insert a PictureFrame");
+        };
+        let stored = std::path::PathBuf::from(image_path.as_deref().unwrap());
+        assert_eq!(stored.parent(), Some(assets.as_path()));
+        assert!(approx(
+            new_frame.x + new_frame.width * 0.5_f32,
+            drop_doc.x,
+            0.1_f32
+        ));
+        assert!(approx(
+            new_frame.y + new_frame.height * 0.5_f32,
+            drop_doc.y,
+            0.1_f32
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_on_locked_picture_is_a_clean_noop() {
+        let dir = image_import_temp_dir("drop_locked");
+        let source = image_import_png(&dir.join("src"), "locked.png", 40, 40, [10, 100, 200, 255]);
+        let old = image_import_png(&dir.join("src"), "old_locked.png", 40, 40, [1, 2, 3, 255]);
+        let mut frame =
+            image_import_picture_frame(1, Some(&old.to_string_lossy()), 120.0, 120.0, 150.0, 100.0);
+        frame.locked = true;
+        let before = frame.clone();
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        let undo_before = harness.app.undo_stack.len();
+        let drop_doc = egui::pos2(
+            before.x + before.width * 0.5_f32,
+            before.y + before.height * 0.5_f32,
+        );
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        assert_eq!(harness.app.undo_stack.len(), undo_before);
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 1);
+        let after = &harness.app.doc.pages[0].elements[&1];
+        assert_eq!(
+            image_import_payload_json(&after.payload),
+            image_import_payload_json(&before.payload)
+        );
+        assert!(after.locked);
+        assert!(
+            !assets.exists(),
+            "locked target must not leave copied assets"
+        );
+        assert!(source.is_file());
+        assert!(
+            harness
+                .app
+                .status_notification
+                .as_ref()
+                .is_some_and(|(message, _)| message.to_lowercase().contains("locked")),
+            "locked target should produce a clear notification"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_rejects_undecodable_file_without_snapshot() {
+        let dir = image_import_temp_dir("drop_bad");
+        let bad = dir.join("broken.png");
+        std::fs::write(&bad, b"this is not an image").expect("write bad image");
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(Vec::new(), Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let undo_before = harness.app.undo_stack.len();
+        let page = harness.app.doc.format.dimensions_pt();
+        let drop_doc = egui::pos2(page.x * 0.5_f32, page.y * 0.5_f32);
+        harness.app.handle_dropped_files_at(
+            vec![bad.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        assert_eq!(harness.app.undo_stack.len(), undo_before);
+        assert!(harness.app.doc.pages[0].elements.is_empty());
+        assert!(!image_import_assets_dir(&project).exists());
+        assert!(bad.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_multi_always_creates_new_frames_and_avoids_name_collisions() {
+        let dir = image_import_temp_dir("drop_multi");
+        let first_source =
+            image_import_png(&dir.join("src_a"), "photo.png", 32, 32, [255, 0, 0, 255]);
+        let second_source =
+            image_import_png(&dir.join("src_b"), "photo.png", 48, 24, [0, 0, 255, 255]);
+        let old_a = image_import_png(&dir.join("old"), "old_a.png", 20, 20, [1, 1, 1, 255]);
+        let old_b = image_import_png(&dir.join("old"), "old_b.png", 20, 20, [2, 2, 2, 255]);
+        let mut old_frame_a =
+            image_import_picture_frame(1, Some(&old_a.to_string_lossy()), 20.0, 20.0, 90.0, 60.0);
+        old_frame_a.name = "Old A".to_string();
+        let mut old_frame_b =
+            image_import_picture_frame(2, Some(&old_b.to_string_lossy()), 320.0, 20.0, 90.0, 60.0);
+        old_frame_b.name = "Old B".to_string();
+        let old_a_payload = image_import_payload_json(&old_frame_a.payload);
+        let old_b_payload = image_import_payload_json(&old_frame_b.payload);
+        let mut harness = RealAppHarness::from_doc(
+            wysiwyg_test_doc(vec![old_frame_a, old_frame_b], Vec::new()),
+            true,
+        );
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        harness.app.selected_ids.insert(1);
+        harness.app.selected_ids.insert(2);
+        harness.app.selected_id = Some(1);
+        let page = harness.app.doc.format.dimensions_pt();
+        let drop_doc = egui::pos2(page.x * 0.5_f32, page.y * 0.5_f32);
+        let undo_before = harness.app.undo_stack.len();
+        harness.app.handle_dropped_files_at(
+            vec![first_source.clone(), second_source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        assert_eq!(harness.app.undo_stack.len(), undo_before + 1);
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 4);
+        let old_a_after = &harness.app.doc.pages[0].elements[&1];
+        let old_b_after = &harness.app.doc.pages[0].elements[&2];
+        assert_eq!(
+            image_import_payload_json(&old_a_after.payload),
+            old_a_payload
+        );
+        assert_eq!(
+            image_import_payload_json(&old_b_after.payload),
+            old_b_payload
+        );
+        assert_eq!(
+            old_a_after.name, "Old A",
+            "selected picture frames must not be populated"
+        );
+        let selected: Vec<ElementId> = harness.app.selected_ids.iter().copied().collect();
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().all(|id| *id != 1 && *id != 2));
+        for &id in &selected {
+            let elem = &harness.app.doc.pages[0].elements[&id];
+            let ElementPayload::PictureFrame { image_path, .. } = &elem.payload else {
+                panic!("multi drop must create PictureFrames");
+            };
+            let stored = std::path::PathBuf::from(image_path.as_deref().unwrap());
+            assert_eq!(stored.parent(), Some(assets.as_path()));
+        }
+        let first_path = match &harness.app.doc.pages[0].elements[&selected[0]].payload {
+            ElementPayload::PictureFrame { image_path, .. } => image_path.clone().unwrap(),
+            _ => unreachable!(),
+        };
+        let second_path = match &harness.app.doc.pages[0].elements[&selected[1]].payload {
+            ElementPayload::PictureFrame { image_path, .. } => image_path.clone().unwrap(),
+            _ => unreachable!(),
+        };
+        let names = [
+            std::path::Path::new(&first_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string(),
+            std::path::Path::new(&second_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string(),
+        ];
+        assert!(names.contains(&"photo.png".to_string()));
+        assert!(names.contains(&"photo_2.png".to_string()));
+        assert_ne!(
+            std::fs::read(&first_path).unwrap(),
+            std::fs::read(&second_path).unwrap(),
+            "distinct colliding basenames must get distinct stored files"
+        );
+        assert!(first_source.is_file() && second_source.is_file());
+        harness.app.undo();
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_external_paste_creates_new_frame_and_managed_copy() {
+        let dir = image_import_temp_dir("paste_external");
+        let source = image_import_png(&dir.join("src"), "paste.png", 60, 30, [120, 30, 180, 255]);
+        let old = image_import_png(
+            &dir.join("src"),
+            "existing.png",
+            30,
+            30,
+            [200, 200, 200, 255],
+        );
+        let mut frame =
+            image_import_picture_frame(1, Some(&old.to_string_lossy()), 90.0, 90.0, 120.0, 80.0);
+        if let ElementPayload::PictureFrame { alt_text, crop, .. } = &mut frame.payload {
+            *alt_text = "Existing Alt".to_string();
+            crop.left = 0.15_f32;
+        }
+        let before = frame.clone();
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        harness.app.selected_id = Some(1);
+        harness.app.selected_ids.insert(1);
+        let pointer_doc = egui::pos2(420.0, 320.0);
+        harness.app.paste_clipboard_content_at(
+            Some(source.to_string_lossy().to_string()),
+            Some(image_import_screen(&harness, pointer_doc)),
+        );
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 2);
+        let old_after = &harness.app.doc.pages[0].elements[&1];
+        assert_eq!(
+            image_import_payload_json(&old_after.payload),
+            image_import_payload_json(&before.payload)
+        );
+        let new_id = harness.app.selected_id.expect("pasted frame selected");
+        assert_ne!(new_id, 1);
+        let new_frame = &harness.app.doc.pages[0].elements[&new_id];
+        let ElementPayload::PictureFrame {
+            image_path,
+            alt_text,
+            crop,
+            ..
+        } = &new_frame.payload
+        else {
+            panic!("external paste must create a PictureFrame");
+        };
+        let stored = std::path::PathBuf::from(image_path.as_deref().unwrap());
+        assert_eq!(stored.parent(), Some(assets.as_path()));
+        assert_eq!(
+            stored.file_name().and_then(|n| n.to_str()),
+            Some("paste.png")
+        );
+        assert_eq!(alt_text, "");
+        assert_eq!(*crop, ImageCrop::default());
+        assert!(approx(
+            new_frame.x + new_frame.width * 0.5_f32,
+            pointer_doc.x,
+            0.1_f32
+        ));
+        assert!(approx(
+            new_frame.y + new_frame.height * 0.5_f32,
+            pointer_doc.y,
+            0.1_f32
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_external_paste_fills_selected_empty_placeholder() {
+        let dir = image_import_temp_dir("paste_empty");
+        let source = image_import_png(
+            &dir.join("src"),
+            "paste_fill.png",
+            44,
+            44,
+            [10, 200, 200, 255],
+        );
+        let mut frame = image_import_picture_frame(1, None, 140.0, 150.0, 120.0, 100.0);
+        if let ElementPayload::PictureFrame { crop, alt_text, .. } = &mut frame.payload {
+            crop.left = 0.05_f32;
+            *alt_text = "Pending alt text".to_string();
+        }
+        let before = frame.clone();
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        harness.app.selected_id = Some(1);
+        harness.app.selected_ids.insert(1);
+        let pointer_doc = egui::pos2(400.0, 300.0);
+        harness.app.paste_clipboard_content_at(
+            Some(source.to_string_lossy().to_string()),
+            Some(image_import_screen(&harness, pointer_doc)),
+        );
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 1);
+        assert_eq!(harness.app.selected_id, Some(1));
+        let after = &harness.app.doc.pages[0].elements[&1];
+        let ElementPayload::PictureFrame {
+            image_path,
+            alt_text,
+            crop,
+            ..
+        } = &after.payload
+        else {
+            panic!("placeholder must remain a PictureFrame");
+        };
+        let stored = std::path::PathBuf::from(image_path.as_deref().unwrap());
+        assert_eq!(stored.parent(), Some(assets.as_path()));
+        assert_eq!(alt_text, "Pending alt text");
+        assert_eq!(
+            *crop,
+            ImageCrop {
+                left: 0.05_f32,
+                ..ImageCrop::default()
+            }
+        );
+        assert!(approx(after.x, before.x, 0.001_f32));
+        assert!(approx(after.y, before.y, 0.001_f32));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_internal_paste_uses_pointer_and_original_metadata() {
+        let dir = image_import_temp_dir("paste_internal");
+        let source_image =
+            image_import_png(&dir.join("src"), "copied.png", 80, 40, [250, 120, 20, 255]);
+        let other_image = image_import_png(&dir.join("src"), "other.png", 30, 30, [5, 5, 5, 255]);
+        let mut source = image_import_picture_frame(
+            1,
+            Some(&source_image.to_string_lossy()),
+            40.0,
+            70.0,
+            160.0,
+            90.0,
+        );
+        source.name = "Copied Image".to_string();
+        if let ElementPayload::PictureFrame {
+            asset_name,
+            effective_dpi,
+            caption,
+            alt_text,
+            decorative,
+            crop,
+            color_mode,
+            flip_h,
+            flip_v,
+            ..
+        } = &mut source.payload
+        {
+            *asset_name = "copied.png".to_string();
+            *effective_dpi = 144;
+            *caption = "Copied Caption".to_string();
+            *alt_text = "Copied Alt".to_string();
+            *decorative = true;
+            *crop = ImageCrop {
+                left: 0.12_f32,
+                right: 0.08_f32,
+                top: 0.04_f32,
+                bottom: 0.06_f32,
+            };
+            *color_mode = ImageColorMode::BlackAndWhite;
+            *flip_h = true;
+            *flip_v = true;
+        }
+        let mut other = image_import_picture_frame(
+            2,
+            Some(&other_image.to_string_lossy()),
+            320.0,
+            220.0,
+            90.0,
+            60.0,
+        );
+        other.name = "Other Frame".to_string();
+        let other_before = other.clone();
+        let mut text = wysiwyg_test_frame(
+            3,
+            "Editing text",
+            200.0,
+            80.0,
+            TextStyle::default(),
+            [2.0; 4],
+        );
+        text.x = 60.0;
+        text.y = 300.0;
+        let text_before = text.clone();
+        let mut harness = RealAppHarness::from_doc(
+            wysiwyg_test_doc(vec![source.clone(), other, text], Vec::new()),
+            true,
+        );
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        assert!(!assets.exists());
+        harness.app.selected_id = Some(2);
+        harness.app.selected_ids.insert(2);
+        harness.app.editing_text_id = Some(3);
+        harness.app.editing_table_cell = Some((3, 0, 0));
+        harness.app.clipboard = Some(source.clone());
+        harness.app.clipboard_multi.clear();
+        harness.app.clipboard_multi_grouped = false;
+        #[cfg(target_os = "windows")]
+        {
+            harness.app.last_copied_clipboard_seq =
+                Some(crate::win32_media::get_windows_clipboard_seq());
+        }
+        let pointer_doc = egui::pos2(430.0, 310.0);
+        harness
+            .app
+            .paste_clipboard_content_at(None, Some(image_import_screen(&harness, pointer_doc)));
+        assert_eq!(harness.app.editing_text_id, None);
+        assert_eq!(harness.app.editing_table_cell, None);
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 4);
+        assert_eq!(
+            image_import_payload_json(&harness.app.doc.pages[0].elements[&1].payload),
+            image_import_payload_json(&source.payload)
+        );
+        assert_eq!(
+            image_import_payload_json(&harness.app.doc.pages[0].elements[&2].payload),
+            image_import_payload_json(&other_before.payload)
+        );
+        assert_eq!(
+            image_import_payload_json(&harness.app.doc.pages[0].elements[&3].payload),
+            image_import_payload_json(&text_before.payload)
+        );
+        let new_id = harness.app.selected_id.expect("pasted image selected");
+        assert_ne!(new_id, 1);
+        assert_ne!(new_id, 2);
+        let pasted = &harness.app.doc.pages[0].elements[&new_id];
+        assert_eq!(pasted.name, "Copied Image (Pasted)");
+        let ElementPayload::PictureFrame {
+            asset_name,
+            image_path,
+            effective_dpi,
+            caption,
+            alt_text,
+            decorative,
+            crop,
+            color_mode,
+            flip_h,
+            flip_v,
+            ..
+        } = &pasted.payload
+        else {
+            panic!("internal image paste must create a PictureFrame");
+        };
+        assert_eq!(asset_name, "copied.png");
+        assert_eq!(
+            image_path.as_deref(),
+            Some(source_image.to_string_lossy().as_ref())
+        );
+        assert_eq!(*effective_dpi, 144);
+        assert_eq!(caption, "Copied Caption");
+        assert_eq!(alt_text, "Copied Alt");
+        assert!(*decorative);
+        assert_eq!(
+            *crop,
+            ImageCrop {
+                left: 0.12_f32,
+                right: 0.08_f32,
+                top: 0.04_f32,
+                bottom: 0.06_f32,
+            }
+        );
+        assert_eq!(*color_mode, ImageColorMode::BlackAndWhite);
+        assert!(*flip_h && *flip_v);
+        assert!(approx(pasted.rotation_deg, source.rotation_deg, 0.001_f32));
+        assert!(approx(pasted.width, source.width, 0.001_f32));
+        assert!(approx(pasted.height, source.height, 0.001_f32));
+        assert!(approx(
+            pasted.x + pasted.width * 0.5_f32,
+            pointer_doc.x,
+            0.1_f32
+        ));
+        assert!(approx(
+            pasted.y + pasted.height * 0.5_f32,
+            pointer_doc.y,
+            0.1_f32
+        ));
+        assert!(
+            !assets.exists(),
+            "internal structured paste must not copy or rewrite the source image"
+        );
+        assert!(source_image.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_tool_insert_uses_managed_copy() {
+        let dir = image_import_temp_dir("tool_insert");
+        let source = image_import_png(&dir.join("src"), "tool.png", 50, 40, [90, 200, 10, 255]);
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(Vec::new(), Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        let undo_before = harness.app.undo_stack.len();
+        harness.app.handle_dropped_image(&source.to_string_lossy());
+        assert_eq!(harness.app.undo_stack.len(), undo_before + 1);
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 1);
+        let id = harness.app.selected_id.expect("inserted frame selected");
+        let elem = &harness.app.doc.pages[0].elements[&id];
+        let ElementPayload::PictureFrame { image_path, .. } = &elem.payload else {
+            panic!("tool insert must create a PictureFrame");
+        };
+        let stored = std::path::PathBuf::from(image_path.as_deref().unwrap());
+        assert_eq!(stored.parent(), Some(assets.as_path()));
+        assert!(stored.is_file());
+        assert!(source.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_on_master_page_uses_master_context() {
+        let dir = image_import_temp_dir("drop_master");
+        let source = image_import_png(&dir.join("src"), "master.png", 50, 50, [100, 10, 200, 255]);
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(Vec::new(), Vec::new()), true);
+        let _project = image_import_project(&mut harness, &dir);
+        harness.app.doc.editing_master_page = true;
+        let page = harness.app.doc.format.dimensions_pt();
+        let drop_doc = egui::pos2(page.x * 0.5_f32, page.y * 0.5_f32);
+        let undo_before = harness.app.undo_stack.len();
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        assert_eq!(harness.app.undo_stack.len(), undo_before + 1);
+        assert_eq!(harness.app.doc.master_page.elements.len(), 1);
+        assert!(harness.app.doc.pages[0].elements.is_empty());
+        assert_eq!(harness.app.selected_id, Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_unsaved_uses_appdata_clipboard_assets() {
+        let dir = image_import_temp_dir("drop_unsaved");
+        let name = format!(
+            "unsaved_drop_{}_{}.png",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let source = image_import_png(&dir.join("src"), &name, 40, 30, [12, 34, 56, 255]);
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(Vec::new(), Vec::new()), true);
+        assert!(harness.app.current_project_path.is_none());
+        let page = harness.app.doc.format.dimensions_pt();
+        let drop_doc = egui::pos2(page.x * 0.5_f32, page.y * 0.5_f32);
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        let id = harness.app.selected_id.expect("new frame selected");
+        let stored = match &harness.app.doc.pages[0].elements[&id].payload {
+            ElementPayload::PictureFrame {
+                image_path: Some(path),
+                ..
+            } => std::path::PathBuf::from(path),
+            _ => panic!("drop must insert a PictureFrame"),
+        };
+        assert_eq!(
+            stored.parent(),
+            Some(crate::theme::app_data_path("clipboard_assets").as_path())
+        );
+        let _ = std::fs::remove_file(&stored);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_copy_failure_aborts_without_document_change() {
+        let dir = image_import_temp_dir("copy_fail");
+        let source = image_import_png(&dir.join("src"), "blocked.png", 40, 40, [1, 200, 3, 255]);
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(Vec::new(), Vec::new()), true);
+        let project = image_import_project(&mut harness, &dir);
+        let assets = image_import_assets_dir(&project);
+        std::fs::write(&assets, b"blocks the managed folder path").expect("write blocking file");
+        let undo_before = harness.app.undo_stack.len();
+        let page = harness.app.doc.format.dimensions_pt();
+        let drop_doc = egui::pos2(page.x * 0.5_f32, page.y * 0.5_f32);
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        assert_eq!(harness.app.undo_stack.len(), undo_before);
+        assert!(harness.app.doc.pages[0].elements.is_empty());
+        assert!(source.is_file());
+        assert!(harness
+            .app
+            .status_notification
+            .as_ref()
+            .is_some_and(|(message, _)| message.contains("Image Import Failed")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

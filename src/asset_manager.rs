@@ -248,6 +248,186 @@ pub fn image_candidate_directories(project_path: Option<&Path>) -> Vec<PathBuf> 
     dedup_paths(dirs)
 }
 
+/// The directory that receives externally imported image files for the current project.
+/// Saved projects use `<stem>_assets` beside the `.oxpub`; unsaved projects use the app-data
+/// `clipboard_assets` folder. Existing stored image paths are never relocated unless a caller
+/// explicitly chooses this helper for a new import.
+pub fn managed_image_directory(project_path: Option<&Path>) -> PathBuf {
+    if let Some(project) = project_path {
+        let parent = project
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if let Some(stem) = project
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::trim)
+            .filter(|stem| !stem.is_empty())
+        {
+            return parent.join(format!("{}_assets", stem));
+        }
+    }
+    crate::theme::app_data_path("clipboard_assets")
+}
+
+/// A source image copied (or already resident) in the current project's managed image folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedImageCopy {
+    pub stored_path: PathBuf,
+    /// True when this call created the stored file; false when the existing managed file was
+    /// reused. Callers use this to remove only files they created if a later import step fails.
+    pub copied: bool,
+}
+
+fn same_existing_file(a: &Path, b: &Path) -> bool {
+    if !a.is_file() || !b.is_file() {
+        return false;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn same_existing_directory(a: &Path, b: &Path) -> bool {
+    if !a.is_dir() || !b.is_dir() {
+        return false;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn files_have_same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(meta_a), Ok(meta_b)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if meta_a.len() != meta_b.len() {
+        return false;
+    }
+    let (Ok(mut file_a), Ok(mut file_b)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let mut buf_a = [0u8; 64 * 1024];
+    let mut buf_b = [0u8; 64 * 1024];
+    loop {
+        let read_a = match file_a.read(&mut buf_a) {
+            Ok(0) => return true,
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        let read_b = match file_b.read(&mut buf_b) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if read_a != read_b || buf_a[..read_a] != buf_b[..read_b] {
+            return false;
+        }
+    }
+}
+
+fn copy_new_file(source: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)?;
+    if let Err(err) = std::io::copy(&mut input, &mut output) {
+        let _ = std::fs::remove_file(dest);
+        return Err(err);
+    }
+    if let Err(err) = output.flush() {
+        let _ = std::fs::remove_file(dest);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Copy one external image file into the current project's managed image folder. The original
+/// basename is preserved; if that name is already used by a different file, a `_2`, `_3`, ...
+/// suffix is added before the extension. A source that is already the managed file (or already
+/// lives in the managed folder) is reused without copying. On any I/O failure the partially written
+/// destination is removed and no path is returned.
+pub fn copy_image_into_managed(
+    project_path: Option<&Path>,
+    source: &Path,
+) -> Result<ManagedImageCopy, String> {
+    if !source.is_file() {
+        return Err(format!("Image source does not exist: {}", source.display()));
+    }
+    let dir = managed_image_directory(project_path);
+    if let Some(parent) = source.parent() {
+        if same_existing_directory(parent, &dir) {
+            return Ok(ManagedImageCopy {
+                stored_path: source.to_path_buf(),
+                copied: false,
+            });
+        }
+    }
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create image folder '{}': {}", dir.display(), e))?;
+
+    let file_name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| format!("Image file has no usable name: {}", source.display()))?;
+    let stem = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("image");
+    let extension = source
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| !extension.is_empty());
+
+    let mut suffix = 1usize;
+    loop {
+        let candidate_name = if suffix == 1 {
+            file_name.to_string()
+        } else {
+            match extension {
+                Some(ext) => format!("{}_{}.{}", stem, suffix, ext),
+                None => format!("{}_{}", stem, suffix),
+            }
+        };
+        let candidate = dir.join(candidate_name);
+        if candidate.exists() {
+            if same_existing_file(source, &candidate) || files_have_same_bytes(source, &candidate) {
+                return Ok(ManagedImageCopy {
+                    stored_path: candidate,
+                    copied: false,
+                });
+            }
+            suffix += 1;
+            continue;
+        }
+        match copy_new_file(source, &candidate) {
+            Ok(()) => {
+                return Ok(ManagedImageCopy {
+                    stored_path: candidate,
+                    copied: true,
+                });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                suffix += 1;
+            }
+            Err(err) => {
+                return Err(format!(
+                    "Could not copy image '{}' to '{}': {}",
+                    source.display(),
+                    candidate.display(),
+                    err
+                ));
+            }
+        }
+    }
+}
+
 /// A missing picture whose file name uniquely matched one candidate file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageRelink {
@@ -1531,5 +1711,73 @@ mod tests {
         let installed = vec!["Georgia".to_string(), "Meiryo".to_string()];
         assert_eq!(default_replacement_family(&installed, "Georgia"), "Meiryo");
         assert_eq!(default_replacement_family(&[], "Georgia"), "");
+    }
+
+    #[test]
+    fn managed_image_directory_prefers_project_assets_then_clipboard_assets() {
+        let dir = temp_test_dir("managed_dir");
+        let project = dir.join("Newsletter.oxpub");
+        assert_eq!(
+            managed_image_directory(Some(&project)),
+            dir.join("Newsletter_assets")
+        );
+        assert_eq!(
+            managed_image_directory(None),
+            crate::theme::app_data_path("clipboard_assets")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn managed_image_copy_preserves_basename_reuses_and_avoids_overwrite() {
+        let dir = temp_test_dir("managed_copy");
+        let project = dir.join("Newsletter.oxpub");
+        let src_a_dir = dir.join("src_a");
+        let src_b_dir = dir.join("src_b");
+        std::fs::create_dir_all(&src_a_dir).unwrap();
+        std::fs::create_dir_all(&src_b_dir).unwrap();
+        let src_a = src_a_dir.join("photo.png");
+        let src_b = src_b_dir.join("photo.png");
+        std::fs::write(&src_a, b"first-image").unwrap();
+        std::fs::write(&src_b, b"second-image").unwrap();
+
+        let assets = dir.join("Newsletter_assets");
+        let first = copy_image_into_managed(Some(&project), &src_a).unwrap();
+        assert!(first.copied);
+        assert_eq!(first.stored_path, assets.join("photo.png"));
+        assert_eq!(std::fs::read(&first.stored_path).unwrap(), b"first-image");
+        assert!(src_a.is_file(), "copying must never move the source file");
+
+        let reused = copy_image_into_managed(Some(&project), &src_a).unwrap();
+        assert!(
+            !reused.copied,
+            "an identical already-managed copy must be reused"
+        );
+        assert_eq!(reused.stored_path, first.stored_path);
+
+        let second = copy_image_into_managed(Some(&project), &src_b).unwrap();
+        assert!(second.copied);
+        assert_eq!(second.stored_path, assets.join("photo_2.png"));
+        assert_eq!(std::fs::read(&second.stored_path).unwrap(), b"second-image");
+        assert_eq!(std::fs::read(&first.stored_path).unwrap(), b"first-image");
+
+        let managed_reuse = copy_image_into_managed(Some(&project), &first.stored_path).unwrap();
+        assert!(!managed_reuse.copied);
+        assert_eq!(managed_reuse.stored_path, first.stored_path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn managed_image_copy_failure_leaves_no_destination() {
+        let dir = temp_test_dir("managed_fail");
+        let project = dir.join("Newsletter.oxpub");
+        let source = dir.join("photo.png");
+        std::fs::write(&source, b"image").unwrap();
+        // Occupy the target directory path with a file so directory creation fails.
+        std::fs::write(dir.join("Newsletter_assets"), b"not-a-directory").unwrap();
+        let result = copy_image_into_managed(Some(&project), &source);
+        assert!(result.is_err());
+        assert!(!dir.join("Newsletter_assets").join("photo.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

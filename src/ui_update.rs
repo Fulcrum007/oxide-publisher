@@ -936,9 +936,10 @@ impl OxidePublisherApp {
 
     /// Reads OS clipboard text before falling back to the internal/image clipboard.
     /// Also callable from the canvas context menu (DtpAction::Paste).
-    pub(crate) fn paste_with_os_text(&mut self) {
+    pub(crate) fn paste_with_os_text(&mut self, ctx: &egui::Context) {
         let text = os_clipboard_text();
-        self.paste_clipboard_content(text);
+        let pointer = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
+        self.paste_clipboard_content_at(text, pointer);
     }
 
     fn push_element_pre_edit_undo(
@@ -1439,7 +1440,9 @@ impl OxidePublisherApp {
             }
 
             if let Some(p_text) = pasted_text_from_event {
-                self.paste_clipboard_content(Some(p_text));
+                let pointer =
+                    ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
+                self.paste_clipboard_content_at(Some(p_text), pointer);
             }
 
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::E)) {
@@ -1516,7 +1519,7 @@ impl OxidePublisherApp {
                     self.cut_selected(Some(ctx));
                 }
                 if !handled_paste_event && ctrl && ctx.input(|i| i.key_pressed(egui::Key::V)) {
-                    self.paste_with_os_text();
+                    self.paste_with_os_text(ctx);
                     handled_paste_event = true;
                 }
             }
@@ -1527,11 +1530,18 @@ impl OxidePublisherApp {
             {
                 if ctrl_v_poll_edge
                     && !handled_paste_event
-                    && !is_typing
+                    // A canvas inline text/table edit cannot receive an image from TextEdit.
+                    // Finish that edit and let paste create a picture frame instead of silently
+                    // dropping the gesture. Other focused text widgets still keep native paste.
+                    && (!is_typing
+                        || self.editing_text_id.is_some()
+                        || self.editing_table_cell.is_some())
                     && ctx.input(|i| i.focused)
                     && !windows_clipboard_has_text()
                 {
-                    self.paste_clipboard_content(None);
+                    let pointer =
+                        ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
+                    self.paste_clipboard_content_at(None, pointer);
                 }
             }
 
@@ -1610,7 +1620,9 @@ impl OxidePublisherApp {
                 ctx.request_repaint();
             }
             if !dropped_paths.is_empty() {
-                self.handle_dropped_files(dropped_paths);
+                let drop_screen =
+                    ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
+                self.handle_dropped_files_at(dropped_paths, drop_screen);
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num0)) {
                 self.first_frame_fit = true;
@@ -2087,7 +2099,7 @@ impl OxidePublisherApp {
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::TRIM, "Cut", Some("Ctrl+X")).clicked() { self.cut_selected(Some(ctx)); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::COPY, "Copy", Some("Ctrl+C")).clicked() { self.copy_selected(Some(ctx)); ui.close_menu(); }
-                    if ui_kit::menu_item(ui, icons::NEW, "Paste", Some("Ctrl+V")).clicked() { self.paste_with_os_text(); ui.close_menu(); }
+                    if ui_kit::menu_item(ui, icons::NEW, "Paste", Some("Ctrl+V")).clicked() { self.paste_with_os_text(ctx); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::COPY, "Duplicate", Some("Ctrl+D")).clicked() { self.duplicate_selected(); ui.close_menu(); }
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::TRASH, "Delete", Some("Del")).clicked() { self.delete_selected(); ui.close_menu(); }
@@ -3474,8 +3486,11 @@ impl OxidePublisherApp {
             Some(DtpAction::Duplicate) => self.duplicate_selected(),
             Some(DtpAction::Delete) => self.delete_selected(),
             Some(DtpAction::Copy) => self.copy_selected(Some(ctx)),
+            Some(DtpAction::CopySource) => {
+                self.copy_selected_source();
+            }
             Some(DtpAction::Cut) => self.cut_selected(Some(ctx)),
-            Some(DtpAction::Paste) => self.paste_with_os_text(),
+            Some(DtpAction::Paste) => self.paste_with_os_text(ctx),
             Some(DtpAction::FlipH) => self.flip_selected_horizontal(),
             Some(DtpAction::FlipV) => self.flip_selected_vertical(),
             Some(DtpAction::ToggleLockAspect) => self.toggle_selected_lock_aspect(),
@@ -10365,7 +10380,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.35.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.36.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
                                     });
                                 });
                             });
@@ -10522,7 +10537,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.35.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.36.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10631,6 +10646,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Picture Frames & Non-Destructive Cropping").font(semibold_font(12.5_f32)));
                                         ui.label("• Drag & drop image files (PNG, JPG, WebP, SVG, HEIC/HEIF, TIFF, BMP, GIF) directly onto the canvas, or double-click a Picture Frame to browse.");
+                                        ui.label("• Dropping, pasting, or inserting an external image copies it into `<stem>_assets` beside a saved project (or the app-data `clipboard_assets` folder for an unsaved project), preserving the basename and adding `_2`, `_3`... on collisions. Existing linked paths are not auto-copied on open/save. A single drop fills an editable empty Picture Frame, replaces an editable filled frame's image (crop reset and alt/decorative cleared; flip and color mode kept), or creates a new frame on the page or above another object; multiple dropped files always create new frames. Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file.");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
                                     }

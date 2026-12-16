@@ -491,20 +491,19 @@ fn build_clipboard_dib(w: usize, h: usize, rgba: &[u8], v5: bool) -> Option<Vec<
 }
 
 #[cfg(target_os = "windows")]
-pub fn copy_image_to_windows_clipboard(path: &str) -> bool {
-    // load_image_bytes returns None for missing/undecodable images (no placeholder copies).
-    let Some((w, h, rgba)) = load_image_bytes(path) else {
-        return false;
-    };
+fn copy_rgba_to_windows_clipboard(w: usize, h: usize, rgba: &[u8]) -> bool {
     if !image_dims_within_limits(w, h) {
         return false;
     }
-    let Some(dib) = build_clipboard_dib(w, h, &rgba, false) else {
+    if rgba.len() != w.saturating_mul(h).saturating_mul(4) {
+        return false;
+    }
+    let Some(dib) = build_clipboard_dib(w, h, rgba, false) else {
         return false;
     };
-    let dibv5 = build_clipboard_dib(w, h, &rgba, true);
+    let dibv5 = build_clipboard_dib(w, h, rgba, true);
     let png = if w.saturating_mul(h) <= 25_000_000 {
-        encode_png_bytes(w, h, &rgba)
+        encode_png_bytes(w, h, rgba)
     } else {
         None
     };
@@ -538,6 +537,77 @@ pub fn copy_image_to_windows_clipboard(path: &str) -> bool {
         CloseClipboard();
         any_ok
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn copy_image_to_windows_clipboard(path: &str) -> bool {
+    // load_image_bytes returns None for missing/undecodable images (no placeholder copies).
+    let Some((w, h, rgba)) = load_image_bytes(path) else {
+        return false;
+    };
+    copy_rgba_to_windows_clipboard(w, h, &rgba)
+}
+
+/// Apply a picture frame's displayed crop/flip and color mode to the source pixels. The returned
+/// image is what "Copy" should publish: the source aperture after color treatment and flips, not
+/// the raw file.
+pub(crate) fn displayed_image_rgba(
+    path: &str,
+    color_mode: ImageColorMode,
+    crop: &ImageCrop,
+    flip_h: bool,
+    flip_v: bool,
+) -> Option<(usize, usize, Vec<u8>)> {
+    let (w, h, mut rgba) = load_image_bytes(path)?;
+    apply_color_mode_to_pixels(&mut rgba, color_mode);
+    crop_and_flip_rgba(w, h, &rgba, crop, flip_h, flip_v)
+}
+
+fn crop_and_flip_rgba(
+    w: usize,
+    h: usize,
+    rgba: &[u8],
+    crop: &ImageCrop,
+    flip_h: bool,
+    flip_v: bool,
+) -> Option<(usize, usize, Vec<u8>)> {
+    if !image_dims_within_limits(w, h) || rgba.len() != w.checked_mul(h)?.checked_mul(4)? {
+        return None;
+    }
+    let (left, right, top, bottom) = crate::ui_canvas::effective_crop_fractions(crop);
+    let x0 = ((w as f32 * left).floor() as usize).min(w.saturating_sub(1));
+    let x1 = ((w as f32 * (1.0_f32 - right)).ceil() as usize).clamp(x0 + 1, w);
+    let y0 = ((h as f32 * top).floor() as usize).min(h.saturating_sub(1));
+    let y1 = ((h as f32 * (1.0_f32 - bottom)).ceil() as usize).clamp(y0 + 1, h);
+    let out_w = x1 - x0;
+    let out_h = y1 - y0;
+    if out_w == 0 || out_h == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(out_w.saturating_mul(out_h).saturating_mul(4));
+    for y in 0..out_h {
+        let sy = if flip_v { y1 - 1 - y } else { y0 + y };
+        for x in 0..out_w {
+            let sx = if flip_h { x1 - 1 - x } else { x0 + x };
+            let i = (sy * w + sx) * 4;
+            out.extend_from_slice(&rgba[i..i + 4]);
+        }
+    }
+    Some((out_w, out_h, out))
+}
+
+#[cfg(target_os = "windows")]
+pub fn copy_displayed_image_to_windows_clipboard(
+    path: &str,
+    color_mode: ImageColorMode,
+    crop: &ImageCrop,
+    flip_h: bool,
+    flip_v: bool,
+) -> bool {
+    let Some((w, h, rgba)) = displayed_image_rgba(path, color_mode, crop, flip_h, flip_v) else {
+        return false;
+    };
+    copy_rgba_to_windows_clipboard(w, h, &rgba)
 }
 
 /// Parses a CF_DIB / CF_DIBV5 payload (40/108/124-byte header + pixel data) into RGBA.
@@ -648,19 +718,63 @@ fn parse_dib_to_rgba(raw: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     Some((w, h, rgba))
 }
 
-/// Saves RGBA pixels as a uniquely-named PNG under AppData/OxideStudioPublisher/clipboard_assets.
+/// Builds a unique asset path in `dir` without creating the directory. The timestamp/counter pair
+/// avoids collisions for names generated in the same millisecond.
+fn unique_asset_path_in_dir(dir: &std::path::Path, prefix: &str, ext: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static ASSET_SEQ_IN_DIR: AtomicU64 = AtomicU64::new(0);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = ASSET_SEQ_IN_DIR.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{}_{}_{}.{}", prefix, ts, seq, ext))
+}
+
+/// Saves RGBA pixels as a uniquely-named PNG in the supplied managed image directory. Used by
+/// clipboard paste so a saved project receives raster clipboard images directly in `<stem>_assets`.
 #[cfg(target_os = "windows")]
-fn save_clipboard_rgba_png(w: usize, h: usize, rgba: Vec<u8>) -> Option<String> {
+fn save_clipboard_rgba_png_in(
+    dir: &std::path::Path,
+    w: usize,
+    h: usize,
+    rgba: Vec<u8>,
+) -> Option<String> {
+    use std::io::Write;
     if !image_dims_within_limits(w, h) {
         return None;
     }
     let img = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
-    let dest = unique_asset_path("clipboard_assets", "clip", "png");
-    if let Some(parent) = dest.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let mut png_bytes = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut png_bytes),
+        image::ImageFormat::Png,
+    )
+    .ok()?;
+    std::fs::create_dir_all(dir).ok()?;
+    for _ in 0..100 {
+        let dest = unique_asset_path_in_dir(dir, "clip", "png");
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+        {
+            Ok(mut file) => {
+                if file.write_all(&png_bytes).is_err() {
+                    let _ = std::fs::remove_file(&dest);
+                    return None;
+                }
+                if file.flush().is_err() {
+                    let _ = std::fs::remove_file(&dest);
+                    return None;
+                }
+                return Some(dest.to_string_lossy().to_string());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
     }
-    img.save(&dest).ok()?;
-    Some(dest.to_string_lossy().to_string())
+    None
 }
 
 /// Builds a unique per-process asset path (`<prefix>_<millis>_<counter>.<ext>`) to avoid
@@ -730,85 +844,131 @@ fn clipboard_get_hdrop_image_path() -> Option<String> {
             if count == 0 {
                 return None;
             }
-            let len = DragQueryFileW(h_drop, 0, std::ptr::null_mut(), 0) as usize;
-            if len == 0 || len >= 4096 {
-                return None;
+            // CF_HDROP is a file list; find the first entry that is an existing supported image so
+            // a non-image file at the front of the list does not hide a later image.
+            for index in 0..count.min(256) {
+                let len = DragQueryFileW(h_drop, index, std::ptr::null_mut(), 0) as usize;
+                if len == 0 || len >= 4096 {
+                    continue;
+                }
+                let mut buf = vec![0u16; len + 1];
+                let written =
+                    DragQueryFileW(h_drop, index, buf.as_mut_ptr(), (len + 1) as u32) as usize;
+                if written == 0 {
+                    continue;
+                }
+                let path_str = String::from_utf16_lossy(&buf[..written.min(len)]);
+                let p = std::path::Path::new(&path_str);
+                if !p.is_file() {
+                    continue;
+                }
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(
+                    ext.as_str(),
+                    "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "bmp"
+                        | "gif"
+                        | "tiff"
+                        | "tif"
+                        | "webp"
+                        | "svg"
+                        | "ico"
+                        | "heic"
+                        | "heif"
+                ) {
+                    return Some(path_str);
+                }
             }
-            let mut buf = vec![0u16; len + 1];
-            let written = DragQueryFileW(h_drop, 0, buf.as_mut_ptr(), (len + 1) as u32) as usize;
-            if written == 0 {
-                return None;
-            }
-            let path_str = String::from_utf16_lossy(&buf[..written.min(len)]);
-            let p = std::path::Path::new(&path_str);
-            if !p.is_file() {
-                return None;
-            }
-            let ext = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if matches!(
-                ext.as_str(),
-                "png"
-                    | "jpg"
-                    | "jpeg"
-                    | "bmp"
-                    | "gif"
-                    | "tiff"
-                    | "tif"
-                    | "webp"
-                    | "svg"
-                    | "ico"
-                    | "heic"
-                    | "heif"
-            ) {
-                Some(path_str)
-            } else {
-                None
-            }
+            None
         })();
         CloseClipboard();
         result
     }
 }
 
+/// Where a clipboard image came from. Raster formats were saved by this call into the requested
+/// managed directory; CF_HDROP returns the external file path, which the caller must copy into the
+/// managed folder.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ClipboardImageSource {
+    Raster(String),
+    File(String),
+}
+
+#[cfg(target_os = "windows")]
+impl ClipboardImageSource {
+    pub(crate) fn path(&self) -> &str {
+        match self {
+            Self::Raster(path) | Self::File(path) => path,
+        }
+    }
+}
+
 /// Reads an image from the Windows clipboard (PNG, CF_HDROP, CF_DIBV5, or CF_DIB)
 /// from browsers (Chrome/Edge/Firefox/Gemini/ChatGPT) and desktop apps (Word, Inkscape, GIMP, LibreOffice).
-/// Saves raster clipboard data to AppData/OxideStudioPublisher/clipboard_assets/ and returns the file path.
-/// Clipboard formats that fail to decode are skipped so later formats can still succeed.
+/// Raster clipboard data is saved directly into `managed_dir`; CF_HDROP paths are returned as
+/// external files so the caller can copy them through the normal managed-import path.
+/// Clipboard formats that fail to decode are skipped so later formats can still succeed. A raster
+/// image that decodes but cannot be written to `managed_dir` is reported as an error rather than
+/// silently falling back to an older internal paste.
 #[cfg(target_os = "windows")]
-pub fn paste_image_from_windows_clipboard() -> Option<String> {
+pub(crate) fn paste_image_from_windows_clipboard_into(
+    managed_dir: &std::path::Path,
+) -> Result<Option<ClipboardImageSource>, String> {
+    let mut raster_save_failed = false;
     // 1. Registered "PNG" format (preserves alpha from browsers, Inkscape, GIMP, Word, LibreOffice)
     let png_fmt_name: Vec<u16> = "PNG\0".encode_utf16().collect();
     let png_fmt = unsafe { RegisterClipboardFormatW(png_fmt_name.as_ptr()) };
     if png_fmt != 0 {
         if let Some(bytes) = clipboard_get_bytes(png_fmt, MAX_IMAGE_FILE_BYTES as usize) {
             if let Some((w, h, rgba)) = decode_image_with_orientation(&bytes) {
-                if let Some(path) = save_clipboard_rgba_png(w, h, rgba) {
-                    return Some(path);
+                if let Some(path) = save_clipboard_rgba_png_in(managed_dir, w, h, rgba) {
+                    return Ok(Some(ClipboardImageSource::Raster(path)));
                 }
+                raster_save_failed = true;
             }
         }
     }
 
     // 2. CF_HDROP (15): copied image file from Windows Explorer
     if let Some(path) = clipboard_get_hdrop_image_path() {
-        return Some(path);
+        return Ok(Some(ClipboardImageSource::File(path)));
     }
 
     // 3. CF_DIBV5 (17) then CF_DIB (8): universal Windows bitmap clipboard.
     for fmt in [CF_DIBV5, CF_DIB] {
         if let Some(raw) = clipboard_get_bytes(fmt, MAX_CLIPBOARD_DIB_BYTES) {
             if let Some((w, h, rgba)) = parse_dib_to_rgba(&raw) {
-                if let Some(path) = save_clipboard_rgba_png(w, h, rgba) {
-                    return Some(path);
+                if let Some(path) = save_clipboard_rgba_png_in(managed_dir, w, h, rgba) {
+                    return Ok(Some(ClipboardImageSource::Raster(path)));
                 }
+                raster_save_failed = true;
             }
         }
     }
-    None
+    if raster_save_failed {
+        Err("Clipboard image could not be saved into the managed image folder".to_string())
+    } else {
+        Ok(None)
+    }
+}
+
+/// Existing path-returning entry point retained for callers that still write raster clipboard
+/// images to the legacy app-data `clipboard_assets` folder.
+#[cfg(target_os = "windows")]
+pub fn paste_image_from_windows_clipboard() -> Option<String> {
+    let dir = app_data_path("clipboard_assets");
+    paste_image_from_windows_clipboard_into(&dir)
+        .ok()
+        .flatten()
+        .map(|source| source.path().to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -3182,5 +3342,85 @@ mod tests {
         assert_eq!((w, h), (16, 16));
         assert_eq!(rgba.len(), 16 * 16 * 4);
         let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn displayed_image_rgba_applies_crop_flip_and_color_mode() {
+        let path = temp_path("displayed.png");
+        let img = image::RgbaImage::from_fn(4, 2, |x, y| {
+            image::Rgba(match (x, y) {
+                (0, 0) => [255, 0, 0, 255],     // red
+                (1, 0) => [0, 255, 0, 255],     // green
+                (2, 0) => [0, 0, 255, 255],     // blue
+                (3, 0) => [255, 255, 255, 255], // white
+                (0, 1) => [0, 0, 0, 255],       // black
+                (1, 1) => [255, 255, 0, 255],   // yellow
+                (2, 1) => [0, 255, 255, 255],   // cyan
+                _ => [255, 0, 255, 255],        // magenta
+            })
+        });
+        img.save(&path).expect("save displayed source");
+        let crop = ImageCrop {
+            left: 0.25,
+            right: 0.25,
+            ..ImageCrop::default()
+        };
+        let (w, h, rgba) = displayed_image_rgba(
+            &path.to_string_lossy(),
+            ImageColorMode::Original,
+            &crop,
+            true,
+            false,
+        )
+        .expect("displayed RGBA");
+        assert_eq!((w, h), (2, 2));
+        // Visible columns are green/blue (top) and yellow/cyan (bottom); horizontal flip reverses
+        // each row to blue/green and cyan/yellow.
+        assert_eq!(&rgba[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&rgba[4..8], &[0, 255, 0, 255]);
+        assert_eq!(&rgba[8..12], &[0, 255, 255, 255]);
+        assert_eq!(&rgba[12..16], &[255, 255, 0, 255]);
+
+        let (_, _, flipped) = displayed_image_rgba(
+            &path.to_string_lossy(),
+            ImageColorMode::Original,
+            &crop,
+            true,
+            true,
+        )
+        .expect("flipped RGBA");
+        assert_eq!(
+            &flipped[0..4],
+            &[0, 255, 255, 255],
+            "vertical flip starts with bottom row"
+        );
+        assert_eq!(&flipped[8..12], &[0, 0, 255, 255]);
+
+        let (_, _, gray) = displayed_image_rgba(
+            &path.to_string_lossy(),
+            ImageColorMode::Grayscale,
+            &ImageCrop::default(),
+            false,
+            false,
+        )
+        .expect("grayscale RGBA");
+        // Red (255, 0, 0) -> (255*77) >> 8 = 76.
+        assert_eq!(&gray[0..4], &[76, 76, 76, 255]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn clipboard_raster_png_saves_inside_requested_managed_directory() {
+        let dir = temp_path("managed_clipboard_dir");
+        std::fs::create_dir_all(&dir).expect("create clipboard target dir");
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        let path = save_clipboard_rgba_png_in(&dir, 2, 2, rgba).expect("save clipboard raster PNG");
+        let saved = std::path::Path::new(&path);
+        assert_eq!(saved.parent(), Some(dir.as_path()));
+        assert_eq!(probe_image_dimensions(&path), Some((2, 2)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

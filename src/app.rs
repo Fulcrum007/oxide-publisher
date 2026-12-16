@@ -1004,6 +1004,55 @@ pub struct ActiveDrawState {
     pub start_doc_pos: egui::Pos2,
 }
 
+/// Natural image size uses a deterministic 96-DPI fallback until source-DPI metadata is read.
+const IMAGE_IMPORT_FALLBACK_DPI: f32 = 96.0_f32;
+
+/// One validated external image after its bytes have been placed in the managed folder.
+#[derive(Clone, Debug)]
+struct ImportedImageFile {
+    path: String,
+    width: usize,
+    height: usize,
+}
+
+/// A validated batch of managed image copies. Dropping without [`Self::commit`] removes only the
+/// files this batch created, so failed or abandoned imports leave no managed copies behind.
+struct PreparedImageFiles {
+    images: Vec<ImportedImageFile>,
+    created_paths: Vec<std::path::PathBuf>,
+}
+
+impl PreparedImageFiles {
+    fn commit(&mut self) {
+        self.created_paths.clear();
+    }
+}
+
+impl Drop for PreparedImageFiles {
+    fn drop(&mut self) {
+        for path in &self.created_paths {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Target decision for a single image dropped over the active page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImagePointerTarget {
+    New,
+    FillEmpty(ElementId),
+    Replace(ElementId),
+    Locked,
+}
+
+/// Target decision for an already-validated single image import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageImportTarget {
+    New,
+    FillEmpty(ElementId),
+    Replace(ElementId),
+}
+
 /// Current text selection inside the inline text editor, in UTF-8 byte offsets of the edited
 /// story text. Used to apply character styles (v1.6). Only valid while `editing_text_id` is set
 /// and the selection belongs to that element.
@@ -1060,6 +1109,7 @@ pub enum DtpAction {
     Duplicate,
     Delete,
     Copy,
+    CopySource,
     Cut,
     Paste,
     FlipH,
@@ -1241,6 +1291,9 @@ pub struct OxidePublisherApp {
     pub(crate) last_copied_clipboard_seq: Option<u32>,
     pub(crate) was_ctrl_v_down: bool,
     pub(crate) viewport: CanvasViewport,
+    /// Screen-space canvas rect from the previous canvas frame. Used to resolve pointer-based
+    /// image drop/paste placement and to reject coordinates over panels outside the canvas.
+    pub(crate) last_canvas_rect: Option<egui::Rect>,
     pub eyedropper_target: Option<EyedropperTarget>,
     pub active_fill_color: [u8; 4],
     pub active_stroke_color: [u8; 4],
@@ -2131,6 +2184,7 @@ impl OxidePublisherApp {
                 zoom: 1.0_f32,
                 canvas_origin: egui::Pos2::ZERO,
             },
+            last_canvas_rect: None,
             eyedropper_target: None,
             active_fill_color: [0, 110, 220, 255],
             active_stroke_color: [0, 0, 0, 255],
@@ -4188,12 +4242,25 @@ impl OxidePublisherApp {
                         text_to_clipboard = Some(tsv);
                         self.notify("Copied Table (Shareable with Excel / Word)");
                     }
-                    ElementPayload::PictureFrame { image_path, .. } => {
+                    ElementPayload::PictureFrame {
+                        image_path,
+                        color_mode,
+                        crop,
+                        flip_h,
+                        flip_v,
+                        ..
+                    } => {
                         let mut copied_bmp = false;
                         if let Some(ref p) = image_path {
                             #[cfg(target_os = "windows")]
                             {
-                                copied_bmp = copy_image_to_windows_clipboard(p);
+                                copied_bmp = copy_displayed_image_to_windows_clipboard(
+                                    p,
+                                    *color_mode,
+                                    crop,
+                                    *flip_h,
+                                    *flip_v,
+                                );
                             }
                         }
                         if copied_bmp {
@@ -4232,7 +4299,60 @@ impl OxidePublisherApp {
         self.delete_selected();
     }
 
+    /// Publish the raw source file behind the selected picture frame (no crop/flip/color transform)
+    /// to the OS clipboard. This is the explicit "Copy Source" command; normal Copy publishes the
+    /// displayed picture. Source files are never deleted by this action.
+    pub fn copy_selected_source(&mut self) -> bool {
+        let Some(id) = self.selected_id else {
+            self.notify("Select a Picture Frame to copy its source image");
+            return false;
+        };
+        let page = if self.doc.editing_master_page {
+            &self.doc.master_page
+        } else {
+            &self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get(&id) else {
+            self.notify("Select a Picture Frame to copy its source image");
+            return false;
+        };
+        let ElementPayload::PictureFrame {
+            image_path: Some(path),
+            ..
+        } = &elem.payload
+        else {
+            self.notify("Selected object has no source image");
+            return false;
+        };
+        if path.trim().is_empty() {
+            self.notify("Selected object has no source image");
+            return false;
+        }
+        self.last_copied_clipboard_seq = None;
+        #[cfg(target_os = "windows")]
+        {
+            if copy_image_to_windows_clipboard(path) {
+                self.notify("Copied Source Image to Clipboard");
+                return true;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = path;
+        }
+        self.notify("Failed to copy source image to clipboard");
+        false
+    }
+
     pub fn paste_clipboard_content(&mut self, raw_text_opt: Option<String>) {
+        self.paste_clipboard_content_at(raw_text_opt, None);
+    }
+
+    pub fn paste_clipboard_content_at(
+        &mut self,
+        raw_text_opt: Option<String>,
+        paste_screen: Option<egui::Pos2>,
+    ) {
         let has_text = raw_text_opt
             .as_deref()
             .map(|s| !s.trim().is_empty())
@@ -4245,36 +4365,12 @@ impl OxidePublisherApp {
                     self.clipboard.as_ref().map(|e| &e.payload),
                     Some(ElementPayload::PictureFrame { .. })
                 );
-            if !is_own_image_copy {
-                if let Some(img_path) = paste_image_from_windows_clipboard() {
-                    self.editing_text_id = None;
-                    self.editing_table_cell = None;
-                    self.clear_transient_modes();
-                    // Only fill a selected PictureFrame if it is an empty placeholder;
-                    // otherwise deselect so Ctrl+V inserts a new image instead of overwriting.
-                    let selected_is_populated_pic = self
-                        .selected_id
-                        .map(|id| {
-                            let page = if self.doc.editing_master_page {
-                                &self.doc.master_page
-                            } else {
-                                &self.doc.pages[self.doc.active_page_idx]
-                            };
-                            matches!(
-                                page.elements.get(&id).map(|e| &e.payload),
-                                Some(ElementPayload::PictureFrame {
-                                    image_path: Some(_),
-                                    ..
-                                })
-                            )
-                        })
-                        .unwrap_or(false);
-                    if selected_is_populated_pic {
-                        self.select_single(None);
-                    }
-                    self.handle_dropped_image(&img_path);
-                    return;
-                }
+            if !is_own_image_copy
+                && self
+                    .import_external_clipboard_image_at(paste_screen)
+                    .is_some()
+            {
+                return;
             }
         }
         if !has_text && self.clipboard.is_none() && self.clipboard_multi.is_empty() {
@@ -4283,29 +4379,28 @@ impl OxidePublisherApp {
         if let Some(ref raw) = raw_text_opt {
             let trimmed = raw.trim();
             let path = std::path::Path::new(trimmed);
-            if path.exists() && path.is_file() {
-                let ext = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                if matches!(
-                    ext.as_str(),
-                    "png"
-                        | "jpg"
-                        | "jpeg"
-                        | "bmp"
-                        | "gif"
-                        | "tiff"
-                        | "webp"
-                        | "svg"
-                        | "heic"
-                        | "heif"
-                ) {
-                    self.editing_text_id = None;
-                    self.editing_table_cell = None;
-                    self.clear_transient_modes();
-                    self.handle_dropped_image(trimmed);
+            if path.exists() && path.is_file() && Self::is_supported_image_path(path) {
+                self.import_external_image_path_at(trimmed, paste_screen);
+                return;
+            }
+        }
+        // Structured internal single-image paste: preserve all original metadata and place a new
+        // frame at the pointer (or viewport center). This deliberately runs before the generic
+        // element JSON paste branch, which would otherwise offset it.
+        if let Some(raw) = raw_text_opt.as_deref() {
+            let trimmed = raw.trim();
+            if let Ok(Some(elems)) = self.doc.parse_pasted_elements_json(trimmed) {
+                if elems.len() == 1
+                    && matches!(elems[0].payload, ElementPayload::PictureFrame { .. })
+                {
+                    self.paste_picture_element_at(elems[0].clone(), paste_screen);
+                    return;
+                }
+            }
+        } else if self.clipboard_multi.is_empty() {
+            if let Some(elem) = self.clipboard.clone() {
+                if matches!(elem.payload, ElementPayload::PictureFrame { .. }) {
+                    self.paste_picture_element_at(elem, paste_screen);
                     return;
                 }
             }
@@ -9138,6 +9233,480 @@ impl OxidePublisherApp {
         ));
     }
 
+    fn managed_image_project_path(&self) -> Option<&std::path::Path> {
+        self.current_project_path
+            .as_deref()
+            .map(std::path::Path::new)
+    }
+
+    /// Validate source images and place their bytes in the current project's managed image folder.
+    /// Unsupported/undecodable files are skipped with a notice; a copy failure aborts the whole
+    /// batch and drops any files this batch already created.
+    fn prepare_image_imports(
+        &mut self,
+        sources: &[std::path::PathBuf],
+    ) -> Option<PreparedImageFiles> {
+        let project_path = self.current_project_path.clone();
+        let mut prepared = PreparedImageFiles {
+            images: Vec::new(),
+            created_paths: Vec::new(),
+        };
+        for source in sources {
+            if !Self::is_supported_image_path(source) {
+                continue;
+            }
+            let source_str = source.to_string_lossy();
+            let Some((width, height)) = Self::fast_image_dimensions(&source_str) else {
+                self.notify(format!(
+                    "Skipped unsupported or unreadable image: {}",
+                    source
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("image")
+                ));
+                continue;
+            };
+            let copied = match crate::asset_manager::copy_image_into_managed(
+                project_path.as_deref().map(std::path::Path::new),
+                source,
+            ) {
+                Ok(copied) => copied,
+                Err(err) => {
+                    self.notify(format!("Image Import Failed: {}", err));
+                    return None;
+                }
+            };
+            if copied.copied {
+                prepared.created_paths.push(copied.stored_path.clone());
+            }
+            prepared.images.push(ImportedImageFile {
+                path: copied.stored_path.to_string_lossy().to_string(),
+                width,
+                height,
+            });
+        }
+        if prepared.images.is_empty() {
+            None
+        } else {
+            Some(prepared)
+        }
+    }
+
+    fn active_page_rect_doc(&self) -> egui::Rect {
+        egui::Rect::from_min_size(egui::Pos2::ZERO, self.doc.format.dimensions_pt())
+    }
+
+    fn pointer_over_canvas(&self, screen: egui::Pos2) -> bool {
+        // Before the first canvas layout there is no stored rect; treat the pointer as canvas-space
+        // so direct module/API calls with a known screen point still resolve predictably.
+        self.last_canvas_rect
+            .is_none_or(|rect| rect.contains(screen))
+    }
+
+    fn viewport_center_doc(&self) -> egui::Pos2 {
+        if let Some(rect) = self.last_canvas_rect {
+            self.viewport.screen_to_doc(rect.center())
+        } else {
+            let page = self.doc.format.dimensions_pt();
+            egui::pos2(page.x * 0.5_f32, page.y * 0.5_f32)
+        }
+    }
+
+    /// Pointer doc position when the pointer is over the canvas; otherwise the viewport center.
+    fn image_import_anchor(&self, screen: Option<egui::Pos2>) -> egui::Pos2 {
+        match screen {
+            Some(pos) if self.pointer_over_canvas(pos) => self.viewport.screen_to_doc(pos),
+            _ => self.viewport_center_doc(),
+        }
+    }
+
+    /// Resolve the picture-frame target under a drop screen position. Only the active page (or
+    /// master) participates, matching canvas hit-testing; drops outside the page create a new frame.
+    fn image_pointer_target(&self, drop_screen: Option<egui::Pos2>) -> ImagePointerTarget {
+        let Some(screen) = drop_screen else {
+            return ImagePointerTarget::New;
+        };
+        if !self.pointer_over_canvas(screen) {
+            return ImagePointerTarget::New;
+        }
+        let page_screen = self
+            .viewport
+            .doc_rect_to_screen(self.active_page_rect_doc());
+        if !page_screen.contains(screen) {
+            return ImagePointerTarget::New;
+        }
+        let doc_pos = self.viewport.screen_to_doc(screen);
+        let Some(id) = self.top_visible_element_at(doc_pos) else {
+            return ImagePointerTarget::New;
+        };
+        let page = if self.doc.editing_master_page {
+            &self.doc.master_page
+        } else {
+            &self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get(&id) else {
+            return ImagePointerTarget::New;
+        };
+        let ElementPayload::PictureFrame { image_path, .. } = &elem.payload else {
+            return ImagePointerTarget::New;
+        };
+        if self.element_is_locked_for_edit(elem) {
+            return ImagePointerTarget::Locked;
+        }
+        if image_path
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            ImagePointerTarget::FillEmpty(id)
+        } else {
+            ImagePointerTarget::Replace(id)
+        }
+    }
+
+    fn selected_empty_picture_frame(&self) -> Option<ElementId> {
+        let id = self.selected_id?;
+        let elem = self.current_page_map()?.get(&id)?;
+        if !elem.visible || self.element_is_locked_for_edit(elem) {
+            return None;
+        }
+        let ElementPayload::PictureFrame { image_path, .. } = &elem.payload else {
+            return None;
+        };
+        image_path
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+            .then_some(id)
+    }
+
+    fn natural_picture_size_for_import(&self, image: &ImportedImageFile) -> (f32, f32) {
+        let page = self.doc.format.dimensions_pt();
+        let page_w = page.x.max(1.0_f32);
+        let page_h = page.y.max(1.0_f32);
+        let nat_w = (image.width as f32 * 72.0_f32 / IMAGE_IMPORT_FALLBACK_DPI).max(1.0_f32);
+        let nat_h = (image.height as f32 * 72.0_f32 / IMAGE_IMPORT_FALLBACK_DPI).max(1.0_f32);
+        let scale = if nat_w > page_w || nat_h > page_h {
+            (page_w / nat_w).min(page_h / nat_h)
+        } else {
+            1.0_f32
+        };
+        ((nat_w * scale).max(1.0_f32), (nat_h * scale).max(1.0_f32))
+    }
+
+    /// Top-left position that centers a frame of `width` × `height` on `center` and keeps the whole
+    /// frame inside the page rect.
+    fn picture_frame_position_for_center(
+        &self,
+        center: egui::Pos2,
+        width: f32,
+        height: f32,
+    ) -> (f32, f32) {
+        let page = self.active_page_rect_doc();
+        let x = (center.x - width * 0.5_f32).clamp(0.0_f32, (page.width() - width).max(0.0_f32));
+        let y = (center.y - height * 0.5_f32).clamp(0.0_f32, (page.height() - height).max(0.0_f32));
+        (x, y)
+    }
+
+    fn insert_new_picture_frame_from_image(
+        &mut self,
+        image: &ImportedImageFile,
+        anchor: egui::Pos2,
+        offset: egui::Vec2,
+    ) -> ElementId {
+        let fname = std::path::Path::new(&image.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("image.png")
+            .to_string();
+        let (target_w, target_h) = self.natural_picture_size_for_import(image);
+        let (x, y) = self.picture_frame_position_for_center(anchor + offset, target_w, target_h);
+        let real_dpi = calculate_effective_dpi(
+            image.width,
+            image.height,
+            target_w,
+            target_h,
+            &ImageCrop::default(),
+        );
+        let new_id = self.allocate_next_id();
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Picture: {}", fname),
+            x,
+            y,
+            width: target_w,
+            height: target_h,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
+            payload: ElementPayload::PictureFrame {
+                asset_name: fname.clone(),
+                image_path: Some(image.path.clone()),
+                effective_dpi: real_dpi,
+                caption: fname,
+                alt_text: String::new(),
+                decorative: false,
+                stroke: StrokeStyle {
+                    color: [175, 185, 200, 255],
+                    width: 0.0_f32,
+                    dashed: false,
+                    dotted: false,
+                    dash_pattern: DashPattern::Solid,
+                },
+                fill: FillStyle::Solid([255, 255, 255, 255]),
+                corner_radius: 0.0_f32,
+                shadow: ShadowEffect::default(),
+                crop: ImageCrop::default(),
+                color_mode: ImageColorMode::Original,
+                flip_h: false,
+                flip_v: false,
+                lock_aspect_ratio: true,
+            },
+        };
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        page.elements.insert(new_id, elem);
+        new_id
+    }
+
+    fn fill_empty_picture_frame_from_image(
+        &mut self,
+        elem_id: ElementId,
+        image: &ImportedImageFile,
+    ) -> bool {
+        let fname = std::path::Path::new(&image.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("image.png")
+            .to_string();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&elem_id) else {
+            return false;
+        };
+        let (frame_w, frame_h) = (elem.width, elem.height);
+        let ElementPayload::PictureFrame {
+            asset_name,
+            image_path,
+            effective_dpi,
+            crop,
+            ..
+        } = &mut elem.payload
+        else {
+            return false;
+        };
+        if !image_path
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            return false;
+        }
+        *asset_name = fname;
+        *image_path = Some(image.path.clone());
+        *effective_dpi = calculate_effective_dpi(image.width, image.height, frame_w, frame_h, crop);
+        true
+    }
+
+    /// Replace the image on a filled frame while preserving geometry, rotation and frame-level
+    /// styling. Crop is reset and stale accessibility text is cleared; flips and color mode are
+    /// deliberately preserved as frame display settings.
+    fn replace_picture_frame_image_for_import(
+        &mut self,
+        elem_id: ElementId,
+        image: &ImportedImageFile,
+    ) -> bool {
+        let fname = std::path::Path::new(&image.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("image.png")
+            .to_string();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&elem_id) else {
+            return false;
+        };
+        let (frame_w, frame_h) = (elem.width, elem.height);
+        let ElementPayload::PictureFrame {
+            asset_name,
+            image_path,
+            effective_dpi,
+            crop,
+            alt_text,
+            decorative,
+            ..
+        } = &mut elem.payload
+        else {
+            return false;
+        };
+        let default_crop = ImageCrop::default();
+        *asset_name = fname;
+        *image_path = Some(image.path.clone());
+        *crop = default_crop;
+        *alt_text = String::new();
+        *decorative = false;
+        *effective_dpi =
+            calculate_effective_dpi(image.width, image.height, frame_w, frame_h, &default_crop);
+        true
+    }
+
+    fn mark_image_import_changed(&mut self) {
+        self.preflight_dirty = true;
+        self.preflight_issues = PreflightEngine::audit(&self.doc);
+        self.print_preview_tex = None;
+        self.invalidate_dirty_cache();
+    }
+
+    fn finish_single_image_import(
+        &mut self,
+        prepared: &mut PreparedImageFiles,
+        target: ImageImportTarget,
+        anchor: egui::Pos2,
+    ) -> bool {
+        let Some(image) = prepared.images.first().cloned() else {
+            return false;
+        };
+        let fname = std::path::Path::new(&image.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("image.png")
+            .to_string();
+        self.clear_inline_editors();
+        self.clear_transient_modes();
+        self.snapshot_for_undo();
+        let mutated = match target {
+            ImageImportTarget::New => {
+                Some(self.insert_new_picture_frame_from_image(&image, anchor, egui::Vec2::ZERO))
+            }
+            ImageImportTarget::FillEmpty(id) => self
+                .fill_empty_picture_frame_from_image(id, &image)
+                .then_some(id),
+            ImageImportTarget::Replace(id) => self
+                .replace_picture_frame_image_for_import(id, &image)
+                .then_some(id),
+        };
+        let Some(target_id) = mutated else {
+            // The target changed between validation and mutation: keep the document and undo
+            // history untouched and let `prepared` clean up newly copied files.
+            self.undo_stack.pop();
+            return false;
+        };
+        prepared.commit();
+        self.select_single(Some(target_id));
+        self.mark_image_import_changed();
+        let message = match target {
+            ImageImportTarget::New => format!("Inserted Image: {}", fname),
+            ImageImportTarget::FillEmpty(_) => format!("Filled Picture Frame: {}", fname),
+            ImageImportTarget::Replace(_) => format!("Replaced Image: {}", fname),
+        };
+        self.notify(message);
+        true
+    }
+
+    /// Paste a structured internal picture element as a new frame at the pointer (or viewport
+    /// center). Existing frames are never overwritten; all image metadata (crop, rotation, effects,
+    /// alt text, path) comes from the internal clipboard, not from the OS raster clipboard.
+    fn paste_picture_element_at(
+        &mut self,
+        mut elem: LayoutElement,
+        paste_screen: Option<egui::Pos2>,
+    ) -> bool {
+        if !matches!(elem.payload, ElementPayload::PictureFrame { .. }) {
+            return false;
+        }
+        let anchor = self.image_import_anchor(paste_screen);
+        let (x, y) = self.picture_frame_position_for_center(anchor, elem.width, elem.height);
+        self.clear_inline_editors();
+        self.clear_transient_modes();
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        elem.id = new_id;
+        elem.name = format!("{} (Pasted)", elem.name);
+        elem.x = x;
+        elem.y = y;
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.mark_image_import_changed();
+        self.notify("Pasted Image Element");
+        true
+    }
+
+    /// Finish an external paste of one file path. The selected editable empty placeholder is filled;
+    /// otherwise a new frame is placed at the pointer/viewport center. Filled and locked frames are
+    /// never overwritten by paste.
+    fn import_external_image_path_at(
+        &mut self,
+        path: &str,
+        paste_screen: Option<egui::Pos2>,
+    ) -> bool {
+        let target = self
+            .selected_empty_picture_frame()
+            .map(ImageImportTarget::FillEmpty)
+            .unwrap_or(ImageImportTarget::New);
+        let anchor = self.image_import_anchor(paste_screen);
+        let sources = [std::path::PathBuf::from(path)];
+        let Some(mut prepared) = self.prepare_image_imports(&sources) else {
+            return false;
+        };
+        self.finish_single_image_import(&mut prepared, target, anchor)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn import_external_clipboard_image_at(
+        &mut self,
+        paste_screen: Option<egui::Pos2>,
+    ) -> Option<bool> {
+        let target = self
+            .selected_empty_picture_frame()
+            .map(ImageImportTarget::FillEmpty)
+            .unwrap_or(ImageImportTarget::New);
+        let anchor = self.image_import_anchor(paste_screen);
+        let managed_dir =
+            crate::asset_manager::managed_image_directory(self.managed_image_project_path());
+        let source = match paste_image_from_windows_clipboard_into(&managed_dir) {
+            Ok(Some(source)) => source,
+            Ok(None) => return None,
+            Err(err) => {
+                self.notify(format!("Image Paste Failed: {}", err));
+                return Some(false);
+            }
+        };
+        let source_path = source.path().to_string();
+        let cleanup_raster = matches!(source, crate::win32_media::ClipboardImageSource::Raster(_));
+        let sources = [std::path::PathBuf::from(&source_path)];
+        let Some(mut prepared) = self.prepare_image_imports(&sources) else {
+            if cleanup_raster {
+                let _ = std::fs::remove_file(&source_path);
+            }
+            return Some(false);
+        };
+        let ok = self.finish_single_image_import(&mut prepared, target, anchor);
+        if !ok && cleanup_raster {
+            let _ = std::fs::remove_file(&source_path);
+        }
+        Some(ok)
+    }
+
     pub fn choose_image_for_selected(&mut self) {
         let Some(id) = self.selected_id else {
             return;
@@ -9145,15 +9714,6 @@ impl OxidePublisherApp {
         let Some(path) = open_image_file_dialog() else {
             return;
         };
-        let fname = std::path::Path::new(&path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("image.png")
-            .to_string();
-        if Self::fast_image_dimensions(&path).is_none() {
-            self.notify(format!("Unsupported or unreadable image: {}", fname));
-            return;
-        }
         let is_pic = self
             .current_page_map()
             .and_then(|page| page.get(&id))
@@ -9166,8 +9726,16 @@ impl OxidePublisherApp {
             self.notify("Select an unlocked Picture Frame before choosing an image");
             return;
         }
+        let sources = [std::path::PathBuf::from(&path)];
+        let Some(mut prepared) = self.prepare_image_imports(&sources) else {
+            return;
+        };
+        self.clear_inline_editors();
+        self.clear_transient_modes();
         self.snapshot_for_undo();
-        self.apply_loaded_image_to_element(id, &path);
+        self.apply_loaded_image_to_element(id, &prepared.images[0].path);
+        prepared.commit();
+        self.mark_image_import_changed();
     }
 
     fn fast_image_dimensions(path: &str) -> Option<(usize, usize)> {
@@ -9247,17 +9815,7 @@ impl OxidePublisherApp {
     }
 
     pub fn handle_dropped_image(&mut self, path: &str) {
-        let fname = std::path::Path::new(path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("dropped_image.png")
-            .to_string();
-        // Validate before taking an undo snapshot / changing the document.
-        let Some((orig_w, orig_h)) = Self::fast_image_dimensions(path) else {
-            self.notify(format!("Unsupported or unreadable image: {}", fname));
-            return;
-        };
-        self.snapshot_for_undo();
+        let mut selected_pic_id = None;
         if let Some(id) = self.selected_id {
             let selected_pic_state = {
                 let page = if self.doc.editing_master_page {
@@ -9279,80 +9837,37 @@ impl OxidePublisherApp {
                     );
                     return;
                 }
-                self.replace_picture_frame_keeping_attrs(id, path, false);
-                return;
+                selected_pic_id = Some(id);
             }
         }
 
-        // Otherwise insert new picture frame at center with image's natural dimensions and aspect ratio!
-        let new_id = self.allocate_next_id();
-        let page_dim = self.doc.format.dimensions_pt();
-        let m = self.doc.margins;
-        let usable_w = (page_dim.x - m.inside_left - m.outside_right).max(100.0_f32);
-        let usable_h = (page_dim.y - m.top - m.bottom).max(100.0_f32);
+        let sources = [std::path::PathBuf::from(path)];
+        let Some(mut prepared) = self.prepare_image_imports(&sources) else {
+            return;
+        };
+        let image = prepared.images[0].clone();
+        self.clear_inline_editors();
+        self.clear_transient_modes();
+        self.snapshot_for_undo();
+        if let Some(id) = selected_pic_id {
+            // The explicit Picture Frame tool / double-click Choose Image path retains its legacy
+            // in-place replacement semantics; drop-on-frame uses the stricter replacement below.
+            self.replace_picture_frame_keeping_attrs(id, &image.path, false);
+            prepared.commit();
+            self.mark_image_import_changed();
+            return;
+        }
 
-        let (target_w, target_h, real_dpi) = {
-            let nat_w = (orig_w as f32 * 0.75_f32).max(24.0_f32);
-            let nat_h = (orig_h as f32 * 0.75_f32).max(24.0_f32);
-            let (tw, th) = if nat_w > usable_w || nat_h > usable_h {
-                let scale = ((usable_w * 0.9_f32) / nat_w).min((usable_h * 0.9_f32) / nat_h);
-                ((nat_w * scale).round(), (nat_h * scale).round())
-            } else {
-                (nat_w.round(), nat_h.round())
-            };
-            let dpi = calculate_effective_dpi(orig_w, orig_h, tw, th, &ImageCrop::default());
-            (tw, th, dpi)
-        };
-
-        let elem = LayoutElement {
-            id: new_id,
-            name: format!("Picture: {}", fname),
-            x: (page_dim.x - target_w) * 0.5_f32,
-            y: (page_dim.y - target_h) * 0.5_f32,
-            width: target_w,
-            height: target_h,
-            rotation_deg: 0.0_f32,
-            opacity: 1.0_f32,
-            locked: false,
-            visible: true,
-            layer_id: self.doc.active_layer_id,
-            text_wrap: Default::default(),
-            payload: ElementPayload::PictureFrame {
-                asset_name: fname.clone(),
-                image_path: Some(path.to_string()),
-                effective_dpi: real_dpi,
-                caption: fname.clone(),
-                alt_text: String::new(),
-                decorative: false,
-                stroke: StrokeStyle {
-                    color: [175, 185, 200, 255],
-                    width: 0.0_f32,
-                    dashed: false,
-                    dotted: false,
-                    dash_pattern: DashPattern::Solid,
-                },
-                fill: FillStyle::Solid([255, 255, 255, 255]),
-                corner_radius: 0.0_f32,
-                shadow: ShadowEffect::default(),
-                crop: ImageCrop::default(),
-                color_mode: ImageColorMode::Original,
-                flip_h: false,
-                flip_v: false,
-                lock_aspect_ratio: true,
-            },
-        };
-        let page = if self.doc.editing_master_page {
-            &mut self.doc.master_page
-        } else {
-            &mut self.doc.pages[self.doc.active_page_idx]
-        };
-        page.elements.insert(new_id, elem);
+        let anchor = self.viewport_center_doc();
+        let new_id = self.insert_new_picture_frame_from_image(&image, anchor, egui::Vec2::ZERO);
+        prepared.commit();
         self.select_single(Some(new_id));
-        self.preflight_issues = PreflightEngine::audit(&self.doc);
-        self.notify(format!(
-            "Inserted Image: {} ({:.0} × {:.0} pt)",
-            fname, target_w, target_h
-        ));
+        self.mark_image_import_changed();
+        let fname = std::path::Path::new(&image.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("image.png");
+        self.notify(format!("Inserted Image: {}", fname));
     }
 
     pub fn is_supported_image_path(path: &std::path::Path) -> bool {
@@ -9385,6 +9900,17 @@ impl OxidePublisherApp {
     }
 
     pub fn handle_dropped_files(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.handle_dropped_files_at(paths, None);
+    }
+
+    /// Drag/drop entry point with the drop screen position captured from egui's pointer. A single
+    /// image targets an editable PictureFrame under the pointer; multiple files always create new
+    /// frames around the drop point.
+    pub fn handle_dropped_files_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        drop_screen: Option<egui::Pos2>,
+    ) {
         if paths.is_empty() {
             return;
         }
@@ -9409,169 +9935,41 @@ impl OxidePublisherApp {
             return;
         }
 
-        // Validate all images before mutating the document / taking undo.
-        let mut valid_paths: Vec<std::path::PathBuf> = Vec::with_capacity(image_paths.len());
-        for p in image_paths {
-            let p_str = p.to_string_lossy().to_string();
-            if Self::fast_image_dimensions(&p_str).is_some() {
-                valid_paths.push(p);
-            } else {
-                self.notify(format!(
-                    "Skipped unsupported or unreadable image: {}",
-                    p.file_name().and_then(|n| n.to_str()).unwrap_or("image")
-                ));
-            }
-        }
-        let image_paths = valid_paths;
-        if image_paths.is_empty() {
-            return;
-        }
-
         if image_paths.len() == 1 {
-            self.handle_dropped_image(&image_paths[0].to_string_lossy());
+            let target = match self.image_pointer_target(drop_screen) {
+                ImagePointerTarget::Locked => {
+                    self.notify(
+                        "Picture Frame is locked; unlock it or drop on the page to insert a new image",
+                    );
+                    return;
+                }
+                ImagePointerTarget::FillEmpty(id) => ImageImportTarget::FillEmpty(id),
+                ImagePointerTarget::Replace(id) => ImageImportTarget::Replace(id),
+                ImagePointerTarget::New => ImageImportTarget::New,
+            };
+            // Validate and managed-copy after target resolution, so an unusable/locked target
+            // neither starts an undo step nor leaves a copied asset behind.
+            let Some(mut prepared) = self.prepare_image_imports(&image_paths) else {
+                return;
+            };
+            let anchor = self.image_import_anchor(drop_screen);
+            self.finish_single_image_import(&mut prepared, target, anchor);
             return;
         }
 
-        self.snapshot_for_undo();
-        self.editing_text_id = None;
-        self.editing_table_cell = None;
+        let Some(mut prepared) = self.prepare_image_imports(&image_paths) else {
+            return;
+        };
+        let anchor = self.image_import_anchor(drop_screen);
+        self.clear_inline_editors();
         self.clear_transient_modes();
-
-        // If 2+ PictureFrames are explicitly selected, populate them in reading order (top-to-bottom, left-to-right)
-        let mut target_pic_ids: Vec<ElementId> = Vec::new();
-        if self.selected_ids.len() > 1 {
-            let page = if self.doc.editing_master_page {
-                &self.doc.master_page
-            } else {
-                &self.doc.pages[self.doc.active_page_idx]
-            };
-            let mut candidates: Vec<(ElementId, f32, f32)> = self
-                .selected_ids
-                .iter()
-                .filter_map(|&eid| {
-                    page.elements.get(&eid).and_then(|e| {
-                        if !self.element_is_locked_for_edit(e)
-                            && e.visible
-                            && matches!(e.payload, ElementPayload::PictureFrame { .. })
-                        {
-                            Some((eid, e.y, e.x))
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .collect();
-            candidates.sort_by(|a, b| {
-                a.1.partial_cmp(&b.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
-            });
-            target_pic_ids = candidates.into_iter().map(|(id, _, _)| id).collect();
+        self.snapshot_for_undo();
+        let mut affected_ids: Vec<ElementId> = Vec::with_capacity(prepared.images.len());
+        for (index, image) in prepared.images.iter().enumerate() {
+            let offset = egui::vec2(index as f32 * 18.0_f32, index as f32 * 18.0_f32);
+            affected_ids.push(self.insert_new_picture_frame_from_image(image, anchor, offset));
         }
-
-        let replace_count = target_pic_ids.len().min(image_paths.len());
-        let mut affected_ids: Vec<ElementId> = Vec::with_capacity(image_paths.len());
-
-        for i in 0..replace_count {
-            let pic_id = target_pic_ids[i];
-            let p_str = image_paths[i].to_string_lossy().to_string();
-            self.replace_picture_frame_keeping_attrs(pic_id, &p_str, false);
-            affected_ids.push(pic_id);
-        }
-
-        let page_dim = self.doc.format.dimensions_pt();
-        let m = self.doc.margins;
-        let usable_w = (page_dim.x - m.inside_left - m.outside_right).max(100.0_f32);
-        let usable_h = (page_dim.y - m.top - m.bottom).max(100.0_f32);
-        let stagger_step = 18.0_f32;
-
-        for (insert_idx, img_path) in image_paths.into_iter().skip(replace_count).enumerate() {
-            let path_str = img_path.to_string_lossy().to_string();
-            let fname = img_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("dropped_image.png")
-                .to_string();
-
-            let (target_w, target_h, real_dpi) = if let Some((orig_w, orig_h)) =
-                Self::fast_image_dimensions(&path_str)
-            {
-                let nat_w = (orig_w as f32 * 0.75_f32).max(24.0_f32);
-                let nat_h = (orig_h as f32 * 0.75_f32).max(24.0_f32);
-                let (tw, th) = if nat_w > usable_w || nat_h > usable_h {
-                    let scale = ((usable_w * 0.85_f32) / nat_w).min((usable_h * 0.85_f32) / nat_h);
-                    ((nat_w * scale).round(), (nat_h * scale).round())
-                } else {
-                    (nat_w.round(), nat_h.round())
-                };
-                let dpi = calculate_effective_dpi(orig_w, orig_h, tw, th, &ImageCrop::default());
-                (tw, th, dpi)
-            } else {
-                (240.0_f32, 180.0_f32, 300)
-            };
-
-            let base_x = ((page_dim.x - target_w) * 0.5_f32).max(m.inside_left);
-            let base_y = ((page_dim.y - target_h) * 0.5_f32).max(m.top);
-            let max_shift_x = (page_dim.x - m.outside_right - target_w - base_x).max(0.0_f32);
-            let max_shift_y = (page_dim.y - m.bottom - target_h - base_y).max(0.0_f32);
-            let raw_shift = (insert_idx as f32) * stagger_step;
-            let shift_x = if max_shift_x > 1.0_f32 {
-                raw_shift % max_shift_x
-            } else {
-                0.0_f32
-            };
-            let shift_y = if max_shift_y > 1.0_f32 {
-                raw_shift % max_shift_y
-            } else {
-                0.0_f32
-            };
-
-            let new_id = self.allocate_next_id();
-            let elem = LayoutElement {
-                id: new_id,
-                name: format!("Picture: {}", fname),
-                x: base_x + shift_x,
-                y: base_y + shift_y,
-                width: target_w,
-                height: target_h,
-                rotation_deg: 0.0_f32,
-                opacity: 1.0_f32,
-                locked: false,
-                visible: true,
-                layer_id: self.doc.active_layer_id,
-                text_wrap: Default::default(),
-                payload: ElementPayload::PictureFrame {
-                    asset_name: fname.clone(),
-                    image_path: Some(path_str),
-                    effective_dpi: real_dpi,
-                    caption: fname,
-                    alt_text: String::new(),
-                    decorative: false,
-                    stroke: StrokeStyle {
-                        color: [175, 185, 200, 255],
-                        width: 0.0_f32,
-                        dashed: false,
-                        dotted: false,
-                        dash_pattern: DashPattern::Solid,
-                    },
-                    fill: FillStyle::Solid([255, 255, 255, 255]),
-                    corner_radius: 0.0_f32,
-                    shadow: ShadowEffect::default(),
-                    crop: ImageCrop::default(),
-                    color_mode: ImageColorMode::Original,
-                    flip_h: false,
-                    flip_v: false,
-                    lock_aspect_ratio: true,
-                },
-            };
-            let page = if self.doc.editing_master_page {
-                &mut self.doc.master_page
-            } else {
-                &mut self.doc.pages[self.doc.active_page_idx]
-            };
-            page.elements.insert(new_id, elem);
-            affected_ids.push(new_id);
-        }
+        prepared.commit();
 
         if !affected_ids.is_empty() {
             self.selected_ids.clear();
@@ -9579,31 +9977,30 @@ impl OxidePublisherApp {
                 self.selected_ids.insert(eid);
             }
             self.selected_id = affected_ids.last().copied();
-            self.preflight_dirty = true;
-            self.notify(format!(
-                "Dropped {} images (Ctrl+G to Group)",
-                affected_ids.len()
-            ));
+            self.mark_image_import_changed();
+            self.notify(format!("Dropped {} images", affected_ids.len()));
         }
     }
 
     pub fn insert_image_watermark(&mut self) {
-        let Some(path) = open_image_file_dialog() else {
+        let Some(source_path) = open_image_file_dialog() else {
             return;
         };
+        let sources = [std::path::PathBuf::from(&source_path)];
+        let Some(mut prepared) = self.prepare_image_imports(&sources) else {
+            return;
+        };
+        let image = prepared.images[0].clone();
+        let path = image.path.clone();
         let fname = std::path::Path::new(&path)
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("watermark.png")
             .to_string();
-        let Some((orig_w, orig_h)) = Self::fast_image_dimensions(&path) else {
-            self.notify(format!("Unsupported or unreadable image: {}", fname));
-            return;
-        };
-        self.snapshot_for_undo();
-        self.editing_text_id = None;
-        self.editing_table_cell = None;
+        let (orig_w, orig_h) = (image.width, image.height);
+        self.clear_inline_editors();
         self.clear_transient_modes();
+        self.snapshot_for_undo();
 
         let page_dim = self.doc.format.dimensions_pt();
         let m = self.doc.margins;
@@ -9676,13 +10073,20 @@ impl OxidePublisherApp {
             self.undo_stack.pop();
         }
         self.preflight_issues = PreflightEngine::audit(&self.doc);
+        prepared.commit();
         self.notify(format!("Inserted Watermark: {} (Washout Mode)", fname));
     }
 
     pub fn insert_image_polaroid(&mut self) {
-        let Some(path) = open_image_file_dialog() else {
+        let Some(source_path) = open_image_file_dialog() else {
             return;
         };
+        let sources = [std::path::PathBuf::from(&source_path)];
+        let Some(mut prepared) = self.prepare_image_imports(&sources) else {
+            return;
+        };
+        let image = prepared.images[0].clone();
+        let path = image.path.clone();
         let p = std::path::Path::new(&path);
         let fname = p
             .file_name()
@@ -9694,14 +10098,10 @@ impl OxidePublisherApp {
             .and_then(|s| s.to_str())
             .unwrap_or("Memories")
             .replace('_', " ");
-        let Some((orig_w, orig_h)) = Self::fast_image_dimensions(&path) else {
-            self.notify(format!("Unsupported or unreadable image: {}", fname));
-            return;
-        };
-        self.snapshot_for_undo();
-        self.editing_text_id = None;
-        self.editing_table_cell = None;
+        let (orig_w, orig_h) = (image.width, image.height);
+        self.clear_inline_editors();
         self.clear_transient_modes();
+        self.snapshot_for_undo();
 
         let page_dim = self.doc.format.dimensions_pt();
         let max_photo_w = (page_dim.x * 0.45_f32).clamp(140.0_f32, 230.0_f32);
@@ -9859,6 +10259,7 @@ impl OxidePublisherApp {
         self.doc.element_groups.insert(cap_id, new_gid);
         self.select_single(Some(photo_id));
         self.preflight_issues = PreflightEngine::audit(&self.doc);
+        prepared.commit();
         self.notify(format!(
             "Inserted Polaroid: {} (Grouped — double-click caption to edit)",
             fname
