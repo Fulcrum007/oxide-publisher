@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.26.0] — WYSIWYG inline editor, first increment (2026-12-16)
+
+Phase 5 begins. No new DLLs/dependencies/schema changes; existing frames that are not eligible keep
+the prior editor.
+
+### Committed-layout editor path
+- For eligible standalone TextFrames, the inline editor now paints the committed rich layout as an
+  underlay (per-span styles/runs, hyphenation including inserted hyphen, wrap obstacles, first-line/
+  hanging indent, paragraph spacing, left/center/right alignment, shadow/outline, underline/strike,
+  CRLF/empty paragraphs) and uses a custom `egui::Galley` in TextEdit so caret, selection,
+  click/drag, Home/End, Up/Down, IME and undo all navigate the rich visual lines and x positions.
+- The custom galley has one row per rich visual line and one glyph per raw character; row
+  char counts sum to the raw text length. Dropped whitespace, soft hyphens and CR become
+  zero-advance hidden glyphs; inserted hyphenation hyphens have no raw glyph but the row's right
+  edge/caret includes their advance. Row rects/geometry use rich line x/y/height; per-span glyph
+  advances use the same no-wrap job as the rich painter. Row visuals are empty so TextEdit paints
+  no duplicate text; `paint_rich_text_lines` paints underlay before TextEdit.
+- The layouter recomputes rich line breaks for the live string using captured frame spec/base/
+  runs/measurers; stale runs use base-only styling for that pass. A string leaving the subset gets
+  a blank legacy-layout fallback for one frame, then the next plan either maps it or uses the old
+  editor. Underlay may lag a mutation by one repaint; `resp.changed()` requests repaint.
+- Eligibility (automatic) requires rich path, standalone chain length 1/unlinked, unrotated
+  TextFrame, columns==1, vertical Top, Fixed auto-size, no auto-shrink, not justified/artistic, no
+  tokens/tabs/placeholder text, and a non-empty lossless row plan whose lines fit the content box
+  (no vertical/horizontal overflow or hanging indent outside padding). Master token-free frames are
+  eligible. Fallback remains the previous behavior for threaded, rotated, multi-column, justified,
+  center/bottom, auto-size, auto-shrink, token, tab, empty, overflowing or legacy-laid-out frames.
+- `StoryScope::flow_spec_for_frame` and shared `chain_frame_specs` expose the exact committed
+  FlowFrameSpec; test verifies master-page spec consistency. No layout behavior change for
+  existing renderers. `rich_span_layout_job` extracted and shared by the rich painter.
+- 9 new tests (620 total): eligibility/fallback list; raw→row planning with wrap, explicit/empty/
+  trailing newline, CRLF, runs, soft hyphens, paragraph spacing, first-line indent, obstacles,
+  center alignment; stale-layout rejects; custom galley text/row/rect/glyph/visual checks; cursor/
+  click helpers (rows, clicks above/below, dropped whitespace boundaries, hard newlines, empty
+  trailing whitespace); headless TextEdit caret seeding through the custom galley; master spec
+  consistency. fmt/clippy clean.
+
+### Live verification
+- Opened a standalone fixture with hyphenation on and First-line indent 28 pt, double-clicked the
+  story and verified editing showed the indented first line in the committed rich layout while the
+  rest wrapped identically; typed `x`, Backspace, Enter and `q`, and exited with Esc. The editor
+  accepted the mutations with the caret in the clicked/typed position; the committed text matched
+  the editing layout (including the indent and paragraph break). Legacy fallback wasn't changed.
+- Installer smoke: silent install → `oxide-diag 1.26.0` → silent uninstall.
+
+### Known residuals
+- First WYSIWYG increment only: fallback frames still use egui wrapping/fixed line height; coverage
+  excludes threaded stories, columns != 1, justified, tokens, tabs, empty text, vertical
+  Center/Bottom, auto-fit/auto-shrink, artistic/no-wrap, rotated frames and overflow/hanging lines.
+  Underlay can lag one mutation by a repaint; formatting marks aren't painted while editing;
+  per-string fallback hides text for one pass. Custom galley relies on egui 0.27 Galley internals
+  (no new dependency); app-level click/drag/Home/End/Up/Down/IME/clipboard/undo behavior is only
+  partly live-tested (typing, Backspace, Enter, click-caret and Esc commit). The editor still uses
+  egui TextEdit for mutation/cursor/selection/IME/undo.
+- Remaining phases: broaden WYSIWYG coverage; true per-paragraph styles/Enter-based next-style,
+  keep/widow/tabs; true spreads/full sections; PDF/UA; continuous table reflow; history/comments/
+  advanced Find & Replace.
+
 ## [1.25.0] — Facing Pages view in the main canvas (2026-12-16)
 
 Fourteenth phase of the in-process gap work. No DLLs/dependencies/support files; no `.oxpub`

@@ -752,6 +752,93 @@ impl<'a> StoryScope<'a> {
         }
     }
 
+    /// Build the [`FlowFrameSpec`] for every frame in a story chain, using the same frame options
+    /// (`layout_frame`'s head style/hyphenation/artistic flags) as the committed layout.
+    fn chain_frame_specs(
+        &self,
+        head_style: &TextStyle,
+        head_hyphenate: bool,
+        head_links_none: bool,
+        head_artistic_active: bool,
+        chain: &[ElementId],
+    ) -> Vec<FlowFrameSpec> {
+        let mut specs: Vec<FlowFrameSpec> = Vec::with_capacity(chain.len());
+        // Artistic no-wrap and auto-shrink are only defined for a standalone (unthreaded) story.
+        let standalone_story = chain.len() == 1;
+        let no_wrap = standalone_story && head_artistic_active && head_links_none;
+        let story_ids: HashSet<ElementId> = chain.iter().copied().collect();
+        for id in chain {
+            let Some(elem) = self.element(*id) else {
+                continue;
+            };
+            let ElementPayload::TextFrame {
+                columns,
+                column_gutter_pt,
+                vertical_align,
+                padding_pt,
+                first_line_indent_pt,
+                ..
+            } = &elem.payload
+            else {
+                continue;
+            };
+            // Per-frame obstacles come from the page/master that owns this frame, not from a
+            // global element map.
+            let Some(container) = self.container_of(*id) else {
+                continue;
+            };
+            let Some(own_elements) = self.elements_for(container) else {
+                continue;
+            };
+            let wrap_obstacles = collect_wrap_obstacles(self.doc, own_elements, elem, &story_ids);
+            specs.push(FlowFrameSpec {
+                width: elem.width,
+                height: elem.height,
+                padding_pt: *padding_pt,
+                columns: *columns,
+                column_gutter_pt: *column_gutter_pt,
+                vertical_align: *vertical_align,
+                // Auto-shrink is defined for a single frame; linked stories keep a consistent size.
+                auto_shrink: head_style.auto_shrink_to_fit && standalone_story,
+                hyphenate: head_hyphenate,
+                no_wrap,
+                wrap_obstacles,
+                first_line_indent_pt: *first_line_indent_pt,
+            });
+        }
+        specs
+    }
+
+    /// The exact [`FlowFrameSpec`] the committed layout uses for `frame_id`: frame geometry and
+    /// padding, columns, auto-shrink, hyphenation, no-wrap and the wrap obstacles collected from
+    /// the frame's own page (or the master page). Returns `None` when the frame does not exist or
+    /// is not a text frame. Kept in sync with [`Self::layout_frame`] through
+    /// [`Self::chain_frame_specs`].
+    pub fn flow_spec_for_frame(&self, frame_id: ElementId) -> Option<FlowFrameSpec> {
+        let (head_id, chain) = self.chain(frame_id);
+        let frame_index = chain.iter().position(|id| *id == frame_id)?;
+        let head_elem = self.element(head_id)?;
+        let ElementPayload::TextFrame {
+            style,
+            hyphenate,
+            flow_prev,
+            flow_next,
+            artistic,
+            ..
+        } = &head_elem.payload
+        else {
+            return None;
+        };
+        let specs = self.chain_frame_specs(
+            style,
+            *hyphenate,
+            flow_prev.is_none() && flow_next.is_none(),
+            *artistic,
+            &chain,
+        );
+        specs.get(frame_index).cloned()
+    }
+
     /// Layout `frame_id`'s portion of its story. `render_page_index` is the page currently being
     /// rendered/edited (used for master-page token expansion and as a fallback).
     pub fn layout_frame(
@@ -791,50 +878,13 @@ impl<'a> StoryScope<'a> {
         let styled_runs = &expanded_story.styled;
         let empty_story = expanded.trim().is_empty();
 
-        let mut specs: Vec<FlowFrameSpec> = Vec::with_capacity(chain.len());
-        // Artistic no-wrap and auto-shrink are only defined for a standalone (unthreaded) story.
-        let standalone_story = chain.len() == 1;
-        let no_wrap = standalone_story && head_artistic_active && head_links_none;
-        let story_ids: HashSet<ElementId> = chain.iter().copied().collect();
-        for id in &chain {
-            let Some(elem) = self.element(*id) else {
-                continue;
-            };
-            let ElementPayload::TextFrame {
-                columns,
-                column_gutter_pt,
-                vertical_align,
-                padding_pt,
-                first_line_indent_pt,
-                ..
-            } = &elem.payload
-            else {
-                continue;
-            };
-            // Per-frame obstacles come from the page/master that owns this frame, not from a
-            // global element map.
-            let Some(container) = self.container_of(*id) else {
-                continue;
-            };
-            let Some(own_elements) = self.elements_for(container) else {
-                continue;
-            };
-            let wrap_obstacles = collect_wrap_obstacles(self.doc, own_elements, elem, &story_ids);
-            specs.push(FlowFrameSpec {
-                width: elem.width,
-                height: elem.height,
-                padding_pt: *padding_pt,
-                columns: *columns,
-                column_gutter_pt: *column_gutter_pt,
-                vertical_align: *vertical_align,
-                // Auto-shrink is defined for a single frame; linked stories keep a consistent size.
-                auto_shrink: head.style.auto_shrink_to_fit && standalone_story,
-                hyphenate: head.hyphenate,
-                no_wrap,
-                wrap_obstacles,
-                first_line_indent_pt: *first_line_indent_pt,
-            });
-        }
+        let specs = self.chain_frame_specs(
+            head.style,
+            head.hyphenate,
+            head_links_none,
+            head_artistic_active,
+            &chain,
+        );
         if specs.is_empty() {
             return None;
         }
@@ -4287,6 +4337,97 @@ mod tests {
         assert!(
             (spaced_size.1 - 52.5_f32).abs() < 0.001,
             "multi-column FitHeight must include paragraph spacing: {spaced_size:?}"
+        );
+    }
+
+    #[test]
+    fn flow_spec_for_frame_matches_the_layout_frame_inputs() {
+        let m = click_measurer();
+        let mut frame = text_frame(1, "alpha beta gamma delta", 0.0, 0.0, 90.0, 80.0);
+        if let ElementPayload::TextFrame {
+            style,
+            hyphenate,
+            first_line_indent_pt,
+            padding_pt,
+            columns,
+            column_gutter_pt,
+            ..
+        } = &mut frame.payload
+        {
+            style.font_size = 12.0;
+            style.auto_shrink_to_fit = true;
+            *hyphenate = true;
+            *first_line_indent_pt = 8.0;
+            *padding_pt = [3.0, 4.0, 5.0, 6.0];
+            *columns = 2;
+            *column_gutter_pt = 7.0;
+        }
+        let mut obstacle = shape_frame(
+            2,
+            ShapeKind::Rectangle { corner_radius: 0.0 },
+            20.0,
+            10.0,
+            30.0,
+            20.0,
+        );
+        set_wrap(&mut obstacle, TextWrapMode::Square, TextWrapSide::BothSides);
+        let (doc, _map) = doc_with_elems(vec![frame.clone(), obstacle]);
+        let scope = StoryScope::new(&doc);
+        let spec = scope.flow_spec_for_frame(1).expect("text frame spec");
+        assert_eq!(spec.width, 90.0);
+        assert_eq!(spec.height, 80.0);
+        assert_eq!(spec.padding_pt, [3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(spec.columns, 2);
+        assert_eq!(spec.column_gutter_pt, 7.0);
+        assert_eq!(spec.vertical_align, VerticalAlign::Top);
+        assert!(spec.auto_shrink);
+        assert!(spec.hyphenate);
+        assert!(!spec.no_wrap);
+        assert_eq!(spec.first_line_indent_pt, 8.0);
+        assert_eq!(spec.wrap_obstacles.len(), 1);
+
+        // Feeding the captured spec back into the rich engine with the committed expanded story
+        // inputs reproduces exactly the lines layout_frame returns, so the WYSIWYG editor and the
+        // canvas/PDF are using the same frame options.
+        let ElementPayload::TextFrame {
+            text, runs, style, ..
+        } = &frame.payload
+        else {
+            unreachable!("test frame is a text frame")
+        };
+        let expanded = expand_story(&doc, 0, text, runs, style);
+        let expected = rich_text::layout_rich_frames(
+            &expanded.text,
+            style,
+            &expanded.styled,
+            std::slice::from_ref(&spec),
+            &m,
+        );
+        let via_scope = scope.layout_frame(0, 1, &m).expect("frame layout");
+        assert_eq!(via_scope.lines, expected[0].lines);
+        assert!(scope.flow_spec_for_frame(2).is_none());
+        assert!(scope.flow_spec_for_frame(999).is_none());
+
+        // Linked stories ignore auto-shrink even when the head frame requests it.
+        let mut head = text_frame(3, "linked text", 0.0, 0.0, 80.0, 40.0);
+        let mut tail = text_frame(4, "", 0.0, 50.0, 80.0, 40.0);
+        if let ElementPayload::TextFrame {
+            style, flow_next, ..
+        } = &mut head.payload
+        {
+            style.auto_shrink_to_fit = true;
+            *flow_next = Some(4);
+        }
+        if let ElementPayload::TextFrame { flow_prev, .. } = &mut tail.payload {
+            *flow_prev = Some(3);
+        }
+        let (linked_doc, _) = doc_with_elems(vec![head, tail]);
+        let linked_scope = StoryScope::new(&linked_doc);
+        assert!(
+            !linked_scope
+                .flow_spec_for_frame(3)
+                .expect("head spec")
+                .auto_shrink
         );
     }
 }

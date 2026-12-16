@@ -1,5 +1,7 @@
 use crate::icons;
+use crate::rich_text::{FlowFrameSpec, RichLine, RichSpan, StyledRange};
 use crate::text_layout::{self, TextMeasurer};
+use crate::text_story::StoryFrameLayout;
 use crate::theme::tokens::*;
 use crate::ui_kit;
 use crate::*;
@@ -3865,10 +3867,7 @@ impl OxidePublisherApp {
                     .get(&edit_id)
                     .and_then(|e| match &e.payload {
                         ElementPayload::TextFrame { text, .. } => {
-                            let is_placeholder = text.contains("Type your text content")
-                                || text.contains("Type type your content")
-                                || text.contains("Add a heading")
-                                || text.contains("Add a little bit of body text");
+                            let is_placeholder = text_is_placeholder_content(text);
                             Some(if is_placeholder {
                                 String::new()
                             } else {
@@ -3879,6 +3878,53 @@ impl OxidePublisherApp {
                         _ => None,
                     })
                     .unwrap_or_default()
+            };
+            // Phase 5 WYSIWYG (first safe increment): for a standalone text frame whose committed
+            // canvas text is the rich layout, capture that layout (for the underlay) and the exact
+            // flow spec before the mutable page borrow. Everything outside the supported subset
+            // leaves `wysiwyg_plan` empty and keeps the existing egui editor path unchanged.
+            let wysiwyg_plan: Option<WysiwygEditorPlan> = if edit_anchor
+                .map(|(anchor_id, _)| anchor_id)
+                .unwrap_or(edit_id)
+                == edit_id
+            {
+                elements_map
+                    .get(&edit_id)
+                    .filter(|elem| {
+                        let rich_active = crate::text_story::renders_with_rich_path(elem)
+                            || crate::text_story::page_has_text_wrap_obstacles(
+                                &self.doc,
+                                elements_map,
+                            );
+                        let chain_len = story_scope.chain(edit_id).1.len();
+                        wysiwyg_editor_static_eligible(elem, chain_len, rich_active)
+                    })
+                    .and_then(|elem| {
+                        let measurer = EguiRichTextMeasurer {
+                            ctx: ui.ctx(),
+                            valid_font_families: &self.valid_font_families,
+                            zoom: self.viewport.zoom,
+                        };
+                        let spec = story_scope.flow_spec_for_frame(edit_id)?;
+                        let underlay = story_scope.layout_frame(
+                            self.doc.active_page_idx,
+                            edit_id,
+                            &measurer,
+                        )?;
+                        let ElementPayload::TextFrame { text, .. } = &elem.payload else {
+                            return None;
+                        };
+                        if !wysiwyg_layout_supported(text, &underlay.lines, &spec) {
+                            return None;
+                        }
+                        Some(WysiwygEditorPlan {
+                            spec,
+                            underlay,
+                            raw_text: text.clone(),
+                        })
+                    })
+            } else {
+                None
             };
             {
                 let (anchor_id, anchor_start_byte) = edit_anchor.unwrap_or((edit_id, 0));
@@ -3952,11 +3998,7 @@ impl OxidePublisherApp {
                         // Instantly clear any placeholder text the moment the user clicks into the text box.
                         // Placeholder text is not real user content, so drop any runs that referenced it
                         // instead of trying to remap them onto the cleared text.
-                        if text.contains("Type your text content")
-                            || text.contains("Type type your content")
-                            || text.contains("Add a heading")
-                            || text.contains("Add a little bit of body text")
-                        {
+                        if text_is_placeholder_content(text) {
                             text.clear();
                             runs.clear();
                             text_edit_mutated_this_frame = true;
@@ -3965,6 +4007,11 @@ impl OxidePublisherApp {
                         // runs can be shifted/clipped to follow the edit (model diff helper), and so
                         // the layouter can tell when its string no longer matches the run offsets.
                         let old_text = text.clone();
+                        // The underlay was laid out for the pre-clear raw text; only use it while
+                        // that text is still the exact string the editor is about to edit.
+                        let wysiwyg_active = wysiwyg_plan
+                            .as_ref()
+                            .is_some_and(|plan| plan.raw_text == old_text);
 
                         let font_family = resolve_safe_font_family(
                             &self.valid_font_families,
@@ -4094,6 +4141,22 @@ impl OxidePublisherApp {
                         };
 
                         let target_wrap_w = if col_count == 1 { usable_w } else { col_w };
+                        // WYSIWYG layouter inputs: the underlay's rich layout for the pre-edit
+                        // string and everything needed to re-run it for egui's live string.
+                        let wysiwyg_context = if wysiwyg_active {
+                            wysiwyg_plan.as_ref().map(|plan| WysiwygEditorContext {
+                                spec: plan.spec.clone(),
+                                base_style: style.clone(),
+                                runs: editor_context.runs.clone(),
+                                character_styles: editor_context.character_styles.clone(),
+                                valid_font_families: self.valid_font_families.clone(),
+                                zoom,
+                                run_indexed_text: old_text.clone(),
+                                legacy_context: editor_context.clone(),
+                            })
+                        } else {
+                            None
+                        };
                         // When the caret frame is a continuation, scroll the whole-story editor so
                         // that frame's first visible line sits at the frame top. The editor clip
                         // then shows exactly the part of the story that belongs to this frame;
@@ -4142,6 +4205,13 @@ impl OxidePublisherApp {
                         // `inline_editor_use_run_styling`).
                         let old_text_snapshot: &str = old_text.as_str();
                         let mut layouter = move |ui: &egui::Ui, string: &str, _wrap_width: f32| {
+                            if let Some(wysiwyg) = &wysiwyg_context {
+                                if let Some(galley) =
+                                    build_wysiwyg_editor_galley(ui, string, wysiwyg)
+                                {
+                                    return galley;
+                                }
+                            }
                             let job = build_inline_editor_job(&InlineEditorJobSpec {
                                 context: &editor_context,
                                 text: string,
@@ -4160,6 +4230,14 @@ impl OxidePublisherApp {
                                     &editor_context.runs,
                                 ),
                             });
+                            if wysiwyg_context.is_some() {
+                                // egui just mutated the string out of the WYSIWYG subset. Hide the
+                                // legacy glyphs this frame: the rich underlay still paints the
+                                // pre-edit text. The next frame's plan either maps the new text or
+                                // switches wholesale to the legacy editor.
+                                return ui
+                                    .fonts(|f| galley_without_text_visuals(f.layout_job(job)));
+                            }
                             ui.fonts(|f| f.layout_job(job))
                         };
 
@@ -4180,6 +4258,36 @@ impl OxidePublisherApp {
                             let a = ((c[3] as f32) * elem_op).round() as u8;
                             egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
                         };
+
+                        // WYSIWYG rich underlay: the committed rich layout (per-span styles, runs,
+                        // alignment, paragraph gaps, hyphenation, wrap-obstacle indents, shadow/
+                        // outline) is painted beneath the TextEdit. The TextEdit galley for this
+                        // frame has blank visuals and only contributes cursor/selection/IME
+                        // behavior, so the rich text is never painted twice.
+                        if wysiwyg_active {
+                            if let Some(plan) = &wysiwyg_plan {
+                                if !plan.underlay.lines.is_empty() {
+                                    let underlay_metrics = canvas_frame_metrics(
+                                        plan.spec.width,
+                                        plan.spec.height,
+                                        plan.spec.padding_pt,
+                                        plan.spec.columns,
+                                        plan.spec.column_gutter_pt,
+                                    );
+                                    paint_rich_text_lines(
+                                        &painter,
+                                        elem_op,
+                                        &plan.underlay.lines,
+                                        r_screen,
+                                        zoom,
+                                        0.0_f32,
+                                        r_screen.center(),
+                                        underlay_metrics,
+                                        &self.valid_font_families,
+                                    );
+                                }
+                            }
+                        }
 
                         if is_rotated_edit {
                             // Make it obvious this upright card is an editor overlaying the rotated frame,
@@ -4202,8 +4310,9 @@ impl OxidePublisherApp {
                             );
                         }
 
-                        // Live Text Drop Shadow rendered underneath active text editor
-                        if style.shadow.enabled {
+                        // Live Text Drop Shadow rendered underneath active text editor. The rich
+                        // underlay already carries per-span shadow/outline for the WYSIWYG path.
+                        if !wysiwyg_active && style.shadow.enabled {
                             let s_off = egui::vec2(
                                 style.shadow.offset_x * zoom,
                                 style.shadow.offset_y * zoom,
@@ -4220,8 +4329,11 @@ impl OxidePublisherApp {
                                 .add(egui::Shape::Text(ts_shadow));
                         }
 
-                        // Live Text Outline rendered underneath active text editor
-                        if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+                        // Live Text Outline rendered underneath active text editor.
+                        if !wysiwyg_active
+                            && style.outline_width > 0.0_f32
+                            && style.outline_color[3] > 0
+                        {
                             let ow = (style.outline_width * zoom).max(0.5_f32);
                             let out_c = apply_op(style.outline_color);
                             let d = ow * std::f32::consts::FRAC_1_SQRT_2;
@@ -4283,10 +4395,18 @@ impl OxidePublisherApp {
                             // caret) instead of waiting for the post-show request_focus.
                             ui.memory_mut(|mem| mem.request_focus(editor_id));
                         }
+                        // The WYSIWYG galley already carries alignment in its row/glyph x
+                        // positions (relative to the edit rect's top-left), so the TextEdit must
+                        // place the galley at the rect origin rather than re-aligning it.
+                        let text_edit_halign = if wysiwyg_active {
+                            egui::Align::LEFT
+                        } else {
+                            halign
+                        };
                         let edit_output = egui::TextEdit::multiline(text)
                             .id(editor_id)
                             .layouter(&mut layouter)
-                            .horizontal_align(halign)
+                            .horizontal_align(text_edit_halign)
                             .margin(egui::Vec2::ZERO)
                             .frame(false)
                             .desired_width(target_wrap_w)
@@ -10003,6 +10123,47 @@ fn paint_legacy_formatting_marks(
     }
 }
 
+/// Build the no-wrap layout job the rich painter uses for one span. The WYSIWYG editor galley
+/// reuses this exact job for its per-span glyph metrics, so caret/selection geometry follows the
+/// glyph advances the underlay actually paints. Returns the job and the span's line-box height
+/// (screen pixels) for underline placement.
+fn rich_span_layout_job(
+    span: &RichSpan,
+    zoom: f32,
+    valid_font_families: &std::collections::HashSet<String>,
+) -> (egui::text::LayoutJob, f32) {
+    let style = &span.style;
+    let font_family = resolve_safe_font_family(
+        valid_font_families,
+        &style.font_family,
+        style.bold,
+        style.italic,
+    );
+    let font_size_px = (if style.font_size.is_finite() {
+        style.font_size.max(0.5_f32)
+    } else {
+        12.0_f32
+    }) * zoom;
+    let font_id = egui::FontId::new(font_size_px.max(0.5_f32), font_family);
+    let line_height_px = rich_span_line_height_px(style, zoom);
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    job.wrap.break_anywhere = false;
+    job.append(
+        &span.text,
+        0.0_f32,
+        egui::TextFormat {
+            font_id,
+            color: egui::Color32::PLACEHOLDER,
+            italics: style.italic,
+            underline: egui::Stroke::NONE,
+            line_height: Some(line_height_px),
+            ..Default::default()
+        },
+    );
+    (job, line_height_px)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_rich_text_lines(
     painter: &egui::Painter,
@@ -10054,29 +10215,11 @@ fn paint_rich_text_lines(
             let style = &span.style;
             let span_anchor = egui::pos2(r_screen.left() + span.x * zoom, line_top_screen);
             let anchor = CanvasTextAnchor::new(span_anchor, rotated, rad, center);
-            let font_family = resolve_safe_font_family(
-                valid_font_families,
-                &style.font_family,
-                style.bold,
-                style.italic,
-            );
-            let font_size_px = (if style.font_size.is_finite() {
-                style.font_size.max(0.5_f32)
-            } else {
-                12.0_f32
-            }) * zoom;
-            let font_id = egui::FontId::new(font_size_px.max(0.5_f32), font_family);
-            let line_height_px = rich_span_line_height_px(style, zoom);
             // Decorations are drawn manually across the span's laid-out width below, because rich
             // whitespace spans can be widened by justification.
-            let galley = build_text_line_galley(
-                &col_painter,
-                &span.text,
-                &font_id,
-                line_height_px,
-                style.italic,
-                egui::Stroke::NONE,
-            );
+            let (layout_job, line_height_px) =
+                rich_span_layout_job(span, zoom, valid_font_families);
+            let galley = col_painter.layout_job(layout_job);
             let tc = apply_op(style.color);
             let shadow = if style.shadow.enabled {
                 Some((
@@ -10148,6 +10291,7 @@ fn paint_rich_text_lines(
 /// `TextEdit` job. Runs are UTF-8 byte offsets into the raw story text (the string the `TextEdit`
 /// edits), so the overlay can style each resolved section without changing the string or its line
 /// breaks; egui's caret/selection indices therefore stay aligned with the raw text.
+#[derive(Clone)]
 struct InlineEditorStyleContext {
     /// Sanitized base style the runs resolve against.
     base_style: TextStyle,
@@ -10335,6 +10479,556 @@ fn build_inline_editor_job(spec: &InlineEditorJobSpec<'_>) -> egui::text::Layout
         job.append(section_text, 0.0_f32, format);
     }
     job
+}
+
+// ============================================================================
+// Phase 5 WYSIWYG inline editor: committed rich layout as the editor's geometry
+// ============================================================================
+
+/// Captured before the mutable page borrow: the frame's exact flow spec, the committed rich
+/// layout for the pre-edit text (painted as the underlay) and the raw text that layout came from.
+/// The layouter re-runs the rich engine for the live string, so cursor/selection geometry never
+/// lags an in-frame edit.
+struct WysiwygEditorPlan {
+    spec: FlowFrameSpec,
+    underlay: StoryFrameLayout,
+    raw_text: String,
+}
+
+/// Placeholder hint text inserted by the app; the editor clears it on the first click, so it must
+/// never enter the WYSIWYG raw-to-glyph mapping.
+fn text_is_placeholder_content(text: &str) -> bool {
+    text.contains("Type your text content")
+        || text.contains("Type type your content")
+        || text.contains("Add a heading")
+        || text.contains("Add a little bit of body text")
+}
+
+/// Text-level constraints for the WYSIWYG editor. A token (`{#...}`) expands to different text
+/// before the committed layout runs, tabs render through a different glyph sequence, and
+/// placeholder hints are cleared on click, so all three keep the legacy editor.
+fn wysiwyg_text_eligible(text: &str) -> bool {
+    !text.contains("{#") && !text.contains('\t') && !text_is_placeholder_content(text)
+}
+
+/// Static frame subset whose committed layout is the rich layout and can be mapped onto raw
+/// characters: one standalone, unrotated, top-aligned, single-column, fixed-size text frame that
+/// does not auto-shrink, is not justified and is not artistic (no-wrap).
+///
+/// `rich_active` mirrors the canvas renderer's decision to paint this frame through the rich/flow
+/// engine. Plain frames (legacy text layout) and every feature not listed here keep the existing
+/// editor bit-for-bit. Character runs, hyphenation, wrap obstacles, first-line indent, paragraph
+/// spacing, left/center/right alignment, shadow/outline and master-page frames (when token-free)
+/// are supported by the row mapping below.
+fn wysiwyg_editor_static_eligible(
+    elem: &LayoutElement,
+    chain_len: usize,
+    rich_active: bool,
+) -> bool {
+    if !rich_active || chain_len != 1 {
+        return false;
+    }
+    if !elem.rotation_deg.is_finite() || elem.rotation_deg.abs() > 0.001_f32 {
+        return false;
+    }
+    let ElementPayload::TextFrame {
+        text,
+        style,
+        columns,
+        vertical_align,
+        flow_prev,
+        flow_next,
+        artistic,
+        auto_size,
+        ..
+    } = &elem.payload
+    else {
+        return false;
+    };
+    flow_prev.is_none()
+        && flow_next.is_none()
+        && *columns == 1
+        && *vertical_align == VerticalAlign::Top
+        && *auto_size == crate::model::TextAutoSize::Fixed
+        && !*artistic
+        && !style.auto_shrink_to_fit
+        && style.align != HorizontalAlign::Justified
+        && wysiwyg_text_eligible(text)
+}
+
+/// One raw character's place in a WYSIWYG editor row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WysiwygGlyphPlan {
+    /// The character is painted by `spans[span_index].text` at char index `char_index`.
+    Span {
+        span_index: usize,
+        char_index: usize,
+        ch: char,
+    },
+    /// The character has no painted glyph (soft hyphen, dropped whitespace, `\r` of a CRLF break).
+    /// The galley positions it at the next painted glyph's x, or at the row's right edge when no
+    /// painted glyph follows (after any inserted hyphen).
+    Hidden { ch: char },
+}
+
+/// One visual line of the editor galley derived from a rich line: every raw character it owns, in
+/// source order, plus whether a paragraph newline follows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WysiwygRowPlan {
+    glyphs: Vec<WysiwygGlyphPlan>,
+    ends_with_newline: bool,
+}
+
+/// Regroup the raw story characters onto the rich layout's visual lines.
+///
+/// A line owns the raw bytes from the previous line's `source_resume` through its own
+/// `source_resume` (the final line must reach `text.len()`), minus a trailing `\n` paragraph break,
+/// which becomes the row's implicit newline. Leading/trailing dropped whitespace and soft hyphens
+/// become [`WysiwygGlyphPlan::Hidden`] glyphs; visible characters map 1:1 onto the line's span text
+/// (which has soft hyphens removed and may carry an inserted hyphenation `-` with no raw source
+/// character). The returned rows rebuild the raw text exactly; `None` means the layout cannot be
+/// represented losslessly and the caller must fall back to the legacy editor.
+fn plan_wysiwyg_rows(text: &str, lines: &[RichLine]) -> Option<Vec<WysiwygRowPlan>> {
+    let mut rows: Vec<WysiwygRowPlan> = Vec::with_capacity(lines.len());
+    let mut previous_end = 0usize;
+    for line in lines {
+        let resume = line.source_resume;
+        if resume < previous_end || resume > text.len() || !text.is_char_boundary(resume) {
+            return None;
+        }
+        // A paragraph's last line consumes the newline that closes its raw segment; the newline is
+        // represented by `ends_with_newline` rather than a glyph (egui's row contract). A `\r`
+        // before it stays a hidden glyph of this row.
+        let mut glyph_end = resume;
+        let ends_with_newline = line.is_last_in_paragraph
+            && glyph_end > previous_end
+            && text.as_bytes().get(glyph_end - 1) == Some(&b'\n');
+        if ends_with_newline {
+            glyph_end -= 1;
+        }
+        if glyph_end < previous_end || !text.is_char_boundary(glyph_end) {
+            return None;
+        }
+        let (source_start, source_end) = (line.source_start, line.source_end);
+        if source_start < previous_end
+            || source_end < source_start
+            || source_end > glyph_end
+            || !text.is_char_boundary(source_start)
+            || !text.is_char_boundary(source_end)
+        {
+            return None;
+        }
+        let row_source = &text[previous_end..glyph_end];
+        // A visual line never owns a hard newline; the only newline in a line's segment is the
+        // paragraph break stripped above.
+        if row_source.contains('\n') {
+            return None;
+        }
+        let visible_raw = &text[source_start..source_end];
+        let mut visible = String::with_capacity(visible_raw.len());
+        for ch in visible_raw.chars() {
+            if ch != '\u{00AD}' {
+                visible.push(ch);
+            }
+        }
+        // Rendered characters in span order. Spans strip soft hyphens; a used hyphenation break
+        // appends a `-` to the last span without a raw source character.
+        let mut rendered: Vec<(usize, usize, char)> = Vec::new();
+        for (span_index, span) in line.spans.iter().enumerate() {
+            for (char_index, ch) in span.text.chars().enumerate() {
+                rendered.push((span_index, char_index, ch));
+            }
+        }
+        let rendered_text: String = rendered.iter().map(|(_, _, ch)| *ch).collect();
+        let visible_chars = visible.chars().count();
+        let synthetic_hyphen = if rendered_text == visible {
+            false
+        } else if rendered.len() == visible_chars + 1
+            && rendered_text.ends_with('-')
+            && rendered_text[..rendered_text.len() - 1] == visible
+        {
+            true
+        } else {
+            return None;
+        };
+        if rendered.len() != visible_chars + usize::from(synthetic_hyphen) {
+            return None;
+        }
+        let mut glyphs = Vec::with_capacity(row_source.chars().count());
+        // Bytes before the first visible character (dropped leading whitespace / soft hyphens)
+        // stay at the start of this row.
+        for ch in text[previous_end..source_start].chars() {
+            glyphs.push(WysiwygGlyphPlan::Hidden { ch });
+        }
+        let mut visible_index = 0usize;
+        for ch in visible_raw.chars() {
+            if ch == '\u{00AD}' {
+                glyphs.push(WysiwygGlyphPlan::Hidden { ch });
+                continue;
+            }
+            let (span_index, char_index, rendered_ch) = *rendered.get(visible_index)?;
+            if rendered_ch != ch {
+                return None;
+            }
+            glyphs.push(WysiwygGlyphPlan::Span {
+                span_index,
+                char_index,
+                ch,
+            });
+            visible_index += 1;
+        }
+        if visible_index != visible_chars {
+            return None;
+        }
+        // Bytes after the last visible character (dropped trailing whitespace, trailing soft
+        // hyphens, the `\r` of a CRLF break) close the row.
+        for ch in text[source_end..glyph_end].chars() {
+            glyphs.push(WysiwygGlyphPlan::Hidden { ch });
+        }
+        rows.push(WysiwygRowPlan {
+            glyphs,
+            ends_with_newline,
+        });
+        previous_end = resume;
+    }
+    if previous_end != text.len() {
+        return None;
+    }
+    // Lossless-cover invariant: rebuild the raw story from the rows. This catches byte/char order
+    // or newline placement mistakes before egui's cursor mapping can see them.
+    let mut rebuilt = String::with_capacity(text.len());
+    for row in &rows {
+        for glyph in &row.glyphs {
+            rebuilt.push(match glyph {
+                WysiwygGlyphPlan::Span { ch, .. } | WysiwygGlyphPlan::Hidden { ch } => *ch,
+            });
+        }
+        if row.ends_with_newline {
+            rebuilt.push('\n');
+        }
+    }
+    if rebuilt != text {
+        return None;
+    }
+    Some(rows)
+}
+
+/// Fit check for the custom galley: every rich line box must lie inside the frame's content box.
+/// The editor maps rows relative to the content box and has no scroll, so lines that hang into the
+/// padding (e.g. a negative first-line indent), or overflow horizontally or vertically, fall back.
+fn wysiwyg_row_geometry_supported(lines: &[RichLine], spec: &FlowFrameSpec) -> bool {
+    if lines.is_empty() {
+        return false;
+    }
+    let padding = spec.padding();
+    let content_width = spec.content_width();
+    let content_height = spec.content_height();
+    const EPS: f32 = 0.05_f32;
+    for line in lines {
+        if !line.x.is_finite()
+            || !line.y.is_finite()
+            || !line.width.is_finite()
+            || !line.height.is_finite()
+        {
+            return false;
+        }
+        let left = line.x - padding[3];
+        let right = left + line.width;
+        let top = line.y - padding[0];
+        let bottom = top + line.height;
+        if left < -EPS || right > content_width + EPS || top < -EPS || bottom > content_height + EPS
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when the current text's rich layout can drive the WYSIWYG editor. Static frame
+/// eligibility is checked by the caller; this per-string validation runs when planning the underlay
+/// and again inside the layouter, where egui may already have applied this frame's edits.
+fn wysiwyg_layout_supported(text: &str, lines: &[RichLine], spec: &FlowFrameSpec) -> bool {
+    if !wysiwyg_text_eligible(text)
+        || spec.resolved_columns() != 1
+        || spec.vertical_align != VerticalAlign::Top
+        || spec.auto_shrink
+        || spec.no_wrap
+    {
+        return false;
+    }
+    plan_wysiwyg_rows(text, lines).is_some() && wysiwyg_row_geometry_supported(lines, spec)
+}
+
+/// Captured inputs the WYSIWYG layouter needs to re-run the committed rich layout for whatever
+/// string egui currently holds (before or after an in-frame mutation).
+#[derive(Clone)]
+struct WysiwygEditorContext {
+    /// Exact flow spec of this frame (geometry, columns, hyphenation, obstacles, ...).
+    spec: FlowFrameSpec,
+    /// Head style; the rich engine sanitizes it the same way the canvas layout does.
+    base_style: TextStyle,
+    /// Raw-text run ranges indexing `run_indexed_text`.
+    runs: Vec<TextStyleRun>,
+    character_styles: Vec<DocumentCharacterStyle>,
+    /// Full registered font-family set, used for both rich measurement and the rich painter's font
+    /// resolution (not just character runs).
+    valid_font_families: std::collections::HashSet<String>,
+    zoom: f32,
+    /// Pre-edit raw text the captured runs index.
+    run_indexed_text: String,
+    /// Legacy context used only to build the job whose `text` is the raw string; the custom
+    /// galley's glyphs carry the geometry and its visuals stay empty.
+    legacy_context: InlineEditorStyleContext,
+}
+
+/// Job whose text is the raw story string. Only `job.text` is represented in the custom galley's
+/// output; glyphs/visuals are replaced, so nothing is painted from this job.
+fn wysiwyg_galley_job(raw: &str, base_font_id: &egui::FontId) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    job.append(
+        raw,
+        0.0_f32,
+        egui::TextFormat {
+            font_id: base_font_id.clone(),
+            color: egui::Color32::PLACEHOLDER,
+            ..Default::default()
+        },
+    );
+    job
+}
+
+/// Inputs for [`build_wysiwyg_galley`].
+struct WysiwygGalleyInput<'a> {
+    /// Raw story text; must equal the job text and the lines' source.
+    text: &'a str,
+    /// Final rich layout lines for one frame (frame-relative point geometry).
+    lines: &'a [RichLine],
+    zoom: f32,
+    /// Frame padding (points): rich coordinates are converted relative to the frame's content
+    /// origin, which is the edit rect's top-left.
+    pad_left_pt: f32,
+    pad_top_pt: f32,
+    valid_font_families: &'a std::collections::HashSet<String>,
+    /// Job carrying the raw text.
+    job: egui::text::LayoutJob,
+}
+
+/// Build an editor [`egui::Galley`] whose rows follow the rich layout's visual lines exactly.
+///
+/// Row geometry (x/width/y/height) is the rich line box relative to the content origin; glyph
+/// positions are each span's own no-wrap glyphs (the same job as the underlay painter) offset to
+/// the span's rich x/line y. Raw characters that the rich layout does not paint (dropped wrap
+/// whitespace, soft hyphens, `\r`) remain as zero-advance hidden glyphs so `job.text`, row char
+/// counts and egui's character-index cursor mapping stay exact. Rows have no text visuals, so the
+/// `TextEdit` contributes only cursor/selection/IME behavior over the painted rich underlay.
+fn build_wysiwyg_galley(
+    fonts: &egui::text::Fonts,
+    input: WysiwygGalleyInput<'_>,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    if input.lines.is_empty() {
+        return None;
+    }
+    // egui's caret/selection indices are char indices into the job text; it must be the exact
+    // raw string the rows were planned from.
+    if input.job.text != input.text {
+        return None;
+    }
+    let plans = plan_wysiwyg_rows(input.text, input.lines)?;
+    if plans.len() != input.lines.len() {
+        return None;
+    }
+    let zoom = if input.zoom.is_finite() {
+        input.zoom.max(0.01_f32)
+    } else {
+        1.0_f32
+    };
+    let mut rows: Vec<egui::epaint::text::Row> = Vec::with_capacity(input.lines.len());
+    let mut max_right = 0.0_f32;
+    let mut max_bottom = 0.0_f32;
+    for (line, plan) in input.lines.iter().zip(plans.iter()) {
+        let row_left = (line.x - input.pad_left_pt) * zoom;
+        let row_top = (line.y - input.pad_top_pt) * zoom;
+        let row_right = row_left + line.width * zoom;
+        let row_bottom = row_top + line.height * zoom;
+        if !(row_left.is_finite()
+            && row_top.is_finite()
+            && row_right.is_finite()
+            && row_bottom.is_finite())
+        {
+            return None;
+        }
+        // Layout only the spans that paint a raw character in this row, with the underlay's exact
+        // font/line-height inputs so glyph advances match.
+        let mut span_galleys: Vec<Option<std::sync::Arc<egui::Galley>>> =
+            vec![None; line.spans.len()];
+        for glyph in &plan.glyphs {
+            if let WysiwygGlyphPlan::Span { span_index, .. } = glyph {
+                let span = line.spans.get(*span_index)?;
+                if span_galleys[*span_index].is_none() {
+                    let (job, _) = rich_span_layout_job(span, zoom, input.valid_font_families);
+                    span_galleys[*span_index] = Some(fonts.layout_job(job));
+                }
+            }
+        }
+        let row_height = (row_bottom - row_top).max(0.0_f32);
+        let mut glyphs: Vec<egui::epaint::text::Glyph> = Vec::with_capacity(plan.glyphs.len());
+        let mut glyph_x: Vec<f32> = vec![f32::NAN; plan.glyphs.len()];
+        for (index, source) in plan.glyphs.iter().enumerate() {
+            match source {
+                WysiwygGlyphPlan::Span {
+                    span_index,
+                    char_index,
+                    ch,
+                } => {
+                    let span = line.spans.get(*span_index)?;
+                    let span_galley = span_galleys[*span_index].as_ref()?;
+                    if span_galley.rows.len() != 1 {
+                        return None;
+                    }
+                    let reference = span_galley.rows[0].glyphs.get(*char_index)?;
+                    if reference.chr != *ch {
+                        return None;
+                    }
+                    let pos = egui::pos2(
+                        (span.x - input.pad_left_pt) * zoom + reference.pos.x,
+                        row_top + reference.pos.y,
+                    );
+                    glyph_x[index] = pos.x;
+                    glyphs.push(egui::epaint::text::Glyph {
+                        chr: *ch,
+                        pos,
+                        ascent: reference.ascent,
+                        size: reference.size,
+                        uv_rect: reference.uv_rect,
+                        section_index: 0,
+                    });
+                }
+                WysiwygGlyphPlan::Hidden { ch } => {
+                    // x is filled from the next painted glyph (or the row right edge) below.
+                    glyphs.push(egui::epaint::text::Glyph {
+                        chr: *ch,
+                        pos: egui::pos2(0.0_f32, row_bottom),
+                        ascent: row_height,
+                        size: egui::vec2(0.0_f32, row_height),
+                        uv_rect: Default::default(),
+                        section_index: 0,
+                    });
+                }
+            }
+        }
+        // Hidden characters sit on the caret boundary they represent: immediately before the next
+        // painted glyph, or at the row's right edge (after an inserted hyphen) when none follows.
+        let mut next_visible_x: Option<f32> = None;
+        for index in (0..plan.glyphs.len()).rev() {
+            if let WysiwygGlyphPlan::Span { .. } = plan.glyphs[index] {
+                next_visible_x = Some(glyph_x[index]);
+            } else {
+                glyphs[index].pos.x = next_visible_x.unwrap_or(row_right);
+            }
+        }
+        max_right = max_right.max(row_right);
+        max_bottom = max_bottom.max(row_bottom);
+        rows.push(egui::epaint::text::Row {
+            section_index_at_start: 0,
+            glyphs,
+            rect: egui::Rect::from_min_max(
+                egui::pos2(row_left, row_top),
+                egui::pos2(row_right, row_bottom),
+            ),
+            visuals: Default::default(),
+            ends_with_newline: plan.ends_with_newline,
+        });
+    }
+    let galley = egui::Galley {
+        job: std::sync::Arc::new(input.job),
+        rows,
+        elided: false,
+        rect: egui::Rect::from_min_max(
+            egui::pos2(0.0_f32, 0.0_f32),
+            egui::pos2(max_right.max(0.0_f32), max_bottom.max(0.0_f32)),
+        ),
+        mesh_bounds: egui::Rect::NOTHING,
+        num_vertices: 0,
+        num_indices: 0,
+        pixels_per_point: fonts.pixels_per_point(),
+    };
+    Some(std::sync::Arc::new(galley))
+}
+
+/// Re-run the rich layout for `raw` and build the WYSIWYG galley. `None` means the current string
+/// cannot be mapped; the layouter hides the legacy glyphs for this frame meanwhile.
+fn build_wysiwyg_editor_galley(
+    ui: &egui::Ui,
+    raw: &str,
+    context: &WysiwygEditorContext,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    if !wysiwyg_text_eligible(raw) {
+        return None;
+    }
+    // Runs index the pre-edit raw text. As in the legacy editor, use base-only styling for the
+    // layout egui re-runs after mutating the string this frame; adjusted runs arrive next frame.
+    let use_runs = inline_editor_use_run_styling(raw, &context.run_indexed_text, &context.runs);
+    let styled: Vec<StyledRange> = if use_runs {
+        crate::model::resolve_text_runs(
+            raw,
+            &context.base_style,
+            &context.runs,
+            &context.character_styles,
+        )
+        .into_iter()
+        .map(|(start, end, style)| StyledRange { start, end, style })
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let measurer = EguiRichTextMeasurer {
+        ctx: ui.ctx(),
+        valid_font_families: &context.valid_font_families,
+        zoom: context.zoom,
+    };
+    let layouts = crate::rich_text::layout_rich_frames(
+        raw,
+        &context.base_style,
+        &styled,
+        std::slice::from_ref(&context.spec),
+        &measurer,
+    );
+    let layout = layouts.first()?;
+    if !wysiwyg_layout_supported(raw, &layout.lines, &context.spec) {
+        return None;
+    }
+    let job = wysiwyg_galley_job(raw, &context.legacy_context.base_font_id);
+    ui.fonts(|fonts| {
+        build_wysiwyg_galley(
+            fonts,
+            WysiwygGalleyInput {
+                text: raw,
+                lines: &layout.lines,
+                zoom: context.zoom,
+                pad_left_pt: context.spec.padding()[3],
+                pad_top_pt: context.spec.padding()[0],
+                valid_font_families: &context.valid_font_families,
+                job,
+            },
+        )
+    })
+}
+
+/// Clone a laid-out galley and blank its text visuals. Used for the one-frame fallback when egui
+/// has just mutated the string out of the WYSIWYG subset: the rich underlay still paints the
+/// pre-edit text, so the legacy glyphs must not duplicate it; the next frame switches paths.
+fn galley_without_text_visuals(
+    galley: std::sync::Arc<egui::Galley>,
+) -> std::sync::Arc<egui::Galley> {
+    let mut own = (*galley).clone();
+    for row in &mut own.rows {
+        row.visuals = Default::default();
+    }
+    own.mesh_bounds = egui::Rect::NOTHING;
+    own.num_vertices = 0;
+    own.num_indices = 0;
+    std::sync::Arc::new(own)
 }
 
 /// Map a character-index selection (egui cursor indices, in either order and possibly out of
@@ -13029,5 +13723,1068 @@ mod tests {
             ..TextStyle::default()
         };
         assert_eq!(inline_editor_font_scale(12.0, &zero), 1.0);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 5 WYSIWYG editor geometry (rich-layout-driven custom galley)
+    // -----------------------------------------------------------------------
+
+    fn wysiwyg_test_frame(
+        id: ElementId,
+        text: &str,
+        width: f32,
+        height: f32,
+        style: TextStyle,
+        padding: [f32; 4],
+    ) -> LayoutElement {
+        LayoutElement {
+            id,
+            name: "Text".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            text_wrap: Default::default(),
+            payload: ElementPayload::TextFrame {
+                text: text.to_string(),
+                style,
+                columns: 1,
+                column_gutter_pt: 0.0,
+                padding_pt: padding,
+                vertical_align: VerticalAlign::Top,
+                is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
+            },
+        }
+    }
+
+    fn wysiwyg_test_doc(
+        frames: Vec<LayoutElement>,
+        character_styles: Vec<DocumentCharacterStyle>,
+    ) -> PublisherDocument {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages = vec![DocumentPage::new(1, "Page 1".to_string())];
+        doc.character_styles = character_styles;
+        for frame in frames {
+            doc.pages[0].elements.insert(frame.id, frame);
+        }
+        doc
+    }
+
+    fn wysiwyg_test_rich_layout(
+        ctx: &egui::Context,
+        doc: &PublisherDocument,
+        frame_id: ElementId,
+        zoom: f32,
+    ) -> (StoryFrameLayout, FlowFrameSpec) {
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx,
+            valid_font_families: &families,
+            zoom,
+        };
+        let scope = crate::text_story::StoryScope::new(doc);
+        let spec = scope.flow_spec_for_frame(frame_id).expect("flow spec");
+        let layout = scope
+            .layout_frame(0, frame_id, &measurer)
+            .expect("rich layout");
+        (layout, spec)
+    }
+
+    /// Plan rows and the raw char index where each row starts (including its implicit newline).
+    fn wysiwyg_test_plans(text: &str, lines: &[RichLine]) -> (Vec<WysiwygRowPlan>, Vec<usize>) {
+        let plans = plan_wysiwyg_rows(text, lines).expect("row plan covers the raw text");
+        let mut starts = Vec::with_capacity(plans.len());
+        let mut offset = 0usize;
+        for plan in &plans {
+            starts.push(offset);
+            offset += plan.glyphs.len() + usize::from(plan.ends_with_newline);
+        }
+        assert_eq!(offset, text.chars().count());
+        (plans, starts)
+    }
+
+    fn plans_rebuild_text(plans: &[WysiwygRowPlan]) -> String {
+        let mut rebuilt = String::new();
+        for plan in plans {
+            for glyph in &plan.glyphs {
+                rebuilt.push(match glyph {
+                    WysiwygGlyphPlan::Span { ch, .. } | WysiwygGlyphPlan::Hidden { ch } => *ch,
+                });
+            }
+            if plan.ends_with_newline {
+                rebuilt.push('\n');
+            }
+        }
+        rebuilt
+    }
+
+    #[test]
+    fn wysiwyg_editor_eligibility_is_narrow_and_automatic() {
+        assert!(wysiwyg_text_eligible(
+            "Plain text\nwith newlines and a soft\u{AD}hyphen and spaces."
+        ));
+        assert!(!wysiwyg_text_eligible("Page {#page} of {#total}"));
+        assert!(!wysiwyg_text_eligible("Tab\there"));
+        assert!(!wysiwyg_text_eligible("Type your text content here..."));
+
+        let base_style = TextStyle {
+            font_size: 12.0,
+            ..TextStyle::default()
+        };
+        let frame =
+            || wysiwyg_test_frame(1, "Hello world", 200.0, 80.0, base_style.clone(), [4.0; 4]);
+        assert!(wysiwyg_editor_static_eligible(&frame(), 1, true));
+        assert!(
+            !wysiwyg_editor_static_eligible(&frame(), 1, false),
+            "plain frames must keep the legacy editor"
+        );
+        assert!(
+            !wysiwyg_editor_static_eligible(&frame(), 2, true),
+            "threaded stories must stay on the legacy editor"
+        );
+
+        // Rich-only features the row mapping covers remain eligible.
+        let mut supported = frame();
+        if let ElementPayload::TextFrame {
+            style,
+            runs,
+            hyphenate,
+            first_line_indent_pt,
+            ..
+        } = &mut supported.payload
+        {
+            style.align = HorizontalAlign::Center;
+            style.space_before_pt = 4.0;
+            style.space_after_pt = 6.0;
+            style.underline = true;
+            style.strikethrough = true;
+            style.shadow.enabled = true;
+            style.outline_width = 1.0;
+            *hyphenate = true;
+            *first_line_indent_pt = 12.0;
+            runs.push(TextStyleRun {
+                start: 0,
+                end: 5,
+                style_id: 3,
+            });
+        }
+        assert!(wysiwyg_editor_static_eligible(&supported, 1, true));
+        if let ElementPayload::TextFrame { style, .. } = &mut supported.payload {
+            style.align = HorizontalAlign::Right;
+        }
+        assert!(wysiwyg_editor_static_eligible(&supported, 1, true));
+
+        // Each unsupported frame feature falls back to the existing editor.
+        let assert_rejected = |label: &str, mutate: &dyn Fn(&mut LayoutElement)| {
+            let mut elem = frame();
+            mutate(&mut elem);
+            assert!(
+                !wysiwyg_editor_static_eligible(&elem, 1, true),
+                "{label} must fall back to the legacy editor"
+            );
+        };
+        assert_rejected("two columns", &|elem| {
+            if let ElementPayload::TextFrame { columns, .. } = &mut elem.payload {
+                *columns = 2;
+            }
+        });
+        assert_rejected("token text", &|elem| {
+            if let ElementPayload::TextFrame { text, .. } = &mut elem.payload {
+                *text = "Page {#page}".to_string();
+            }
+        });
+        assert_rejected("tab text", &|elem| {
+            if let ElementPayload::TextFrame { text, .. } = &mut elem.payload {
+                *text = "a\tb".to_string();
+            }
+        });
+        assert_rejected("placeholder hint", &|elem| {
+            if let ElementPayload::TextFrame { text, .. } = &mut elem.payload {
+                *text = "Add a heading".to_string();
+            }
+        });
+        assert_rejected("justified alignment", &|elem| {
+            if let ElementPayload::TextFrame { style, .. } = &mut elem.payload {
+                style.align = HorizontalAlign::Justified;
+            }
+        });
+        assert_rejected("rotated frame", &|elem| elem.rotation_deg = 15.0);
+        assert_rejected("fit-height auto-size", &|elem| {
+            if let ElementPayload::TextFrame { auto_size, .. } = &mut elem.payload {
+                *auto_size = crate::model::TextAutoSize::FitHeight;
+            }
+        });
+        assert_rejected("fit-both auto-size", &|elem| {
+            if let ElementPayload::TextFrame { auto_size, .. } = &mut elem.payload {
+                *auto_size = crate::model::TextAutoSize::FitBoth;
+            }
+        });
+        assert_rejected("auto-shrink", &|elem| {
+            if let ElementPayload::TextFrame { style, .. } = &mut elem.payload {
+                style.auto_shrink_to_fit = true;
+            }
+        });
+        assert_rejected("centered vertical alignment", &|elem| {
+            if let ElementPayload::TextFrame { vertical_align, .. } = &mut elem.payload {
+                *vertical_align = VerticalAlign::Center;
+            }
+        });
+        assert_rejected("bottom vertical alignment", &|elem| {
+            if let ElementPayload::TextFrame { vertical_align, .. } = &mut elem.payload {
+                *vertical_align = VerticalAlign::Bottom;
+            }
+        });
+        assert_rejected("artistic no-wrap", &|elem| {
+            if let ElementPayload::TextFrame { artistic, .. } = &mut elem.payload {
+                *artistic = true;
+            }
+        });
+        assert_rejected("incoming flow link", &|elem| {
+            if let ElementPayload::TextFrame { flow_prev, .. } = &mut elem.payload {
+                *flow_prev = Some(2);
+            }
+        });
+        assert_rejected("outgoing flow link", &|elem| {
+            if let ElementPayload::TextFrame { flow_next, .. } = &mut elem.payload {
+                *flow_next = Some(2);
+            }
+        });
+    }
+
+    #[test]
+    fn wysiwyg_row_plan_maps_every_raw_character_across_layout_features() {
+        let ctx = egui::Context::default();
+        // Bold styles without a registered "-Bold" family resolve to egui's Semibold family;
+        // register it like app startup so the bold run in this test can be laid out headlessly.
+        let mut fonts = egui::FontDefinitions::default();
+        if let Some(proportional) = fonts.families.get(&egui::FontFamily::Proportional).cloned() {
+            fonts
+                .families
+                .insert(egui::FontFamily::Name("SegoeSemibold".into()), proportional);
+        }
+        ctx.set_fonts(fonts);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                line_height_factor: 1.2,
+                ..TextStyle::default()
+            };
+
+            // Wrapped paragraphs with spacing, first-line indent, a character run and a soft
+            // hyphen (possibly used as a break).
+            let wrapped = "A paragraph with a soft\u{AD}hyphen and enough words to wrap across lines.\n\nSecond paragraph with its own trailing newline.\n";
+            let mut frame = wysiwyg_test_frame(
+                1,
+                wrapped,
+                150.0,
+                220.0,
+                TextStyle {
+                    space_before_pt: 5.0,
+                    space_after_pt: 7.0,
+                    ..base_style.clone()
+                },
+                [4.0, 5.0, 6.0, 7.0],
+            );
+            if let ElementPayload::TextFrame {
+                first_line_indent_pt,
+                runs,
+                ..
+            } = &mut frame.payload
+            {
+                *first_line_indent_pt = 9.0;
+                runs.push(TextStyleRun {
+                    start: 0,
+                    end: 11,
+                    style_id: 1,
+                });
+            }
+            let doc = wysiwyg_test_doc(
+                vec![frame],
+                vec![editor_character_style(
+                    1,
+                    CharacterStyleOverrides {
+                        bold: Some(true),
+                        font_size: Some(15.0),
+                        color: Some([200, 20, 20, 255]),
+                        ..CharacterStyleOverrides::default()
+                    },
+                )],
+            );
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            let (plans, _) = wysiwyg_test_plans(wrapped, &layout.lines);
+            assert_eq!(plans_rebuild_text(&plans), wrapped);
+            assert_eq!(plans.len(), layout.lines.len());
+            assert!(layout.lines.len() > 3);
+            // Paragraph spacing opens a vertical gap before the second paragraph.
+            assert!(layout
+                .lines
+                .windows(2)
+                .any(|pair| pair[1].y - (pair[0].y + pair[0].height) > 0.1));
+            // First-line indent applies to the first physical line of each paragraph.
+            assert!((layout.lines[0].x - spec.padding()[3] - 9.0).abs() < 0.01);
+            // The raw soft hyphen is represented (hidden), and the trailing newline produces a
+            // final non-newline row.
+            assert!(plans.iter().any(|plan| plan.glyphs.iter().any(|glyph| {
+                matches!(glyph, WysiwygGlyphPlan::Hidden { ch } if *ch == '\u{00AD}')
+            })));
+            assert!(plans.last().is_some_and(|plan| !plan.ends_with_newline));
+            assert!(wysiwyg_layout_supported(wrapped, &layout.lines, &spec));
+
+            // CRLF, empty paragraphs and a trailing empty paragraph: every raw newline is an
+            // implicit row newline except the final one (which opens the trailing empty row).
+            let crlf = "one\r\n\r\ntwo\n";
+            let frame = wysiwyg_test_frame(2, crlf, 120.0, 100.0, base_style.clone(), [2.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, _) = wysiwyg_test_rich_layout(ctx, &doc, 2, 1.0);
+            let (plans, _) = wysiwyg_test_plans(crlf, &layout.lines);
+            assert_eq!(plans_rebuild_text(&plans), crlf);
+            assert_eq!(plans.len(), 4);
+            assert_eq!(plans.iter().filter(|plan| plan.ends_with_newline).count(), 3);
+            assert!(plans.iter().any(|plan| plan.glyphs.iter().any(|glyph| {
+                matches!(glyph, WysiwygGlyphPlan::Hidden { ch } if *ch == '\r')
+            })));
+
+            // Completely empty text produces no rich lines, so the WYSIWYG path declines and the
+            // legacy editor keeps drawing its own caret row.
+            let frame = wysiwyg_test_frame(3, "", 120.0, 60.0, base_style.clone(), [2.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 3, 1.0);
+            assert!(layout.lines.is_empty());
+            assert_eq!(plan_wysiwyg_rows("", &layout.lines), Some(Vec::new()));
+            assert!(!wysiwyg_layout_supported("", &layout.lines, &spec));
+
+            // A layout produced for another string cannot be mapped (stale runs/layout protection).
+            let frame = wysiwyg_test_frame(
+                4,
+                "one two",
+                120.0,
+                80.0,
+                base_style.clone(),
+                [2.0; 4],
+            );
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, _) = wysiwyg_test_rich_layout(ctx, &doc, 4, 1.0);
+            assert!(plan_wysiwyg_rows("one two three", &layout.lines).is_none());
+            assert!(plan_wysiwyg_rows("one tw", &layout.lines).is_none());
+
+            // A wrap obstacle pushes lines sideways; the mapping stays lossless.
+            let obstacle_text = "word word word word word word word word word word word word word word word word word word";
+            let frame = wysiwyg_test_frame(
+                5,
+                obstacle_text,
+                240.0,
+                200.0,
+                TextStyle {
+                    align: HorizontalAlign::Center,
+                    ..base_style.clone()
+                },
+                [4.0; 4],
+            );
+            let mut obstacle = wysiwyg_test_frame(6, "", 60.0, 40.0, base_style.clone(), [0.0; 4]);
+            obstacle.x = 90.0;
+            obstacle.y = 20.0;
+            obstacle.text_wrap = crate::model::TextWrapSettings {
+                mode: crate::model::TextWrapMode::Square,
+                ..Default::default()
+            };
+            let doc = wysiwyg_test_doc(vec![frame, obstacle], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 5, 1.0);
+            assert!(!spec.wrap_obstacles.is_empty());
+            let (plans, _) = wysiwyg_test_plans(obstacle_text, &layout.lines);
+            assert_eq!(plans_rebuild_text(&plans), obstacle_text);
+            assert!(
+                wysiwyg_layout_supported(obstacle_text, &layout.lines, &spec),
+                "wrapped lines beside an obstacle stay inside the content box"
+            );
+        });
+    }
+
+    #[test]
+    fn wysiwyg_galley_rows_and_glyphs_match_the_rich_underlay_geometry() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let base_style = TextStyle {
+                    font_size: 13.0,
+                    line_height_factor: 1.25,
+                    ..TextStyle::default()
+                };
+                let text = "Centered text wraps into several lines with a soft\u{AD}hyphen and trailing words.";
+                let zoom = 1.5_f32;
+                let families: std::collections::HashSet<String> = std::collections::HashSet::new();
+                for align in [
+                    HorizontalAlign::Left,
+                    HorizontalAlign::Center,
+                    HorizontalAlign::Right,
+                ] {
+                    let mut frame = wysiwyg_test_frame(
+                        1,
+                        text,
+                        180.0,
+                        170.0,
+                        TextStyle {
+                            align,
+                            space_before_pt: 3.0,
+                            space_after_pt: 4.0,
+                            ..base_style.clone()
+                        },
+                        [6.0, 5.0, 4.0, 7.0],
+                    );
+                    if let ElementPayload::TextFrame {
+                        first_line_indent_pt,
+                        ..
+                    } = &mut frame.payload
+                    {
+                        *first_line_indent_pt = 10.0;
+                    }
+                    let doc = wysiwyg_test_doc(vec![frame], vec![]);
+                    let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, zoom);
+                    assert!(
+                        wysiwyg_layout_supported(text, &layout.lines, &spec),
+                        "alignment {align:?} should be supported"
+                    );
+                    let (plans, _) = wysiwyg_test_plans(text, &layout.lines);
+                    let job = wysiwyg_galley_job(text, &egui::FontId::proportional(12.0));
+                    let galley = ctx
+                        .fonts(|fonts| {
+                            build_wysiwyg_galley(
+                                fonts,
+                                WysiwygGalleyInput {
+                                    text,
+                                    lines: &layout.lines,
+                                    zoom,
+                                    pad_left_pt: spec.padding()[3],
+                                    pad_top_pt: spec.padding()[0],
+                                    valid_font_families: &families,
+                                    job,
+                                },
+                            )
+                        })
+                        .expect("wysiwyg galley");
+                    assert_eq!(galley.job.text, text);
+                    assert_eq!(galley.rows.len(), layout.lines.len());
+                    assert_eq!(galley.rows.len(), plans.len());
+                    assert_eq!(galley.rect.min, egui::pos2(0.0, 0.0));
+                    assert_eq!(galley.mesh_bounds, egui::Rect::NOTHING);
+                    assert_eq!(galley.num_vertices, 0);
+                    assert_eq!(galley.num_indices, 0);
+                    for ((row, line), plan) in
+                        galley.rows.iter().zip(&layout.lines).zip(&plans)
+                    {
+                        assert!(approx(
+                            row.rect.left(),
+                            (line.x - spec.padding()[3]) * zoom,
+                            0.01
+                        ));
+                        assert!(approx(
+                            row.rect.right(),
+                            (line.x + line.width - spec.padding()[3]) * zoom,
+                            0.01
+                        ));
+                        assert!(approx(
+                            row.rect.top(),
+                            (line.y - spec.padding()[0]) * zoom,
+                            0.01
+                        ));
+                        assert!(approx(
+                            row.rect.bottom(),
+                            (line.y + line.height - spec.padding()[0]) * zoom,
+                            0.01
+                        ));
+                        assert_eq!(row.ends_with_newline, plan.ends_with_newline);
+                        assert_eq!(row.glyphs.len(), plan.glyphs.len());
+                        // The hidden galley must never paint text over the rich underlay.
+                        assert!(row.visuals.mesh.vertices.is_empty());
+                        assert!(row.visuals.mesh.indices.is_empty());
+                        assert_eq!(row.visuals.mesh_bounds, egui::Rect::NOTHING);
+                        for (glyph, source) in row.glyphs.iter().zip(&plan.glyphs) {
+                            match source {
+                                WysiwygGlyphPlan::Span {
+                                    span_index,
+                                    char_index,
+                                    ch,
+                                } => {
+                                    assert_eq!(glyph.chr, *ch);
+                                    let span = &line.spans[*span_index];
+                                    let family = resolve_safe_font_family(
+                                        &families,
+                                        &span.style.font_family,
+                                        span.style.bold,
+                                        span.style.italic,
+                                    );
+                                    let font_id =
+                                        egui::FontId::new(span.style.font_size * zoom, family);
+                                    // The actual underlay painter's per-span galley.
+                                    let reference = build_text_line_galley(
+                                        ui.painter(),
+                                        &span.text,
+                                        &font_id,
+                                        rich_span_line_height_px(&span.style, zoom),
+                                        span.style.italic,
+                                        egui::Stroke::NONE,
+                                    );
+                                    let reference_glyph = &reference.rows[0].glyphs[*char_index];
+                                    assert!(approx(
+                                        glyph.pos.x,
+                                        (span.x - spec.padding()[3]) * zoom
+                                            + reference_glyph.pos.x,
+                                        0.01
+                                    ));
+                                    assert!(approx(
+                                        glyph.pos.y,
+                                        (line.y - spec.padding()[0]) * zoom
+                                            + reference_glyph.pos.y,
+                                        0.01
+                                    ));
+                                }
+                                WysiwygGlyphPlan::Hidden { ch } => {
+                                    assert_eq!(glyph.chr, *ch);
+                                    assert_eq!(glyph.size.x, 0.0);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn wysiwyg_galley_cursor_and_click_mapping_follow_wrapped_rows_and_newlines() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nsecond paragraph after a newline with many more words to wrap";
+            let base_style = TextStyle {
+                font_size: 12.0,
+                ..TextStyle::default()
+            };
+            let frame = wysiwyg_test_frame(1, text, 60.0, 320.0, base_style, [2.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert!(wysiwyg_layout_supported(text, &layout.lines, &spec));
+            let (plans, starts) = wysiwyg_test_plans(text, &layout.lines);
+            let galley = {
+                let families = std::collections::HashSet::new();
+                let job = wysiwyg_galley_job(text, &egui::FontId::proportional(12.0));
+                ctx.fonts(|fonts| {
+                    build_wysiwyg_galley(
+                        fonts,
+                        WysiwygGalleyInput {
+                            text,
+                            lines: &layout.lines,
+                            zoom: 1.0,
+                            pad_left_pt: spec.padding()[3],
+                            pad_top_pt: spec.padding()[0],
+                            valid_font_families: &families,
+                            job,
+                        },
+                    )
+                })
+                .expect("wysiwyg galley")
+            };
+            assert!(galley.rows.len() >= 2);
+            let char_count = text.chars().count();
+
+            // Every row starts at the raw index of its first glyph and ends at its glyph count.
+            for (row_index, (row, plan)) in galley.rows.iter().zip(&plans).enumerate() {
+                let start = starts[row_index];
+                let cursor = galley.from_ccursor(egui::text::CCursor {
+                    index: start,
+                    prefer_next_row: true,
+                });
+                assert_eq!(cursor.rcursor.row, row_index);
+                assert_eq!(cursor.rcursor.column, 0);
+                let pos = galley.pos_from_cursor(&cursor);
+                assert!(approx(pos.min.y, row.rect.top(), 0.01));
+
+                let end_index = start + plan.glyphs.len();
+                let end_cursor = galley.from_ccursor(egui::text::CCursor {
+                    index: end_index,
+                    prefer_next_row: false,
+                });
+                assert_eq!(end_cursor.rcursor.row, row_index);
+                assert_eq!(end_cursor.rcursor.column, plan.glyphs.len());
+                let end_pos = galley.pos_from_cursor(&end_cursor);
+                assert!(approx(end_pos.center().x, row.rect.right(), 0.01));
+
+                // A click inside the row resolves into that row's raw range.
+                let click = galley.cursor_from_pos(row.rect.center().to_vec2());
+                assert_eq!(click.rcursor.row, row_index);
+                assert!(click.ccursor.index >= start && click.ccursor.index <= end_index);
+            }
+            // Clicks above/below all text clamp to the story start/end.
+            let first = &galley.rows[0];
+            assert_eq!(
+                galley
+                    .cursor_from_pos(egui::vec2(0.0, first.rect.top() - 5.0))
+                    .ccursor
+                    .index,
+                0
+            );
+            let last = galley.rows.last().unwrap();
+            assert_eq!(
+                galley
+                    .cursor_from_pos(egui::vec2(0.0, last.rect.bottom() + 10.0))
+                    .ccursor
+                    .index,
+                char_count
+            );
+            assert_eq!(galley.end().ccursor.index, char_count);
+
+            // Dropped whitespace at a wrap boundary is a hidden trailing glyph of the previous
+            // row: the caret before it sits at that row's right edge, and the caret after it
+            // resolves to the next row (prefer_next_row) or the row end (prefer_previous_row).
+            let wrap_rows: Vec<usize> = (0..plans.len() - 1)
+                .filter(|&i| {
+                    !plans[i].ends_with_newline
+                        && matches!(
+                            plans[i].glyphs.last(),
+                            Some(WysiwygGlyphPlan::Hidden { ch }) if ch.is_whitespace()
+                        )
+                })
+                .collect();
+            assert!(
+                !wrap_rows.is_empty(),
+                "narrow frame should wrap at dropped whitespace"
+            );
+            for i in wrap_rows {
+                let row = &galley.rows[i];
+                let before = starts[i] + row.glyphs.len() - 1;
+                let after = before + 1;
+                let cursor_before = galley.from_ccursor(egui::text::CCursor {
+                    index: before,
+                    prefer_next_row: true,
+                });
+                assert_eq!(cursor_before.rcursor.row, i);
+                assert_eq!(cursor_before.rcursor.column, row.glyphs.len() - 1);
+                let pos = galley.pos_from_cursor(&cursor_before);
+                assert!(approx(pos.center().x, row.rect.right(), 0.01));
+                let cursor_after_next = galley.from_ccursor(egui::text::CCursor {
+                    index: after,
+                    prefer_next_row: true,
+                });
+                assert_eq!(cursor_after_next.rcursor.row, i + 1);
+                assert_eq!(cursor_after_next.rcursor.column, 0);
+                let cursor_after_end = galley.from_ccursor(egui::text::CCursor {
+                    index: after,
+                    prefer_next_row: false,
+                });
+                assert_eq!(cursor_after_end.rcursor.row, i);
+                assert_eq!(cursor_after_end.rcursor.column, row.glyphs.len());
+            }
+
+            // A hard newline ends a row and opens the next; the newline itself consumes one raw
+            // char between the row end and the next row start.
+            let newline_rows: Vec<usize> = (0..plans.len())
+                .filter(|&i| plans[i].ends_with_newline)
+                .collect();
+            assert!(!newline_rows.is_empty());
+            for i in newline_rows {
+                let row = &galley.rows[i];
+                let newline = starts[i] + row.glyphs.len();
+                assert_eq!(text.chars().nth(newline), Some('\n'));
+                let before_newline = galley.from_ccursor(egui::text::CCursor {
+                    index: newline,
+                    prefer_next_row: true,
+                });
+                assert_eq!(before_newline.rcursor.row, i);
+                assert_eq!(before_newline.rcursor.column, row.glyphs.len());
+                let after_newline = galley.from_ccursor(egui::text::CCursor {
+                    index: newline + 1,
+                    prefer_next_row: true,
+                });
+                assert_eq!(after_newline.rcursor.row, i + 1);
+                assert_eq!(after_newline.rcursor.column, 0);
+            }
+        });
+    }
+
+    #[test]
+    fn wysiwyg_hidden_soft_hyphens_and_inserted_hyphens_sit_on_caret_boundaries() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                ..TextStyle::default()
+            };
+            let families: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+            // An unused soft hyphen inside a line: hidden, positioned at the next visible glyph so
+            // both sides of it map to the same caret boundary.
+            let text = "hy\u{AD}phen";
+            let frame = wysiwyg_test_frame(1, text, 200.0, 80.0, base_style.clone(), [2.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            let (plans, starts) = wysiwyg_test_plans(text, &layout.lines);
+            let plan = &plans[0];
+            let hidden_index = plan
+                .glyphs
+                .iter()
+                .position(
+                    |glyph| matches!(glyph, WysiwygGlyphPlan::Hidden { ch } if *ch == '\u{00AD}'),
+                )
+                .expect("soft hyphen is a hidden glyph");
+            assert!(matches!(
+                plan.glyphs[hidden_index + 1],
+                WysiwygGlyphPlan::Span { .. }
+            ));
+            let job = wysiwyg_galley_job(text, &egui::FontId::proportional(12.0));
+            let galley = ctx
+                .fonts(|fonts| {
+                    build_wysiwyg_galley(
+                        fonts,
+                        WysiwygGalleyInput {
+                            text,
+                            lines: &layout.lines,
+                            zoom: 1.0,
+                            pad_left_pt: spec.padding()[3],
+                            pad_top_pt: spec.padding()[0],
+                            valid_font_families: &families,
+                            job,
+                        },
+                    )
+                })
+                .expect("wysiwyg galley");
+            let row = &galley.rows[0];
+            assert_eq!(row.glyphs.len(), plan.glyphs.len());
+            assert!(approx(
+                row.glyphs[hidden_index].pos.x,
+                row.glyphs[hidden_index + 1].pos.x,
+                0.01
+            ));
+            let raw_index = starts[0] + hidden_index;
+            let before_sh = galley.pos_from_ccursor(egui::text::CCursor {
+                index: raw_index,
+                prefer_next_row: false,
+            });
+            let after_sh = galley.pos_from_ccursor(egui::text::CCursor {
+                index: raw_index + 1,
+                prefer_next_row: false,
+            });
+            assert!(approx(before_sh.center().x, after_sh.center().x, 0.01));
+            assert_eq!(row.visuals.mesh.vertices.len(), 0);
+
+            // Dictionary hyphenation: the inserted hyphen is painted by the underlay only. The raw
+            // text has no '-' and the hidden galley has no glyph for it, yet the row's right edge
+            // (end-of-row caret) includes the hyphen advance.
+            let word = "extraordinary";
+            let word_width = ctx.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        word.to_owned(),
+                        egui::FontId::new(12.0, egui::FontFamily::Proportional),
+                        egui::Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x
+            });
+            let frame_width = word_width * 0.65 + 4.0;
+            let mut frame =
+                wysiwyg_test_frame(2, word, frame_width, 120.0, base_style.clone(), [2.0; 4]);
+            if let ElementPayload::TextFrame { hyphenate, .. } = &mut frame.payload {
+                *hyphenate = true;
+            }
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 2, 1.0);
+            assert!(
+                layout.lines.len() >= 2,
+                "word should hyphenate across lines"
+            );
+            let first_rendered: String = layout.lines[0]
+                .spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect();
+            assert!(
+                first_rendered.ends_with('-'),
+                "expected an inserted hyphen, got {first_rendered:?}"
+            );
+            let (plans, starts) = wysiwyg_test_plans(word, &layout.lines);
+            let raw_visible = plans[0]
+                .glyphs
+                .iter()
+                .filter(|glyph| matches!(glyph, WysiwygGlyphPlan::Span { .. }))
+                .count();
+            let rendered_chars = first_rendered.chars().count();
+            assert_eq!(rendered_chars, raw_visible + 1, "one synthetic hyphen");
+            let job = wysiwyg_galley_job(word, &egui::FontId::proportional(12.0));
+            let galley = ctx
+                .fonts(|fonts| {
+                    build_wysiwyg_galley(
+                        fonts,
+                        WysiwygGalleyInput {
+                            text: word,
+                            lines: &layout.lines,
+                            zoom: 1.0,
+                            pad_left_pt: spec.padding()[3],
+                            pad_top_pt: spec.padding()[0],
+                            valid_font_families: &families,
+                            job,
+                        },
+                    )
+                })
+                .expect("wysiwyg galley");
+            assert!(galley
+                .rows
+                .iter()
+                .all(|row| { row.glyphs.iter().all(|glyph| glyph.chr != '-') }));
+            let row0 = &galley.rows[0];
+            let last_visible = row0.glyphs.last().expect("row has glyphs");
+            assert!(
+                row0.rect.right() - (last_visible.pos.x + last_visible.size.x) > 0.1,
+                "row right edge must include the inserted hyphen advance"
+            );
+            let break_index = starts[1];
+            let end_of_row = galley.pos_from_ccursor(egui::text::CCursor {
+                index: break_index,
+                prefer_next_row: false,
+            });
+            assert!(approx(end_of_row.center().x, row0.rect.right(), 0.01));
+        });
+    }
+
+    #[test]
+    fn wysiwyg_layout_validation_rejects_padding_hanging_and_overflow() {
+        let spec = FlowFrameSpec {
+            width: 100.0,
+            height: 50.0,
+            padding_pt: [5.0, 5.0, 5.0, 10.0],
+            columns: 1,
+            ..FlowFrameSpec::default()
+        };
+        let line = |x: f32, y: f32, width: f32, height: f32| RichLine {
+            spans: Vec::new(),
+            x,
+            y,
+            width,
+            height,
+            column: 0,
+            is_last_in_paragraph: true,
+            source_start: 0,
+            source_end: 0,
+            source_resume: 0,
+        };
+        // Content box is x=10..95, y=5..45.
+        assert!(wysiwyg_row_geometry_supported(
+            &[line(10.0, 5.0, 85.0, 12.0)],
+            &spec
+        ));
+        assert!(!wysiwyg_row_geometry_supported(
+            &[line(9.0, 5.0, 80.0, 12.0)],
+            &spec
+        ));
+        assert!(!wysiwyg_row_geometry_supported(
+            &[line(10.0, 5.0, 86.0, 12.0)],
+            &spec
+        ));
+        assert!(!wysiwyg_row_geometry_supported(
+            &[line(10.0, 5.0, 80.0, 41.0)],
+            &spec
+        ));
+        assert!(!wysiwyg_row_geometry_supported(
+            &[line(10.0, 4.0, 80.0, 12.0)],
+            &spec
+        ));
+        assert!(!wysiwyg_row_geometry_supported(&[], &spec));
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                ..TextStyle::default()
+            };
+
+            // Fits: a normal frame.
+            let frame = wysiwyg_test_frame(1, "short", 120.0, 80.0, base_style.clone(), [4.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+            assert!(wysiwyg_layout_supported("short", &layout.lines, &spec));
+            // Ineligible text is rejected even when its layout is otherwise mappable.
+            assert!(!wysiwyg_layout_supported("short\t", &layout.lines, &spec));
+            assert!(!wysiwyg_layout_supported("{#page}", &layout.lines, &spec));
+
+            // Vertical overflow: lines extend below the content box.
+            let long = "word ".repeat(60);
+            let frame = wysiwyg_test_frame(2, &long, 80.0, 40.0, base_style.clone(), [4.0; 4]);
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 2, 1.0);
+            assert!(layout.lines.last().is_some_and(
+                |line| line.y + line.height > spec.padding()[0] + spec.content_height()
+            ));
+            assert!(!wysiwyg_layout_supported(&long, &layout.lines, &spec));
+
+            // A hanging first line reaches into the left padding: the content-origin mapping
+            // cannot represent it, so the editor falls back.
+            let hanging = "wrapped words with a hanging first line and more words";
+            let mut frame = wysiwyg_test_frame(
+                3,
+                hanging,
+                100.0,
+                160.0,
+                base_style.clone(),
+                [4.0, 4.0, 4.0, 10.0],
+            );
+            if let ElementPayload::TextFrame {
+                first_line_indent_pt,
+                ..
+            } = &mut frame.payload
+            {
+                *first_line_indent_pt = -10.0;
+            }
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 3, 1.0);
+            assert!(layout.lines[0].x < spec.padding()[3]);
+            assert!(!wysiwyg_layout_supported(hanging, &layout.lines, &spec));
+
+            // A positive first-line indent stays inside the content box and is supported.
+            let indented = "wrapped words with an indented first line and more words";
+            let mut frame =
+                wysiwyg_test_frame(4, indented, 150.0, 160.0, base_style.clone(), [4.0; 4]);
+            if let ElementPayload::TextFrame {
+                first_line_indent_pt,
+                ..
+            } = &mut frame.payload
+            {
+                *first_line_indent_pt = 12.0;
+            }
+            let doc = wysiwyg_test_doc(vec![frame], vec![]);
+            let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 4, 1.0);
+            assert!(approx(layout.lines[0].x, spec.padding()[3] + 12.0, 0.01));
+            assert!(wysiwyg_layout_supported(indented, &layout.lines, &spec));
+        });
+    }
+
+    #[test]
+    fn wysiwyg_master_page_token_free_frame_uses_the_committed_rich_spec() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let base_style = TextStyle {
+                font_size: 12.0,
+                ..TextStyle::default()
+            };
+            let text = "Master heading text that wraps onto a second line";
+            let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+            doc.pages = vec![DocumentPage::new(1, "Page 1".to_string())];
+            doc.master_page = DocumentPage::new(1, "Master".to_string());
+            let mut frame = wysiwyg_test_frame(1, text, 130.0, 90.0, base_style, [3.0; 4]);
+            if let ElementPayload::TextFrame {
+                first_line_indent_pt,
+                ..
+            } = &mut frame.payload
+            {
+                *first_line_indent_pt = 6.0;
+            }
+            doc.master_page.elements.insert(1, frame);
+            let families = std::collections::HashSet::new();
+            let measurer = EguiRichTextMeasurer {
+                ctx,
+                valid_font_families: &families,
+                zoom: 1.0,
+            };
+            let scope = crate::text_story::StoryScope::new(&doc);
+            let spec = scope
+                .flow_spec_for_frame(1)
+                .expect("master frame flow spec");
+            assert_eq!(spec.width, 130.0);
+            assert_eq!(spec.first_line_indent_pt, 6.0);
+            let layout = scope
+                .layout_frame(0, 1, &measurer)
+                .expect("master frame rich layout");
+            assert!(wysiwyg_editor_static_eligible(
+                scope.element(1).unwrap(),
+                1,
+                true
+            ));
+            assert!(wysiwyg_layout_supported(text, &layout.lines, &spec));
+            assert!(scope.flow_spec_for_frame(999).is_none());
+        });
+    }
+
+    #[test]
+    fn wysiwyg_galley_integrates_with_text_edit_cursor_seeding() {
+        let ctx = egui::Context::default();
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nsecond paragraph after a newline with words";
+        let base_style = TextStyle {
+            font_size: 12.0,
+            ..TextStyle::default()
+        };
+        let frame = wysiwyg_test_frame(1, text, 100.0, 320.0, base_style.clone(), [2.0; 4]);
+        let doc = wysiwyg_test_doc(vec![frame], vec![]);
+        let (lines, spec) = {
+            let mut lines: Vec<RichLine> = Vec::new();
+            let mut spec_out: Option<FlowFrameSpec> = None;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                let (layout, spec) = wysiwyg_test_rich_layout(ctx, &doc, 1, 1.0);
+                lines = layout.lines.clone();
+                spec_out = Some(spec);
+            });
+            (lines, spec_out.expect("flow spec"))
+        };
+        assert!(wysiwyg_layout_supported(text, &lines, &spec));
+        let (plans, starts) = wysiwyg_test_plans(text, &lines);
+        let target_row = 1usize;
+        let context = WysiwygEditorContext {
+            spec: spec.clone(),
+            base_style: base_style.clone(),
+            runs: Vec::new(),
+            character_styles: Vec::new(),
+            valid_font_families: std::collections::HashSet::new(),
+            zoom: 1.0,
+            run_indexed_text: text.to_string(),
+            legacy_context: inline_editor_test_context(base_style, Vec::new(), Vec::new(), &[]),
+        };
+        let editor_id = egui::Id::new("wysiwyg_editor_integration_test");
+        let mut edit_text = text.to_string();
+        let mut observed_row = None;
+        let mut observed_galley_rows = 0usize;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            // Seed the persisted caret at the first raw character of the second visual row; the
+            // TextEdit must resolve it through the custom galley's row mapping.
+            let mut state = egui::widgets::text_edit::TextEditState::default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor {
+                    index: starts[target_row],
+                    prefer_next_row: true,
+                })));
+            state.store(ctx, editor_id);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.memory_mut(|mem| mem.request_focus(editor_id));
+                let mut layouter = |ui: &egui::Ui, string: &str, _wrap_width: f32| {
+                    build_wysiwyg_editor_galley(ui, string, &context)
+                        .expect("live string maps onto the rich layout")
+                };
+                let output = egui::TextEdit::multiline(&mut edit_text)
+                    .id(editor_id)
+                    .layouter(&mut layouter)
+                    .horizontal_align(egui::Align::LEFT)
+                    .margin(egui::Vec2::ZERO)
+                    .frame(false)
+                    .desired_width(spec.content_width())
+                    .show(ui);
+                observed_galley_rows = output.galley.rows.len();
+                observed_row = output.cursor_range.map(|range| range.primary.rcursor.row);
+                assert_eq!(output.galley.job.text, text);
+            });
+        });
+        assert_eq!(observed_galley_rows, plans.len());
+        assert_eq!(
+            observed_row,
+            Some(target_row),
+            "TextEdit must resolve a seeded raw caret through the custom row mapping"
+        );
     }
 }

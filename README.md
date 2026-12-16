@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.25.0
+# Oxide Studio Publisher Pro 1.26.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -70,7 +70,12 @@ Enter-based next-style inside one frame remain future work. Version 1.25 adds a 
 **Facing Pages** view in the main canvas: the active page and its facing page are shown side by
 side at one scale, the active page stays editable, and clicking the facing preview activates that
 page in place. Fit commands fit both pages while the view is on. Cross-page object editing and
-editable shared spread objects remain future work. Version 1.5 "Productivity"
+editable shared spread objects remain future work. Version 1.26 begins **WYSIWYG inline editing**:
+for standalone single-column top-aligned fixed text frames without tokens, tabs, justification or
+auto-fit, the editor paints the committed rich layout (hyphenation, wrap obstacles, first-line
+indent, paragraph spacing, character runs, alignment, shadow/outline) and its caret/selection/click
+geometry follows the same line breaks via a custom egui galley; other frames keep the legacy editor.
+Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -143,9 +148,22 @@ and the HIG/Fluent rationale.
     same resolved base + inline character runs as the committed text, so bold/italic/underline/
     strike, font family/size and color show per run while typing. The text string and byte/char
     indices are untouched; runs are rendered only when their sections contiguously tile the raw
-    story, otherwise the editor safely falls back to the base style. Paragraph wrap/hyphenation,
-    wrap-obstacle/column layout and first-line indent remain legacy while editing (reported
-    residual); token expansion never applies raw run offsets to expanded preview text.
+    story, otherwise the editor safely falls back to the base style. Token expansion never applies
+    raw run offsets to expanded preview text.
+  - **WYSIWYG inline layout (v1.26 first increment)**: for eligible **standalone** TextFrame stories
+    (one frame, no flow links) that are single-column, top-aligned, Fixed size, unrotated,
+    non-artistic, not justified, auto-shrink off, and contain no `{#tokens`, tabs or placeholder
+    hints, the editor paints the committed rich layout as an underlay. Hyphenation, soft hyphens
+    (including used breaks), wrap obstacles, first-line/hanging indent (when it stays in the content
+    box), paragraph spacing, left/center/right alignment, character runs, per-span shadow/outline/
+    underline/strike and CRLF/empty paragraphs all preview exactly as committed. A custom egui
+    galley maps one hidden row per rich visual line and one glyph per raw character, so TextEdit's
+    caret, selection, click/drag, Home/End, Up/Down, IME and undo geometry follows the rich line
+    breaks and x/advance positions; the underlay is repainted before TextEdit so its cursor and
+    selection stay visible. Empty text, overflow/negative-indent content, checked rows outside the
+    content box, threaded/rotated/multi-column/justified/auto-size/auto-shrink/token/tab frames
+    and the master/legacy paths fall back to the previous egui editor. The underlay may lag a
+    mutation by one repaint while TextEdit's galley follows the live string.
   - **Undo stays clean while browsing text**: clicking text only captures a pending undo base;
     it is pushed on the first real mutation (typing or placeholder clearing), so clicking through
     unedited frames does not fill the undo history. Creating a text frame pushes one snapshot for
@@ -388,7 +406,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 611 unit tests at the time of writing
+cargo test                              # 620 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -503,7 +521,9 @@ configured. Without a certificate the artifacts are unsigned.
 
 ## Known limitations
 
-- **Shared layout, not pixel-identical WYSIWYG.** Canvas, preflight and both PDF exporters share
+- **Shared layout, now partially WYSIWYG in the editor.** The inline editor uses the committed rich
+  line breaks and geometry for the v1.26 eligible subset (see above), but the other frames still
+  use egui wrapping and the legacy editor; exports remain non-pixel-identical. Canvas, preflight and both PDF exporters share
   the rich/threaded story engine for frames with character runs, hyphenation or flow links, and
   the legacy `text_layout` core for plain single frames. Each backend uses different font metrics
   (egui, approx, GDI+, base-14), so line breaks and fitted sizes can differ near boundaries. Raster
@@ -551,20 +571,22 @@ configured. Without a certificate the artifacts are unsigned.
   - **Frame-following inline editing** maps the caret's raw story byte offset to the linked frame
     that holds it and anchors the editor there; at end-of-story the editor follows the last frame
     that contains text, so typing crosses into the next frame as soon as the prior one is full.
-    Stories containing `{#token}` placeholders stay anchored in the head frame because rich-layout
-    offsets are into expanded text. The editor now previews character-run styling (font/size/color/
-    weight/italic/underline/strike) but still uses egui's plain wrapping with a single line height:
-    hyphenation, wrap obstacles, columns and first-line/hanging indents are not previewed, so when
-    the committed rich layout breaks differently the overlay can briefly show the boundary line
-    twice while editing; the committed layout is exact. Run styling falls back to the base style
-    for the one layout pass in which the string mutates and for token-expanded text; auto-fit
-    editor geometry still derives from the base-only preview. For a cross-page story, clicking or
+    Stories containing `{#token}` placeholders stay anchored in the head frame because
+    rich-layout offsets are into expanded text. Standalone eligible frames now use the v1.26
+    WYSIWYG rich underlay/custom galley; threaded stories, columns != 1, justified/auto-size/
+    auto-shrink/centered-or-bottom-aligned/rotated/empty/token/tab frames still use egui's plain
+    wrapping with one line height. In those fallback cases hyphenation, wrap obstacles, columns
+    and first-line/hanging indents are not previewed, so the overlay can briefly show a boundary
+    line twice; the committed layout is exact. Run styling falls back to the base style for the
+    one layout pass in which the string mutates and for token-expanded text; auto-fit editor
+    geometry still derives from the base-only fallback preview. For a cross-page story, clicking or
     F2-editing a later-page continuation switches to and edits the story head's page; typing at the
     end still spills into continuations but the view does not automatically follow across pages.
   - **Direct text editing** is a click-to-edit gesture: the caret offset is mapped from the
-    committed rich layout, but the inline editor still wraps with egui text and fixed line height.
-    Character runs are previewed, yet on styled or unequal-width stories the caret may sit near—not
-    pixel-identically on—the clicked glyph while editing; the committed layout is exact. Rotated text frames open an upright edit
+    committed rich layout. For the v1.26 eligible WYSIWYG subset the editor's caret sits on the
+    clicked rich-layout glyph; fallback frames still wrap with egui text and fixed line height, so
+    on styled or unequal-width fallback stories the caret may sit near—not pixel-identically on—the
+    clicked glyph while editing. The committed layout is exact. Rotated text frames open an upright edit
     card; multi-column frames still use a single-column editor overlay (a click in column 2 can
     seed a caret that is clipped in the overlay); a click in the empty/rotated continuation of a
     thread falls back to the last frame with lines or the story head. Grouped frames select the
@@ -752,14 +774,18 @@ configured. Without a certificate the artifacts are unsigned.
       Usage counts include linked frames on pages/master; the manager does not rewrite frames that
       were detached or carry direct overrides. Changing a style uses the existing resolved
       `TextStyle`; all other style fields and runs are preserved.
-    - **Inline editor run preview** covers character-level family/size/color/bold/italic/underline/
-      strike only. The editor still uses egui wrapping with a fixed line height: hyphenation, wrap
-      obstacles, columns, no-wrap/artistic and first-line/hanging indents are not previewed; token
-      stories keep raw anchors and never map runs onto expanded text. On the mutation layout pass
-      and while sections don't tile the string, styling falls back to the base style. Auto-fit
-      geometry still comes from the base-only preview, so fitted sizes can differ slightly from
-      committed layout; editor shadow/outline measure galleys omit synthetic italic/underline/
-      strike (visible overlay renders them per run). No custom editor/cursor rewrite was attempted.
+    - **Inline editor limits (v1.14 → v1.26 first WYSIWYG increment)**: the v1.26 rich-underlay/
+      custom-galley path covers only standalone, single-frame, single-column, top-aligned, Fixed,
+      unrotated, non-token, non-tab, non-justified, non-auto-shrink/non-artistic frames whose
+      non-empty lines fit the content box; there editing text/caret/selection follows rich layout
+      (hyphenation, wrap obstacles, first-line/hanging indent, paragraph spacing, runs, alignment,
+      shadow/outline). Other frames keep egui wrapping and a fixed line height, so hyphenation, wrap
+      obstacles, columns, no-wrap/artistic, auto-fit and first-line/hanging indents are not
+      previewed there; token stories keep raw anchors. The WYSIWYG underlay lags one mutation by one
+      repaint; an empty story falls back; a per-string fallback inside the layouter hides text for
+      that pass; formatting marks aren't painted while editing. On fallback/mutation passes styling
+      can drop to base. Visible editor shadow/outline on the fallback path still uses the previous
+      measure galleys (committed rendering is exact).
   - **v1.15 based-on inheritance limits**:
     - Inheritance is paragraph-style-only and uses a bool mask per field (`shadow` atomic); there
       is no per-field "reset to parent" button (setting a field equal to the parent clears its
@@ -908,7 +934,25 @@ configured. Without a certificate the artifacts are unsigned.
       on return), and content overflow from active-page elements can paint above the facing preview.
       Preview textures use the shared 96-DPI rasterizer/hash invalidation and one-page cache; not
       persisted in `.oxpub`; app-level event/drawing/cache behavior is live-verified only.
-  - **Still external/backlog after v1.25:** true per-paragraph styles/Enter-based next-style,
+  - **v1.26 WYSIWYG editor limits**:
+    - The committed-layout editor path is automatic **only** for standalone single-frame stories
+      that are single-column, top-aligned, Fixed, unrotated, non-artistic, not justified, have
+      auto-shrink off, have no `{#tokens`, tabs or placeholder hints, and whose non-empty lines all
+      fit inside the content box (no vertical/horizontal overflow or hanging indent entering
+      padding). Empty text and threaded/multi-column/justified/auto-size/auto-shrink/center-or-
+      bottom/rotated/token/tab/master-or-legacy-laid-out frames fall back to the previous egui
+      editor. Per-string fallback inside the layouter hides its text for that pass; the rich
+      underlay can lag a text mutation by one repaint; formatting marks aren't painted while
+      editing. Glyph rows map every raw character, with zero-advance hidden glyphs for dropped
+      whitespace/soft hyphens/CR and no glyph for synthetic hyphens; hidden row visuals are empty.
+      The custom galley targets egui 0.27 internals and uses no new dependencies; app-level
+      click/drag/Home/End/Up/Down/IME/clipboard/undo behavior is covered by pure galley/cursor tests
+      and live typing/backspace/Enter only—not every interaction was live-verified. Rich underlay
+      draws committed shadow/outline; fallback shadow/outline measure remains legacy. The editor
+      still uses egui TextEdit for mutation/cursor/selection/IME/undo.
+  - **Still external/backlog after v1.26:** remaining WYSIWYG fallback coverage (threaded frames,
+    multi-column, justified, tokens, tabs, empty/overflow, center/bottom alignment, auto-fit),
+    true per-paragraph styles/Enter-based next-style,
     keep-with-next/together, widow/orphan control, custom tab stops, table/cell/object styles,
     continuous table
     reflow/merge, true/editable spread objects and simultaneous cross-page editing, automatic page
