@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.33.0
+# Oxide Studio Publisher Pro 1.34.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -96,7 +96,10 @@ use the committed rich engine's tab advance; typing Tab inserts one literal tab 
 editor). Version 1.33 adds a **vertical overflow scroll viewport** for standalone single-column
 WYSIWYG frames: the editor remains clipped to the content box, scrolls internally with the wheel or
 caret movement, and keeps caret/click/selection geometry aligned without changing frame geometry.
-Version 1.5 "Productivity"
+Version 1.34 extends that viewport to **right-side horizontal overflow** for wide left-aligned
+lines (including artistic/no-wrap and FitHeight wide lines): horizontal/Shift+wheel or caret moves
+scroll the text within the frame, click/selection/typing stay aligned, and frame geometry is
+unchanged. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -171,7 +174,7 @@ and the HIG/Fluent rationale.
     indices are untouched; runs are rendered only when their sections contiguously tile the raw
     story, otherwise the editor safely falls back to the base style. Token expansion never applies
     raw run offsets to expanded preview text.
-  - **WYSIWYG inline layout (v1.26–v1.33 increments)**: for eligible **standalone** and **threaded**
+  - **WYSIWYG inline layout (v1.26–v1.34 increments)**: for eligible **standalone** and **threaded**
     TextFrame stories that are unrotated and contain no `{#tokens` or placeholder hints, the editor
     paints the committed rich layout as an underlay. Literal tabs are supported: each raw tab maps
     to exactly one hidden glyph using the committed engine's tab advance (the same 4× space epaint
@@ -188,7 +191,8 @@ and the HIG/Fluent rationale.
     (when it stays in the content box), paragraph spacing, left/center/right/**justified**
     alignment, Top/Center/Bottom vertical alignment, character runs, per-span shadow/outline/
     underline/strike, styled **auto-shrink-to-fit**, **auto-size FitHeight/FitBoth**, **artistic
-    no-wrap** when lines fit, and CRLF/empty paragraphs all preview as committed. **Empty frames**
+    no-wrap** (including wide left-aligned lines via the horizontal viewport), and CRLF/empty
+    paragraphs all preview as committed. **Empty frames**
     get a synthetic caret row at the correct content x/y (Left/Center/Right, Top/Center/Bottom,
     padding/positive indent); blank underlay and typing work through the same path. A custom egui
     galley maps one hidden row per rich visual line and one glyph per raw character, so TextEdit's
@@ -197,14 +201,17 @@ and the HIG/Fluent rationale.
     span width, and the underlay is repainted before TextEdit so cursor/selection stay visible.
     For FitHeight/FitBoth, the layouter re-fits the live string with the same natural-size helper as
     the committed auto-size pass so mapped rows use the geometry the next pass will store.
-    **Vertical overflow** in standalone single-column WYSIWYG frames is supported through an
-    internal vertical scroll viewport clipped exactly to the content box: wheel scrolling scrolls
-    the text (not the page), caret movement/typing follows the overflow tail, clicks/selections map
-    to the scrolled rich geometry, scrollbars stay hidden, text is never drawn outside the frame,
-    and frame geometry is unchanged. Multi-column/threaded vertical overflow and all horizontal
-    overflow, negative-indent content, rotated/token frames, empty frames with obstacles/unusable
-    width, and layouts still failing mapping/after-fit checks fall back to the previous egui editor.
-    The underlay may lag a mutation by one repaint while TextEdit's galley follows the live string.
+    **Vertical and right-side horizontal overflow** in standalone single-column WYSIWYG frames are
+    supported through an internal two-axis scroll viewport clipped exactly to the content box.
+    Unshifted wheel scrolls y; a horizontal wheel/trackpad delta or Shift+wheel scrolls x; the page
+    stays put when the editor owns that axis, and page pan still works outside the editor. Caret
+    movement/typing follows the overflow tail, clicks/selections map through the scrolled x/y rich
+    geometry, scrollbars stay hidden, text is never drawn outside the frame, and frame geometry is
+    unchanged. Left-side horizontal spill (center/right-aligned over-wide lines, where line.x is
+    before the content pad), multi-column/threaded overflow, negative-indent content, rotated/token
+    frames, empty frames with obstacles/unusable width, and layouts still failing
+    mapping/after-fit checks fall back to the previous egui editor. The underlay may lag a mutation
+    by one repaint while TextEdit's galley follows the live string.
   - **Threaded WYSIWYG (v1.30/v1.31)**: when every frame in a linked story is an unrotated
     TextFrame (1..=6 columns per frame, including mixed chains such as 1→3 or 2→3) with
     non-negative first-line indent, finite positive geometry, no tokens/placeholders and all
@@ -469,7 +476,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 678 unit tests at the time of writing
+cargo test                              # 682 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -997,43 +1004,44 @@ configured. Without a certificate the artifacts are unsigned.
       on return), and content overflow from active-page elements can paint above the facing preview.
       Preview textures use the shared 96-DPI rasterizer/hash invalidation and one-page cache; not
       persisted in `.oxpub`; app-level event/drawing/cache behavior is live-verified only.
-  - **v1.33 WYSIWYG editor limits**:
+  - **v1.34 WYSIWYG editor limits**:
     - The committed-layout path is automatic for standalone single-frame stories (1..=6 columns,
-      empty, vertical, justified, auto-shrink, FitHeight/FitBoth, artistic/no-wrap when fitted,
-      literal tabs, single-column vertical overflow, tokens/rotation excluded) and for **threaded**
-      stories when every frame is an unrotated TextFrame with 1..=6 columns, non-negative first-line
-      indent, finite positive geometry, no tokens/placeholders and all rich lines fit their content
-      boxes. Stored FitHeight/FitBoth modes on linked frames are ignored by the chain layout and
-      accepted as fixed. Threaded stories map all chain frames' rows with per-frame column geometry
-      into one custom galley; only the anchor frame's columns are painted under the editor, other
-      frames remain normally rendered, and the anchor follows typing on the same page. Empty
-      continuation frames, 2+ frame chains, mixed column counts and cross-page chains are included;
-      cross-page chains keep the existing page policy. Same-page continuation editing/typing and
-      chain-wide keyboard anchor switching are included.
-    - **Standalone single-column vertical overflow** now uses an internal vertical scroll viewport
-      clipped exactly to the content box. It scrolls with the mouse wheel and follows keyboard
-      navigation/typing; the wheel over the viewport scrolls text and does not pan the page; new
-      sessions reset to scroll offset 0 and bring the seeded caret into view if it starts in the
-      overflow tail; scrollbars are hidden; the underlay scrolls with the blank-visual galley;
-      click/drag/selection/caret hit-testing uses the scrolled rich geometry; frame width/height are
-      never changed; undo/focus/AccessKit still work. Fitting single-column frames have no scroll
-      viewport. Still fallback: **multi-column and threaded vertical overflow**, **all horizontal
-      overflow** (including wide artistic/FitHeight no-wrap), last-frame overset tails that require
-      reconstructing lines beyond the committed chain output, tokens/placeholders, rotation,
-      negative hanging indent, invalid column counts/widths, unsafe geometry, empty frames with
-      wrap obstacles and mapping failures. No horizontal overflow scrolling.
+      empty, vertical, justified, auto-shrink, FitHeight/FitBoth, artistic/no-wrap, literal tabs,
+      single-column vertical and right-side horizontal overflow, tokens/rotation excluded) and for
+      **threaded** stories when every frame is an unrotated TextFrame with 1..=6 columns,
+      non-negative first-line indent, finite positive geometry, no tokens/placeholders and all
+      rich lines fit their content boxes. Stored FitHeight/FitBoth modes on linked frames are
+      ignored by the chain layout and accepted as fixed. Threaded stories map all chain frames'
+      rows with per-frame column geometry into one custom galley; only the anchor frame's columns
+      are painted under the editor, other frames remain normally rendered, and the anchor follows
+      typing on the same page. Empty continuation frames, 2+ frame chains, mixed column counts and
+      cross-page chains are included; cross-page chains keep the existing page policy. Same-page
+      continuation editing/typing and chain-wide keyboard anchor switching are included.
+    - **Standalone single-column vertical and right-side horizontal overflow** use an internal
+      two-axis scroll viewport clipped exactly to the content box. Left-aligned wide lines
+      (including artistic/no-wrap and FitHeight wide lines) whose glyphs start inside the content
+      box can be edited; unshifted wheel scrolls y, horizontal wheel/trackpad delta or Shift+wheel
+      scrolls x, and the editor only claims axes it can scroll. New sessions reset scroll offsets
+      to 0 and bring the seeded caret into view; scrollbars stay hidden; underlay scrolls with the
+      blank-visual galley; click/drag/selection/caret hit-testing uses the scrolled x/y rich
+      geometry; frame width/height are never changed; undo/focus/AccessKit still work. Fitting
+      frames have no viewport. Still fallback: **left-side horizontal spill** (center/right-aligned
+      over-wide lines where line.x starts before the content pad), **multi-column and threaded
+      overflow** (including last-frame overset tails that require reconstructing committed chain
+      lines), tokens/placeholders, rotation, negative hanging indent, invalid column counts/widths,
+      unsafe geometry, empty frames with wrap obstacles and mapping failures.
     - Literal tabs are now WYSIWYG: each raw `\t` maps one hidden glyph with the committed engine's
       tab advance (epaint's 4× space advance), including tabs dropped as wrap whitespace (zero-width
       glyph), adjacent/multiple tabs, leading/middle tabs, justification (tab advances rescale with
       whitespace), columns, threads and auto-size/auto-shrink. Typing Tab inserts one literal tab
       and keeps the editor active. This is not a custom tab-stop system; those remain future work.
     - Still fallback: threaded tokens/placeholders, rotation, negative hanging indent, invalid
-      column counts/widths, zero/non-finite/unsafe geometry, multi-column/threaded/horizontal
-      overflow, empty frames with wrap obstacles/unusable width, fixed wide-artistic over-wide
-      lines, and after-fit overflow. Master token-free frames can be eligible. Per-string fallback
-      hides text for one pass; underlay can lag a mutation one repaint; formatting marks not
-      painted while editing. Auto-size stored rect/underlay can lag one repaint; stale runs can
-      reflow one frame late.
+      column counts/widths, zero/non-finite/unsafe geometry, left-spilling wide lines,
+      multi-column/threaded overflow, empty frames with wrap obstacles/unusable width, and
+      after-fit overflow. Master token-free frames can be eligible. Per-string fallback hides text
+      for one pass; underlay can lag a mutation one repaint; formatting marks not painted while
+      editing. Auto-size stored rect/underlay can lag one repaint; stale runs can reflow one frame
+      late.
     - Standalone and threaded multi-column use a column-aware interaction layer (for threads clipped
       to the anchor frame's full content height); clicks/drags/double/triple selection map to the
       correct frame/column/row/raw offset, Up/Down/Home/End and Shift/Ctrl variants cross columns
@@ -1057,19 +1065,21 @@ configured. Without a certificate the artifacts are unsigned.
       plus threaded head/continuation single/double-click typing, tab click/typing/Tab-key
       insertion, justified tab geometry, tabbed columns/threads/auto-size, mixed-column keyboard
       navigation, pointer selection/drag within anchor columns, anchor switching, focus retry,
-      AccessKit validity, cross-page multi-column mapping, pan stability and single-column overflow
-      scroll/caret/wheel/click/drag/undo; live checks confirmed standalone multi-column typing,
-      threaded head/continuation typing, mixed-column continuation typing, a tabbed standalone
-      fixture, and (with a character-run rich trigger) vertical overflow: wheel scrolling revealed
-      the overflow tail, Ctrl+Home/End scrolled the viewport, and typing in the tail succeeded with
-      frame geometry unchanged. Not every interaction is exhaustively live-verified (rapid
+      AccessKit validity, cross-page multi-column mapping, pan stability, single-column
+      vertical/right-horizontal/two-axis overflow scroll/caret/wheel/click/drag/typing/undo and
+      left-spill fallback; live checks confirmed standalone multi-column typing, threaded
+      head/continuation typing, mixed-column continuation typing, a tabbed standalone fixture,
+      vertical overflow scrolling/typing, and wide left-aligned artistic FitHeight/Fixed lines:
+      Shift+wheel scrolled text horizontally without panning the page (page remained fixed),
+      Ctrl+Home scrolled to the line start, End scrolled to the overflow end and typing appended
+      with frame geometry unchanged. Not every interaction is exhaustively live-verified (rapid
       double-click at arbitrary boundaries, full drag selection across frames, IME, cross-page
       spill navigation). Empty FitBoth can auto-size to a tiny square and wrap the placeholder
       hint (auto-size/placeholder limitation). Rich underlay draws committed shadow/outline;
       fallback shadow/outline measure remains legacy. The editor still uses egui TextEdit for
       mutation/cursor/selection/IME/undo.
-  - **Still external/backlog after v1.33:** remaining WYSIWYG fallback coverage (threaded
-    tokens, rotation, threaded/multi-column and horizontal overflow),
+  - **Still external/backlog after v1.34:** remaining WYSIWYG fallback coverage (threaded
+    tokens, rotation, left-spilling horizontal, multi-column/threaded overflow),
     true per-paragraph styles/Enter-based next-style,
     keep-with-next/together, widow/orphan control, custom tab stops, table/cell/object styles,
     continuous table

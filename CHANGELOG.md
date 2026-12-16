@@ -1,5 +1,69 @@
 # Changelog
 
+## [1.34.0] — WYSIWYG editor: right-side horizontal overflow (2026-12-16)
+
+Ninth WYSIWYG increment. No new deps/DLLs/schema.
+
+### Two-axis overflow scroll viewport
+- Extended the standalone single-column WYSIWYG viewport from vertical-only to **vertical + right-side
+  horizontal overflow**: left-aligned wide lines (including artistic/no-wrap and FitHeight wide
+  lines) whose glyphs start inside the content box can be edited. Scope excludes left-side spill
+  (center/right-aligned over-wide lines, where line.x starts before the content pad), which remains
+  fallback because a content-box-clipped ScrollArea cannot expose negative content-x without a
+  dynamic leading inset that also adjusts scroll state as overhang changes during typing/auto-size.
+- Viewport stays exactly the content box; ScrollArea uses both axes, hidden scrollbars, min scrolled
+  size 0, auto_shrink false. Content and frame width/height do not change. Fitting frames claim no
+  viewport; vertical-only frames keep vertical-only behavior.
+- Underlay is painted inside scroll content with both x/y offsets; its internal paint clip expands
+  right/bottom for committed rows while the ScrollArea/content-box clip prevents paint outside the
+  frame. Underlay and native TextEdit geometry share the same line positions.
+- Gesture policy inside an overflowing editor: vertical wheel scrolls y; horizontal wheel/trackpad
+  delta or Shift+wheel scrolls x (egui-winit converts Shift+wheel to horizontal Scroll); axes the
+  editor cannot scroll are not claimed and retain page pan. Wheel outside the editor still pans.
+  Both offsets reset to 0 on a new edit session; caret auto-scroll follows keyboard/typing/initial
+  placement. Click/drag mapping after scrolling matches committed rich geometry.
+- Fallback: left-side horizontal spill; multi-column and threaded overflow; tokens; rotation;
+  negative hanging indent; empty-with-obstacles; invalid/unsafe geometry; mapping failures.
+  Thread overflow still cannot reconstruct last-frame tails. Auto-size preserved; FitHeight/FitBoth
+  right-overflow and auto-shrink vertical overflow can use viewport while fitted geometry catches up.
+- 4 new tests (682 total): horizontal overflow wheel/caret/typing/undo, two-axis wheel/click/
+  selection/typing alignment, FitHeight wide-line viewport, left-spill fallback; updated
+  artistic/FitHeight/auto-size/tab/fit tests and help text. fmt/clippy clean.
+
+### Live verification
+- Fixture: standalone single-column 260×60 pt artistic frame, 14 pt, left-aligned wide single line
+  with a bold character run (rich trigger). Fixed-size variant used for final checks.
+- Clicked into text; text clipped at content box while editor active; Ctrl+Home scrolled to line
+  start, End auto-scrolled to the overflow end, typing appended `z` ("...fixed frame.z") with frame
+  still 260×60 pt and no crash. Shift+wheel over the editor scrolled text horizontally while the
+  page stayed fixed; Ctrl+Home/End scrolled the viewport. A FitHeight variant also entered the
+  WYSIWYG editor and auto-scrolled to the clicked end. Initial clicks outside the frame did nothing
+  as expected; no fallback flash during the final fixed-size run.
+- Installer smoke: silent install → `oxide-diag 1.34.0` → silent uninstall.
+- Not live-exercised: horizontal wheel trackpad event, both-axis simultaneous wheel, drag/Shift
+  selection after horizontal scroll, IME, undo shortcut live, center/right left-spill fallback
+  transition (headless tests cover). Mirror/vertical-script and other platform drivers untested.
+
+### Known residuals
+- Still fallback: left-spilling center/right-aligned wide lines (requires dynamic leading inset),
+  multi-column/threaded vertical/horizontal overflow, threaded last-frame overset tails
+  (requires reconstructing lines beyond committed chain output), tokens/placeholders, rotation,
+  negative hanging indent, invalid column counts/widths, unsafe geometry, empty frames with wrap
+  obstacles, after-fit overflow and mapping failures.
+- Tokens remain a redesign: expansion inserts/removes glyphs and can wrap across lines; raw
+  caret/selection offsets inside expanded tokens have no raw byte equivalents and
+  `frame_at_story_offset` returns None for token stories. A dedicated atomic-token/chip editor model
+  (raw↔expanded mapping, wrapping, anchors, undo, IME) is needed before token WYSIWYG is safe.
+- Custom tab stops remain unimplemented (fixed epaint advance only). Cross-frame pointer-drag/
+  Shift-click selection is active-anchor only; keyboard navigation can cross frames. The WYSIWYG
+  path requires the frame to be rich-active (runs, justification, auto-size, columns/threads);
+  plain default fixed left single-column frames without runs use the legacy editor, which matches
+  their rendering. Underlay/auto-size can lag a repaint; formatting marks aren't painted while
+  editing; editor still uses egui TextEdit plus a custom egui 0.27 Galley; no new dependency. Empty
+  FitBoth placeholder wrap remains an auto-size visual limitation.
+- Remaining WYSIWYG work: tokens redesign, rotation, left-spilling horizontal and
+  threaded/multi-column overflow. Then reassess other phases.
+
 ## [1.33.0] — WYSIWYG editor: single-column vertical overflow (2026-12-16)
 
 Eighth WYSIWYG increment. No new deps/DLLs/schema; tokens/horizontal/threaded overflow and
