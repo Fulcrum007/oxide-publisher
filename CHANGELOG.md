@@ -1,5 +1,59 @@
 # Changelog
 
+## [1.31.0] — WYSIWYG editor: multi-column threaded stories (2026-12-16)
+
+Sixth WYSIWYG increment. No new deps/DLLs/schema; unsupported cases remain fallback.
+
+### Threaded multi-column and stored auto-size modes
+- Threaded WYSIWYG eligibility now allows any per-frame column count 1..=6, including mixed
+  chains such as head 1 column → continuation 3 columns. Per-frame widths/gutters/column geometry
+  are carried through the composite galley and anchor mapping; edit overlay is clipped to the
+  anchor frame's full content height.
+- The column-aware interaction layer is generalized across the chain: clicks, drag/double/triple
+  selection and caret mapping use each row's frame/column/raw offset; Up/Down/Home/End and Ctrl/
+  Shift variants cross columns and frame boundaries; clicking another story frame re-anchors. A
+  follow-up repaint lets egui install its arrow/Tab focus-lock filter after TextEdit gains focus
+  (otherwise the first arrow could leave the editor). Cross-frame pointer-drag/Shift-click
+  selection remains outside the overlay (active anchor columns only); keyboard navigation can
+  cross frames.
+- Stored FitHeight/FitBoth modes on linked frames are now accepted and treated as fixed because
+  the threaded engine ignores auto-size (chain layout/frame sizes unchanged; auto-size pass
+  returns 0). Standalone fit behavior is unchanged.
+- Fallback: threaded tokens/tabs/placeholders, rotation, negative hanging indent, invalid column
+  counts/widths, nonpositive/invalid geometry, overflow/overset, empty frames with wrap obstacles,
+  combined-plan/rebuild mapping failures.
+- 11 new tests (668 total): multi-column thread mapping/source coverage, pointer mapping in
+  continuation columns, mixed-column thread overlay, keyboard navigation across columns/frames,
+  anchor switch, stored auto-size modes treated fixed, cross-page mapping eligibility, empty/
+  obstacle/unusable-width fallbacks, and real-app AccessKit-valid continuation editing,
+  click-anchor and drag selection. fmt/clippy clean.
+
+### Live verification
+- Fixture: linked head (1 column, stored FitHeight) → continuation (3 columns, 16 pt gutter,
+  stored FitBoth), 14 pt text, no table, text filling all three continuation columns without
+  overflow.
+- Opened the fixture. Frames remained fixed (no auto-size growth from stored modes). Clicked the
+  continuation's **third column** and typed `w`: the character inserted at the clicked position
+  ("missing.w") in that column, the editor stayed active with status "Editing Threaded Story", and
+  the head frame remained the selected story owner. No crash. Head/continuation single-column
+  thread typing from v1.30 remains covered by tests and prior live checks.
+- Not live-exercised: keyboard anchor switching across mixed columns, drag/Shift selection across
+  columns, cross-page multi-column navigation, auto-size stored modes changing on live selection,
+  fallback transitions. Unit/real-app headless tests cover these.
+
+### Known residuals
+- Still fallback: threaded tokens/tabs/placeholders, rotation, negative hanging indent, invalid
+  column counts/widths, nonpositive/unsafe geometry, overflow/overset, empty frames with wrap
+  obstacles/unusable width, after-fit overflow and mapping failures. No overflow scrolling.
+- Cross-frame pointer-drag/Shift-click selection is not supported by the overlay; only the active
+  anchor's columns. Cross-page chains keep the existing page policy (typing does not auto-navigate;
+  later-page continuation edits head on its page). Underlay/auto-size can lag one repaint;
+  formatting marks aren't painted while editing; the editor still uses egui TextEdit with a custom
+  egui 0.27 Galley, no new dependency. Empty FitBoth placeholder wrap and other auto-size
+  visual limitations remain.
+- Remaining WYSIWYG work: threaded tokens/tabs/rotation/overflow and broader interaction
+  verification; then reassess other phases.
+
 ## [1.30.0] — WYSIWYG editor: threaded stories and canvas pan stability (2026-12-16)
 
 Fifth WYSIWYG increment. No new deps/DLLs/schema; fallback behavior for unsupported cases remains.

@@ -4109,6 +4109,10 @@ impl OxidePublisherApp {
                             && wysiwyg_plan
                                 .as_ref()
                                 .is_some_and(|plan| plan.chain_specs.len() > 1);
+                        let wysiwyg_chain_multicolumn = wysiwyg_active
+                            && wysiwyg_plan.as_ref().is_some_and(|plan| {
+                                wysiwyg_thread_has_multicolumn(&plan.chain_specs)
+                            });
 
                         let font_family = resolve_safe_font_family(
                             &self.valid_font_families,
@@ -4488,7 +4492,10 @@ impl OxidePublisherApp {
                         let mut suppress_text_edit_pointer = false;
                         let mut wysiwyg_prebuilt: Option<(String, std::sync::Arc<egui::Galley>)> =
                             None;
-                        if wysiwyg_active && col_count > 1 {
+                        // A chain needs the column-aware layer if any linked frame has multiple
+                        // columns, even when the current anchor is a single-column frame: keyboard
+                        // navigation can cross into a later frame's columns.
+                        if wysiwyg_active && (col_count > 1 || wysiwyg_chain_multicolumn) {
                             if let Some(context) = wysiwyg_interaction_context.as_ref() {
                                 // The foreground overlay owns pointer hit-testing for the whole
                                 // editor (all columns). It is invisible; the rich underlay paints
@@ -4498,12 +4505,18 @@ impl OxidePublisherApp {
                                 let default_font = egui::TextStyle::Body.resolve(ui.style());
                                 let default_row_height =
                                     ui.fonts(|fonts| fonts.row_height(&default_font));
+                                // A threaded overlay may only own the active anchor frame's
+                                // content: extending it into a neighboring frame would swallow the
+                                // click meant to re-anchor there. Standalone frames keep the legacy
+                                // four-row hit area for short frames.
+                                let overlay_height = if wysiwyg_thread {
+                                    usable_h
+                                } else {
+                                    edit_rect.height().max(4.0 * default_row_height)
+                                };
                                 let overlay_rect = egui::Rect::from_min_size(
                                     edit_rect.min,
-                                    egui::vec2(
-                                        edit_rect.width(),
-                                        edit_rect.height().max(4.0 * default_row_height),
-                                    ),
+                                    egui::vec2(edit_rect.width(), overlay_height),
                                 );
                                 let overlay_area_id = ui.make_persistent_id((
                                     "oxide_wysiwyg_multicolumn_overlay_area",
@@ -4584,6 +4597,7 @@ impl OxidePublisherApp {
                                                 ),
                                             ));
                                         }
+                                        let row_geometries = wysiwyg_row_geometries(&geometry);
                                         if pointer_handling {
                                             wysiwyg_multicolumn_apply_pointer(
                                                 ui,
@@ -4620,10 +4634,9 @@ impl OxidePublisherApp {
                                                                 | egui::Key::End
                                                         ) {
                                                             if let Some(next) =
-                                                                wysiwyg_multicolumn_key_range(
+                                                                wysiwyg_multicolumn_key_range_rows(
                                                                     &geometry.galley,
-                                                                    &geometry.lines,
-                                                                    &geometry.spec,
+                                                                    &row_geometries,
                                                                     context.zoom,
                                                                     range,
                                                                     *key,
@@ -4757,6 +4770,12 @@ impl OxidePublisherApp {
                         }
                         let cursor_range = edit_output.cursor_range;
                         let resp = edit_output.response;
+                        if resp.gained_focus() {
+                            // egui 0.27 installs TextEdit's arrow/Tab focus-lock filter only after
+                            // the widget had focus on the preceding frame. Schedule that frame now
+                            // so the first navigation key cannot move focus out of the editor.
+                            ui.ctx().request_repaint();
+                        }
                         // Clicks on the actual TextEdit widget belong to the editor. For upright
                         // frames the surrounding frame interior is guarded separately so border-band
                         // clicks can still select the frame; rotated frames edit in an upright card
@@ -10861,6 +10880,7 @@ struct WysiwygEditorPlan {
     raw_text: String,
     /// Auto-size mode of the frame; the layouter recomputes fitted dimensions live for the string
     /// egui currently holds, then lays that string out with the fitted spec.
+    /// Threaded plans store `Fixed` because linked chains ignore their frames' stored auto-size.
     auto_size: crate::model::TextAutoSize,
     /// All flow specs for a threaded story in story order; empty for the standalone editor path.
     chain_specs: Vec<FlowFrameSpec>,
@@ -10886,13 +10906,7 @@ fn build_wysiwyg_thread_plan(
         return None;
     }
     let head_elem = scope.element(head_id)?;
-    let ElementPayload::TextFrame {
-        text,
-        style,
-        auto_size,
-        ..
-    } = &head_elem.payload
-    else {
+    let ElementPayload::TextFrame { text, style, .. } = &head_elem.payload else {
         return None;
     };
     let chain_layout: StoryChainLayout =
@@ -10929,7 +10943,8 @@ fn build_wysiwyg_thread_plan(
         spec,
         underlay,
         raw_text: text.clone(),
-        auto_size: *auto_size,
+        // Linked stories ignore per-frame stored auto-size; only the chain geometry participates.
+        auto_size: crate::model::TextAutoSize::Fixed,
         chain_specs: chain_layout.specs,
         anchor_index,
     })
@@ -10990,10 +11005,12 @@ fn wysiwyg_editor_static_eligible(
 }
 
 /// Static subset for threaded WYSIWYG stories. Each linked frame must stay in the simple geometry
-/// envelope: one column, unrotated, fixed size, no negative hanging indent, and every linked frame
-/// must exist. Story text is the head frame's raw text; continuation payload text is ignored by
-/// the story engine and therefore not part of this mapping. Overflow is checked per string by the
-/// layout validation below.
+/// envelope: 1..=6 columns, unrotated, positive finite size, no negative hanging indent, and every
+/// linked frame must exist. Linked stories ignore artistic/no-wrap and stored auto-size modes; the
+/// chain uses each frame's stored width/height, so those modes are treated as fixed here. Story
+/// text is the head frame's raw text; continuation payload text is ignored by the story engine and
+/// therefore not part of this mapping. Overflow, column usability and empty-frame geometry are
+/// checked per string by the layout validation below.
 ///
 /// Cross-page chains are accepted. The editor stays hosted on the story head's active page and
 /// does not auto-navigate when the caret moves into a continuation on another page; that preserves
@@ -11031,17 +11048,13 @@ fn wysiwyg_thread_static_eligible(
         }
         let ElementPayload::TextFrame {
             columns,
-            auto_size,
             first_line_indent_pt,
             ..
         } = &elem.payload
         else {
             return false;
         };
-        if *columns != 1 {
-            return false;
-        }
-        if *auto_size != crate::model::TextAutoSize::Fixed {
+        if !(1..=crate::rich_text::MAX_RICH_COLUMNS).contains(columns) {
             return false;
         }
         if !first_line_indent_pt.is_finite() || *first_line_indent_pt < 0.0_f32 {
@@ -11049,6 +11062,13 @@ fn wysiwyg_thread_static_eligible(
         }
     }
     true
+}
+
+/// True when any frame in a threaded chain uses more than one column. Such chains need the
+/// column-aware interaction layer even while the active anchor frame itself has one column,
+/// because keyboard navigation can cross into a later frame's columns.
+fn wysiwyg_thread_has_multicolumn(specs: &[FlowFrameSpec]) -> bool {
+    specs.iter().any(|spec| spec.resolved_columns() > 1)
 }
 
 /// One raw character's place in a WYSIWYG editor row.
@@ -11225,6 +11245,9 @@ fn wysiwyg_row_geometry_supported(lines: &[RichLine], spec: &FlowFrameSpec) -> b
     let content_height = spec.content_height();
     const EPS: f32 = 0.05_f32;
     for line in lines {
+        if line.column >= spec.resolved_columns() {
+            return false;
+        }
         if !line.x.is_finite()
             || !line.y.is_finite()
             || !line.width.is_finite()
@@ -11293,7 +11316,15 @@ fn wysiwyg_thread_frame_lines(
         }
     }
     for (lines, spec) in frame_lines.iter().zip(specs.iter()) {
-        if !lines.is_empty() && !wysiwyg_row_geometry_supported(lines, spec) {
+        if !spec.column_width().is_finite() || spec.column_width() <= 0.0_f32 {
+            return None;
+        }
+        if lines.is_empty() {
+            // An empty frame can still be the anchor for a synthetic caret row or an inert
+            // continuation. Obstacles or unusable column geometry make its empty caret geometry
+            // unreliable, so keep the legacy editor in that case.
+            crate::rich_text::empty_story_line(base_style, spec)?;
+        } else if !wysiwyg_row_geometry_supported(lines, spec) {
             return None;
         }
     }
@@ -11608,8 +11639,15 @@ struct WysiwygLiveGeometry {
     spec: FlowFrameSpec,
     /// Effective rich lines, including a synthetic empty first line for empty text.
     lines: Vec<RichLine>,
-    /// Custom editor galley matching `lines`.
+    /// Custom editor galley carrying the full story rows: `lines` for standalone frames or every
+    /// row in `frame_lines` for a threaded chain.
     galley: std::sync::Arc<egui::Galley>,
+    /// For threaded geometry, every chain frame's flow spec/effective lines. Empty for the
+    /// standalone editor path, where `spec`/`lines` are the single frame.
+    frame_specs: Vec<FlowFrameSpec>,
+    frame_lines: Vec<Vec<RichLine>>,
+    /// Active anchor frame index in `frame_specs`/`frame_lines`.
+    anchor_index: usize,
 }
 
 /// Re-run the rich layout for `raw` and build the WYSIWYG geometry (spec, effective lines and
@@ -11714,6 +11752,9 @@ fn build_wysiwyg_editor_geometry(
         spec: layout_spec,
         lines,
         galley,
+        frame_specs: Vec::new(),
+        frame_lines: Vec::new(),
+        anchor_index: 0,
     })
 }
 
@@ -11819,6 +11860,9 @@ fn build_wysiwyg_thread_geometry(
         spec: anchor_spec,
         lines: anchor_lines,
         galley,
+        frame_specs: context.chain_specs.clone(),
+        frame_lines,
+        anchor_index,
     })
 }
 
@@ -11851,7 +11895,28 @@ fn wysiwyg_multicolumn_pointer_cursor(
     frame_point: egui::Pos2,
     measurer: &dyn crate::rich_text::RichTextMeasurer,
 ) -> Option<egui::text::CCursor> {
-    if lines.is_empty() || galley.rows.len() != lines.len() {
+    if galley.rows.len() != lines.len() {
+        return None;
+    }
+    wysiwyg_multicolumn_pointer_cursor_in_frame(galley, text, lines, 0, frame_point, measurer)
+}
+
+/// Thread-aware pointer mapping: `lines` are the active anchor frame's rows, while `row_offset` is
+/// that frame's first row in the composite galley (sum of all earlier frames' row counts). Raw
+/// offsets returned by the rich point mapper remain story-global.
+fn wysiwyg_multicolumn_pointer_cursor_in_frame(
+    galley: &egui::Galley,
+    text: &str,
+    lines: &[RichLine],
+    row_offset: usize,
+    frame_point: egui::Pos2,
+    measurer: &dyn crate::rich_text::RichTextMeasurer,
+) -> Option<egui::text::CCursor> {
+    if lines.is_empty() {
+        return None;
+    }
+    let end_row = row_offset.checked_add(lines.len())?;
+    if end_row > galley.rows.len() {
         return None;
     }
     if text.is_empty() {
@@ -11868,11 +11933,12 @@ fn wysiwyg_multicolumn_pointer_cursor(
         measurer,
     )?;
     let char_index = raw_byte_to_char_index(text, byte);
-    let row = galley.rows.get(line_index)?;
-    let row_start: usize = galley.rows[..line_index]
-        .iter()
-        .map(|row| row.char_count_including_newline())
-        .sum();
+    if line_index >= lines.len() {
+        return None;
+    }
+    let row_index = row_offset + line_index;
+    let row = galley.rows.get(row_index)?;
+    let row_start = wysiwyg_row_start_char(galley, row_index);
     let glyph_count = row.char_count_excluding_newline();
     // The mapper returns a caret boundary on the chosen line; keep it on that line even when the
     // same raw offset is also the start of the next row (hyphenation / wraps without dropped space).
@@ -11884,6 +11950,66 @@ fn wysiwyg_multicolumn_pointer_cursor(
         index: row_start + column,
         prefer_next_row: column == 0,
     })
+}
+
+/// One visual row of the composite editor galley together with the flow spec of the frame that
+/// owns it. Used by the column-aware navigation layer so rows from different frame widths,
+/// gutters and column counts keep their own geometry.
+#[derive(Clone, Copy)]
+struct WysiwygRowGeometry<'a> {
+    spec: &'a FlowFrameSpec,
+    line: &'a RichLine,
+}
+
+/// Row geometry in composite reading order. Standalone geometry keeps its single spec/lines; a
+/// threaded geometry uses every frame's rows.
+fn wysiwyg_row_geometries(geometry: &WysiwygLiveGeometry) -> Vec<WysiwygRowGeometry<'_>> {
+    if geometry.frame_lines.is_empty() {
+        return geometry
+            .lines
+            .iter()
+            .map(|line| WysiwygRowGeometry {
+                spec: &geometry.spec,
+                line,
+            })
+            .collect();
+    }
+    if geometry.frame_specs.len() != geometry.frame_lines.len() {
+        return Vec::new();
+    }
+    geometry
+        .frame_specs
+        .iter()
+        .zip(geometry.frame_lines.iter())
+        .flat_map(|(spec, lines)| {
+            lines
+                .iter()
+                .map(move |line| WysiwygRowGeometry { spec, line })
+        })
+        .collect()
+}
+
+/// Active anchor frame, its lines, and its first row index in a threaded composite galley.
+fn wysiwyg_geometry_anchor(
+    geometry: &WysiwygLiveGeometry,
+) -> Option<(&FlowFrameSpec, &[RichLine], usize)> {
+    if geometry.frame_lines.is_empty() {
+        return Some((&geometry.spec, &geometry.lines, 0));
+    }
+    if geometry.frame_specs.len() != geometry.frame_lines.len()
+        || geometry.anchor_index >= geometry.frame_lines.len()
+    {
+        return None;
+    }
+    let row_offset = geometry.frame_lines[..geometry.anchor_index]
+        .iter()
+        .map(Vec::len)
+        .sum();
+    Some((
+        &geometry.frame_specs[geometry.anchor_index],
+        &geometry.frame_lines[geometry.anchor_index],
+        row_offset,
+    ))
 }
 
 /// Apply a pointer gesture to the persisted TextEdit cursor, mapping through the rich layout. The
@@ -11915,13 +12041,28 @@ fn wysiwyg_multicolumn_apply_pointer(
         valid_font_families: &context.valid_font_families,
         zoom: context.zoom,
     };
-    let Some(ccursor) = wysiwyg_multicolumn_pointer_cursor(
-        &geometry.galley,
-        text,
-        &geometry.lines,
-        frame_point,
-        &measurer,
-    ) else {
+    let Some((_anchor_spec, anchor_lines, row_offset)) = wysiwyg_geometry_anchor(geometry) else {
+        return;
+    };
+    let cursor = if geometry.frame_lines.is_empty() {
+        wysiwyg_multicolumn_pointer_cursor(
+            &geometry.galley,
+            text,
+            anchor_lines,
+            frame_point,
+            &measurer,
+        )
+    } else {
+        wysiwyg_multicolumn_pointer_cursor_in_frame(
+            &geometry.galley,
+            text,
+            anchor_lines,
+            row_offset,
+            frame_point,
+            &measurer,
+        )
+    };
+    let Some(ccursor) = cursor else {
         return;
     };
     let cursor_at_pointer = geometry.galley.from_ccursor(ccursor);
@@ -11963,6 +12104,7 @@ fn wysiwyg_row_start_char(galley: &egui::Galley, row: usize) -> usize {
 /// the caret's horizontal position **relative to its column**. This fixes the native row-index
 /// mapping, which compares an absolute x across columns. At the first/last line this matches
 /// egui's native begin/end behavior.
+#[cfg(test)]
 fn wysiwyg_vertical_cursor(
     galley: &egui::Galley,
     lines: &[RichLine],
@@ -11971,7 +12113,24 @@ fn wysiwyg_vertical_cursor(
     cursor: egui::text::CCursor,
     direction: WysiwygVerticalMove,
 ) -> egui::text::CCursor {
-    if galley.rows.is_empty() || lines.len() != galley.rows.len() {
+    let rows: Vec<WysiwygRowGeometry<'_>> = lines
+        .iter()
+        .map(|line| WysiwygRowGeometry { spec, line })
+        .collect();
+    wysiwyg_vertical_cursor_rows(galley, &rows, zoom, cursor, direction)
+}
+
+/// Column-aware Up/Down across a composite row list. Each row uses its own frame's columns, so
+/// navigation can cross column boundaries inside a frame and frame boundaries in a threaded story
+/// while preserving the caret's horizontal offset inside its column.
+fn wysiwyg_vertical_cursor_rows(
+    galley: &egui::Galley,
+    rows: &[WysiwygRowGeometry<'_>],
+    zoom: f32,
+    cursor: egui::text::CCursor,
+    direction: WysiwygVerticalMove,
+) -> egui::text::CCursor {
+    if galley.rows.is_empty() || rows.len() != galley.rows.len() {
         return cursor;
     }
     let current = galley.from_ccursor(cursor);
@@ -11991,11 +12150,17 @@ fn wysiwyg_vertical_cursor(
         }
     };
     let zoom = wysiwyg_zoom(zoom);
-    let current_column = lines.get(current_row).map(|line| line.column).unwrap_or(0);
-    let target_column = lines.get(target_row).map(|line| line.column).unwrap_or(0);
+    let Some(current_geometry) = rows.get(current_row) else {
+        return cursor;
+    };
+    let Some(target_geometry) = rows.get(target_row) else {
+        return cursor;
+    };
+    let current_column = current_geometry.line.column;
+    let target_column = target_geometry.line.column;
     let cursor_x = galley.pos_from_cursor(&current).center().x;
-    let relative_x = cursor_x - wysiwyg_column_left(current_column, spec, zoom);
-    let target_x = wysiwyg_column_left(target_column, spec, zoom) + relative_x;
+    let relative_x = cursor_x - wysiwyg_column_left(current_column, current_geometry.spec, zoom);
+    let target_x = wysiwyg_column_left(target_column, target_geometry.spec, zoom) + relative_x;
     let target = &galley.rows[target_row];
     let column = target
         .char_at(target_x)
@@ -12043,10 +12208,27 @@ fn wysiwyg_line_cursor(
 
 /// Apply a multi-column navigation key to a selection range. Returns `None` for keys this layer
 /// does not own (typing, deletion, horizontal arrows, clipboard and undo stay with TextEdit).
+#[cfg(test)]
 fn wysiwyg_multicolumn_key_range(
     galley: &egui::Galley,
     lines: &[RichLine],
     spec: &FlowFrameSpec,
+    zoom: f32,
+    range: egui::text::CCursorRange,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> Option<egui::text::CCursorRange> {
+    let rows: Vec<WysiwygRowGeometry<'_>> = lines
+        .iter()
+        .map(|line| WysiwygRowGeometry { spec, line })
+        .collect();
+    wysiwyg_multicolumn_key_range_rows(galley, &rows, zoom, range, key, modifiers)
+}
+
+/// Apply a multi-column navigation key to a composite threaded/standalone row list.
+fn wysiwyg_multicolumn_key_range_rows(
+    galley: &egui::Galley,
+    rows: &[WysiwygRowGeometry<'_>],
     zoom: f32,
     range: egui::text::CCursorRange,
     key: egui::Key,
@@ -12057,10 +12239,9 @@ fn wysiwyg_multicolumn_key_range(
             if modifiers.command {
                 galley.begin().ccursor
             } else {
-                wysiwyg_vertical_cursor(
+                wysiwyg_vertical_cursor_rows(
                     galley,
-                    lines,
-                    spec,
+                    rows,
                     zoom,
                     range.primary,
                     WysiwygVerticalMove::Up,
@@ -12071,10 +12252,9 @@ fn wysiwyg_multicolumn_key_range(
             if modifiers.command {
                 galley.end().ccursor
             } else {
-                wysiwyg_vertical_cursor(
+                wysiwyg_vertical_cursor_rows(
                     galley,
-                    lines,
-                    spec,
+                    rows,
                     zoom,
                     range.primary,
                     WysiwygVerticalMove::Down,
@@ -15088,8 +15268,54 @@ mod tests {
         (wysiwyg_test_doc(vec![head, continuation], vec![]), style)
     }
 
+    fn wysiwyg_test_multicolumn_thread(
+        head_text: &str,
+        head_columns: usize,
+        head_height: f32,
+        continuation_columns: usize,
+        continuation_height: f32,
+    ) -> (PublisherDocument, TextStyle) {
+        let style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let mut head = wysiwyg_test_multicolumn_frame(
+            1,
+            head_text,
+            head_columns,
+            180.0,
+            head_height,
+            style.clone(),
+            [4.0; 4],
+            8.0,
+        );
+        let mut continuation = wysiwyg_test_multicolumn_frame(
+            2,
+            "",
+            continuation_columns,
+            260.0,
+            continuation_height,
+            style.clone(),
+            [4.0; 4],
+            8.0,
+        );
+        head.x = 40.0;
+        head.y = 50.0;
+        continuation.x = 240.0;
+        continuation.y = 50.0;
+        link_wysiwyg_test_frames(&mut head, &mut continuation);
+        (wysiwyg_test_doc(vec![head, continuation], vec![]), style)
+    }
+
     const WYSIWYG_THREAD_TEXT: &str = "alpha beta gamma delta epsilon zeta eta theta iota kappa \
         lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+
+    const WYSIWYG_MULTICOLUMN_THREAD_TEXT: &str =
+        "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\niota\nkappa\nlambda\nmu";
+
+    const WYSIWYG_MIXED_COLUMN_THREAD_TEXT: &str =
+        "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta\ntheta\niota";
 
     fn wysiwyg_test_thread_context(
         specs: Vec<FlowFrameSpec>,
@@ -15114,6 +15340,20 @@ mod tests {
         let scope = crate::text_story::StoryScope::new(&doc);
         let (head, chain) = scope.chain(1);
         head == 1 && chain.len() >= 2 && wysiwyg_thread_static_eligible(&scope, head, &chain)
+    }
+
+    fn wysiwyg_test_live_thread_geometry(
+        ctx: &egui::Context,
+        text: &str,
+        context: &WysiwygEditorContext,
+    ) -> WysiwygLiveGeometry {
+        let mut geometry = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                geometry = build_wysiwyg_editor_geometry(ui, text, context);
+            });
+        });
+        geometry.expect("threaded live geometry")
     }
 
     fn wysiwyg_test_autosize(ctx: &egui::Context, doc: &mut PublisherDocument) -> usize {
@@ -18177,6 +18417,9 @@ mod tests {
             spec: spec.clone(),
             lines: lines.clone(),
             galley,
+            frame_specs: Vec::new(),
+            frame_lines: Vec::new(),
+            anchor_index: 0,
         };
         let context = wysiwyg_test_context(
             spec.clone(),
@@ -18527,6 +18770,24 @@ mod tests {
         }
 
         fn frame_click_point(&self, id: ElementId) -> egui::Pos2 {
+            let columns = match &self.app.doc.pages[self.app.doc.active_page_idx]
+                .elements
+                .get(&id)
+                .expect("text frame")
+                .payload
+            {
+                crate::model::ElementPayload::TextFrame { columns, .. } => *columns,
+                _ => panic!("fixture element must be a text frame"),
+            };
+            self.frame_column_click_point(id, columns.saturating_sub(1), 0.4)
+        }
+
+        fn frame_column_click_point(
+            &self,
+            id: ElementId,
+            column: usize,
+            y_fraction: f32,
+        ) -> egui::Pos2 {
             let elem = self.app.doc.pages[self.app.doc.active_page_idx]
                 .elements
                 .get(&id)
@@ -18547,12 +18808,13 @@ mod tests {
                 content_w
             };
             let content_h = elem.height - padding_pt[0] - padding_pt[2];
+            let column = column.min((*columns).saturating_sub(1));
             let doc_pos = egui::pos2(
                 elem.x
                     + padding_pt[3]
-                    + (*columns - 1) as f32 * (column_w + column_gutter_pt)
+                    + column as f32 * (column_w + column_gutter_pt)
                     + column_w * 0.5,
-                elem.y + padding_pt[0] + content_h * 0.4,
+                elem.y + padding_pt[0] + content_h * y_fraction,
             );
             self.app.viewport.doc_to_screen(doc_pos)
         }
@@ -18904,7 +19166,7 @@ mod tests {
     fn wysiwyg_thread_static_eligibility_is_narrow() {
         assert!(wysiwyg_test_thread_eligible_after(&|_| {}));
         assert!(
-            !wysiwyg_test_thread_eligible_after(&|doc| {
+            wysiwyg_test_thread_eligible_after(&|doc| {
                 if let ElementPayload::TextFrame { columns, .. } = &mut doc.pages[0]
                     .elements
                     .get_mut(&2)
@@ -18914,7 +19176,7 @@ mod tests {
                     *columns = 2;
                 }
             }),
-            "threaded multi-column remains fallback"
+            "threaded multi-column must use the WYSIWYG editor"
         );
         assert!(
             !wysiwyg_test_thread_eligible_after(&|doc| {
@@ -18927,7 +19189,7 @@ mod tests {
             "rotated thread frames remain fallback"
         );
         assert!(
-            !wysiwyg_test_thread_eligible_after(&|doc| {
+            wysiwyg_test_thread_eligible_after(&|doc| {
                 if let ElementPayload::TextFrame { auto_size, .. } = &mut doc.pages[0]
                     .elements
                     .get_mut(&2)
@@ -18937,7 +19199,46 @@ mod tests {
                     *auto_size = crate::model::TextAutoSize::FitHeight;
                 }
             }),
-            "threaded auto-size remains fallback"
+            "the chain ignores stored auto-size, so FitHeight remains eligible"
+        );
+        assert!(
+            wysiwyg_test_thread_eligible_after(&|doc| {
+                if let ElementPayload::TextFrame { auto_size, .. } = &mut doc.pages[0]
+                    .elements
+                    .get_mut(&2)
+                    .expect("continuation")
+                    .payload
+                {
+                    *auto_size = crate::model::TextAutoSize::FitBoth;
+                }
+            }),
+            "the chain ignores stored auto-size, so FitBoth remains eligible"
+        );
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                if let ElementPayload::TextFrame { columns, .. } = &mut doc.pages[0]
+                    .elements
+                    .get_mut(&2)
+                    .expect("continuation")
+                    .payload
+                {
+                    *columns = 0;
+                }
+            }),
+            "zero columns remain fallback"
+        );
+        assert!(
+            !wysiwyg_test_thread_eligible_after(&|doc| {
+                if let ElementPayload::TextFrame { columns, .. } = &mut doc.pages[0]
+                    .elements
+                    .get_mut(&2)
+                    .expect("continuation")
+                    .payload
+                {
+                    *columns = crate::rich_text::MAX_RICH_COLUMNS + 1;
+                }
+            }),
+            "out-of-range column counts remain fallback"
         );
         assert!(
             !wysiwyg_test_thread_eligible_after(&|doc| {
@@ -19516,5 +19817,739 @@ mod tests {
             assert!(row.rect.min.y >= -0.01_f32);
             assert!(row.rect.max.y <= continuation_content_height + 0.01_f32);
         }
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_thread_mapping_covers_each_frames_columns() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let text = WYSIWYG_MULTICOLUMN_THREAD_TEXT;
+        let (doc, style) = wysiwyg_test_multicolumn_thread(text, 2, 55.0, 3, 40.0);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head_id, chain) = scope.chain(1);
+        assert_eq!(head_id, 1);
+        assert_eq!(chain, vec![1, 2]);
+        assert!(wysiwyg_thread_static_eligible(&scope, head_id, &chain));
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("multi-column thread layout");
+        assert_eq!(chain_layout.specs[0].columns, 2);
+        assert_eq!(chain_layout.specs[1].columns, 3);
+        assert!(chain_layout.layouts.iter().all(|layout| !layout.overflow));
+        assert_eq!(chain_layout.layouts[0].lines.len(), 6);
+        assert_eq!(chain_layout.layouts[1].lines.len(), 6);
+        assert_eq!(
+            (0..2)
+                .map(|column| chain_layout.layouts[0]
+                    .lines
+                    .iter()
+                    .filter(|line| line.column == column)
+                    .count())
+                .collect::<Vec<_>>(),
+            vec![3, 3],
+            "frame 1 must fill both columns"
+        );
+        assert_eq!(
+            (0..3)
+                .map(|column| chain_layout.layouts[1]
+                    .lines
+                    .iter()
+                    .filter(|line| line.column == column)
+                    .count())
+                .collect::<Vec<_>>(),
+            vec![2, 2, 2],
+            "the continuation must fill all three of its columns"
+        );
+
+        let frame_lines =
+            wysiwyg_thread_frame_lines(text, &chain_layout.specs, &chain_layout.layouts, 1, &style)
+                .expect("multi-column thread rows");
+        let combined: Vec<RichLine> = frame_lines
+            .iter()
+            .flat_map(|lines| lines.iter().cloned())
+            .collect();
+        let plans = plan_wysiwyg_rows(text, &combined).expect("multi-column thread row plan");
+        assert_eq!(plans_rebuild_text(&plans), text);
+        let glyphs: usize = plans.iter().map(|plan| plan.glyphs.len()).sum();
+        let newlines: usize = plans.iter().filter(|plan| plan.ends_with_newline).count();
+        assert_eq!(glyphs + newlines, text.chars().count());
+
+        let continuation_plan = build_wysiwyg_thread_plan(&scope, 1, 2, 0, &measurer)
+            .expect("continuation-anchored multi-column plan");
+        assert_eq!(continuation_plan.anchor_index, 1);
+        assert_eq!(continuation_plan.spec, chain_layout.specs[1]);
+        assert_eq!(continuation_plan.spec.columns, 3);
+        assert_eq!(continuation_plan.underlay.lines, frame_lines[1]);
+        assert!(continuation_plan
+            .underlay
+            .lines
+            .iter()
+            .any(|line| line.column == 2));
+
+        let context =
+            wysiwyg_test_thread_context(chain_layout.specs.clone(), 1, style.clone(), text);
+        let geometry = wysiwyg_test_live_thread_geometry(&ctx, text, &context);
+        assert_eq!(geometry.frame_specs, chain_layout.specs);
+        assert_eq!(geometry.frame_lines, frame_lines);
+        assert_eq!(geometry.anchor_index, 1);
+        assert_eq!(geometry.spec, chain_layout.specs[1]);
+        assert_eq!(geometry.lines, frame_lines[1]);
+        assert_eq!(geometry.galley.rows.len(), combined.len());
+        let anchor_rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                chain_layout.specs[1].content_width(),
+                chain_layout.specs[1].content_height(),
+            ),
+        );
+        assert_eq!(geometry.galley.rect, anchor_rect);
+        let row_offset = frame_lines[0].len();
+        let head_padding = chain_layout.specs[0].padding();
+        for (line, row) in frame_lines[0]
+            .iter()
+            .zip(geometry.galley.rows.iter().take(row_offset))
+        {
+            assert!(approx(row.rect.left(), line.x - head_padding[3], 0.01));
+            assert!(approx(
+                row.rect.right(),
+                line.x + line.width - head_padding[3],
+                0.01
+            ));
+        }
+        let padding = chain_layout.specs[1].padding();
+        for (line, row) in frame_lines[1]
+            .iter()
+            .zip(geometry.galley.rows.iter().skip(row_offset))
+        {
+            assert!(approx(row.rect.left(), line.x - padding[3], 0.01));
+            assert!(approx(
+                row.rect.right(),
+                line.x + line.width - padding[3],
+                0.01
+            ));
+            assert!(approx(row.rect.top(), line.y - padding[0], 0.01));
+            assert!(approx(
+                row.rect.bottom(),
+                line.y + line.height - padding[0],
+                0.01
+            ));
+        }
+        let anchor_content_height = chain_layout.specs[1].content_height();
+        for row in geometry.galley.rows.iter().take(row_offset) {
+            assert!(row.rect.max.y <= 0.01_f32);
+        }
+        for row in geometry.galley.rows.iter().skip(row_offset) {
+            assert!(row.rect.min.y >= -0.01_f32);
+            assert!(row.rect.max.y <= anchor_content_height + 0.01_f32);
+        }
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_thread_pointer_mapping_uses_continuation_columns() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let text = WYSIWYG_MULTICOLUMN_THREAD_TEXT;
+        let (doc, style) = wysiwyg_test_multicolumn_thread(text, 2, 55.0, 3, 40.0);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("multi-column thread layout");
+        let context =
+            wysiwyg_test_thread_context(chain_layout.specs.clone(), 1, style.clone(), text);
+        let geometry = wysiwyg_test_live_thread_geometry(&ctx, text, &context);
+        let (anchor_spec, anchor_lines, row_offset) =
+            wysiwyg_geometry_anchor(&geometry).expect("thread anchor geometry");
+        assert_eq!(anchor_spec.columns, 3);
+        assert_eq!(row_offset, 6);
+        let frame_lines = &geometry.frame_lines[1];
+        assert_eq!(anchor_lines, frame_lines.as_slice());
+        for (line_index, line) in anchor_lines.iter().enumerate() {
+            let frame_point = egui::pos2(line.x + 0.05, line.y + line.height * 0.5);
+            let cursor = wysiwyg_multicolumn_pointer_cursor_in_frame(
+                &geometry.galley,
+                text,
+                anchor_lines,
+                row_offset,
+                frame_point,
+                &measurer,
+            )
+            .unwrap_or_else(|| panic!("continuation row {line_index} must map"));
+            assert_eq!(
+                geometry.galley.from_ccursor(cursor).rcursor.row,
+                row_offset + line_index
+            );
+            assert_eq!(
+                cursor.index,
+                raw_byte_to_char_index(text, line.source_start),
+                "left edge of continuation row {line_index} must map to its source start"
+            );
+            let mid_point = egui::pos2(line.x + line.width * 0.5, line.y + line.height * 0.5);
+            let mid_cursor = wysiwyg_multicolumn_pointer_cursor_in_frame(
+                &geometry.galley,
+                text,
+                anchor_lines,
+                row_offset,
+                mid_point,
+                &measurer,
+            )
+            .expect("mid-row pointer mapping");
+            assert_eq!(
+                geometry.galley.from_ccursor(mid_cursor).rcursor.row,
+                row_offset + line_index
+            );
+        }
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_thread_navigation_crosses_columns_and_frames() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let text = WYSIWYG_MULTICOLUMN_THREAD_TEXT;
+        let (doc, style) = wysiwyg_test_multicolumn_thread(text, 2, 55.0, 3, 40.0);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let chain_layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("multi-column thread layout");
+        let context =
+            wysiwyg_test_thread_context(chain_layout.specs.clone(), 1, style.clone(), text);
+        let geometry = wysiwyg_test_live_thread_geometry(&ctx, text, &context);
+        let rows = wysiwyg_row_geometries(&geometry);
+        assert_eq!(rows.len(), geometry.galley.rows.len());
+        assert_eq!(rows.len(), 12);
+        let cursor_at = |row_index: usize, relative_x: f32| -> egui::text::CCursor {
+            let row = &geometry.galley.rows[row_index];
+            let row_geometry = rows[row_index];
+            let x =
+                wysiwyg_column_left(row_geometry.line.column, row_geometry.spec, 1.0) + relative_x;
+            let column = row.char_at(x).min(row.char_count_excluding_newline());
+            egui::text::CCursor {
+                index: wysiwyg_row_start_char(&geometry.galley, row_index) + column,
+                prefer_next_row: column == 0,
+            }
+        };
+        let key = |cursor: egui::text::CCursor,
+                   key: egui::Key,
+                   shift: bool,
+                   ctrl: bool|
+         -> egui::text::CCursorRange {
+            let modifiers = egui::Modifiers {
+                shift,
+                ctrl,
+                ..Default::default()
+            };
+            wysiwyg_multicolumn_key_range_rows(
+                &geometry.galley,
+                &rows,
+                1.0,
+                egui::text::CCursorRange::one(cursor),
+                key,
+                modifiers,
+            )
+            .expect("navigation key")
+        };
+
+        // Down from the last row of frame 1 enters the continuation's first column.
+        let down = key(cursor_at(5, 12.0), egui::Key::ArrowDown, false, false);
+        assert_eq!(geometry.galley.from_ccursor(down.primary).rcursor.row, 6);
+        assert_eq!(down.secondary, down.primary);
+        // Down from the last row of continuation column 0 enters column 1.
+        let down = key(cursor_at(7, 12.0), egui::Key::ArrowDown, false, false);
+        assert_eq!(geometry.galley.from_ccursor(down.primary).rcursor.row, 8);
+        // Up from column 1 enters the previous column, then the preceding frame.
+        let up = key(cursor_at(8, 12.0), egui::Key::ArrowUp, false, false);
+        assert_eq!(geometry.galley.from_ccursor(up.primary).rcursor.row, 7);
+        let up = key(cursor_at(6, 12.0), egui::Key::ArrowUp, false, false);
+        assert_eq!(geometry.galley.from_ccursor(up.primary).rcursor.row, 5);
+        // Story boundaries still clamp to begin/end.
+        let top = key(cursor_at(0, 12.0), egui::Key::ArrowUp, false, false);
+        assert_eq!(top.primary, geometry.galley.begin().ccursor);
+        let bottom = key(cursor_at(11, 12.0), egui::Key::ArrowDown, false, false);
+        assert_eq!(bottom.primary, geometry.galley.end().ccursor);
+
+        // Home/End stay on the visual row; Ctrl+Home/End jump to story boundaries.
+        let home = key(cursor_at(8, 12.0), egui::Key::Home, false, false);
+        assert_eq!(
+            home.primary,
+            egui::text::CCursor {
+                index: wysiwyg_row_start_char(&geometry.galley, 8),
+                prefer_next_row: true,
+            }
+        );
+        let end = key(cursor_at(8, 12.0), egui::Key::End, false, false);
+        assert_eq!(
+            end.primary,
+            egui::text::CCursor {
+                index: wysiwyg_row_start_char(&geometry.galley, 8)
+                    + geometry.galley.rows[8].char_count_excluding_newline(),
+                prefer_next_row: false,
+            }
+        );
+        let ctrl_home = key(cursor_at(6, 12.0), egui::Key::Home, false, true);
+        assert_eq!(ctrl_home.primary, geometry.galley.begin().ccursor);
+        let ctrl_end = key(cursor_at(10, 12.0), egui::Key::End, false, true);
+        assert_eq!(ctrl_end.primary, geometry.galley.end().ccursor);
+
+        // Shift+Down extends the selection across the column/frame boundary; a plain key
+        // collapses it.
+        let start = cursor_at(7, 12.0);
+        let shifted = key(start, egui::Key::ArrowDown, true, false);
+        assert_eq!(geometry.galley.from_ccursor(shifted.primary).rcursor.row, 8);
+        assert_eq!(shifted.secondary, start);
+        let collapsed = key(start, egui::Key::ArrowDown, false, false);
+        assert_eq!(collapsed.secondary, collapsed.primary);
+    }
+
+    #[test]
+    fn real_app_multicolumn_thread_continuation_edit_keeps_focus_and_types() {
+        let (doc, _style) =
+            wysiwyg_test_multicolumn_thread(WYSIWYG_MULTICOLUMN_THREAD_TEXT, 2, 55.0, 3, 40.0);
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let target = harness.frame_click_point(2);
+        harness.run(vec![egui::Event::PointerMoved(target)]);
+        harness.run(primary_click_events(target));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(2));
+        assert!(
+            harness.ctx.wants_keyboard_input(),
+            "the continuation's multi-column editor must own keyboard focus"
+        );
+        let before = harness.text();
+        harness.run(vec![egui::Event::Text("Q".to_string())]);
+        let after = harness.text();
+        assert_ne!(before, after);
+        assert!(after.contains('Q'));
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(2));
+    }
+
+    #[test]
+    fn real_app_multicolumn_thread_click_moves_anchor_to_continuation_and_types() {
+        let (doc, _style) =
+            wysiwyg_test_multicolumn_thread(WYSIWYG_MULTICOLUMN_THREAD_TEXT, 2, 55.0, 3, 40.0);
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let head_target = harness.frame_click_point(1);
+        harness.run(vec![egui::Event::PointerMoved(head_target)]);
+        harness.run(primary_click_events(head_target));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+
+        // Move past egui's double-click interval: a continuation click is a new gesture, not the
+        // second half of the head click.
+        for _ in 0..10 {
+            harness.run(Vec::new());
+        }
+        let continuation_target = harness.frame_column_click_point(2, 1, 0.25);
+        let continuation_doc = harness.app.viewport.screen_to_doc(continuation_target);
+        let expected_offset = harness
+            .app
+            .text_frame_click_offset(2, continuation_doc, &harness.ctx)
+            .expect("continuation column click must map to a raw offset");
+        harness.run(vec![egui::Event::PointerMoved(continuation_target)]);
+        harness.run(primary_click_events(continuation_target));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(
+            harness.app.text_edit_frame_id,
+            Some(2),
+            "clicking a continuation column must move the anchor to that frame"
+        );
+        assert!(harness.ctx.wants_keyboard_input());
+        assert_eq!(harness.app.text_edit_caret, Some(expected_offset));
+        let before = harness.text();
+        harness.run(vec![egui::Event::Text("Q".to_string())]);
+        let expected = format!(
+            "{}{}{}",
+            &before[..expected_offset],
+            'Q',
+            &before[expected_offset..]
+        );
+        assert_eq!(harness.text(), expected);
+        assert_eq!(harness.app.editing_text_id, Some(1));
+    }
+
+    #[test]
+    fn real_app_multicolumn_thread_pointer_selection_and_drag_follow_columns() {
+        let (doc, _style) =
+            wysiwyg_test_multicolumn_thread(WYSIWYG_MULTICOLUMN_THREAD_TEXT, 2, 55.0, 3, 40.0);
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let enter = harness.frame_column_click_point(2, 0, 0.6);
+        harness.run(vec![egui::Event::PointerMoved(enter)]);
+        harness.run(primary_click_events(enter));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(2));
+        for _ in 0..10 {
+            harness.run(Vec::new());
+        }
+
+        let double_target = harness.frame_column_click_point(2, 1, 0.4);
+        harness.run(vec![egui::Event::PointerMoved(double_target)]);
+        harness.run(primary_click_events(double_target));
+        harness.run(primary_click_events(double_target));
+        assert!(
+            harness.app.text_edit_selection.is_some(),
+            "double-clicking the continuation must select a word in that column"
+        );
+        harness.run(primary_click_events(double_target));
+        assert!(
+            harness.app.text_edit_selection.is_some(),
+            "triple-clicking the continuation must keep a line selection"
+        );
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(2));
+        assert!(harness.ctx.wants_keyboard_input());
+
+        // A new press-drag-release gesture across the continuation's columns must select the
+        // spanned text through the overlay, not be mistaken for another click.
+        let (doc, _style) =
+            wysiwyg_test_multicolumn_thread(WYSIWYG_MULTICOLUMN_THREAD_TEXT, 2, 55.0, 3, 40.0);
+        let mut drag_harness = RealAppHarness::from_doc(doc, true);
+        let enter = drag_harness.frame_column_click_point(2, 0, 0.25);
+        drag_harness.run(vec![egui::Event::PointerMoved(enter)]);
+        drag_harness.run(primary_click_events(enter));
+        drag_harness.run(Vec::new());
+        for _ in 0..10 {
+            drag_harness.run(Vec::new());
+        }
+        let start = drag_harness.frame_column_click_point(2, 0, 0.6);
+        let end = drag_harness.frame_column_click_point(2, 2, 0.6);
+        drag_harness.run(vec![egui::Event::PointerMoved(start)]);
+        drag_harness.run(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        drag_harness.run(vec![egui::Event::PointerMoved(end)]);
+        drag_harness.run(vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        let selection = drag_harness
+            .app
+            .text_edit_selection
+            .expect("drag across continuation columns must create a selection");
+        assert!(selection.start < selection.end);
+        assert_eq!(drag_harness.app.editing_text_id, Some(1));
+        assert_eq!(drag_harness.app.text_edit_frame_id, Some(2));
+        assert!(drag_harness.ctx.wants_keyboard_input());
+    }
+
+    #[test]
+    fn real_app_mixed_column_thread_keyboard_navigation_switches_anchor() {
+        let (doc, _style) =
+            wysiwyg_test_multicolumn_thread(WYSIWYG_MIXED_COLUMN_THREAD_TEXT, 1, 55.0, 3, 40.0);
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let head_target = harness.frame_click_point(1);
+        harness.run(vec![egui::Event::PointerMoved(head_target)]);
+        harness.run(primary_click_events(head_target));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+
+        // The focus frame requests this follow-up repaint. Running it here mirrors eframe and lets
+        // TextEdit install its focus-lock filter before the first navigation key.
+        harness.run(Vec::new());
+        let arrow_down = || {
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::Key {
+                    key: egui::Key::ArrowDown,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        for _ in 0..5 {
+            harness.run(arrow_down());
+        }
+        harness.run(Vec::new());
+        assert_eq!(
+            harness.app.text_edit_frame_id,
+            Some(2),
+            "moving down past the head's last row must re-anchor the editor at the continuation"
+        );
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert!(harness.ctx.wants_keyboard_input());
+        let before = harness.text();
+        harness.run(vec![egui::Event::Text("Q".to_string())]);
+        let after = harness.text();
+        assert_ne!(before, after);
+        assert!(after.contains('Q'));
+        assert_eq!(harness.app.editing_text_id, Some(1));
+    }
+
+    #[test]
+    fn wysiwyg_thread_stored_autosize_modes_are_treated_as_fixed() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let text = WYSIWYG_MULTICOLUMN_THREAD_TEXT;
+        let (mut doc, style) = wysiwyg_test_multicolumn_thread(text, 2, 55.0, 3, 40.0);
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let fixed_layout = {
+            let scope = crate::text_story::StoryScope::new(&doc);
+            scope
+                .layout_chain(0, 1, &measurer)
+                .expect("fixed thread layout")
+        };
+        let before_geometry: Vec<(f32, f32)> = [1, 2]
+            .into_iter()
+            .map(|id| {
+                let elem = &doc.pages[0].elements[&id];
+                (elem.width, elem.height)
+            })
+            .collect();
+        for (id, auto_size) in [
+            (1, crate::model::TextAutoSize::FitHeight),
+            (2, crate::model::TextAutoSize::FitBoth),
+        ] {
+            if let ElementPayload::TextFrame {
+                auto_size: stored, ..
+            } = &mut doc.pages[0]
+                .elements
+                .get_mut(&id)
+                .expect("thread frame")
+                .payload
+            {
+                *stored = auto_size;
+            }
+        }
+        assert!(!crate::text_story::text_frame_auto_size_active(
+            &doc.pages[0].elements,
+            1
+        ));
+        assert!(!crate::text_story::text_frame_auto_size_active(
+            &doc.pages[0].elements,
+            2
+        ));
+        assert_eq!(
+            wysiwyg_test_autosize(&ctx, &mut doc),
+            0,
+            "linked frames must ignore their stored auto-size modes"
+        );
+        let after_geometry: Vec<(f32, f32)> = [1, 2]
+            .into_iter()
+            .map(|id| {
+                let elem = &doc.pages[0].elements[&id];
+                (elem.width, elem.height)
+            })
+            .collect();
+        assert_eq!(before_geometry, after_geometry);
+
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head, chain) = scope.chain(1);
+        assert!(wysiwyg_thread_static_eligible(&scope, head, &chain));
+        let layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("auto-size-moded thread layout");
+        assert_eq!(layout.specs, fixed_layout.specs);
+        assert_eq!(layout.layouts[0].lines.len(), 6);
+        assert_eq!(layout.layouts[1].lines.len(), 6);
+        let frame_lines =
+            wysiwyg_thread_frame_lines(text, &layout.specs, &layout.layouts, 1, &style)
+                .expect("auto-size-moded thread rows");
+        assert_eq!(
+            frame_lines,
+            fixed_layout
+                .layouts
+                .iter()
+                .map(|layout| layout.lines.clone())
+                .collect::<Vec<_>>()
+        );
+        let plan = build_wysiwyg_thread_plan(&scope, 1, 2, 0, &measurer)
+            .expect("auto-size-moded thread plan");
+        assert_eq!(
+            plan.auto_size,
+            crate::model::TextAutoSize::Fixed,
+            "the thread plan must treat stored auto-size modes as fixed"
+        );
+        assert_eq!(plan.spec, layout.specs[1]);
+        assert_eq!(plan.underlay.lines, frame_lines[1]);
+        let context = wysiwyg_test_thread_context(layout.specs.clone(), 1, style.clone(), text);
+        let geometry = wysiwyg_test_live_thread_geometry(&ctx, text, &context);
+        assert_eq!(geometry.frame_specs, layout.specs);
+        assert_eq!(geometry.frame_lines, frame_lines);
+        assert_eq!(geometry.spec, layout.specs[1]);
+    }
+
+    #[test]
+    fn wysiwyg_mixed_column_thread_uses_the_column_overlay() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let text = WYSIWYG_MIXED_COLUMN_THREAD_TEXT;
+        let (doc, style) = wysiwyg_test_multicolumn_thread(text, 1, 55.0, 3, 40.0);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head, chain) = scope.chain(1);
+        assert!(wysiwyg_thread_static_eligible(&scope, head, &chain));
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("mixed-column thread layout");
+        assert_eq!(layout.specs[0].columns, 1);
+        assert_eq!(layout.specs[1].columns, 3);
+        assert_eq!(layout.layouts[0].lines.len(), 3);
+        assert_eq!(layout.layouts[1].lines.len(), 6);
+        assert_eq!(
+            (0..3)
+                .map(|column| layout.layouts[1]
+                    .lines
+                    .iter()
+                    .filter(|line| line.column == column)
+                    .count())
+                .collect::<Vec<_>>(),
+            vec![2, 2, 2]
+        );
+        assert!(wysiwyg_thread_has_multicolumn(&layout.specs));
+        assert!(
+            build_wysiwyg_thread_plan(&scope, 1, 1, 0, &measurer).is_some(),
+            "the head-anchored mixed chain must stay on the WYSIWYG path"
+        );
+        assert!(
+            build_wysiwyg_thread_plan(&scope, 1, 2, 0, &measurer).is_some(),
+            "the continuation-anchored mixed chain must stay on the WYSIWYG path"
+        );
+        let context = wysiwyg_test_thread_context(layout.specs.clone(), 0, style.clone(), text);
+        let geometry = wysiwyg_test_live_thread_geometry(&ctx, text, &context);
+        assert_eq!(geometry.anchor_index, 0);
+        assert_eq!(geometry.frame_specs, layout.specs);
+        assert_eq!(geometry.frame_lines[0].len(), 3);
+        assert_eq!(geometry.frame_lines[1].len(), 6);
+
+        let (single_column_doc, _) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let single_scope = crate::text_story::StoryScope::new(&single_column_doc);
+        let single_layout = single_scope
+            .layout_chain(0, 1, &measurer)
+            .expect("single-column thread layout");
+        assert!(!wysiwyg_thread_has_multicolumn(&single_layout.specs));
+    }
+
+    #[test]
+    fn wysiwyg_multicolumn_thread_cross_page_mapping_stays_eligible() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let text = WYSIWYG_MULTICOLUMN_THREAD_TEXT;
+        let (mut doc, style) = wysiwyg_test_multicolumn_thread(text, 2, 55.0, 3, 40.0);
+        let continuation = doc.pages[0].elements.remove(&2).expect("continuation");
+        doc.pages
+            .push(crate::model::DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1].elements.insert(2, continuation);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head, chain) = scope.chain(1);
+        assert_eq!(head, 1);
+        assert_eq!(chain, vec![1, 2]);
+        assert!(wysiwyg_thread_static_eligible(&scope, head, &chain));
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("cross-page multi-column thread layout");
+        assert_eq!(layout.layouts[0].lines.len(), 6);
+        assert_eq!(layout.layouts[1].lines.len(), 6);
+        let frame_lines =
+            wysiwyg_thread_frame_lines(text, &layout.specs, &layout.layouts, 0, &style)
+                .expect("cross-page multi-column thread rows");
+        assert!(build_wysiwyg_thread_plan(&scope, 1, 1, 0, &measurer).is_some());
+        assert!(build_wysiwyg_thread_plan(&scope, 1, 2, 0, &measurer).is_some());
+        assert!(frame_lines[1].iter().any(|line| line.column == 2));
+    }
+
+    #[test]
+    fn wysiwyg_thread_empty_obstacle_and_unusable_column_frames_fall_back() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let text = "alpha\nbeta\ngamma";
+        let (mut doc, style) = wysiwyg_test_multicolumn_thread(text, 2, 55.0, 3, 40.0);
+        let mut obstacle = wysiwyg_test_frame(3, "", 40.0, 40.0, style.clone(), [0.0; 4]);
+        obstacle.x = 50.0;
+        obstacle.y = 60.0;
+        obstacle.text_wrap = crate::model::TextWrapSettings {
+            mode: crate::model::TextWrapMode::Square,
+            ..Default::default()
+        };
+        doc.pages[0].elements.insert(3, obstacle);
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let (head, chain) = scope.chain(1);
+        assert_eq!(head, 1);
+        assert_eq!(chain, vec![1, 2]);
+        assert!(wysiwyg_thread_static_eligible(&scope, head, &chain));
+        let layout = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("thread layout with empty continuation obstacle");
+        assert!(!layout.specs[1].wrap_obstacles.is_empty());
+        assert!(layout.layouts[1].lines.is_empty());
+        assert!(
+            wysiwyg_thread_frame_lines(text, &layout.specs, &layout.layouts, 1, &style,).is_none()
+        );
+        assert!(build_wysiwyg_thread_plan(&scope, 1, 2, 0, &measurer).is_none());
+
+        let (mut unusable_doc, unusable_style) =
+            wysiwyg_test_multicolumn_thread("alpha", 2, 55.0, 3, 40.0);
+        unusable_doc.pages[0]
+            .elements
+            .get_mut(&2)
+            .expect("continuation")
+            .width = 20.0;
+        let unusable_scope = crate::text_story::StoryScope::new(&unusable_doc);
+        let (unusable_head, unusable_chain) = unusable_scope.chain(1);
+        assert!(wysiwyg_thread_static_eligible(
+            &unusable_scope,
+            unusable_head,
+            &unusable_chain
+        ));
+        assert!(
+            build_wysiwyg_thread_plan(&unusable_scope, 1, 2, 0, &measurer).is_none(),
+            "an empty frame with zero usable column width must fall back"
+        );
+        let _ = unusable_style;
     }
 }

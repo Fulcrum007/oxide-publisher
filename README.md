@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.30.0
+# Oxide Studio Publisher Pro 1.31.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -87,8 +87,11 @@ retry/guard fixes so single-click typing and clipboard paste work in the editor.
 extends WYSIWYG to **threaded stories**: linked single-column frames use the committed rich layout
 and caret for head/continuation editing, with the editor following the caret frame and canvas pan
 compensation so context-strip layout changes don't move the page under the pointer. Threaded
-multi-column, FitHeight/FitBoth, rotated, token/tab/overflow frames still fall back. Version 1.5
-"Productivity"
+multi-column, FitHeight/FitBoth, rotated, token/tab/overflow frames still fall back. Version 1.31
+extends threaded WYSIWYG to **per-frame multi-column chains** (1–6 columns, including mixed
+1→3/2→3 chains), stored FitHeight/FitBoth modes on linked frames treated as fixed/ignored,
+chain-wide column-aware click/drag/selection and keyboard navigation, and anchor switching.
+Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -189,20 +192,27 @@ and the HIG/Fluent rationale.
     empty frames with obstacles/unusable width, and layouts whose final fitted geometry still
     overflows fall back to the previous egui editor. The underlay may lag a mutation by one repaint
     while TextEdit's galley follows the live string.
-  - **Threaded WYSIWYG (v1.30)**: when every frame in a linked story is a single-column,
-    unrotated, fixed-size TextFrame with non-negative first-line indent, finite positive geometry,
-    no tokens/tabs/placeholders and all frames' rich lines fit their content boxes, editing uses the
-    committed layout for the entire chain. All frames' rows are mapped into one custom galley;
-    only the active anchor frame's rich lines are painted under the editor (other frames remain
-    normally rendered); the anchor follows typing across frames. Empty continuation frames are
-    allowed; chains may include 2+ frames. Runs/justification/hyphenation/obstacles/paragraph
-    spacing/vertical alignment work per frame when mapping is lossless. Same-page
-    typing that spills into a continuation moves the anchor and continues; cross-page chains keep
-    the existing page-navigation policy (typing does not auto-navigate pages; opening a later-page
-    continuation edits the story head on its page). Threaded multi-column, FitHeight/FitBoth,
-    rotated, token/tab/placeholder, negative hanging indent, unsafe geometry and per-string
-    overflow fall back. Canvas pan is compensated when a changing top context strip moves the
-    canvas origin, so the page does not move under the pointer across selection/edit transitions.
+  - **Threaded WYSIWYG (v1.30/v1.31)**: when every frame in a linked story is an unrotated
+    TextFrame (1..=6 columns per frame, including mixed chains such as 1→3 or 2→3) with
+    non-negative first-line indent, finite positive geometry, no tokens/tabs/placeholders and all
+    frames' rich lines fit their content boxes, editing uses the committed layout for the entire
+    chain. Stored FitHeight/FitBoth modes on linked frames are ignored as fixed by the threaded
+    engine and are accepted. All frames' rows (with per-frame column geometry) are mapped into one
+    custom galley; only the active anchor frame's columns are painted under the editor (other
+    frames remain normally rendered); the anchor follows typing across frames. Empty continuation
+    frames are allowed; chains may include 2+ frames. Runs/justification/hyphenation/obstacles/
+    paragraph spacing/vertical alignment work per frame when mapping is lossless. The column-aware
+    overlay is clipped to the anchor frame's full content height and maps clicks/drags/double/
+    triple selection and Up/Down/Home/End (plus Ctrl/Shift) across columns and story frames;
+    clicking another story frame re-anchors. Same-page typing that spills into a continuation moves
+    the anchor and continues; cross-page chains keep the existing page-navigation policy (typing
+    does not auto-navigate pages; opening a later-page continuation edits the story head on its
+    page). Threaded tokens/tabs/placeholders, rotation, negative hanging indent, invalid column
+    counts/widths, unsafe geometry, overflow/overset, empty frames with obstacles and mapping
+    failures fall back. Cross-frame pointer-drag/Shift-click selection is not part of the overlay
+    (only the active anchor's columns); keyboard navigation can cross frames. Canvas pan is
+    compensated when a changing top context strip moves the canvas origin, so the page does not
+    move under the pointer across selection/edit transitions.
   - **Undo stays clean while browsing text**: clicking text only captures a pending undo base;
     it is pushed on the first real mutation (typing or placeholder clearing), so clicking through
     unedited frames does not fill the undo history. Creating a text frame pushes one snapshot for
@@ -445,7 +455,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 657 unit tests at the time of writing
+cargo test                              # 668 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -973,46 +983,51 @@ configured. Without a certificate the artifacts are unsigned.
       on return), and content overflow from active-page elements can paint above the facing preview.
       Preview textures use the shared 96-DPI rasterizer/hash invalidation and one-page cache; not
       persisted in `.oxpub`; app-level event/drawing/cache behavior is live-verified only.
-  - **v1.30 WYSIWYG editor limits**:
+  - **v1.31 WYSIWYG editor limits**:
     - The committed-layout path is automatic for standalone single-frame stories (1..=6 columns,
       empty, vertical, justified, auto-shrink, FitHeight/FitBoth, artistic/no-wrap when fitted,
-      tokens/tabs/rotation excluded) and for **threaded** stories when every frame is a
-      single-column, unrotated, Fixed TextFrame with non-negative first-line indent, finite positive
-      geometry, no tokens/tabs/placeholders and all rich lines fit their content boxes. Threaded
-      stories map all chain frames' rows into one custom galley; only the anchor frame is painted
-      under the editor, other frames remain normally rendered, and the anchor follows typing on the
-      same page. Empty continuation frames are allowed; 2+ frame chains included. Cross-page chains
-      keep the existing page policy (typing does not auto-navigate; opening a later-page
-      continuation edits the head on its page). Same-page continuation editing/typing is included.
-    - Still fallback: threaded multi-column, threaded FitHeight/FitBoth, rotated thread frames,
-      tokens/tabs/placeholder hints, negative hanging indent, zero/non-finite/unsafe geometry,
-      per-string overflow/overset, empty frames with wrap obstacles/unusable width, fixed
-      wide-artistic over-wide lines, and after-fit overflow. Master token-free frames can be
-      eligible. Per-string fallback hides text for one pass; underlay can lag a mutation one
-      repaint; formatting marks not painted while editing. Auto-size stored rect/underlay can lag
-      one repaint; stale runs can reflow one frame late.
-    - Standalone multi-column uses a column-aware interaction layer; threaded stories currently
-      rely on single-column native TextEdit pointer/caret mapping. Single-click focus is queued and
-      retried until TextEdit owns focus; only frames where the TextEdit/AccessKit node exists
-      request focus (a real AccessKit focus crash found in development is fixed with tests);
-      property commits don't cancel a just-started edit; an outside press finishes an unfocused
-      editor. A canvas viewport-pan fix keeps document content stationary under the pointer when
-      the context-strip height changes between selection/edit transitions (the root cause of a
-      live continuation double-click failure; regression-tested).
+      tokens/tabs/rotation excluded) and for **threaded** stories when every frame is an unrotated
+      TextFrame with 1..=6 columns, non-negative first-line indent, finite positive geometry, no
+      tokens/tabs/placeholders and all rich lines fit their content boxes. Stored FitHeight/FitBoth
+      modes on linked frames are ignored by the chain layout and accepted as fixed. Threaded stories
+      map all chain frames' rows with per-frame column geometry into one custom galley; only the
+      anchor frame's columns are painted under the editor, other frames remain normally rendered,
+      and the anchor follows typing on the same page. Empty continuation frames, 2+ frame chains,
+      mixed column counts and cross-page chains are included; cross-page chains keep the existing
+      page policy. Same-page continuation editing/typing and chain-wide keyboard anchor switching
+      are included.
+    - Still fallback: threaded tokens/tabs/placeholders, rotation, negative hanging indent, invalid
+      column counts/widths, zero/non-finite/unsafe geometry, per-string overflow/overset, empty
+      frames with wrap obstacles/unusable width, fixed wide-artistic over-wide lines, and after-fit
+      overflow. Master token-free frames can be eligible. Per-string fallback hides text for one
+      pass; underlay can lag a mutation one repaint; formatting marks not painted while editing.
+      Auto-size stored rect/underlay can lag one repaint; stale runs can reflow one frame late.
+    - Standalone and threaded multi-column use a column-aware interaction layer (for threads clipped
+      to the anchor frame's full content height); clicks/drags/double/triple selection map to the
+      correct frame/column/row/raw offset, Up/Down/Home/End and Shift/Ctrl variants cross columns
+      and story frames, and clicking another story frame re-anchors. Cross-frame pointer-drag/
+      Shift-click selection is not part of the overlay (active anchor columns only). Single-click
+      focus is queued and retried until TextEdit owns focus; only frames where the TextEdit/
+      AccessKit node exists request focus (a real AccessKit focus crash found in development is
+      fixed with tests); property commits don't cancel a just-started edit; an outside press
+      finishes an unfocused editor. A canvas viewport-pan fix keeps document content stationary
+      under the pointer when the context-strip height changes between selection/edit transitions.
     - Glyph rows map every raw character with zero-advance hidden glyphs for dropped whitespace/
       soft hyphens/CR and no glyph for synthetic hyphens; row visuals stay empty. The custom galley
-      targets egui 0.27 internals with no new dependency. Headless real-app tests cover single/
-      double-click typing in 1-/2-column standalone and threaded head/continuation frames, anchor
-      switching, focus retry, AccessKit validity and layout-shift pan stability; live checks confirmed
-      single-click/single-character typing in threaded head, double-click continuation editing and
-      typing, single-click/paste standalone multi-column. Not every interaction is exhaustively
-      live-verified (rapid double-click at arbitrary boundaries, full drag selection, IME,
-      cross-page spill navigation). Empty FitBoth can auto-size to a tiny square and wrap the
-      placeholder hint (auto-size/placeholder limitation). Rich underlay draws committed shadow/
-      outline; fallback shadow/outline measure remains legacy. The editor still uses egui TextEdit
-      for mutation/cursor/selection/IME/undo.
-  - **Still external/backlog after v1.30:** remaining WYSIWYG fallback coverage (threaded
-    multi-column, threaded FitHeight/FitBoth/rotation, tokens, tabs, overflow),
+      targets egui 0.27 internals with no new dependency. Headless real-app tests cover standalone
+      1-/2-column plus threaded head/continuation single/double-click typing, mixed-column keyboard
+      navigation, pointer selection/drag within anchor columns, anchor switching, auto-size-mode
+      eligibility, focus retry, AccessKit validity, cross-page multi-column mapping and pan
+      stability; live checks confirmed single-click typing in standalone multi-column, head/
+      continuation typing in threaded stories and continuation third-column typing in a mixed
+      head-1-column → 3-column thread. Not every interaction is exhaustively live-verified (rapid
+      double-click at arbitrary boundaries, full drag selection across frames, IME, cross-page
+      spill navigation). Empty FitBoth can auto-size to a tiny square and wrap the placeholder
+      hint (auto-size/placeholder limitation). Rich underlay draws committed shadow/outline;
+      fallback shadow/outline measure remains legacy. The editor still uses egui TextEdit for
+      mutation/cursor/selection/IME/undo.
+  - **Still external/backlog after v1.31:** remaining WYSIWYG fallback coverage (threaded
+    tokens, tabs, rotation, overflow),
     true per-paragraph styles/Enter-based next-style,
     keep-with-next/together, widow/orphan control, custom tab stops, table/cell/object styles,
     continuous table
