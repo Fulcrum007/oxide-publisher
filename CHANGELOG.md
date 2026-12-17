@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.42.3] — UI chrome polish (2026-12-17)
+
+- Top-level menu labels now read as a calm text bar at rest (transparent inactive fill/stroke);
+  hover/open states retain the app's rounded highlight and accent border.
+- The active document title in the contextual strip is now a neutral semibold label rather than
+  accent-blue secondary text, reducing visual competition with the action buttons.
+- 726 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.42.3`.
+- Live screenshot check at 125% UI scale confirmed the calmer menu bar and document title.
+
 ## [1.42.2] — High-DPI menu scrolling (2026-12-17)
 
 - All top-level menus (File, Edit, Insert, View, Page, Arrange) now limit their height to the

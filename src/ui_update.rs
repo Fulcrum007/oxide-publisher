@@ -1920,6 +1920,14 @@ impl OxidePublisherApp {
                 ui.label(egui::RichText::new("OXIDE STUDIO DTP").font(semibold_font(12.5_f32)).color(pal.accent));
                 ui.separator();
 
+                // Menus read as a calm text bar at rest; the standard hover/open treatment returns
+                // when a menu is used. Scoped so buttons elsewhere keep their filled style.
+                ui.scope(|ui| {
+                    let visuals = ui.visuals_mut();
+                    visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+                    visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                    visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+
                 scrollable_menu_button(ui, "File", "top_file_menu_scroll", |ui| {
                     if ui_kit::menu_item(ui, icons::SETTINGS, "Rebuild Font Cache (oxide_font_cache.json)...", None).clicked() {
                         let cache = FontCache::build_and_save();
@@ -2646,6 +2654,7 @@ impl OxidePublisherApp {
                         self.open_crash_log_or_app_data();
                         ui.close_menu();
                     }
+                });
                 });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3425,7 +3434,11 @@ impl OxidePublisherApp {
                         }
                     }
                 } else {
-                    ui.label(ui_kit::text_accent(&pal, truncate_for_toolbar(&self.doc.title, 52)))
+                    ui.label(
+                        egui::RichText::new(truncate_for_toolbar(&self.doc.title, 52))
+                            .font(semibold_font(TYPE_LABEL))
+                            .color(pal.text_main),
+                    )
                         .on_hover_text(&self.doc.title);
                     ui_kit::toolbar_separator(ui);
                     ui.label(ui_kit::text_muted(&pal, self.doc.format.label()));
@@ -10389,7 +10402,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.2  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.3  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10551,7 +10564,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.2\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.3\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
