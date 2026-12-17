@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.40.0
+# Oxide Studio Publisher Pro 1.41.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -116,7 +116,10 @@ when a project is saved, and the linked/local source status in the picture conte
 that clear the crop before fitting or restore the full image placement. Version 1.40 refreshes the
 About and Help experience in clear, task-oriented language, removes the built-in starter-template
 launchers and the inert printer card from the print layout dialog, pins the dialog's export/close
-footer so it stays reachable, and scales Artistic Text font sizes when a frame is resized. Version 1.5 "Productivity"
+footer so it stays reachable, and scales Artistic Text font sizes when a frame is resized. Version 1.41
+stores projects as compressed ZIP-based `.oxpub` files and embeds images by default, with an
+optional link mode and legacy JSON compatibility; the redundant Package Project command was
+removed now that a normal save produces one shareable project file. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -142,6 +145,10 @@ and the HIG/Fluent rationale.
   alt/decorative flags, DPI, caption and color mode exchange while frame geometry, rotation,
   fill/stroke/shadow, text wrap, layer and names stay; one undo step. Missing image references swap
   too and remain visible to preflight. The icon is selection chrome and is not exported.
+- **Compressed, self-contained projects (v1.41)**: new `.oxpub` files are ZIP containers with
+  compressed document JSON and embedded image assets, one copy per source path. Link mode in
+  Assets & Fonts keeps selected external files linked instead. Legacy JSON projects open and are
+  migrated on their next save; the separate Package Project command is no longer needed.
 - **Publisher-style image import and clipboard (v1.36)**: external images dropped, pasted or
   inserted are copied by default to `<project-stem>_assets` beside a saved project (app-data
   `clipboard_assets` until saved), preserving basenames with `_2`, `_3` collision suffixes.
@@ -152,11 +159,11 @@ and the HIG/Fluent rationale.
   crop/rotation/effects/alt, external image paste creates a new frame (or fills a selected empty
   placeholder), Copy publishes displayed crop/flip/color pixels, and **Copy Source** publishes the
   raw source file. Edits are one undo step; rejected files and copy failures leave no snapshot or
-  managed file. View → Assets & Fonts has a **Copy external images into project assets** preference;
-  unchecking it links file-based imports to their original paths. Linked pictures have a context
-  menu **Make Local** command (one undo, source file retained), and saving collects images still in
-  app-data clipboard/processed/imported-DOCX asset folders into `<stem>_assets`. Existing linked
-  image paths outside those app-data folders are not relocated. New-frame natural size reads PNG
+  managed file. View → Assets & Fonts has an **Embed images in saved project files** preference (on by default);
+  unchecking it links file-based imports to their original paths and leaves them external on save. Linked pictures have a context
+  menu **Make Local** command (one undo, source file retained). Link-mode saves still collect images
+  in app-data clipboard/processed/imported-DOCX asset folders into `<stem>_assets`; default embedding
+  includes images from those folders and other links directly in the project. New-frame natural size reads PNG
   pHYs, JPEG JFIF/EXIF and TIFF source DPI metadata (scalar, fallback 96 DPI); filled-frame
   Change Picture (double-click/Choose Image) resets crop and clears alt/decorative like drop
   replacement. Picture-frame context commands add **Fit Frame to Image** (clear crop and resize the
@@ -526,7 +533,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 719 unit tests at the time of writing
+cargo test                              # 723 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -565,9 +572,11 @@ configured. Without a certificate the artifacts are unsigned.
 
 ## Files and data
 
-- `.oxpub` is plain JSON with `schema_version`; older files load through `serde(default)` and
-  legacy page-range buffers are converted. New v1.3 fields and `Booklet` are not understood by
-  pre-1.3 builds.
+- `.oxpub` is a compressed ZIP container with a `document.json` (same schema and `schema_version`);
+  legacy plain-JSON files load through `serde(default)` and legacy page-range buffers are
+  converted. New v1.3 fields and `Booklet` are not understood by pre-1.3 builds, and older builds
+  cannot open the new compressed container. Embedded images are extracted to an app-data cache for
+  display and re-embedded on save.
 - On open the document is validated/repaired (finite numbers, unique IDs and groups, tables,
   layers/guides, element/table/crop bounds). `validate_for_save` runs before every write. External
   clipboard JSON for `LayoutElement`/arrays is sanitized: values are finite-checked and clamped,
@@ -1143,22 +1152,21 @@ configured. Without a certificate the artifacts are unsigned.
     palette/custom shortcuts, batch background removal/batch relink, per-row merge image tokens,
     multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level numeric
     transforms in the inspector.
-- **Image import/copy (v1.36–v1.38) limits:** new external images are copied into the managed
-  project asset folder by default; the Assets & Fonts **Copy external images into project assets**
-  preference can be unchecked to link file-based imports instead. Pasted raster data still needs a
-  managed file. Existing linked paths outside app-data asset folders remain linked; saving collects
-  images under app-data clipboard/processed/imported-DOCX folders into `<stem>_assets`. Save As does
-  not relocate images already in an older project's `<stem>_assets`. Source DPI metadata is honored
-  for PNG, JPEG (JFIF/EXIF) and TIFF where present; other formats and invalid/implausible values
-  use the 96-DPI fallback. Clipboard paste reads only the first CF_HDROP image. Refresh from File,
-  Open Containing Folder, orphan-asset cleanup and explicit shared-asset
-  Make Independent remain on the backlog; the existing **Package Project with Images (Portable)**
-  command provides Pack-for-Sharing-style copying. Normal Save still does not embed images.
-  Picture-replace via double-click/Choose Image uses crop-reset/alt-clear; the Picture Frame tool's
-  explicit insert/replace action keeps its historical crop/alt retention.
-  The 32-bit DIB/alpha and decode limits are unchanged; large-image caching by path+mtime is not
-  yet implemented. Office/OLE private clipboard formats and remote URL fetching are intentionally
-  unsupported.
+- **Image import/copy (v1.36–v1.41) limits:** New `.oxpub` saves use a compressed ZIP container.
+  Images are embedded by default, with each source path stored once inside the project; the Assets &
+  Fonts **Embed images in saved project files** preference can be unchecked to link file-based
+  imports instead. Pasted raster data still needs a managed file. Linked paths remain external in
+  link mode; default-mode saves embed readable image files. Legacy JSON `.oxpub` files still open,
+  but older app versions cannot open compressed containers. Source DPI metadata is honored for PNG,
+  JPEG (JFIF/EXIF) and TIFF where present; other formats and invalid/implausible values use the
+  96-DPI fallback. Clipboard paste reads only the first CF_HDROP image. Refresh from File, Open
+  Containing Folder, orphan-asset cleanup, automatic embedded-cache cleanup and explicit shared-asset
+  Make Independent remain on the backlog. The separate Package Project command was removed because
+  normal saves now produce shareable single-file projects. Picture-replace via double-click/Choose
+  Image uses crop-reset/alt-clear; the Picture Frame tool's explicit insert/replace action keeps its
+  historical crop/alt retention. The 32-bit DIB/alpha and decode limits are unchanged; large-image
+  caching by path+mtime is not yet implemented. Office/OLE private clipboard formats and remote URL
+  fetching are intentionally unsupported.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.

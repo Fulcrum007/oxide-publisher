@@ -1,5 +1,40 @@
 # Changelog
 
+## [1.41.0] — Compressed, self-contained projects (2026-12-17)
+
+### Project container
+- New `.oxpub` saves are compressed ZIP containers with a compact `document.json` and image
+  entries under `assets/`. The document JSON itself is deflated. No new dependency: this reuses
+  the existing `zip` crate used by DOCX import.
+- Images are embedded by default. Each unique source path is stored once and frames share it; the
+  Assets & Fonts setting is now **Embed images in saved project files (uncheck to link originals)**.
+  Link-mode saves keep ordinary external paths external, while images that were already embedded
+  are always re-embedded so opening and saving cannot turn them into transient links.
+- Save embeds image data directly; app-data collection now runs only in link mode. After a
+  successful save the live document is reloaded from the written bytes so its image paths point to
+  stable extracted assets for the next save. Missing linked images do not block saving; preflight
+  still reports them.
+- Old JSON `.oxpub` projects remain readable and are migrated on the next save. Older app versions
+  cannot open the new container; this compatibility boundary is documented.
+- Load extracts embedded images to an app-data `embedded_assets/<project-hash>` cache and rewrites
+  those frames to the extracted files for the existing repair, relink, rendering and export paths.
+  The cache is replaced when the same project path is opened again; automatic cache cleanup for
+  projects no longer opened is still a backlog item.
+
+### Simpler packaging UI
+- Removed the separate **Package Project with Images (Portable)** File command, since normal saves
+  now produce one shareable project file. The internal helper remains for compatibility/test use.
+  Updated Assets & Fonts copy, Help, README and image-project documentation.
+
+### Verification
+- 723 tests pass (+4): compressed-container round trip with shared/duplicate source paths,
+  link-mode external paths plus JSON compression, legacy JSON and missing-image handling, and a
+  real-app save using the compressed container. Existing tests remain green; fmt/clippy clean.
+- Installer smoke: silent install → `oxide-diag 1.41.0` → silent uninstall.
+- Live-window verification of opening a compressed project was not completed; the container
+  round-trip and app-save paths are covered by tests. Fonts remain external; custom templates and
+  autosave still use the existing JSON storage.
+
 ## [1.40.0] — Help, print-dialog and artistic-text polish (2026-12-17)
 
 ### Print & Multi-Up Layout

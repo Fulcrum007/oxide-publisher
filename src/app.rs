@@ -6457,18 +6457,29 @@ impl OxidePublisherApp {
     /// Validate, serialize and atomically write the project. Updates the live
     /// document's `print_setup`/title, the dirty baseline and Recent Files only
     /// after the write (and rename) succeeded.
-    fn write_document_with_title(&mut self, path: &str, title_override: Option<&str>) -> bool {
+    pub(crate) fn write_document_with_title(
+        &mut self,
+        path: &str,
+        title_override: Option<&str>,
+    ) -> bool {
         let mut doc_for_write = self.build_save_document(title_override);
-        let asset_roots = crate::asset_manager::managed_appdata_image_roots();
-        let created_assets = match crate::asset_manager::collect_managed_appdata_images_into_project(
-            &mut doc_for_write,
-            std::path::Path::new(path),
-            &asset_roots,
-        ) {
-            Ok(created) => created,
-            Err(err) => {
-                self.notify(format!("Save Failed: {}", err));
-                return false;
+        // Default mode embeds images in the compressed project; link mode collects app-data
+        // working copies and keeps ordinary external paths as links.
+        let embed_images = self.studio_settings.copy_external_images_to_project;
+        let created_assets = if embed_images {
+            Vec::new()
+        } else {
+            let asset_roots = crate::asset_manager::managed_appdata_image_roots();
+            match crate::asset_manager::collect_managed_appdata_images_into_project(
+                &mut doc_for_write,
+                std::path::Path::new(path),
+                &asset_roots,
+            ) {
+                Ok(created) => created,
+                Err(err) => {
+                    self.notify(format!("Save Failed: {}", err));
+                    return false;
+                }
             }
         };
         let cleanup_created_assets = |created: &[std::path::PathBuf]| {
@@ -6481,23 +6492,33 @@ impl OxidePublisherApp {
             self.notify(format!("Save Failed: {}", err));
             return false;
         }
-        let json_str = match serde_json::to_string_pretty(&doc_for_write) {
-            Ok(s) => s,
+        let project_bytes = match crate::project_file::encode_project_bytes(
+            &doc_for_write,
+            embed_images,
+            &crate::project_file::embedded_assets_root(),
+        ) {
+            Ok(bytes) => bytes,
             Err(err) => {
                 cleanup_created_assets(&created_assets);
-                self.notify(format!("Serialization Failed: {}", err));
+                self.notify(format!("Save Failed: {}", err));
                 return false;
             }
         };
-        if let Err(err) = atomic_write_file(path, json_str.as_bytes()) {
+        if let Err(err) = atomic_write_file(path, &project_bytes) {
             cleanup_created_assets(&created_assets);
             self.notify(format!("Save Failed: {}", err));
             return false;
         }
         // Commit in-memory state only after the destination holds the new file.
-        // `doc_for_write` also carries any app-data images just collected into the project's
-        // managed asset folder and the validated title/print setup.
-        self.doc = doc_for_write;
+        // Re-open the just-written bytes so embedded images are cached and live paths no longer
+        // depend on the original source files for the next save. `doc_for_write` includes the
+        // validated title/print setup, and any link-mode app-data collection is already applied.
+        self.doc = crate::project_file::decode_project_bytes(
+            &project_bytes,
+            std::path::Path::new(path),
+            &crate::project_file::embedded_assets_root(),
+        )
+        .unwrap_or(doc_for_write);
         self.last_saved_state_json = self.doc.content_json(&self.print_setup_settings);
         self.invalidate_dirty_cache();
         self.studio_settings.push_recent(path);
@@ -7118,7 +7139,7 @@ impl OxidePublisherApp {
             self.notify("Switched to already-open project tab");
             return;
         }
-        match std::fs::read_to_string(path) {
+        match crate::project_file::read_project_json(path) {
             Ok(content) => {
                 match serde_json::from_str::<PublisherDocument>(&content) {
                     Ok(mut loaded_doc) => {

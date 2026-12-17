@@ -453,6 +453,7 @@ fn canonical_path_is_within_root(path: &Path, root: &Path) -> bool {
 /// True when `path` is already an image inside the managed project/app-data asset folder.
 pub fn image_is_managed_local(project_path: Option<&Path>, path: &Path) -> bool {
     canonical_path_is_within_root(path, &managed_image_directory(project_path))
+        || crate::project_file::is_embedded_image_path(path)
 }
 
 fn update_picture_paths(

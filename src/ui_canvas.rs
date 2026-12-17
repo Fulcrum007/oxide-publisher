@@ -24879,4 +24879,65 @@ mod tests {
         );
         assert!((frame.height - frame.width * 0.5_f32).abs() < 1.0_f32);
     }
+
+    #[test]
+    fn real_app_save_uses_compressed_container() {
+        let dir = image_import_temp_dir("project_container");
+        let source = image_import_png(
+            &dir.join("src"),
+            "embedded.png",
+            30,
+            20,
+            [80, 140, 200, 255],
+        );
+        let frame = swap_test_picture_frame(
+            1,
+            100.0,
+            &source.to_string_lossy(),
+            "Embedded",
+            ImageCrop::default(),
+            ImageColorMode::Original,
+            false,
+            false,
+        );
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        harness.app.doc.next_element_id = 2;
+        let recent_before = harness.app.studio_settings.recent_files.clone();
+        let embedded_path = dir.join("Embedded.oxpub");
+        assert!(
+            harness
+                .app
+                .write_document_with_title(&embedded_path.to_string_lossy(), None),
+            "{:?}",
+            harness.app.status_notification
+        );
+        let bytes = std::fs::read(&embedded_path).expect("saved project");
+        assert!(
+            bytes.starts_with(b"PK\x03\x04"),
+            "project save must be a zip container"
+        );
+        let decoded =
+            crate::project_file::decode_project_bytes(&bytes, &embedded_path, &dir.join("cache"))
+                .expect("decode container");
+        let path = {
+            let ElementPayload::PictureFrame {
+                image_path: Some(path),
+                ..
+            } = &decoded.pages[0].elements[&1].payload
+            else {
+                panic!("picture path");
+            };
+            std::path::PathBuf::from(path)
+        };
+        assert!(path.is_file());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            std::fs::read(&source).unwrap()
+        );
+
+        harness.app.studio_settings.recent_files = recent_before;
+        harness.app.studio_settings.copy_external_images_to_project = true;
+        harness.app.studio_settings.save();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

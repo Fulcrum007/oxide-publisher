@@ -1993,10 +1993,6 @@ impl OxidePublisherApp {
                         self.clear_autosave_if_workspace_clean();
                         ui.close_menu();
                     }
-                    if ui_kit::menu_item(ui, icons::FOLDER, "Package Project with Images (Portable)...", None).on_hover_text("Copies all images into a local _assets folder and saves a portable .oxpub").clicked() {
-                        self.package_project_with_images();
-                        ui.close_menu();
-                    }
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::EXPORT, "Export Page Proof (300 DPI PNG / JPG)...", None).on_hover_text("Export current page at 300 DPI for client approval").clicked() {
                         self.export_page_proof_image();
@@ -10135,17 +10131,17 @@ impl OxidePublisherApp {
                 .show(ctx, |ui| {
                     ui.label(ui_kit::text_muted(
                         &pal,
-                        "Fonts are not embedded in exported PDFs, and images stay external unless the project is packaged as portable.",
+                        "Project files compress and embed images by default; linked images stay external. Fonts are not embedded in exported PDFs.",
                     ));
                     ui.separator();
 
                     ui.label(egui::RichText::new("Images").font(semibold_font(12.5_f32)));
                     ui.checkbox(
                         &mut copy_images,
-                        "Copy external images into project assets (uncheck to link originals)",
+                        "Embed images in saved project files (uncheck to link originals)",
                     )
                     .on_hover_text(
-                        "When on, drops/pastes/inserts copy image files into <stem>_assets (or app-data clipboard_assets until saved). When off, file-based imports link to their original paths; pasted raster data still needs a managed file.",
+                        "When on, images are stored inside the compressed .oxpub file by default; imports still keep safe working copies. When off, file-based imports link to their original paths and are not embedded; pasted raster data still needs a managed file.",
                     );
                     ui.label(format!(
                         "Image references: {}  •  Missing: {}",
@@ -10370,7 +10366,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.40.0  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.41.0  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10428,11 +10424,11 @@ impl OxidePublisherApp {
                             ui.end_row();
 
                             ui.label(egui::RichText::new("Images").font(semibold_font(11.0_f32)));
-                            ui.label("Drag-and-drop placement, managed project assets, proportional fill/fit, cropping, color modes, and alt text");
+                            ui.label("Drag-and-drop placement, compressed embedded assets, proportional fill/fit, cropping, color modes, and alt text");
                             ui.end_row();
 
                             ui.label(egui::RichText::new("Print & Share").font(semibold_font(11.0_f32)));
-                            ui.label("One-page, N-up and booklet printing, PDF export, preflight checks, and package-for-sharing");
+                            ui.label("One-page, N-up and booklet printing, PDF export, preflight checks, and shareable single-file projects");
                             ui.end_row();
                         });
 
@@ -10527,7 +10523,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.40.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.41.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10573,7 +10569,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Worth knowing").strong());
-                                        ui.label("• Images are stored as file references, not embedded in .oxpub files. New imports are copied into the project's assets folder by default; use Package Project with Images (Portable) when sharing.");
+                                        ui.label("• New projects compress and embed images inside the .oxpub file by default, so one project file is easy to share. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead.");
                                         ui.label("• PDF export uses RGB colors and standard base fonts; fonts are not embedded.");
                                         ui.label("• Tagged PDF is intended for single-page vector exports.");
                                         ui.label("• For detailed step-by-step help, use the chapters on the left. F1 opens this guide at any time.");
@@ -10644,7 +10640,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Picture Frames & Non-Destructive Cropping").font(semibold_font(12.5_f32)));
                                         ui.label("• Drag & drop image files (PNG, JPG, WebP, SVG, HEIC/HEIF, TIFF, BMP, GIF) directly onto the canvas, or double-click a Picture Frame to browse.");
-                                        ui.label("• Dropping, pasting, or inserting an external image copies it into `<stem>_assets` beside a saved project (or the app-data `clipboard_assets` folder for an unsaved project), preserving the basename and adding `_2`, `_3`... on collisions. Existing linked paths outside app-data asset folders are not auto-copied on open/save. A single drop fills an editable empty Picture Frame, replaces an editable filled frame's image (crop reset and alt/decorative cleared; flip and color mode kept), or creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. In View -> Assets & Fonts you can uncheck Copy external images into project assets to link file-based imports instead; right-click a linked picture and choose Make Local to copy it into the current project (one undo). Saving a project also collects images still in app-data clipboard/processed/DOCX asset folders into `<stem>_assets`.");
+                                        ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop fills an editable empty Picture Frame, replaces an editable filled frame's image (crop reset and alt/decorative cleared; flip and color mode kept), or creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
                                     }
