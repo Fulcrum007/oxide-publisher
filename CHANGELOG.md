@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.49.0] — Donationware License (2026-12-17)
+
+- Added the **Oxide Studio Publisher Donationware License 1.0** (`LICENSE`): free to use,
+  including commercial use; optional donations; the software itself may not be sold; copies and
+  modified distributions must retain the license/notice and same terms.
+- Added the license to Cargo package metadata, the release package/installer, README, About, and
+  Help. Removed the old "no license file" note.
+- 730 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.49.0`.
+
 ## [1.48.0] — Stepwise stacking order and unselected drop targets (2026-12-17)
 
 - Added **Bring Forward** and **Send Backward** one-step Z-order commands alongside

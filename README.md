@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.48.0
+# Oxide Studio Publisher Pro 1.49.0
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses, written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -14,6 +14,12 @@ decals, and short print runs. It runs offline and saves a shareable single-file 
 Oxide Studio Publisher is free to use. If it saves you time, optional donations can be sent
 through BDO, GCash, or PayPal via **Support Development** in the About or Help window. Donations
 do not unlock extra features; the app is fully usable without them.
+
+## License
+
+Oxide Studio Publisher is released under the [Oxide Studio Publisher Donationware License](LICENSE):
+free to use, including commercial use; donations are optional; the software itself may not be
+sold; and all copies must retain the license notice.
 
 ## First run and drag-and-drop
 
@@ -165,7 +171,8 @@ a first-run welcome tour and a visible drag-and-drop overlay on the canvas. Vers
 the last window position, size, and maximized state. Version 1.47.1 fixes wrapping/clipping in the
 About dialog and Help shortcut reference. Version 1.48.0 adds stepwise Bring Forward / Send
 Backward ordering and makes image drops target any picture frame under the pointer, even when it
-was not selected or is layered under another object. Version 1.5 "Productivity"
+was not selected or is layered under another object. Version 1.49.0 adds the Donationware License.
+Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -1262,4 +1269,3 @@ configured. Without a certificate the artifacts are unsigned.
   behavior and installer execution on a clean Windows 10 machine remain manual release checks.
   `oxide-diag` also imports DirectML, so on a Windows 10 machine without DirectML neither binary
   starts (the installer warns).
-- No license file is currently present in the repository; licensing is up to the project owner.

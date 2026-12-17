@@ -42,6 +42,7 @@ $files = @(
     'oxide-diag.exe',
     'README.md',
     'CHANGELOG.md',
+    'LICENSE',
     'docs\PRINT_TEST_MATRIX.md'
 )
 foreach ($f in $files) {
