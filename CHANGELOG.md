@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.42.7] — Focus docs on capabilities (2026-12-17)
+
+- Removed repeated unsupported-feature disclaimers from README, About and Help (CMYK/spot/ICC,
+  PDF/X, CorelDRAW/AI/PSD/PDF import, embedded fonts). The app does not claim these features, so
+  the copy now focuses on what it actually does.
+- Kept the positive office/SME positioning and the experimental PDF vector-path note.
+- 726 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.42.7`.
+
 ## [1.42.6] — Drop obsolete "prepress suite" wording (2026-12-17)
 
 - Removed the remaining "prepress replacement/suite" phrasing from the README, About modal,

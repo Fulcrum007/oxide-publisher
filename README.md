@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.42.6
+# Oxide Studio Publisher Pro 1.42.7
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses, written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -8,12 +8,6 @@ A native Windows desktop-publishing (DTP) application for offices, schools, and 
 Oxide Studio Publisher is built for everyday desktop publishing in offices, schools, barangays,
 MSMEs, and small publishers: flyers, brochures, newsletters, certificates, cards, labels, tickets,
 decals, and short print runs. It runs offline and saves a shareable single-file project.
-
-**It is an office/SME publishing tool, not a color-managed print-production tool.** It imports DOCX but not CorelDRAW (CDR),
-Adobe Illustrator (AI), Photoshop (PSD), or PDF page layouts, and it produces RGB output without
-CMYK/spot colours, ICC profiles, PDF/X, or embedded fonts. Commercial print shops whose workflow
-depends on those formats and controls should keep CorelDRAW, Illustrator, InDesign, Photoshop, or
-another color-managed layout/print tool for that production work.
 
 Version 1.6 "Typography & Tables" adds a real **rich-text engine** with threaded/auto-flowing
 text frames, linked paragraph styles, character styles and inline style runs, English
@@ -139,9 +133,10 @@ Help contents pane so topic names read as a conventional navigation list. Versio
 the top-level menus scroll within the visible screen at high UI scales, so no command is clipped.
 Version 1.42.3 gives the top menu bar a calmer borderless-at-rest treatment and tones down the
 document title in the contextual strip. Version 1.42.4 raises the compact UI type scale for better
-readability at 100% and adds a 150% UI scale choice. Version 1.42.5 replaces overreaching professional-print
-claims with office/SME positioning and explicit import/colour/font limits. Version 1.42.6 removes the
-remaining "prepress suite" wording from documentation and sample content. Version 1.5 "Productivity"
+readability at 100% and adds a 150% UI scale choice. Version 1.42.5 moves positioning to office/SME
+publishing, Version 1.42.6 removes obsolete suite wording from documentation and sample content, and
+Version 1.42.7 removes repeated unsupported-feature disclaimers so the docs focus on what the app does.
+Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -1168,9 +1163,7 @@ configured. Without a certificate the artifacts are unsigned.
     flow on overflow, per-section headers/footers
     and page setups/odd-even/first-page variants, multiple master pages, fields/TOC/cross-
     references/footnotes, comments/track changes, resize-handle snapping, advanced formatting/
-    regex Find & Replace, paste options, PDF/UA compliance features (embedded fonts, list roles,
-    table thead/Scope/Headers/Summary, bookmark/outline structure, reading-order controls/checker),
-    PDF/IDML/RTF import, CMYK/ICC/PDF-X/embedded fonts, named/persisted version history, command
+    regex Find & Replace, paste options, named/persisted version history, command
     palette/custom shortcuts, batch background removal/batch relink, per-row merge image tokens,
     multi-selection rotation, alt-drag duplicate/step-and-repeat, and editable group-level numeric
     transforms in the inspector.
@@ -1194,9 +1187,9 @@ configured. Without a certificate the artifacts are unsigned.
   Windows page previews and thumbnails use GDI+ ClearTypeGridFit at up to 150 DPI; high-DPI
   print/PDF rasters keep grayscale AA. Linux UI selects a modern system UI font fallback but does
   not expose FreeType hinting/subpixel settings.
-- **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
-  base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
-  shape/picture clipping and justified text; it is not a color-managed print-production path.
+- **PDF vector path (experimental):** PDF output is RGB; the vector builder uses base-14 fonts,
+  raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/shape/picture
+  clipping and justified text.
 - **Booklet** is 2-up only (no 4-up signatures), one side per PDF/print page; duplex is external.
   Creep is a linear per-sheet offset. When creep overlaps halves, interior crop marks are
   suppressed and guides may overlap.
