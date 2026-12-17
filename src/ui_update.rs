@@ -10439,16 +10439,27 @@ impl OxidePublisherApp {
             } else {
                 None
             };
+            let about_height = (ctx.screen_rect().height() * 0.78_f32).clamp(380.0_f32, 620.0_f32);
             egui::Window::new(format!("{}  About Oxide Studio Publisher", icons::INFO))
                 .id(egui::Id::new("About Oxide Studio Publisher"))
                 .open(&mut open)
                 .collapsible(false)
-                .resizable(true)
-                .default_width(580.0_f32)
-                .default_height(520.0_f32)
+                .fixed_size([580.0_f32, about_height])
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    let scroll_height = (ui.available_height() - 48.0_f32).max(180.0_f32);
+                    egui::ScrollArea::vertical()
+                        .max_height(scroll_height)
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
+                        .show(ui, |ui| {
+                        // Leave room for the scrollbar and keep the long capability
+                        // descriptions inside the dialog instead of expanding the grid
+                        // horizontally.
+                        let content_width = (ui.available_width() - 18.0_f32).max(260.0_f32);
+                        ui.set_max_width(content_width);
                         // Header Card
                         egui::Frame::none()
                             .fill(pal.deck_bg)
@@ -10462,7 +10473,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.47.0  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.47.1  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10512,43 +10523,80 @@ impl OxidePublisherApp {
                         // Capabilities
                         ui.label(egui::RichText::new("Built for Everyday Publishing").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
-                        egui::Grid::new("about_specs_grid").striped(true).num_columns(2).spacing([14.0_f32, 4.0_f32]).show(ui, |ui| {
-                            ui.label(egui::RichText::new("Page Layout").font(semibold_font(11.0_f32)));
-                            ui.label("Multi-page documents, master pages, guides, snapping, layers, linked text frames, and tables");
-                            ui.end_row();
+                        let specs = [
+                            (
+                                "Page Layout",
+                                "Multi-page documents, master pages, guides, snapping, layers, linked text frames, and tables",
+                            ),
+                            (
+                                "Type & Design",
+                                "Paragraph and character styles, artistic text, vector shapes, gradients, outlines, and shadows",
+                            ),
+                            (
+                                "Images",
+                                "Drag-and-drop placement, compressed embedded assets, proportional fill/fit, cropping, color modes, and alt text",
+                            ),
+                            (
+                                "Print & Share",
+                                "One-page, N-up and booklet printing, PDF export, preflight checks, and shareable single-file projects",
+                            ),
+                        ];
+                        for (index, (label, description)) in specs.iter().enumerate() {
+                            let row_fill = if index % 2 == 0 {
+                                pal.deck_bg
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            egui::Frame::none()
+                                .fill(row_fill)
+                                .inner_margin(egui::Margin::symmetric(6.0_f32, 4.0_f32))
+                                .show(ui, |ui| {
+                                    ui.horizontal_top(|ui| {
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(112.0_f32, 0.0_f32),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.set_min_width(112.0_f32);
+                                                ui.label(
+                                                    egui::RichText::new(*label)
+                                                        .font(semibold_font(11.0_f32)),
+                                                );
+                                            },
+                                        );
+                                        let description_width =
+                                            ui.available_width().max(80.0_f32);
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(description_width, 0.0_f32),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(*description).wrap(true),
+                                                );
+                                            },
+                                        );
+                                    });
+                                });
+                        }
 
-                            ui.label(egui::RichText::new("Type & Design").font(semibold_font(11.0_f32)));
-                            ui.label("Paragraph and character styles, artistic text, vector shapes, gradients, outlines, and shadows");
-                            ui.end_row();
-
-                            ui.label(egui::RichText::new("Images").font(semibold_font(11.0_f32)));
-                            ui.label("Drag-and-drop placement, compressed embedded assets, proportional fill/fit, cropping, color modes, and alt text");
-                            ui.end_row();
-
-                            ui.label(egui::RichText::new("Print & Share").font(semibold_font(11.0_f32)));
-                            ui.label("One-page, N-up and booklet printing, PDF export, preflight checks, and shareable single-file projects");
-                            ui.end_row();
                         });
 
-                        ui.add_space(12.0_f32);
-                        ui.separator();
-                        ui.add_space(6.0_f32);
-
-                        ui.horizontal(|ui| {
-                            if ui_kit::secondary_button(ui, &pal, Some(icons::INFO), "Open Help Center").clicked() {
-                                self.help_guide_tab = 0;
+                    ui.add_space(8.0_f32);
+                    ui.separator();
+                    ui.add_space(6.0_f32);
+                    ui.horizontal(|ui| {
+                        if ui_kit::secondary_button(ui, &pal, Some(icons::INFO), "Open Help Center").clicked() {
+                            self.help_guide_tab = 0;
+                            self.show_about_dialog = false;
+                            self.show_help_guide_dialog = true;
+                        }
+                        if ui_kit::secondary_button(ui, &pal, Some(icons::HEART), "Support Development...").clicked() {
+                            self.show_about_dialog = false;
+                            self.show_support_dialog = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close").clicked() {
                                 self.show_about_dialog = false;
-                                self.show_help_guide_dialog = true;
                             }
-                            if ui_kit::secondary_button(ui, &pal, Some(icons::HEART), "Support Development...").clicked() {
-                                self.show_about_dialog = false;
-                                self.show_support_dialog = true;
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close").clicked() {
-                                    self.show_about_dialog = false;
-                                }
-                            });
                         });
                     });
                 });
@@ -10630,7 +10678,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.47.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.47.1\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10653,7 +10701,9 @@ impl OxidePublisherApp {
                         ui.vertical(|ui| {
                             let content_h = (ui.available_height() - 36.0_f32).max(200.0_f32);
                             egui::ScrollArea::vertical().max_height(content_h).show(ui, |ui| {
-                                ui.set_width(ui.available_width().max(420.0_f32));
+                                let content_width =
+                                    (ui.available_width() - 18.0_f32).max(260.0_f32);
+                                ui.set_width(content_width);
                                 match self.help_guide_tab {
                                     0 => {
                                         ui.heading(egui::RichText::new("Start Here").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -10846,35 +10896,93 @@ impl OxidePublisherApp {
                                     _ => {
                                         ui.heading(egui::RichText::new("Keyboard Shortcuts Reference").font(semibold_font(16.0_f32)).color(pal.accent));
                                         ui.add_space(6.0_f32);
-                                        egui::Grid::new("guide_shortcuts_grid").striped(true).min_col_width(175.0_f32).show(ui, |ui| {
-                                            ui.label(egui::RichText::new("Shortcut").font(semibold_font(11.5_f32)));
-                                            ui.label(egui::RichText::new("Action").font(semibold_font(11.5_f32)));
-                                            ui.end_row();
-
-                                            ui.label("V"); ui.label("Pointer / Selection Tool"); ui.end_row();
-                                            ui.label("Esc"); ui.label("Exit Eyedropper / Crop Mode, finish inline editing, cancel dialogs & prompts"); ui.end_row();
-                                            ui.label("H / Space + Drag"); ui.label("Hand / Pan Canvas Viewport"); ui.end_row();
-                                            ui.label("I"); ui.label("Eyedropper Color Picker Tool"); ui.end_row();
-                                            ui.label("T / P / G"); ui.label("Text Frame / Picture Frame / Table Grid"); ui.end_row();
-                                            ui.label("R / O / L"); ui.label("Rectangle / Ellipse / Line Tool"); ui.end_row();
-                                            ui.label("F1"); ui.label("Open Help Center"); ui.end_row();
-                                            ui.label("F2"); ui.label("Edit Selected Text Frame or Table Cell"); ui.end_row();
-                                            ui.label("Ctrl + [ / Ctrl + ]"); ui.label("Decrease / Increase Font Size by 1 pt"); ui.end_row();
-                                            ui.label("Ctrl + M"); ui.label("Toggle Master Page Editing View"); ui.end_row();
-                                            ui.label("Ctrl + ;"); ui.label("Toggle Ruler Guidelines Visibility"); ui.end_row();
-                                            ui.label("Ctrl + \\"); ui.label("Toggle Right Studio Inspector"); ui.end_row();
-                                             ui.label("Ctrl + 0 / Ctrl + 1"); ui.label("Fit Page or Fit Spread to Window / 100% Zoom"); ui.end_row();
-                                            ui.label("Ctrl + N / O"); ui.label("New Blank Document / Open Project"); ui.end_row();
-                                            ui.label("Ctrl + S / Ctrl + Shift + S"); ui.label("Save Project / Save Project As (.oxpub)"); ui.end_row();
-                                            ui.label("Ctrl + E / Ctrl + P"); ui.label("Export PDF / Print & Multi-Up Setup"); ui.end_row();
-                                            ui.label("Ctrl + Z / Ctrl + Y"); ui.label("Undo / Redo"); ui.end_row();
-                                            ui.label("Ctrl + C / X / V / D"); ui.label("Copy / Cut / Paste / Duplicate"); ui.end_row();
-                                            ui.label("Arrow / Shift + Arrow"); ui.label("Nudge Selected Object 1 pt / 10 pt"); ui.end_row();
-                                            ui.label("Delete / Backspace"); ui.label("Delete Selected Element or Guideline"); ui.end_row();
-                                            ui.label("Home / Ctrl + Shift + ]"); ui.label("Bring Selected Element to Front"); ui.end_row();
-                                            ui.label("End / Ctrl + Shift + ["); ui.label("Send Selected Element to Back"); ui.end_row();
-                                            ui.label("Shift + H / Shift + V"); ui.label("Flip Selected Element Horizontal / Vertical"); ui.end_row();
+                                        let shortcuts = [
+                                            ("V", "Pointer / Selection Tool"),
+                                            ("Esc", "Exit Eyedropper / Crop Mode, finish inline editing, cancel dialogs & prompts"),
+                                            ("H / Space + Drag", "Hand / Pan Canvas Viewport"),
+                                            ("I", "Eyedropper Color Picker Tool"),
+                                            ("T / P / G", "Text Frame / Picture Frame / Table Grid"),
+                                            ("R / O / L", "Rectangle / Ellipse / Line Tool"),
+                                            ("F1", "Open Help Center"),
+                                            ("F2", "Edit Selected Text Frame or Table Cell"),
+                                            ("Ctrl + [ / Ctrl + ]", "Decrease / Increase Font Size by 1 pt"),
+                                            ("Ctrl + M", "Toggle Master Page Editing View"),
+                                            ("Ctrl + ;", "Toggle Ruler Guidelines Visibility"),
+                                            ("Ctrl + \\", "Toggle Right Studio Inspector"),
+                                            ("Ctrl + 0 / Ctrl + 1", "Fit Page or Fit Spread to Window / 100% Zoom"),
+                                            ("Ctrl + N / O", "New Blank Document / Open Project"),
+                                            ("Ctrl + S / Ctrl + Shift + S", "Save Project / Save Project As (.oxpub)"),
+                                            ("Ctrl + E / Ctrl + P", "Export PDF / Print & Multi-Up Setup"),
+                                            ("Ctrl + Z / Ctrl + Y", "Undo / Redo"),
+                                            ("Ctrl + C / X / V / D", "Copy / Cut / Paste / Duplicate"),
+                                            ("Arrow / Shift + Arrow", "Nudge Selected Object 1 pt / 10 pt"),
+                                            ("Delete / Backspace", "Delete Selected Element or Guideline"),
+                                            ("Home / Ctrl + Shift + ]", "Bring Selected Element to Front"),
+                                            ("End / Ctrl + Shift + [", "Send Selected Element to Back"),
+                                            ("Shift + H / Shift + V", "Flip Selected Element Horizontal / Vertical"),
+                                        ];
+                                        ui.horizontal_top(|ui| {
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(175.0_f32, 0.0_f32),
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| {
+                                                    ui.set_min_width(175.0_f32);
+                                                    ui.label(
+                                                        egui::RichText::new("Shortcut")
+                                                            .font(semibold_font(11.5_f32)),
+                                                    );
+                                                },
+                                            );
+                                            let action_width = ui.available_width().max(80.0_f32);
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(action_width, 0.0_f32),
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Action")
+                                                            .font(semibold_font(11.5_f32)),
+                                                    );
+                                                },
+                                            );
                                         });
+                                        for (index, (shortcut, action)) in shortcuts.iter().enumerate() {
+                                            let row_fill = if index % 2 == 0 {
+                                                pal.deck_bg
+                                            } else {
+                                                egui::Color32::TRANSPARENT
+                                            };
+                                            egui::Frame::none()
+                                                .fill(row_fill)
+                                                .inner_margin(egui::Margin::symmetric(6.0_f32, 4.0_f32))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal_top(|ui| {
+                                                        ui.allocate_ui_with_layout(
+                                                            egui::vec2(175.0_f32, 0.0_f32),
+                                                            egui::Layout::top_down(egui::Align::Min),
+                                                            |ui| {
+                                                                ui.set_min_width(175.0_f32);
+                                                                ui.label(
+                                                                    egui::RichText::new(*shortcut)
+                                                                        .font(semibold_font(11.5_f32))
+                                                                        .color(pal.accent),
+                                                                );
+                                                            },
+                                                        );
+                                                        let action_width =
+                                                            ui.available_width().max(80.0_f32);
+                                                        ui.allocate_ui_with_layout(
+                                                            egui::vec2(action_width, 0.0_f32),
+                                                            egui::Layout::top_down(egui::Align::Min),
+                                                            |ui| {
+                                                                ui.add(
+                                                                    egui::Label::new(*action)
+                                                                        .wrap(true),
+                                                                );
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                        }
                                     }
                                 }
                             });

@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.47.0
+# Oxide Studio Publisher Pro 1.47.1
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses, written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -157,7 +157,8 @@ a per-user file association, opens a `.oxpub` path passed on the command line/do
 a larger icon mark, and sets the process priority to Above Normal on Windows. Version 1.45.0 adds
 optional BDO, GCash and PayPal donation QR codes under Support Development. Version 1.46.0 adds
 a first-run welcome tour and a visible drag-and-drop overlay on the canvas. Version 1.47.0 remembers
-the last window position, size, and maximized state. Version 1.5 "Productivity"
+the last window position, size, and maximized state. Version 1.47.1 fixes wrapping/clipping in the
+About dialog and Help shortcut reference. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"

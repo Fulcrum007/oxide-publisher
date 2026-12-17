@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.47.1] — Dialog overflow fixes (2026-12-17)
+
+- Fixed the About dialog's capability rows overflowing into the scrollbar/right edge. Long
+  descriptions now wrap inside a fixed label column, and the dialog's footer buttons stay pinned
+  below a bounded scroll area.
+- Fixed the Help Center keyboard-shortcuts table: action text now wraps inside the right pane
+  instead of being clipped at the window edge, and column widths stay aligned.
+- Removed a forced minimum content width in the Help right pane that could cause horizontal
+  overflow at narrow window sizes.
+- Verified at 125% and 150% UI scale with screenshots; scrolled content remains reachable.
+- 727 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.47.1`.
+
 ## [1.47.0] — Remember window position and size (2026-12-17)
 
 - Saves the last normal window position, inner size, and maximized state in app settings; restored
