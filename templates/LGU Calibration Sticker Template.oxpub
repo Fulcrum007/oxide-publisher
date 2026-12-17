@@ -1,0 +1,3475 @@
+{
+  "schema_version": 1,
+  "title": "LGU Calibration Sticker Template - SAMPLE.oxpub",
+  "format": {
+    "Custom": {
+      "width_pt": 324.0,
+      "height_pt": 324.0
+    }
+  },
+  "margins": {
+    "top": 7.0,
+    "bottom": 7.0,
+    "inside_left": 7.0,
+    "outside_right": 7.0,
+    "bleed": 6.0
+  },
+  "unit_system": "Inches",
+  "pages": [
+    {
+      "id": 1,
+      "label": "LGU Sticker (Sample)",
+      "elements": {
+        "1": {
+          "id": 1,
+          "name": "Magenta Tile",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 324.0,
+          "height": 324.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "RoundedRect": {
+                  "corner_radius": 18.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  198,
+                  0,
+                  104,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "2": {
+          "id": 2,
+          "name": "Inner Panel",
+          "x": 7.0,
+          "y": 7.0,
+          "width": 310.0,
+          "height": 310.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "RoundedRect": {
+                  "corner_radius": 14.0
+                }
+              },
+              "fill": {
+                "LinearGradient": {
+                  "start_color": [
+                    255,
+                    255,
+                    255,
+                    255
+                  ],
+                  "end_color": [
+                    252,
+                    242,
+                    248,
+                    255
+                  ],
+                  "angle_deg": 90.0
+                }
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "3": {
+          "id": 3,
+          "name": "Header Band",
+          "x": 7.0,
+          "y": 7.0,
+          "width": 310.0,
+          "height": 64.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "RoundedRect": {
+                  "corner_radius": 14.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  181,
+                  0,
+                  97,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "4": {
+          "id": 4,
+          "name": "Gold Accent",
+          "x": 7.0,
+          "y": 63.0,
+          "width": 310.0,
+          "height": 8.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 3.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  247,
+                  176,
+                  47,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "5": {
+          "id": 5,
+          "name": "Pink Detail Band",
+          "x": 7.0,
+          "y": 204.0,
+          "width": 310.0,
+          "height": 84.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  250,
+                  224,
+                  235,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "6": {
+          "id": 6,
+          "name": "Footer Band",
+          "x": 7.0,
+          "y": 288.0,
+          "width": 310.0,
+          "height": 29.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  190,
+                  0,
+                  102,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "7": {
+          "id": 7,
+          "name": "Serial Tag",
+          "x": 18.0,
+          "y": 170.0,
+          "width": 122.0,
+          "height": 26.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "RoundedRect": {
+                  "corner_radius": 6.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  242,
+                  162,
+                  37,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "20": {
+          "id": 20,
+          "name": "Headline CALIBRATED",
+          "x": 11.0,
+          "y": 8.0,
+          "width": 302.0,
+          "height": 58.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "CALIBRATED",
+              "style": {
+                "font_family": "Impact",
+                "font_size": 46.0,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  255,
+                  255,
+                  255,
+                  255
+                ],
+                "align": "Center",
+                "bold": false,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 0.7,
+                "outline_color": [
+                  110,
+                  0,
+                  55,
+                  255
+                ],
+                "shadow": {
+                  "enabled": true,
+                  "offset_x": 2.0,
+                  "offset_y": 3.0,
+                  "blur": 3.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    105
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "21": {
+          "id": 21,
+          "name": "Year 2027",
+          "x": 10.0,
+          "y": 71.0,
+          "width": 304.0,
+          "height": 93.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "2027",
+              "style": {
+                "font_family": "Arial Black",
+                "font_size": 76.0,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  24,
+                  102,
+                  43,
+                  255
+                ],
+                "align": "Center",
+                "bold": false,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 2.2,
+                "outline_color": [
+                  255,
+                  255,
+                  255,
+                  255
+                ],
+                "shadow": {
+                  "enabled": true,
+                  "offset_x": 2.0,
+                  "offset_y": 3.0,
+                  "blur": 2.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    95
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "22": {
+          "id": 22,
+          "name": "Serial Label",
+          "x": 19.0,
+          "y": 171.0,
+          "width": 120.0,
+          "height": 24.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "SERIAL NO.",
+              "style": {
+                "font_family": "Segoe UI",
+                "font_size": 13.2,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  255,
+                  255,
+                  255,
+                  255
+                ],
+                "align": "Center",
+                "bold": true,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 0.0,
+                "outline_color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ],
+                "shadow": {
+                  "enabled": false,
+                  "offset_x": 3.0,
+                  "offset_y": 4.0,
+                  "blur": 4.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    80
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "23": {
+          "id": 23,
+          "name": "Serial Number Token",
+          "x": 143.0,
+          "y": 162.0,
+          "width": 161.0,
+          "height": 40.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "{#serial}",
+              "style": {
+                "font_family": "Arial Black",
+                "font_size": 35.0,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  187,
+                  0,
+                  28,
+                  255
+                ],
+                "align": "Center",
+                "bold": false,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 1.0,
+                "outline_color": [
+                  255,
+                  255,
+                  255,
+                  255
+                ],
+                "shadow": {
+                  "enabled": true,
+                  "offset_x": 2.0,
+                  "offset_y": 3.0,
+                  "blur": 2.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    95
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "24": {
+          "id": 24,
+          "name": "Ordinance Footer",
+          "x": 10.0,
+          "y": 290.0,
+          "width": 304.0,
+          "height": 25.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "City Ordinance No. C-024 - Series of 2027",
+              "style": {
+                "font_family": "Segoe UI",
+                "font_size": 10.4,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  255,
+                  255,
+                  255,
+                  255
+                ],
+                "align": "Center",
+                "bold": true,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 0.0,
+                "outline_color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ],
+                "shadow": {
+                  "enabled": false,
+                  "offset_x": 3.0,
+                  "offset_y": 4.0,
+                  "blur": 4.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    80
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "30": {
+          "id": 30,
+          "name": "Seal Outer Ring",
+          "x": 8.0,
+          "y": 201.0,
+          "width": 84.0,
+          "height": 84.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": "Circle",
+              "fill": {
+                "Solid": [
+                  255,
+                  255,
+                  255,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  55,
+                  55,
+                  55,
+                  255
+                ],
+                "width": 1.6,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "31": {
+          "id": 31,
+          "name": "Seal Green Ring",
+          "x": 14.0,
+          "y": 207.0,
+          "width": 72.0,
+          "height": 72.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": "Circle",
+              "fill": {
+                "Solid": [
+                  0,
+                  103,
+                  48,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "32": {
+          "id": 32,
+          "name": "Seal Inner Field",
+          "x": 21.0,
+          "y": 214.0,
+          "width": 58.0,
+          "height": 58.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": "Circle",
+              "fill": {
+                "Solid": [
+                  252,
+                  253,
+                  255,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "33": {
+          "id": 33,
+          "name": "Seal Sun",
+          "x": 32.0,
+          "y": 224.0,
+          "width": 32.0,
+          "height": 32.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": "Star5",
+              "fill": {
+                "Solid": [
+                  247,
+                  186,
+                  40,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  160,
+                  100,
+                  0,
+                  255
+                ],
+                "width": 0.5,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "34": {
+          "id": 34,
+          "name": "Seal Hills",
+          "x": 21.0,
+          "y": 248.0,
+          "width": 58.0,
+          "height": 26.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": "Triangle",
+              "fill": {
+                "Solid": [
+                  0,
+                  125,
+                  67,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "35": {
+          "id": 35,
+          "name": "Seal Shield",
+          "x": 43.0,
+          "y": 234.0,
+          "width": 17.0,
+          "height": 20.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "RoundedRect": {
+                  "corner_radius": 4.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  177,
+                  20,
+                  50,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  255,
+                  255,
+                  255,
+                  255
+                ],
+                "width": 0.9,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "36": {
+          "id": 36,
+          "name": "Seal Name Ribbon",
+          "x": 7.0,
+          "y": 268.0,
+          "width": 86.0,
+          "height": 17.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 2.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  251,
+                  251,
+                  251,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  72,
+                  35,
+                  255
+                ],
+                "width": 0.7,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "37": {
+          "id": 37,
+          "name": "Seal Name",
+          "x": 10.0,
+          "y": 269.0,
+          "width": 80.0,
+          "height": 15.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "LUNGSOD NG MASIGLA\nLALAWIGAN NG TAGUMPAY",
+              "style": {
+                "font_family": "Segoe UI",
+                "font_size": 4.6,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  0,
+                  78,
+                  36,
+                  255
+                ],
+                "align": "Center",
+                "bold": true,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 0.0,
+                "outline_color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ],
+                "shadow": {
+                  "enabled": false,
+                  "offset_x": 3.0,
+                  "offset_y": 4.0,
+                  "blur": 4.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    80
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "40": {
+          "id": 40,
+          "name": "Record Holder Badge",
+          "x": 104.0,
+          "y": 208.0,
+          "width": 98.0,
+          "height": 18.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "RoundedRect": {
+                  "corner_radius": 4.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  243,
+                  163,
+                  38,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "41": {
+          "id": 41,
+          "name": "Record Holder Text",
+          "x": 106.0,
+          "y": 209.0,
+          "width": 94.0,
+          "height": 16.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "RECORD HOLDER",
+              "style": {
+                "font_family": "Segoe UI",
+                "font_size": 7.8,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  255,
+                  255,
+                  255,
+                  255
+                ],
+                "align": "Center",
+                "bold": true,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 0.0,
+                "outline_color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ],
+                "shadow": {
+                  "enabled": false,
+                  "offset_x": 3.0,
+                  "offset_y": 4.0,
+                  "blur": 4.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    80
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "42": {
+          "id": 42,
+          "name": "Anniversary Text",
+          "x": 101.0,
+          "y": 229.0,
+          "width": 104.0,
+          "height": 11.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "EST. 2001 - 2026",
+              "style": {
+                "font_family": "Segoe UI",
+                "font_size": 6.4,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  157,
+                  24,
+                  95,
+                  255
+                ],
+                "align": "Center",
+                "bold": true,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 0.0,
+                "outline_color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ],
+                "shadow": {
+                  "enabled": false,
+                  "offset_x": 3.0,
+                  "offset_y": 4.0,
+                  "blur": 4.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    80
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "43": {
+          "id": 43,
+          "name": "Anniversary Badge",
+          "x": 206.0,
+          "y": 203.0,
+          "width": 34.0,
+          "height": 34.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": "Circle",
+              "fill": {
+                "Solid": [
+                  255,
+                  255,
+                  255,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  112,
+                  36,
+                  68,
+                  255
+                ],
+                "width": 1.4,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "44": {
+          "id": 44,
+          "name": "Anniversary Number",
+          "x": 207.0,
+          "y": 206.0,
+          "width": 32.0,
+          "height": 17.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "20",
+              "style": {
+                "font_family": "Arial Black",
+                "font_size": 15.0,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  95,
+                  28,
+                  56,
+                  255
+                ],
+                "align": "Center",
+                "bold": false,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 0.0,
+                "outline_color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ],
+                "shadow": {
+                  "enabled": false,
+                  "offset_x": 3.0,
+                  "offset_y": 4.0,
+                  "blur": 4.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    80
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "45": {
+          "id": 45,
+          "name": "Anniversary Years",
+          "x": 207.0,
+          "y": 222.0,
+          "width": 32.0,
+          "height": 8.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "YEARS",
+              "style": {
+                "font_family": "Segoe UI",
+                "font_size": 5.2,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  95,
+                  28,
+                  56,
+                  255
+                ],
+                "align": "Center",
+                "bold": true,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 0.0,
+                "outline_color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ],
+                "shadow": {
+                  "enabled": false,
+                  "offset_x": 3.0,
+                  "offset_y": 4.0,
+                  "blur": 4.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    80
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        },
+        "50": {
+          "id": 50,
+          "name": "Hall Base",
+          "x": 108.0,
+          "y": 253.0,
+          "width": 132.0,
+          "height": 28.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  253,
+                  253,
+                  253,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  155,
+                  155,
+                  155,
+                  255
+                ],
+                "width": 0.7,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "51": {
+          "id": 51,
+          "name": "Hall Roof",
+          "x": 145.0,
+          "y": 243.0,
+          "width": 58.0,
+          "height": 12.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": "Triangle",
+              "fill": {
+                "Solid": [
+                  250,
+                  250,
+                  250,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  155,
+                  155,
+                  155,
+                  255
+                ],
+                "width": 0.7,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "52": {
+          "id": 52,
+          "name": "Hall Window",
+          "x": 114.0,
+          "y": 259.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "53": {
+          "id": 53,
+          "name": "Hall Window",
+          "x": 131.0,
+          "y": 259.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "54": {
+          "id": 54,
+          "name": "Hall Window",
+          "x": 148.0,
+          "y": 259.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "55": {
+          "id": 55,
+          "name": "Hall Window",
+          "x": 165.0,
+          "y": 259.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "56": {
+          "id": 56,
+          "name": "Hall Window",
+          "x": 182.0,
+          "y": 259.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "57": {
+          "id": 57,
+          "name": "Hall Window",
+          "x": 199.0,
+          "y": 259.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "58": {
+          "id": 58,
+          "name": "Hall Window",
+          "x": 216.0,
+          "y": 259.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "59": {
+          "id": 59,
+          "name": "Hall Window",
+          "x": 114.0,
+          "y": 268.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "60": {
+          "id": 60,
+          "name": "Hall Window",
+          "x": 131.0,
+          "y": 268.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "61": {
+          "id": 61,
+          "name": "Hall Window",
+          "x": 148.0,
+          "y": 268.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "62": {
+          "id": 62,
+          "name": "Hall Window",
+          "x": 165.0,
+          "y": 268.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "63": {
+          "id": 63,
+          "name": "Hall Window",
+          "x": 182.0,
+          "y": 268.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "64": {
+          "id": 64,
+          "name": "Hall Window",
+          "x": 199.0,
+          "y": 268.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "65": {
+          "id": 65,
+          "name": "Hall Window",
+          "x": 216.0,
+          "y": 268.0,
+          "width": 8.0,
+          "height": 6.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  196,
+                  196,
+                  196,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "70": {
+          "id": 70,
+          "name": "Hall Column",
+          "x": 126.0,
+          "y": 253.0,
+          "width": 2.0,
+          "height": 28.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  221,
+                  221,
+                  221,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "71": {
+          "id": 71,
+          "name": "Hall Column",
+          "x": 160.0,
+          "y": 253.0,
+          "width": 2.0,
+          "height": 28.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  221,
+                  221,
+                  221,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "72": {
+          "id": 72,
+          "name": "Hall Column",
+          "x": 194.0,
+          "y": 253.0,
+          "width": 2.0,
+          "height": 28.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  221,
+                  221,
+                  221,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "73": {
+          "id": 73,
+          "name": "Hall Column",
+          "x": 228.0,
+          "y": 253.0,
+          "width": 2.0,
+          "height": 28.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 0.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  221,
+                  221,
+                  221,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "80": {
+          "id": 80,
+          "name": "Masigla Sun",
+          "x": 267.0,
+          "y": 204.0,
+          "width": 31.0,
+          "height": 31.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": "Star5",
+              "fill": {
+                "Solid": [
+                  247,
+                  184,
+                  42,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  169,
+                  104,
+                  0,
+                  255
+                ],
+                "width": 0.4,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "81": {
+          "id": 81,
+          "name": "Masigla Sun Core",
+          "x": 276.0,
+          "y": 212.0,
+          "width": 14.0,
+          "height": 14.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": "Circle",
+              "fill": {
+                "Solid": [
+                  255,
+                  226,
+                  126,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  214,
+                  145,
+                  0,
+                  255
+                ],
+                "width": 0.5,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "82": {
+          "id": 82,
+          "name": "Blue Ribbon",
+          "x": 257.0,
+          "y": 236.0,
+          "width": 52.0,
+          "height": 6.0,
+          "rotation_deg": -12.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 3.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  0,
+                  66,
+                  152,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "83": {
+          "id": 83,
+          "name": "Red Ribbon",
+          "x": 257.0,
+          "y": 242.0,
+          "width": 52.0,
+          "height": 6.0,
+          "rotation_deg": 12.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 1,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "Shape": {
+              "kind": {
+                "Rectangle": {
+                  "corner_radius": 3.0
+                }
+              },
+              "fill": {
+                "Solid": [
+                  195,
+                  24,
+                  36,
+                  255
+                ]
+              },
+              "stroke": {
+                "color": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "width": 0.0,
+                "dashed": false,
+                "dotted": false,
+                "dash_pattern": "Solid"
+              },
+              "shadow": {
+                "enabled": false,
+                "offset_x": 3.0,
+                "offset_y": 4.0,
+                "blur": 4.0,
+                "color": [
+                  0,
+                  0,
+                  0,
+                  80
+                ]
+              }
+            }
+          }
+        },
+        "84": {
+          "id": 84,
+          "name": "Masigla Mark Text",
+          "x": 254.0,
+          "y": 251.0,
+          "width": 60.0,
+          "height": 25.0,
+          "rotation_deg": 0.0,
+          "opacity": 1.0,
+          "locked": false,
+          "visible": true,
+          "layer_id": 2,
+          "text_wrap": {
+            "mode": "None",
+            "side": "BothSides",
+            "top_pt": 6.0,
+            "bottom_pt": 6.0,
+            "left_pt": 6.0,
+            "right_pt": 6.0
+          },
+          "payload": {
+            "TextFrame": {
+              "text": "BAGONG\nMASIGLA",
+              "style": {
+                "font_family": "Segoe UI",
+                "font_size": 6.2,
+                "line_height_factor": 1.0,
+                "space_after_pt": 0.0,
+                "space_before_pt": 0.0,
+                "color": [
+                  0,
+                  67,
+                  150,
+                  255
+                ],
+                "align": "Center",
+                "bold": true,
+                "italic": false,
+                "underline": false,
+                "strikethrough": false,
+                "outline_width": 0.0,
+                "outline_color": [
+                  0,
+                  0,
+                  0,
+                  255
+                ],
+                "shadow": {
+                  "enabled": false,
+                  "offset_x": 3.0,
+                  "offset_y": 4.0,
+                  "blur": 4.0,
+                  "color": [
+                    0,
+                    0,
+                    0,
+                    80
+                  ]
+                },
+                "auto_shrink_to_fit": true
+              },
+              "columns": 1,
+              "column_gutter_pt": 0.0,
+              "padding_pt": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertical_align": "Center",
+              "is_overset": false,
+              "paragraph_style_id": null,
+              "runs": [],
+              "hyphenate": false,
+              "flow_prev": null,
+              "flow_next": null,
+              "artistic": false,
+              "auto_size": "Fixed",
+              "first_line_indent_pt": 0.0
+            }
+          }
+        }
+      }
+    }
+  ],
+  "master_page": {
+    "id": 0,
+    "label": "Master",
+    "elements": {}
+  },
+  "show_master_items": false,
+  "active_page_idx": 0,
+  "editing_master_page": false,
+  "next_element_id": 85,
+  "guides": {
+    "show_margins": true,
+    "show_columns": false,
+    "columns_count": 2,
+    "column_gutter_pt": 18.0,
+    "show_center_guides": false,
+    "show_baseline_guides": false,
+    "baseline_spacing_pt": 12.0,
+    "show_bleed": false,
+    "snap_to_guides": true,
+    "show_user_guides": true,
+    "row_guides_count": 2,
+    "row_gutter_pt": 18.0,
+    "show_row_center_guides": false
+  },
+  "user_guides": [],
+  "layers": [
+    {
+      "id": 0,
+      "name": "Master Layer",
+      "visible": true,
+      "locked": false,
+      "printable": true,
+      "color_tag": [
+        120,
+        120,
+        120,
+        255
+      ]
+    },
+    {
+      "id": 1,
+      "name": "Background & Emblems",
+      "visible": true,
+      "locked": false,
+      "printable": true,
+      "color_tag": [
+        200,
+        0,
+        110,
+        255
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Editable Text & Details",
+      "visible": true,
+      "locked": false,
+      "printable": true,
+      "color_tag": [
+        0,
+        120,
+        215,
+        255
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Guides & Slugs",
+      "visible": true,
+      "locked": false,
+      "printable": false,
+      "color_tag": [
+        220,
+        90,
+        40,
+        255
+      ]
+    }
+  ],
+  "active_layer_id": 2,
+  "color_scheme": "Office",
+  "page_numbering": {
+    "format": "ZeroPadded5",
+    "start_number": 1,
+    "show_on_first_page": true
+  },
+  "sections": [],
+  "print_setup": null,
+  "element_groups": {},
+  "csv_headers": [],
+  "csv_rows": [],
+  "author": null,
+  "text_styles": [],
+  "character_styles": []
+}
