@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.40.0] — Help, print-dialog and artistic-text polish (2026-12-17)
+
+### Print & Multi-Up Layout
+- Removed the inert "Default System Printer" card, freeing space in the settings column. Printer
+  selection remains with the standard Windows print dialog.
+- Settings now scroll independently above a pinned **Export PDF / Close** footer, so the bottom
+  actions remain reachable at smaller window sizes and higher display scaling. The primary print
+  action and copies controls stay at the top of the pane.
+
+### Templates and menus
+- Removed the built-in starter-template launchers from File (Delivery Vehicle Decal, Trifold
+  Marketing Brochure, Calling Card Matrix, A5 Tent-Card Flyer). Custom templates saved by the user
+  remain under **File → New from Custom Template** and in **Templates & Snippets...**. Updated
+  related workflow tooltips, README and Help references.
+
+### About, Help Center and documentation
+- Reworked the About modal around a clear product overview and a capability grid (Page Layout,
+  Type & Design, Images, Print & Share), replacing low-level engine specifications and deployment
+  jargon. Version/availability copy now describes a local desktop application.
+- Rewrote Help chapter 1 as **Start Here**: a plain-language first-document walkthrough, the
+  workspace's main strengths, custom templates, and practical limits (file-referenced images,
+  RGB/non-embedded-font PDF output, single-page tagged PDF). Renamed the chapter list to
+  task-oriented titles; remaining detailed chapters stay available for reference.
+- Updated Help's typography guidance to describe frame-scaled Artistic Text, and the README/test
+  count accordingly.
+
+### Artistic Text resize
+- Dragging a standalone Artistic Text frame's handles now scales `style.font_size` live from the
+  drag-start font size. All handles stay proportional so the text scales as an object; the frame
+  geometry still follows the drag, and layouts continue to respect Fixed/FitHeight/FitBoth modes.
+  Multi-selection resize scales artistic fonts by the geometric mean of the selected-frame scale.
+  Linked/threaded stories keep their story-level font sizing. One undo snapshot per drag.
+
+### Verification
+- 719 tests pass (+1): new real-app artistic-text drag test and an extended multi-resize test that
+  checks both frame geometry and 2× font scaling. Existing tests remain green; fmt/clippy clean.
+- Installer smoke: silent install → `oxide-diag 1.40.0` → silent uninstall.
+- Live-window verification of the new print footer and Help content was not completed; the
+  changes are covered by compile/tests and may warrant a quick visual check at 125%/150% scaling.
+
 ## [1.39.0] — Fit Frame, Fill Frame and Reset Picture (2026-12-17)
 
 Image-handling increment 4. No new deps/DLLs/schema.

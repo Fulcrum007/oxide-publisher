@@ -1914,44 +1914,32 @@ impl OxidePublisherApp {
                         self.new_document_tab(PublisherDocument::default(), "Created New Blank Document");
                         ui.close_menu();
                     }
-                    ui.menu_button(format!("{}  New from Template {}", icons::PAGE, icons::CHEVRON_DOWN), |ui| {
-                        let mut chosen: Option<(&'static str, PublisherDocument)> = None;
-                        if ui_kit::menu_item(ui, icons::PAGE, "Delivery Vehicle Decal (5-Page Serial)", None).clicked() {
-                            chosen = Some(("Delivery Vehicle Decal", PublisherDocument::create_decal_template()));
-                        }
-                        if ui_kit::menu_item(ui, icons::SPREAD, "Trifold Marketing Brochure", None).clicked() {
-                            chosen = Some(("Trifold Brochure", PublisherDocument::create_brochure_template()));
-                        }
-                        if ui_kit::menu_item(ui, icons::TABLE, "Calling Card Matrix (N-Up)", None).clicked() {
-                            chosen = Some(("Calling Card Matrix", PublisherDocument::create_business_card_matrix()));
-                        }
-                        if ui_kit::menu_item(ui, icons::PAGE, "A5 Tent-Card Promotional Flyer", None).clicked() {
-                            chosen = Some(("Tent-Card Flyer", PublisherDocument::create_tent_card_flyer()));
-                        }
-                        if let Some((name, tpl)) = chosen {
-                            self.new_document_tab(tpl, format!("Loaded Template: {}", name));
-                            ui.close_menu();
-                        }
-                        let custom_templates = library::list_templates();
-                        if !custom_templates.is_empty() {
-                            ui.separator();
-                            ui.label(ui_kit::text_caption("Custom Templates").color(pal.text_muted));
-                            for entry in custom_templates {
-                                let name = entry.name.clone();
-                                let label = format!(
-                                    "{}  ({} page{})",
-                                    name,
-                                    entry.page_count,
-                                    if entry.page_count == 1 { "" } else { "s" }
-                                );
-                                if ui_kit::menu_item(ui, icons::PAGE, &label, None).clicked()
-                                    && self.open_custom_template(&name).is_ok()
-                                {
-                                    ui.close_menu();
+                    let custom_templates = library::list_templates();
+                    if !custom_templates.is_empty() {
+                        ui.menu_button(
+                            format!(
+                                "{}  New from Custom Template {}",
+                                icons::PAGE,
+                                icons::CHEVRON_DOWN
+                            ),
+                            |ui| {
+                                for entry in custom_templates {
+                                    let name = entry.name.clone();
+                                    let label = format!(
+                                        "{}  ({} page{})",
+                                        name,
+                                        entry.page_count,
+                                        if entry.page_count == 1 { "" } else { "s" }
+                                    );
+                                    if ui_kit::menu_item(ui, icons::PAGE, &label, None).clicked()
+                                        && self.open_custom_template(&name).is_ok()
+                                    {
+                                        ui.close_menu();
+                                    }
                                 }
-                            }
-                        }
-                    });
+                            },
+                        );
+                    }
                     if ui_kit::menu_item(ui, icons::STAR, "Templates & Snippets...", None).clicked() {
                         self.show_library_dialog = true;
                         self.library_status.clear();
@@ -6866,7 +6854,9 @@ impl OxidePublisherApp {
                             ui.set_width(left_w);
                             ui.set_min_width(left_w);
                             ui.set_max_width(left_w);
-                            let left_scroll_h = left_h;
+                            // Leave room for the always-visible export/close footer below the
+                            // scroll area so dialog controls are never clipped at the bottom.
+                            let left_scroll_h = (left_h - 80.0_f32).max(120.0_f32);
                             egui::ScrollArea::vertical()
                                 .id_source("pub_print_setup_left_scroll")
                                 .max_height(left_scroll_h)
@@ -6901,22 +6891,6 @@ impl OxidePublisherApp {
                                         if ui_kit::ghost_button(ui, &pal, None, &fit_label).on_hover_text(format!("Set {} tiles to fill sheet", fill)).clicked() {
                                             self.print_setup_settings.copies_count = fill;
                                         }
-                                    });
-                                });
-                            });
-
-                            ui.add_space(SPACE_2);
-                            ui.separator();
-                            ui.add_space(SPACE_1);
-
-                            // 2. Printer Selection Section
-                            ui.label(ui_kit::text_label("Printer"));
-                            let _ = ui_kit::card(ui, &pal, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(icons::PRINT).size(ICON_LG).color(pal.accent));
-                                    ui.vertical(|ui| {
-                                        ui.label(ui_kit::text_label("Default System Printer"));
-                                        ui.label(ui_kit::text_muted(&pal, "Ready (Standard Windows Spooler)"));
                                     });
                                 });
                             });
@@ -7294,45 +7268,42 @@ impl OxidePublisherApp {
                                 });
                             }
 
-                            ui.add_space(SPACE_2);
-                            ui_kit::section_rule(ui);
-
-                            // Action Buttons: Export PDF & Close (all exports go through the app's async
-                            // job methods; no direct builder calls from the UI).
-                            ui.horizontal(|ui| {
-                                let export_label = if self.print_setup_settings.layout_mode == PrintLayoutMode::OnePagePerSheet {
-                                    "Export PDF..."
-                                } else if self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet {
-                                    "Export Booklet PDF..."
-                                } else {
-                                    "Export Imposed PDF..."
-                                };
-                                if ui
-                                    .add_enabled_ui(!job_active, |ui| {
-                                        ui_kit::secondary_button(ui, &pal, Some(icons::PDF), export_label)
-                                    })
-                                    .inner
-                                    .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
-                                    .clicked()
-                                {
-                                    match self.print_setup_settings.validate_page_range(grid.total_sheets) {
-                                        Ok(_) => {
-                                            if self.print_setup_settings.layout_mode == PrintLayoutMode::OnePagePerSheet {
-                                                self.export_pdf_to_file(true);
-                                            } else {
-                                                self.export_nup_pdf_to_file();
-                                            }
-                                        }
-                                        Err(err) => self.notify(format!("Cannot export: {}", err)),
-                                    }
-                                }
-                                if ui_kit::ghost_button(ui, &pal, Some(icons::CLOSE), "Close").clicked() {
-                                    self.show_print_setup_dialog = false;
-                                    self.show_print_layout_options_subdialog = false;
-                                }
-                            });
                                 });
+                        ui.separator();
+                        // Export/Close stay pinned below the settings scroll area.
+                        ui.horizontal(|ui| {
+                            let export_label = if self.print_setup_settings.layout_mode == PrintLayoutMode::OnePagePerSheet {
+                                "Export PDF..."
+                            } else if self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet {
+                                "Export Booklet PDF..."
+                            } else {
+                                "Export Imposed PDF..."
+                            };
+                            if ui
+                                .add_enabled_ui(!job_active, |ui| {
+                                    ui_kit::secondary_button(ui, &pal, Some(icons::PDF), export_label)
+                                })
+                                .inner
+                                .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
+                                .clicked()
+                            {
+                                match self.print_setup_settings.validate_page_range(grid.total_sheets) {
+                                    Ok(_) => {
+                                        if self.print_setup_settings.layout_mode == PrintLayoutMode::OnePagePerSheet {
+                                            self.export_pdf_to_file(true);
+                                        } else {
+                                            self.export_nup_pdf_to_file();
+                                        }
+                                    }
+                                    Err(err) => self.notify(format!("Cannot export: {}", err)),
+                                }
+                            }
+                            if ui_kit::ghost_button(ui, &pal, Some(icons::CLOSE), "Close").clicked() {
+                                self.show_print_setup_dialog = false;
+                                self.show_print_layout_options_subdialog = false;
+                            }
                         });
+                    });
 
                         ui.separator();
 
@@ -10398,8 +10369,8 @@ impl OxidePublisherApp {
                                     ui.add_space(SPACE_2);
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
-                                        ui.label(ui_kit::text_body("Desktop Publishing (DTP) & Commercial Prepress Suite"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.39.0  •  Native Rust (eframe / egui / Win32 GDI+ / PDF 1.7)"));
+                                        ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.40.0  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10427,8 +10398,8 @@ impl OxidePublisherApp {
                                     }
                                     ui.end_row();
 
-                                    ui.label(egui::RichText::new("Deployment:").size(11.5_f32).color(pal.text_muted));
-                                    ui.label(egui::RichText::new("100% Local Offline Binary  •  Zero Telemetry  •  Instant Startup").size(11.0_f32));
+                                    ui.label(egui::RichText::new("Availability:").size(11.5_f32).color(pal.text_muted));
+                                    ui.label(egui::RichText::new("Local and offline  •  No telemetry  •  Your files stay on your PC").size(11.0_f32));
                                     ui.end_row();
                                 });
                             });
@@ -10438,30 +10409,30 @@ impl OxidePublisherApp {
                         // Introduction & Overview
                         ui.label(egui::RichText::new("Introduction & Overview").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
-                        ui.label("Oxide Studio Publisher Pro is a native desktop publishing and commercial prepress suite created by Dan Borja as a direct, high-precision replacement following Microsoft's retirement of Microsoft Publisher after October 2026.");
+                        ui.label("Oxide Studio Publisher is a desktop publishing workspace for creating polished, print-ready documents — from flyers and brochures to newsletters, cards, labels, and multi-page publications. Build pages visually with precise control over text, images, tables, shapes, guides, layers, and print output.");
                         ui.add_space(4.0_f32);
-                        ui.label("Built for print shops, municipal offices, signmakers, and independent publishers, it combines a freeform vector pasteboard, multi-column typography, Master Pages, 4-tier prepress layers, automated sequential numbering ({#serial}), and N-Up imposition into a single lightweight executable.");
+                        ui.label("Created by Dan Borja for print shops, offices, designers, and independent publishers, it keeps the tools you use every day close at hand while running entirely on your PC. No account, cloud service, or internet connection is required.");
 
                         ui.add_space(10.0_f32);
 
-                        // Core Engine Specifications
-                        ui.label(egui::RichText::new("Core Engine Specifications").font(semibold_font(13.5_f32)).color(pal.accent));
+                        // Capabilities
+                        ui.label(egui::RichText::new("Built for Everyday Publishing").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
                         egui::Grid::new("about_specs_grid").striped(true).num_columns(2).spacing([14.0_f32, 4.0_f32]).show(ui, |ui| {
-                            ui.label(egui::RichText::new("Prepress Output").font(semibold_font(11.0_f32)));
-                            ui.label("300 / 600 DPI Win32 GDI+ Rasterizer & Native PDF 1.7 with Trim/Bleed Marks");
+                            ui.label(egui::RichText::new("Page Layout").font(semibold_font(11.0_f32)));
+                            ui.label("Multi-page documents, master pages, guides, snapping, layers, linked text frames, and tables");
                             ui.end_row();
 
-                            ui.label(egui::RichText::new("Direct Printing").font(semibold_font(11.0_f32)));
-                            ui.label("Native Windows Print Spooler (1:1 physical scale, N-Up tiling, mirror mode)");
+                            ui.label(egui::RichText::new("Type & Design").font(semibold_font(11.0_f32)));
+                            ui.label("Paragraph and character styles, artistic text, vector shapes, gradients, outlines, and shadows");
                             ui.end_row();
 
-                            ui.label(egui::RichText::new("Media Pipeline").font(semibold_font(11.0_f32)));
-                            ui.label("Async multi-threaded SVG (resvg), WebP, HEIC/HEIF (WIC), PNG, JPG, TIFF, BMP");
+                            ui.label(egui::RichText::new("Images").font(semibold_font(11.0_f32)));
+                            ui.label("Drag-and-drop placement, managed project assets, proportional fill/fit, cropping, color modes, and alt text");
                             ui.end_row();
 
-                            ui.label(egui::RichText::new("Layout Engine").font(semibold_font(11.0_f32)));
-                            ui.label("20+ vector shapes, linear gradients, dash styles, rulers, guides & magnetic snapping");
+                            ui.label(egui::RichText::new("Print & Share").font(semibold_font(11.0_f32)));
+                            ui.label("One-page, N-up and booklet printing, PDF export, preflight checks, and package-for-sharing");
                             ui.end_row();
                         });
 
@@ -10507,14 +10478,14 @@ impl OxidePublisherApp {
         if self.show_help_guide_dialog {
             let mut open = true;
             const HELP_CHAPTERS: [(&str, &str); 9] = [
-                (icons::INFO, "1. Introduction & Overview"),
-                (icons::INSPECTOR, "2. Workspace & Interface"),
+                (icons::INFO, "1. Start Here"),
+                (icons::INSPECTOR, "2. Workspace & Tools"),
                 (icons::PAGES, "3. Pages & Master Pages"),
-                (icons::TEXT, "4. Frames, Shapes & Type"),
-                (icons::MARGINS, "5. Rulers, Guides & Layers"),
+                (icons::TEXT, "4. Text, Shapes, Tables & Images"),
+                (icons::MARGINS, "5. Guides, Layers & Assets"),
                 (icons::PALETTE, "6. Color & Eyedropper"),
-                (icons::PAGE, "7. Serials & Decals"),
-                (icons::PRINT, "8. Prepress, Preflight & Print"),
+                (icons::PAGE, "7. Serial Numbers & Decals"),
+                (icons::PRINT, "8. Print, PDF & Preflight"),
                 (icons::SETTINGS, "9. Keyboard Shortcuts"),
             ];
             if self.help_guide_tab >= HELP_CHAPTERS.len() {
@@ -10556,7 +10527,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.39.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.40.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10574,33 +10545,41 @@ impl OxidePublisherApp {
                                 ui.set_width(ui.available_width().max(420.0_f32));
                                 match self.help_guide_tab {
                                     0 => {
-                                        ui.heading(egui::RichText::new("Introduction & Overview").font(semibold_font(16.0_f32)).color(pal.accent));
-                                        ui.label(egui::RichText::new("Welcome to Oxide Studio Publisher Pro  •  Created by Dan Borja").size(11.5_f32).color(pal.text_muted));
+                                        ui.heading(egui::RichText::new("Start Here").font(semibold_font(16.0_f32)).color(pal.accent));
+                                        ui.label(egui::RichText::new("A practical guide to creating polished, print-ready documents").size(11.5_f32).color(pal.text_muted));
                                         ui.add_space(8.0_f32);
 
-                                        ui.label("Oxide Studio Publisher Pro is a native Windows desktop publishing (DTP) and commercial prepress application designed to replace Microsoft Publisher with a fast, offline, print-shop-ready workflow.");
+                                        ui.label("Oxide Studio Publisher is a desktop publishing workspace for creating flyers, brochures, newsletters, cards, labels, and multi-page publications. You control page size, typography, images, guides, layers, and print output in one local application.");
                                         ui.add_space(6.0_f32);
 
-                                        ui.label(egui::RichText::new("What Makes It Different from Word Processors").font(semibold_font(12.5_f32)));
-                                        ui.label("• Freeform Vector Pasteboard: Position text frames, shapes, tables, and images with exact physical coordinates (inches, millimeters, or typographic points).");
-                                        ui.label("• Prepress Architecture: built-in bleed zones, crop/trim marks, 4-tier printable/non-printable layers, and on-demand Preflight auditing (including master-page content and expanded CSV tokens).");
-                                        ui.label("• Native Serial Numbering & N-Up Imposition: Design one decal, ticket, or calling card and automatically tile and consecutively number hundreds of copies across A4, Letter, or A3 sheets.");
-                                        ui.label("• 1:1 Physical Print Fidelity: Direct Win32 GDI+ 300/600 DPI rendering and native Windows Print Spooler output eliminate browser scaling errors.");
-                                        ui.add_space(8.0_f32);
+                                        ui.label(egui::RichText::new("Your first document").strong());
+                                        ui.label("1. Start with File -> New Blank Document (Ctrl+N).");
+                                        ui.label("2. Set page size, margins, bleed, and units in Page -> Page Setup & Margins.");
+                                        ui.label("3. Add text frames, images, tables, and shapes from the left tool rail or the Insert menu.");
+                                        ui.label("4. Use the right inspector to fine-tune position, size, typography, colors, and image handling.");
+                                        ui.label("5. Check the Print deck's preflight summary for overset text, low-resolution images, bleed issues, and missing assets.");
+                                        ui.label("6. Save your project with Ctrl+S. Use File -> Print & Multi-Up Layout Setup (Ctrl+P) to print or export PDF; Ctrl+E exports a PDF.");
+                                        ui.add_space(6.0_f32);
 
-                                        ui.label(egui::RichText::new("Recommended Quick-Start Workflow").font(semibold_font(12.5_f32)));
-                                        ui.label("1. Start from File -> New Blank Document (Ctrl+N) or choose a starter template under File -> New from Template.");
-                                        ui.label("2. Configure page dimensions, units, margins, and bleed in Page -> Page Setup.");
-                                        ui.label("3. Place text, images, tables, and vector shapes using the left tool rail or Insert menu.");
-                                        ui.label("4. Review the Print / Preflight deck in the right inspector to catch low-DPI images, overset text, bleed gaps, or missing image alt text (an informational accessibility advisory).");
-                                        ui.label("5. Open File -> Print & Multi-Up Layout Setup (Ctrl+P) to tile onto your target paper and print or export PDF (Ctrl+E).");
-                                        ui.label("• Print Setup -> Tagged PDF (experimental) adds structure tags, image alt text, heading roles and /Table/TR/TH/TD table semantics with a document language for single-page Vector PDF exports. Heading roles come from linked paragraph style names (Heading 1-6, Title, Subtitle); tables use persisted header rows (or a header fill on row 1), and merged cells carry ColSpan/RowSpan. It is not PDF/UA: fonts are not embedded, heading detection is style-name-only, table thead/tbody/Scope/Headers are not emitted, reading order is paint order, and N-up/booklet tagged exports are rejected.");
-                                        ui.label("6. Bring in a Word document with File -> Import Word Document (.docx)... (or drop a .docx on the canvas); review the Word Import Report for approximations/skips and save the editable tab as a new .oxpub.");
-                                        ui.label("• Long Word tables split by row at page/column boundaries with leading header rows repeated. For a native table, Properties -> Table -> Pagination -> Header rows to repeat (saved with the table) + Split Table Across Pages performs an explicit one-time split; Page -> Auto-Paginate Tables splits every overflowing native table. Later edits and other objects do not reflow automatically.");
-                                        ui.label("• Table Properties -> Row Heights -> Auto-fit rows to content (opt-in, per table) recalculates row/frame heights from wrapped 11 pt cell text on edits, structural changes, column widths, CSV/paste, Find/Replace and Auto-Paginate; manual row/frame heights are disabled while on. Legacy/new tables default off; disabling keeps the current heights. This does not continuously repaginate across pages.");
+                                        ui.label(egui::RichText::new("What makes the workspace different").strong());
+                                        ui.label("• Precise page layout: physical rulers, guides, snapping, master pages, layers, and multi-page tools keep objects exactly where you place them.");
+                                        ui.label("• Real publishing workflows: linked text frames, paragraph and character styles, tables, image crop/fill controls, and preflight checks.");
+                                        ui.label("• Print-ready output: one-page, N-up, and saddle-stitch booklet layouts; PDF export with optional tagged structure for accessible single-page documents.");
+                                        ui.label("• Local and private: documents, images, and fonts stay on your computer. No account or internet connection is required.");
+                                        ui.add_space(6.0_f32);
+
+                                        ui.label(egui::RichText::new("Custom templates").strong());
+                                        ui.label("Save any document as a reusable template in Templates & Snippets... (also available from File). Custom templates appear under File -> New from Custom Template.");
+                                        ui.add_space(6.0_f32);
+
+                                        ui.label(egui::RichText::new("Worth knowing").strong());
+                                        ui.label("• Images are stored as file references, not embedded in .oxpub files. New imports are copied into the project's assets folder by default; use Package Project with Images (Portable) when sharing.");
+                                        ui.label("• PDF export uses RGB colors and standard base fonts; fonts are not embedded.");
+                                        ui.label("• Tagged PDF is intended for single-page vector exports.");
+                                        ui.label("• For detailed step-by-step help, use the chapters on the left. F1 opens this guide at any time.");
                                     }
                                     1 => {
-                                        ui.heading(egui::RichText::new("Workspace & Interface").font(semibold_font(16.0_f32)).color(pal.accent));
+                                        ui.heading(egui::RichText::new("Workspace & Tools").font(semibold_font(16.0_f32)).color(pal.accent));
                                         ui.add_space(6.0_f32);
                                         ui.label("The workspace follows standard desktop publishing ergonomics so your canvas stays front and center:");
                                         ui.add_space(6.0_f32);
@@ -10638,13 +10617,13 @@ impl OxidePublisherApp {
                                         ui.label("• Toggle 'Show Master Page Items' in View or the Pages deck to preview pages with or without master artwork.");
                                     }
                                     3 => {
-                                        ui.heading(egui::RichText::new("Frames, Shapes & Typography").font(semibold_font(16.0_f32)).color(pal.accent));
+                                        ui.heading(egui::RichText::new("Text, Shapes, Tables & Images").font(semibold_font(16.0_f32)).color(pal.accent));
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Text Frames & Typography").font(semibold_font(12.5_f32)));
                                         ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. Double-click selects a word; Esc finishes editing.");
                                         ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Fit text to frame (shrink font)'.");
-                                        ui.label("• Text type: Frame text wraps to the frame; Artistic text never wraps and grows/shrinks with its content. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H). These apply to standalone frames; Insert -> Artistic Text creates one immediately.");
+                                        ui.label("• Text type: Text frames wrap and flow; Artistic Text is for headlines and display type, never wraps, and scales its font size proportionally when you drag its frame handles. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H); Insert -> Artistic Text creates one immediately.");
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
                                         ui.label("• Paragraph spacing (Inspector -> Text & Typography and the Style Manager): Space before and Space after add a vertical gap of after + before at every paragraph transition in a story. The gap counts toward line/frame/column flow, overflow and auto-size, but is suppressed before the story's first paragraph, after its last paragraph and at the top of a new frame/column; it is not extra lines and does not change caret source offsets.");
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
@@ -10670,7 +10649,7 @@ impl OxidePublisherApp {
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
                                     }
                                     4 => {
-                                        ui.heading(egui::RichText::new("Rulers, Guides & Prepress Layers").font(semibold_font(16.0_f32)).color(pal.accent));
+                                        ui.heading(egui::RichText::new("Guides, Layers & Assets").font(semibold_font(16.0_f32)).color(pal.accent));
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Drafting Rulers & Drag-Out Guidelines").font(semibold_font(12.5_f32)));
@@ -10711,7 +10690,7 @@ impl OxidePublisherApp {
                                         ui.label("• You can also click the eyedropper button next to any color property in the right Properties Inspector for a targeted 1-click sample.");
                                     }
                                     6 => {
-                                        ui.heading(egui::RichText::new("Serialized Decals & Dynamic Tokens").font(semibold_font(16.0_f32)).color(pal.accent));
+                                        ui.heading(egui::RichText::new("Serial Numbers & Decals").font(semibold_font(16.0_f32)).color(pal.accent));
                                         ui.add_space(6.0_f32);
                                         ui.label("Oxide Studio Publisher natively automates sequential numbering for municipal delivery vehicle stickers, tickets, permits, and receipts — no mail merge required.");
                                         ui.add_space(6.0_f32);
@@ -10731,7 +10710,7 @@ impl OxidePublisherApp {
                                         ui.label("5. Export PDF or Print — every tile across every sheet automatically increments (#00841, #00842, #00843...).");
                                     }
                                     7 => {
-                                        ui.heading(egui::RichText::new("Prepress, Preflight & Print Imposition").font(semibold_font(16.0_f32)).color(pal.accent));
+                                        ui.heading(egui::RichText::new("Print, PDF & Preflight").font(semibold_font(16.0_f32)).color(pal.accent));
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Bleed, Trim & Safe Zones").font(semibold_font(12.5_f32)));
@@ -10749,6 +10728,7 @@ impl OxidePublisherApp {
                                         ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste.");
                                         ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cut borders, and crop marks.");
                                         ui.label("• Output Options: Choose 300 DPI (Fast Press) or 600 DPI (Ultra), and enable 'Mirror Output' for inside-glass decals or heat-transfer/sublimation printing.");
+                                        ui.label("• Use Export PDF or Close in the pinned footer below the scrolling settings; printer selection is handled by the standard Windows print dialog.");
                                     }
                                     _ => {
                                         ui.heading(egui::RichText::new("Keyboard Shortcuts Reference").font(semibold_font(16.0_f32)).color(pal.accent));

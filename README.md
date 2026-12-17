@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.39.0
+# Oxide Studio Publisher Pro 1.40.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -113,7 +113,10 @@ copy-vs-link import preference (Assets & Fonts), a **Make Local** command for li
 automatic collection of app-data clipboard/processed/imported-DOCX images into `<stem>_assets`
 when a project is saved, and the linked/local source status in the picture context menu. Version
 1.39 adds explicit **Fit Frame to Image**, **Fill Frame with Image**, and **Reset Picture** commands
-that clear the crop before fitting or restore the full image placement. Version 1.5 "Productivity"
+that clear the crop before fitting or restore the full image placement. Version 1.40 refreshes the
+About and Help experience in clear, task-oriented language, removes the built-in starter-template
+launchers and the inert printer card from the print layout dialog, pins the dialog's export/close
+footer so it stays reachable, and scales Artistic Text font sizes when a frame is resized. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -291,8 +294,10 @@ and the HIG/Fluent rationale.
   frame (skipped mid-drag) so the frame follows typing, style changes and wrapping; **Fit text to
   frame (shrink font)** remains the separate auto-shrink option. Auto-size and Artistic apply to
   standalone frames; linked stories keep their geometry (the stored preference returns if
-  unlinked). Fit frame height keeps the width and wraps; Fit both measures the natural unwrapped
-  size (explicit newlines only).
+  unlinked). Dragging a standalone Artistic Text frame's handles scales its base font size
+  proportionally with the frame (corner/edge handles stay proportional); multi-selection resize
+  scales artistic fonts by the geometric mean of the resize. Fit frame height keeps the width and
+  wraps; Fit both measures the natural unwrapped size (explicit newlines only).
 - **Word-style first-line / hanging indentation**: Inspector → Text & Typography → **First-line
   indent** (signed points). Positive values indent the first wrapped line of every explicit
   paragraph to the right of the frame's normal content-left; negative values create a **hanging
@@ -466,7 +471,7 @@ and the HIG/Fluent rationale.
   resized); legacy tables keep stored heights.
 - **Snippets & Custom Templates** (File/Insert → Templates & Snippets…): save the current
   selection as a reusable snippet (relative positions, groups and fresh IDs on insert), save the
-  current document as a named template (also listed under File → New from Template), and delete
+  current document as a named template (also listed under File → New from Custom Template), and delete
   entries. Stored locally under app data.
 - Marquee selection is strict: an object is selected only when it is fully enclosed by the
   dragging frame; groups are selected only when all editable members are enclosed.
@@ -521,7 +526,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 718 unit tests at the time of writing
+cargo test                              # 719 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release

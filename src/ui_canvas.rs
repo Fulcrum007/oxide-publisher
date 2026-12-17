@@ -5878,6 +5878,7 @@ impl OxidePublisherApp {
                                     initial_elem_rect: rect,
                                     initial_rotation: rot,
                                     handle: Some(h_kind),
+                                    initial_artistic_font_size: None,
                                     // Sentinel: keeps the crop target ID for the whole drag even if the
                                     // selection changes mid-drag (transform handle drags leave this empty).
                                     multi_origins: vec![(id, 0.0_f32, 0.0_f32)],
@@ -5905,7 +5906,12 @@ impl OxidePublisherApp {
                                     } else {
                                         &self.doc.pages[self.doc.active_page_idx]
                                     };
-                                    let mut origins: Vec<(ElementId, egui::Rect, f32)> = Vec::new();
+                                    let mut origins: Vec<(
+                                        ElementId,
+                                        egui::Rect,
+                                        f32,
+                                        Option<f32>,
+                                    )> = Vec::new();
                                     let mut all_locked = true;
                                     for id in &self.selected_ids {
                                         let Some(elem) = page.elements.get(id) else {
@@ -5916,7 +5922,12 @@ impl OxidePublisherApp {
                                         }
                                         all_locked &=
                                             element_aspect_locked(elem, self.element_aspect_locked);
-                                        origins.push((*id, elem.rect(), elem.rotation_deg));
+                                        origins.push((
+                                            *id,
+                                            elem.rect(),
+                                            elem.rotation_deg,
+                                            artistic_text_font_size(elem),
+                                        ));
                                     }
                                     (origins, all_locked)
                                 };
@@ -5928,6 +5939,7 @@ impl OxidePublisherApp {
                                             initial_elem_rect: bounds,
                                             initial_rotation: 0.0_f32,
                                             handle: Some(h_kind),
+                                            initial_artistic_font_size: None,
                                             multi_origins: Vec::new(),
                                             multi_resize: origins,
                                             multi_resize_all_locked: all_locked,
@@ -5940,7 +5952,7 @@ impl OxidePublisherApp {
                                 }
                             }
                             if !started {
-                                let info: Option<(egui::Rect, f32)> = {
+                                let info: Option<(egui::Rect, f32, Option<f32>)> = {
                                     let page = if self.doc.editing_master_page {
                                         &self.doc.master_page
                                     } else {
@@ -5949,15 +5961,18 @@ impl OxidePublisherApp {
                                     self.selected_id
                                         .and_then(|id| page.elements.get(&id))
                                         .filter(|e| self.elem_editable(e))
-                                        .map(|e| (e.rect(), e.rotation_deg))
+                                        .map(|e| {
+                                            (e.rect(), e.rotation_deg, artistic_text_font_size(e))
+                                        })
                                 };
-                                if let Some((e_rect, e_rot)) = info {
+                                if let Some((e_rect, e_rot, artistic_font_size)) = info {
                                     self.snapshot_for_undo();
                                     self.active_drag = Some(ActiveDragState {
                                         initial_mouse_doc: mouse_doc,
                                         initial_elem_rect: e_rect,
                                         initial_rotation: e_rot,
                                         handle: Some(h_kind),
+                                        initial_artistic_font_size: artistic_font_size,
                                         multi_origins: Vec::new(),
                                         multi_resize: Vec::new(),
                                         multi_resize_all_locked: false,
@@ -6084,6 +6099,7 @@ impl OxidePublisherApp {
                                     initial_elem_rect: e_rect,
                                     initial_rotation: e_rot,
                                     handle: None,
+                                    initial_artistic_font_size: None,
                                     multi_origins,
                                     multi_resize: Vec::new(),
                                     multi_resize_all_locked: false,
@@ -6746,7 +6762,20 @@ impl OxidePublisherApp {
                                         } => *lock_aspect_ratio,
                                         _ => self.element_aspect_locked,
                                     };
-                                    let lock_ratio = if ui.input(|i| i.modifiers.shift) {
+                                    let is_artistic_text = matches!(
+                                        &elem.payload,
+                                        ElementPayload::TextFrame {
+                                            artistic: true,
+                                            flow_prev: None,
+                                            flow_next: None,
+                                            ..
+                                        }
+                                    );
+                                    let lock_ratio = if is_artistic_text {
+                                        // Artistic text is a scalable object: every handle scales
+                                        // the text proportionally with the frame.
+                                        true
+                                    } else if ui.input(|i| i.modifiers.shift) {
                                         !is_locked
                                     } else {
                                         is_locked
@@ -6764,6 +6793,21 @@ impl OxidePublisherApp {
                                         elem.y = new_rect.min.y;
                                         elem.width = new_rect.width();
                                         elem.height = new_rect.height();
+                                        if let Some(initial_font_size) =
+                                            drag.initial_artistic_font_size
+                                        {
+                                            let scale = if orig.width() > 1.0_f32 {
+                                                new_rect.width() / orig.width()
+                                            } else {
+                                                1.0_f32
+                                            };
+                                            if let ElementPayload::TextFrame { style, .. } =
+                                                &mut elem.payload
+                                            {
+                                                style.font_size = (initial_font_size * scale)
+                                                    .clamp(1.0_f32, 2000.0_f32);
+                                            }
+                                        }
                                     }
                                 }
                                 None => {
@@ -6914,7 +6958,7 @@ impl OxidePublisherApp {
                     .active_drag
                     .as_ref()
                     .filter(|d| !d.multi_resize.is_empty())
-                    .map(|d| d.multi_resize.iter().map(|(id, _, _)| *id).collect())
+                    .map(|d| d.multi_resize.iter().map(|(id, _, _, _)| *id).collect())
                     .unwrap_or_default();
                 let was_transforming =
                     self.active_drag.is_some() || self.active_crop_handle.is_some();
@@ -9857,6 +9901,23 @@ fn element_aspect_locked(elem: &LayoutElement, global_lock: bool) -> bool {
     }
 }
 
+/// Standalone artistic text scales its base font with its frame; linked/threaded stories keep
+/// their own consistent font sizing.
+fn artistic_text_font_size(elem: &LayoutElement) -> Option<f32> {
+    if let ElementPayload::TextFrame {
+        artistic: true,
+        flow_prev: None,
+        flow_next: None,
+        style,
+        ..
+    } = &elem.payload
+    {
+        Some(style.font_size)
+    } else {
+        None
+    }
+}
+
 /// Compute a single-element resize from the drag-start rect and the current local drag delta.
 ///
 /// The result must always be derived from the original rect: the caller stores a rotated element's
@@ -10169,7 +10230,7 @@ fn multi_selection_resize_transform(
 /// Table column widths and row heights are rescaled live so the grid follows the frame.
 fn apply_multi_resize(
     elements: &mut BTreeMap<ElementId, LayoutElement>,
-    origins: &[(ElementId, egui::Rect, f32)],
+    origins: &[(ElementId, egui::Rect, f32, Option<f32>)],
     anchor: egui::Pos2,
     sx: f32,
     sy: f32,
@@ -10178,7 +10239,7 @@ fn apply_multi_resize(
         return 0;
     }
     let mut applied = 0usize;
-    for &(id, orig, _rot) in origins {
+    for &(id, orig, _rot, initial_artistic_font_size) in origins {
         let Some(elem) = elements.get_mut(&id) else {
             continue;
         };
@@ -10213,6 +10274,18 @@ fn apply_multi_resize(
                 for rh in row_heights.iter_mut() {
                     *rh *= factor;
                 }
+            }
+        }
+        if let Some(initial_font_size) = initial_artistic_font_size {
+            if let ElementPayload::TextFrame {
+                artistic: true,
+                flow_prev: None,
+                flow_next: None,
+                style,
+                ..
+            } = &mut elem.payload
+            {
+                style.font_size = (initial_font_size * (sx * sy).sqrt()).clamp(1.0_f32, 2000.0_f32);
             }
         }
         applied += 1;
@@ -14913,9 +14986,33 @@ mod tests {
         };
         elements.insert(4, table);
 
-        let origins: Vec<(ElementId, egui::Rect, f32)> = elements
+        let mut headline = wysiwyg_test_frame(
+            5,
+            "Headline",
+            200.0,
+            50.0,
+            TextStyle {
+                font_size: 20.0,
+                ..Default::default()
+            },
+            [0.0; 4],
+        );
+        headline.x = 100.0;
+        headline.y = 350.0;
+        if let ElementPayload::TextFrame {
+            artistic,
+            auto_size,
+            ..
+        } = &mut headline.payload
+        {
+            *artistic = true;
+            *auto_size = crate::model::TextAutoSize::Fixed;
+        }
+        elements.insert(5, headline);
+
+        let origins: Vec<(ElementId, egui::Rect, f32, Option<f32>)> = elements
             .iter()
-            .map(|(&id, e)| (id, e.rect(), e.rotation_deg))
+            .map(|(&id, e)| (id, e.rect(), e.rotation_deg, artistic_text_font_size(e)))
             .collect();
         // Anchor at the top-left of the combined box, scale 2x in both axes.
         let applied = apply_multi_resize(
@@ -14925,7 +15022,7 @@ mod tests {
             2.0_f32,
             2.0_f32,
         );
-        assert_eq!(applied, 4);
+        assert_eq!(applied, 5);
 
         let e1 = elements.get(&1).unwrap();
         assert!(approx(e1.x, 100.0, 1e-3) && approx(e1.y, 100.0, 1e-3));
@@ -14947,6 +15044,14 @@ mod tests {
         let t = elements.get(&4).unwrap();
         assert!(approx(t.x, 100.0, 1e-3) && approx(t.y, 400.0, 1e-3));
         assert!(approx(t.width, 200.0, 1e-3) && approx(t.height, 100.0, 1e-3));
+        let h = elements.get(&5).unwrap();
+        let ElementPayload::TextFrame { style, .. } = &h.payload else {
+            panic!("artistic text");
+        };
+        assert!(
+            approx(style.font_size, 40.0, 1e-3),
+            "2x multi-resize should scale artistic font from 20 to 40 pt"
+        );
         if let ElementPayload::Table {
             col_widths,
             row_heights,
@@ -24716,5 +24821,62 @@ mod tests {
         assert!(!flip_h && !flip_v);
         assert!((frame.height - 200.0).abs() < 1.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_artistic_text_resize_scales_font_proportionally() {
+        let style = TextStyle {
+            font_size: 20.0,
+            ..Default::default()
+        };
+        let mut frame = wysiwyg_test_frame(1, "Headline", 200.0, 100.0, style, [4.0; 4]);
+        if let ElementPayload::TextFrame {
+            artistic,
+            auto_size,
+            ..
+        } = &mut frame.payload
+        {
+            *artistic = true;
+            *auto_size = crate::model::TextAutoSize::Fixed;
+        }
+        let mut harness = RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame], Vec::new()), true);
+        harness.app.select_single(Some(1));
+        harness.run(Vec::new());
+        let start = {
+            let rect = harness.app.doc.pages[0].elements[&1].rect();
+            harness.app.viewport.doc_to_screen(rect.right_bottom())
+        };
+        harness.run(vec![egui::Event::PointerMoved(start)]);
+        harness.run(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        let end = start + egui::vec2(100.0, 50.0);
+        for step in 1..=4 {
+            harness.run(vec![egui::Event::PointerMoved(
+                start + egui::vec2(25.0 * step as f32, 12.5 * step as f32),
+            )]);
+        }
+        harness.run(vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }]);
+        let frame = &harness.app.doc.pages[0].elements[&1];
+        let ElementPayload::TextFrame { style, .. } = &frame.payload else {
+            panic!("text frame");
+        };
+        let width_scale = frame.width / 200.0_f32;
+        assert!(width_scale > 1.05_f32, "the drag should grow the frame");
+        assert!(
+            (style.font_size - 20.0_f32 * width_scale).abs() < 0.1_f32,
+            "font size should scale with the frame width, got {} for scale {}",
+            style.font_size,
+            width_scale
+        );
+        assert!((frame.height - frame.width * 0.5_f32).abs() < 1.0_f32);
     }
 }
