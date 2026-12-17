@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.47.0] — Remember window position and size (2026-12-17)
+
+- Saves the last normal window position, inner size, and maximized state in app settings; restored
+  on launch with a virtual-screen safety clamp so a disconnected monitor does not strand the window.
+- Window tracking runs only while not minimized/maximized/fullscreen, preserving the last normal
+  rectangle when the app is closed maximized.
+- Settings are persisted on graceful exit. Verified by moving/resizing the live window, closing,
+  relaunching, and confirming the exact restored rectangle.
+- 727 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.47.0`.
+
 ## [1.46.0] — First-run welcome tour and drag-and-drop affordance (2026-12-17)
 
 - Added a four-step first-run welcome tour (pages, drag-and-drop, layout tools, save/print/share)

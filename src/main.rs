@@ -41,10 +41,32 @@ fn main() -> Result<(), eframe::Error> {
     ensure_gdiplus_started();
     #[cfg(target_os = "windows")]
     set_above_normal_priority();
+    let window_settings = StudioSettings::load();
+    let width = if window_settings.window_width.is_finite()
+        && (1040.0_f32..=10000.0_f32).contains(&window_settings.window_width)
+    {
+        window_settings.window_width
+    } else {
+        1380.0_f32
+    };
+    let height = if window_settings.window_height.is_finite()
+        && (660.0_f32..=10000.0_f32).contains(&window_settings.window_height)
+    {
+        window_settings.window_height
+    } else {
+        880.0_f32
+    };
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1380.0_f32, 880.0_f32])
+        .with_inner_size([width, height])
         .with_min_inner_size([1040.0_f32, 660.0_f32])
         .with_title("Oxide Studio Publisher | Professional Desktop Publishing");
+    if let (Some(x), Some(y)) = (window_settings.window_x, window_settings.window_y) {
+        let (x, y) = clamp_window_position(x, y, width, height);
+        viewport = viewport.with_position([x, y]);
+    }
+    if window_settings.window_maximized {
+        viewport = viewport.with_maximized(true);
+    }
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/oxide-icon.png"))
     {
         viewport = viewport.with_icon(icon);
@@ -66,6 +88,51 @@ fn main() -> Result<(), eframe::Error> {
             Box::new(app)
         }),
     )
+}
+
+fn clamp_window_position(x: f32, y: f32, width: f32, height: f32) -> (f32, f32) {
+    if !x.is_finite() || !y.is_finite() {
+        return (x, y);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetSystemMetrics(index: i32) -> i32;
+        }
+        const SM_XVIRTUALSCREEN: i32 = 76;
+        const SM_YVIRTUALSCREEN: i32 = 77;
+        const SM_CXVIRTUALSCREEN: i32 = 78;
+        const SM_CYVIRTUALSCREEN: i32 = 79;
+        let (vx, vy, vw, vh) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN) as f32,
+                GetSystemMetrics(SM_YVIRTUALSCREEN) as f32,
+                GetSystemMetrics(SM_CXVIRTUALSCREEN) as f32,
+                GetSystemMetrics(SM_CYVIRTUALSCREEN) as f32,
+            )
+        };
+        if vw > 0.0_f32 && vh > 0.0_f32 {
+            let keep_x = width.min(160.0_f32);
+            let keep_y = height.min(80.0_f32);
+            let min_x = vx - width + keep_x;
+            let max_x = vx + vw - keep_x;
+            let min_y = vy;
+            let max_y = vy + vh - keep_y;
+            let x = if min_x <= max_x {
+                x.clamp(min_x, max_x)
+            } else {
+                vx
+            };
+            let y = if min_y <= max_y {
+                y.clamp(min_y, max_y)
+            } else {
+                vy
+            };
+            return (x, y);
+        }
+    }
+    (x, y)
 }
 
 #[cfg(target_os = "windows")]

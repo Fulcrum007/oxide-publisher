@@ -297,6 +297,18 @@ pub struct StudioSettings {
     /// First-run welcome tour is shown once; users can replay it from Help.
     #[serde(default)]
     pub onboarding_complete: bool,
+    /// Last normal (non-maximized) window geometry in egui points. Positions are outer-window
+    /// top-left coordinates; sizes are inner content sizes.
+    #[serde(default = "default_window_width")]
+    pub window_width: f32,
+    #[serde(default = "default_window_height")]
+    pub window_height: f32,
+    #[serde(default)]
+    pub window_x: Option<f32>,
+    #[serde(default)]
+    pub window_y: Option<f32>,
+    #[serde(default)]
+    pub window_maximized: bool,
 }
 
 fn default_ui_scale() -> f32 {
@@ -309,6 +321,14 @@ fn default_setting_true() -> bool {
 
 fn default_snap_threshold() -> f32 {
     8.5_f32
+}
+
+fn default_window_width() -> f32 {
+    1380.0_f32
+}
+
+fn default_window_height() -> f32 {
+    880.0_f32
 }
 
 impl Default for StudioSettings {
@@ -330,6 +350,11 @@ impl Default for StudioSettings {
             auto_select_inside_groups: false,
             copy_external_images_to_project: true,
             onboarding_complete: false,
+            window_width: default_window_width(),
+            window_height: default_window_height(),
+            window_x: None,
+            window_y: None,
+            window_maximized: false,
         }
     }
 }

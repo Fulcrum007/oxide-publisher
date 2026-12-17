@@ -1223,7 +1223,18 @@ impl OxidePublisherApp {
 
 impl eframe::App for OxidePublisherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.restore_window_maximized {
+            self.restore_window_maximized = false;
+            // Some window managers ignore a startup "maximized" hint when an explicit
+            // position/size is also supplied; applying it once after creation is reliable.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+        self.remember_window_geometry(ctx);
         self.update_ui(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.studio_settings.save();
     }
 }
 
@@ -10451,7 +10462,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.46.0  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.47.0  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10619,7 +10630,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.46.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.47.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());

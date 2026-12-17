@@ -1384,6 +1384,7 @@ pub struct OxidePublisherApp {
     pub show_help_guide_dialog: bool,
     pub show_onboarding_dialog: bool,
     pub onboarding_step: usize,
+    pub(crate) restore_window_maximized: bool,
     pub show_support_dialog: bool,
     pub(crate) support_qr_tab: usize,
     pub(crate) support_qr_textures: [Option<egui::TextureHandle>; 3],
@@ -2244,6 +2245,7 @@ where
 impl OxidePublisherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app = Self::new_with_ctx(&cc.egui_ctx);
+        app.restore_window_maximized = app.studio_settings.window_maximized;
         if !app.studio_settings.onboarding_complete && !app.show_recovery_prompt {
             app.show_onboarding_dialog = true;
         }
@@ -2300,6 +2302,7 @@ impl OxidePublisherApp {
             show_help_guide_dialog: false,
             show_onboarding_dialog: false,
             onboarding_step: 0,
+            restore_window_maximized: false,
             show_support_dialog: false,
             support_qr_tab: 0,
             support_qr_textures: [None, None, None],
@@ -2540,6 +2543,38 @@ impl OxidePublisherApp {
     pub fn replay_onboarding(&mut self) {
         self.onboarding_step = 0;
         self.show_onboarding_dialog = true;
+    }
+
+    /// Track normal window geometry each frame. The settings are written on exit, and when
+    /// maximized/minimized we keep the last normal rectangle so unmaximizing restores it.
+    pub(crate) fn remember_window_geometry(&mut self, ctx: &egui::Context) {
+        let info = ctx.input(|i| i.viewport().clone());
+        if info.minimized == Some(true) || info.fullscreen == Some(true) {
+            return;
+        }
+        if let Some(maximized) = info.maximized {
+            self.studio_settings.window_maximized = maximized;
+        }
+        if info.maximized == Some(true) {
+            return;
+        }
+        if let Some(inner) = info.inner_rect {
+            let width = inner.width();
+            let height = inner.height();
+            if width.is_finite() && height.is_finite() && width >= 200.0_f32 && height >= 200.0_f32
+            {
+                self.studio_settings.window_width = width;
+                self.studio_settings.window_height = height;
+            }
+        }
+        if let Some(outer) = info.outer_rect {
+            let x = outer.min.x;
+            let y = outer.min.y;
+            if x.is_finite() && y.is_finite() {
+                self.studio_settings.window_x = Some(x);
+                self.studio_settings.window_y = Some(y);
+            }
+        }
     }
 
     pub fn notify(&mut self, msg: impl Into<String>) {
