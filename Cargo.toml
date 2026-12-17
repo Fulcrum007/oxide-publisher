@@ -1,6 +1,6 @@
 [package]
 name = "oxide-studio-publisher"
-version = "1.42.7"
+version = "1.43.0"
 edition = "2021"
 # `cargo run --release` should launch the GUI; the console diagnostics tool is
 # available via `cargo run --release --bin oxide-diag -- ...`.
@@ -27,6 +27,9 @@ quick-xml = "0.41"
 [target.'cfg(windows)'.dependencies]
 # Offline Windows Spell Checking API wrapper (ISpellChecker); no bundled dictionary.
 win-spellcheck-rs = "1.0.1"
+
+[build-dependencies]
+winres = "0.1"
 
 [profile.release]
 opt-level = "z"      # Optimize for smallest binary size (or "s" for balanced size/speed)

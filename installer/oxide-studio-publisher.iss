@@ -3,7 +3,7 @@
 ; then run: iscc installer\oxide-studio-publisher.iss
 
 #define MyAppName "Oxide Studio Publisher"
-#define MyAppVersion "1.42.7"
+#define MyAppVersion "1.43.0"
 #define MyAppPublisher "Oxide Studio"
 #define MyAppExeName "oxide-studio-publisher.exe"
 #define MyAppDiagName "oxide-diag.exe"
@@ -22,6 +22,7 @@ OutputBaseFilename=oxide-studio-publisher-{#MyAppVersion}-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\oxide-icon.ico
 ; Per-user install: no UAC prompt, and the optional Start-menu diagnostics shortcut can write
 ; its report to the user's Documents folder without admin/elevation warnings.
 PrivilegesRequired=lowest
@@ -75,4 +76,3 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   { Reserved for future post-install checks. }
 end;
-

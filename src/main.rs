@@ -39,11 +39,16 @@ fn main() -> Result<(), eframe::Error> {
     install_crash_telemetry_hook();
     #[cfg(target_os = "windows")]
     ensure_gdiplus_started();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1380.0_f32, 880.0_f32])
+        .with_min_inner_size([1040.0_f32, 660.0_f32])
+        .with_title("Oxide Studio Publisher | Professional Desktop Publishing");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/oxide-icon.png"))
+    {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1380.0_f32, 880.0_f32])
-            .with_min_inner_size([1040.0_f32, 660.0_f32])
-            .with_title("Oxide Studio Publisher | Professional Desktop Publishing"),
+        viewport,
         vsync: true,
         multisampling: 0, // 0 MSAA overhead: eliminates GPU fillrate choke on integrated graphics
         hardware_acceleration: eframe::HardwareAcceleration::Preferred,

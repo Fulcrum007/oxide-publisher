@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.43.0] — Application icon (2026-12-17)
+
+- Added a new Oxide Studio Publisher icon: a white page with folded corner, amber bookmark and
+  blue "O" ring on a blue tile. Source raster/ICO assets live in `assets/`, and
+  `scripts/generate_icon.py` regenerates them (Pillow).
+- Embedded the icon into the Windows executable via `winres` build dependency (`build.rs`), set it
+  as the egui window/taskbar icon from `assets/oxide-icon.png`, and used it as the Inno Setup
+  installer icon (`SetupIconFile`).
+- Added multi-resolution ICO entries from 16 to 256 px, with simplified artwork at 16/20/24 px.
+- 726 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.43.0`.
+
 ## [1.42.7] — Focus docs on capabilities (2026-12-17)
 
 - Removed repeated unsupported-feature disclaimers from README, About and Help (CMYK/spot/ICC,
