@@ -15,6 +15,29 @@ const PAGE_RENAME_FOCUS_TEMP_ID: &str = "oxide_page_rename_focus_flag";
 const EDIT_KEY_PAGE_NUMBERING: u64 = u64::MAX - 1;
 const EDIT_KEY_ABOUT_AUTHOR: u64 = u64::MAX - 2;
 
+/// Top-level menus can be taller than the screen at high UI scales. Keep their popup compact by
+/// limiting it to the visible screen and allowing the menu contents to scroll.
+fn menu_scroll_max_height(screen_height: f32) -> f32 {
+    (screen_height - 80.0_f32).max(240.0_f32)
+}
+
+fn scrollable_menu_button<R>(
+    ui: &mut egui::Ui,
+    title: impl Into<egui::WidgetText>,
+    id_source: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    ui.menu_button(title, |ui| {
+        let max_height = menu_scroll_max_height(ui.ctx().screen_rect().height());
+        egui::ScrollArea::vertical()
+            .id_source(id_source)
+            .max_height(max_height)
+            .auto_shrink([true, true])
+            .show(ui, add_contents)
+            .inner
+    })
+}
+
 /// One-shot action buttons in the non-modal Style Manager window (applied after the window
 /// closes its egui borrow so document mutations use the normal undo path).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1897,7 +1920,7 @@ impl OxidePublisherApp {
                 ui.label(egui::RichText::new("OXIDE STUDIO DTP").font(semibold_font(12.5_f32)).color(pal.accent));
                 ui.separator();
 
-                ui.menu_button("File", |ui| {
+                scrollable_menu_button(ui, "File", "top_file_menu_scroll", |ui| {
                     if ui_kit::menu_item(ui, icons::SETTINGS, "Rebuild Font Cache (oxide_font_cache.json)...", None).clicked() {
                         let cache = FontCache::build_and_save();
                         let count = cache.fonts.len();
@@ -2077,7 +2100,7 @@ impl OxidePublisherApp {
                     }
                 });
 
-                ui.menu_button("Edit", |ui| {
+                scrollable_menu_button(ui, "Edit", "top_edit_menu_scroll", |ui| {
                     if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Undo", Some("Ctrl+Z")).clicked() { self.undo(); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::ROTATE_CW, "Redo", Some("Ctrl+Y")).clicked() { self.redo(); ui.close_menu(); }
                     ui.separator();
@@ -2131,7 +2154,7 @@ impl OxidePublisherApp {
                     });
                 });
 
-                ui.menu_button("Insert", |ui| {
+                scrollable_menu_button(ui, "Insert", "top_insert_menu_scroll", |ui| {
                     if ui_kit::menu_item(ui, icons::TEXT, "Text Box", None).clicked() {
                         self.insert_body_text();
                         ui.close_menu();
@@ -2340,7 +2363,7 @@ impl OxidePublisherApp {
                     }
                 });
 
-                ui.menu_button("View", |ui| {
+                scrollable_menu_button(ui, "View", "top_view_menu_scroll", |ui| {
                     ui.checkbox(&mut self.show_right_sidebar, "Studio Inspector (Right)");
                     ui.checkbox(&mut self.show_rulers, "Drafting Rulers");
                     ui.checkbox(&mut self.show_grid, "Alignment Grid");
@@ -2492,7 +2515,7 @@ impl OxidePublisherApp {
                     });
                 });
 
-                ui.menu_button("Page", |ui| {
+                scrollable_menu_button(ui, "Page", "top_page_menu_scroll", |ui| {
                     if ui_kit::menu_item(ui, icons::ADD_PAGE, "Insert Pages...", None).on_hover_text("Add, duplicate, or position multiple pages").clicked() {
                         self.insert_page_target_idx = self.doc.active_page_idx;
                         self.insert_page_count = 1;
@@ -2575,7 +2598,7 @@ impl OxidePublisherApp {
                     });
                 });
 
-                ui.menu_button("Arrange", |ui| {
+                scrollable_menu_button(ui, "Arrange", "top_arrange_menu_scroll", |ui| {
                     ui.label(ui_kit::text_muted(&pal, "Object & Margin Alignment:"));
                     ui.radio_value(&mut self.align_mode, AlignTargetMode::RelativeToMargins, "Relative to Margin Guides");
                     ui.radio_value(&mut self.align_mode, AlignTargetMode::RelativeToObjects, "Relative to Other Objects");
@@ -10366,7 +10389,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.1  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.2  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10528,7 +10551,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.1\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.2\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11147,6 +11170,13 @@ fn draw_text_wrap_section(
 #[cfg(test)]
 mod ui_helper_tests {
     use super::*;
+
+    #[test]
+    fn top_level_menu_height_is_bounded_by_screen_height() {
+        assert_eq!(menu_scroll_max_height(720.0_f32), 640.0_f32);
+        assert_eq!(menu_scroll_max_height(300.0_f32), 240.0_f32);
+        assert_eq!(menu_scroll_max_height(0.0_f32), 240.0_f32);
+    }
 
     #[test]
     fn modal_flags_default_to_closed() {

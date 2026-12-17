@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.42.1
+# Oxide Studio Publisher Pro 1.42.2
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -123,7 +123,9 @@ removed now that a normal save produces one shareable project file. Version 1.42
 subpixel text for Windows page previews and thumbnails (high-DPI print/PDF rasters keep grayscale
 AA for print fidelity) and gives Linux a modern system UI font fallback. Application chrome
 continues to use epaint's smooth grayscale antialiasing. Version 1.42.1 left-aligns and widens the
-Help contents pane so topic names read as a conventional navigation list. Version 1.5 "Productivity"
+Help contents pane so topic names read as a conventional navigation list. Version 1.42.2 makes
+the top-level menus scroll within the visible screen at high UI scales, so no command is clipped.
+Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"

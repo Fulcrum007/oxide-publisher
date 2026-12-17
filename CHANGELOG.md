@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.42.2] — High-DPI menu scrolling (2026-12-17)
+
+- All top-level menus (File, Edit, Insert, View, Page, Arrange) now limit their height to the
+  visible screen minus an 80 pt margin and scroll their contents when needed. The View menu's
+  bottom commands (Fit Page/Spread, 1:1 Zoom, UI Scale) stay reachable at 125%/150% UI scale.
+- Added `menu_scroll_max_height` and a unit test for the screen-height clamp.
+- Made the UI test harness ignore the user's persisted UI scale (tests use 1.0x deterministic
+  coordinates), preventing environment-dependent test failures.
+- 726 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.42.2`.
+- No live visual comparison of the scrolled menu at 125%/150% was completed; the change is a
+  bounded `ScrollArea` around each top-level menu body.
+
 ## [1.42.1] — Help contents alignment (2026-12-17)
 
 - Reworked the Help Center contents pane from centered `SelectableLabel` rows created with

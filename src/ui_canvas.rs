@@ -20448,6 +20448,11 @@ mod tests {
                 ctx.enable_accesskit();
             }
             let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+            // Tests use deterministic logical coordinates. Do not inherit the user's persisted
+            // UI scale (125%/150% is common on high-DPI displays) from the app-data settings.
+            app.studio_settings.ui_scale = 1.0_f32;
+            app.scale_factor = 1.0_f32;
+            ctx.set_pixels_per_point(1.0_f32);
             app.show_recovery_prompt = false;
             app.tabs[0].doc = doc.clone();
             app.doc = doc;
