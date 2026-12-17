@@ -7167,6 +7167,18 @@ impl OxidePublisherApp {
                             ctx_action = Some(DtpAction::BringToFront);
                             ui.close_menu();
                         }
+                        if ui_kit::menu_item(ui, icons::FRONT, "Bring Forward", Some("Alt+]"))
+                            .clicked()
+                        {
+                            ctx_action = Some(DtpAction::BringForward);
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::BACK, "Send Backward", Some("Alt+["))
+                            .clicked()
+                        {
+                            ctx_action = Some(DtpAction::SendBackward);
+                            ui.close_menu();
+                        }
                         if ui_kit::menu_item(ui, icons::BACK, "Send to Back", Some("End")).clicked()
                         {
                             ctx_action = Some(DtpAction::SendToBack);
@@ -7592,6 +7604,8 @@ impl OxidePublisherApp {
                 DtpAction::Duplicate => self.duplicate_selected(),
                 DtpAction::Delete => self.delete_selected(),
                 DtpAction::BringToFront => self.bring_to_front(),
+                DtpAction::BringForward => self.bring_forward(),
+                DtpAction::SendBackward => self.send_backward(),
                 DtpAction::SendToBack => self.send_to_back(),
                 DtpAction::GroupSelected => self.group_selected(),
                 DtpAction::UngroupSelected => self.ungroup_selected(),
@@ -8553,6 +8567,23 @@ impl OxidePublisherApp {
         page.elements.iter().rev().find_map(|(&id, elem)| {
             (elem.visible
                 && self.layer_visible_by_id(elem.layer_id)
+                && self.elem_hit_by_doc_pt(elem, doc_pos))
+            .then_some(id)
+        })
+    }
+
+    /// Topmost visible picture frame under a document point, skipping any unrelated objects
+    /// layered above it. File drops target this frame regardless of the current selection.
+    pub(crate) fn top_visible_picture_frame_at(&self, doc_pos: egui::Pos2) -> Option<ElementId> {
+        let page = if self.doc.editing_master_page {
+            &self.doc.master_page
+        } else {
+            &self.doc.pages[self.doc.active_page_idx]
+        };
+        page.elements.iter().rev().find_map(|(&id, elem)| {
+            (elem.visible
+                && self.layer_visible_by_id(elem.layer_id)
+                && matches!(elem.payload, ElementPayload::PictureFrame { .. })
                 && self.elem_hit_by_doc_pt(elem, doc_pos))
             .then_some(id)
         })
@@ -23803,6 +23834,89 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_image_drop_fills_unselected_frame_even_when_covered() {
+        let dir = image_import_temp_dir("drop_unselected_covered");
+        let source = image_import_png(&dir.join("src"), "covered.png", 90, 60, [25, 140, 220, 255]);
+        let frame = image_import_picture_frame(1, None, 120.0, 140.0, 200.0, 120.0);
+        let mut cover = image_import_picture_frame(2, None, 110.0, 130.0, 220.0, 140.0);
+        cover.name = "Covering Shape".to_string();
+        cover.payload = ElementPayload::Shape {
+            kind: ShapeKind::Rectangle { corner_radius: 0.0 },
+            fill: FillStyle::Solid([245, 245, 245, 255]),
+            stroke: StrokeStyle::default(),
+            shadow: ShadowEffect::default(),
+        };
+        let mut harness =
+            RealAppHarness::from_doc(wysiwyg_test_doc(vec![frame, cover], Vec::new()), true);
+        let _project = image_import_project(&mut harness, &dir);
+        assert!(!harness.app.selected_ids.contains(&1));
+        let drop_doc = egui::pos2(220.0_f32, 200.0_f32);
+        harness.app.handle_dropped_files_at(
+            vec![source.clone()],
+            Some(image_import_screen(&harness, drop_doc)),
+        );
+        assert_eq!(harness.app.doc.pages[0].elements.len(), 2);
+        let target = &harness.app.doc.pages[0].elements[&1];
+        assert!(matches!(
+            &target.payload,
+            ElementPayload::PictureFrame {
+                image_path: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(harness.app.selected_id, Some(1));
+        assert_eq!(
+            harness.app.selected_ids.iter().copied().collect::<Vec<_>>(),
+            vec![1]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_app_bring_forward_and_send_backward_move_one_step() {
+        let mut first = image_import_picture_frame(1, None, 30.0, 30.0, 70.0, 50.0);
+        first.name = "First".to_string();
+        let mut second = image_import_picture_frame(2, None, 50.0, 50.0, 70.0, 50.0);
+        second.name = "Second".to_string();
+        let mut third = image_import_picture_frame(3, None, 70.0, 70.0, 70.0, 50.0);
+        third.name = "Third".to_string();
+        let mut harness = RealAppHarness::from_doc(
+            wysiwyg_test_doc(vec![first, second, third], Vec::new()),
+            true,
+        );
+        let names = |harness: &RealAppHarness| {
+            harness.app.doc.pages[0]
+                .elements
+                .values()
+                .map(|elem| elem.name.clone())
+                .collect::<Vec<_>>()
+        };
+
+        harness.app.select_single(Some(2));
+        harness.app.bring_forward();
+        assert_eq!(names(&harness), vec!["First", "Third", "Second"]);
+        assert_eq!(
+            harness
+                .app
+                .selected_id
+                .and_then(|id| harness.app.doc.pages[0].elements.get(&id))
+                .map(|elem| elem.name.as_str()),
+            Some("Second")
+        );
+
+        harness.app.send_backward();
+        assert_eq!(names(&harness), vec!["First", "Second", "Third"]);
+        assert_eq!(
+            harness
+                .app
+                .selected_id
+                .and_then(|id| harness.app.doc.pages[0].elements.get(&id))
+                .map(|elem| elem.name.as_str()),
+            Some("Second")
+        );
     }
 
     #[test]

@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.48.0] — Stepwise stacking order and unselected drop targets (2026-12-17)
+
+- Added **Bring Forward** and **Send Backward** one-step Z-order commands alongside
+  Bring to Front / Send to Back. Multi-selections move as a block and keep relative order.
+- Added commands to the Arrange menu, contextual **More** menu, and canvas context menu;
+  shortcuts are `Alt+]` / `Alt+[` (with `Home` / `End` for front/back). Help shortcut reference
+  updated.
+- Image drops now target the topmost picture frame under the pointer regardless of the current
+  selection, and still skip unrelated objects layered above the frame. The target frame is
+  selected after the image is placed/replaced.
+- More reliable OS drop targeting: uses the real cursor position (Windows) for Explorer/OLE drags
+  because the dropped-file event does not carry a pointer position and egui's last pointer can be
+  stale.
+- Added tests for stepwise Z-order behavior, selection remapping, unselected drop targets under a
+  covering object, and updated test count to 730. Verified OS cursor conversion against egui's
+  pointer position.
+- 730 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.48.0`.
+
 ## [1.47.1] — Dialog overflow fixes (2026-12-17)
 
 - Fixed the About dialog's capability rows overflowing into the scrollbar/right edge. Long

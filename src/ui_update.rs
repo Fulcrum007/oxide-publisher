@@ -21,6 +21,41 @@ fn menu_scroll_max_height(screen_height: f32) -> f32 {
     (screen_height - 80.0_f32).max(240.0_f32)
 }
 
+#[cfg(target_os = "windows")]
+fn os_cursor_viewport_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(point: *mut Point) -> i32;
+    }
+    let mut point = Point { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        return None;
+    }
+    let inner = ctx.input(|i| i.viewport().inner_rect)?;
+    let pixels_per_point = ctx.pixels_per_point();
+    if !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        return None;
+    }
+    let local = egui::pos2(
+        point.x as f32 / pixels_per_point - inner.min.x,
+        point.y as f32 / pixels_per_point - inner.min.y,
+    );
+    ctx.screen_rect()
+        .expand(8.0_f32)
+        .contains(local)
+        .then_some(local)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn os_cursor_viewport_pos(_ctx: &egui::Context) -> Option<egui::Pos2> {
+    None
+}
+
 fn scrollable_menu_button<R>(
     ui: &mut egui::Ui,
     title: impl Into<egui::WidgetText>,
@@ -1603,6 +1638,8 @@ impl OxidePublisherApp {
                 let ctrl_close_b = ctx.input(|i| i.modifiers.ctrl && !i.modifiers.shift && (i.key_pressed(egui::Key::CloseBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::CloseBracket, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift))));
                 let ctrl_shift_open_b = ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && (i.key_pressed(egui::Key::OpenBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::OpenBracket, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift))));
                 let ctrl_shift_close_b = ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && (i.key_pressed(egui::Key::CloseBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::CloseBracket, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift))));
+                let alt_open_b = ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift && (i.key_pressed(egui::Key::OpenBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::OpenBracket, pressed: true, modifiers, .. } if modifiers.alt && !modifiers.ctrl && !modifiers.shift))));
+                let alt_close_b = ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift && (i.key_pressed(egui::Key::CloseBracket) || i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::CloseBracket, pressed: true, modifiers, .. } if modifiers.alt && !modifiers.ctrl && !modifiers.shift))));
                 if ctrl_shift_close_b {
                     self.bring_to_front();
                 } else if ctrl_shift_open_b {
@@ -1611,6 +1648,10 @@ impl OxidePublisherApp {
                     self.adjust_selected_font_size(-1.0_f32);
                 } else if ctrl_close_b {
                     self.adjust_selected_font_size(1.0_f32);
+                } else if alt_close_b {
+                    self.bring_forward();
+                } else if alt_open_b {
+                    self.send_backward();
                 }
                 if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Semicolon)) {
                     self.doc.guides.show_user_guides = !self.doc.guides.show_user_guides;
@@ -1667,8 +1708,12 @@ impl OxidePublisherApp {
                 ctx.request_repaint();
             }
             if !dropped_paths.is_empty() {
-                let drop_screen =
-                    ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
+                // Explorer/OLE drops do not carry a pointer position in winit's DroppedFile
+                // event, and egui's last pointer position can be stale from before the drag.
+                // Prefer the real OS cursor when the window/viewport rect is known.
+                let drop_screen = os_cursor_viewport_pos(ctx).or_else(|| {
+                    ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()))
+                });
                 self.handle_dropped_files_at(dropped_paths, drop_screen);
             }
             if has_hovered && !modal_open {
@@ -2682,6 +2727,8 @@ impl OxidePublisherApp {
                     if ui_kit::menu_item(ui, icons::ALIGN_VCENTER, "Distribute Vertically", None).clicked() { self.distribute_elements_vertical(); ui.close_menu(); }
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::FRONT, "Bring to Front", Some("Home / Ctrl+Shift+]")).clicked() { self.bring_to_front(); ui.close_menu(); }
+                    if ui_kit::menu_item(ui, icons::FRONT, "Bring Forward", Some("Alt+]")).clicked() { self.bring_forward(); ui.close_menu(); }
+                    if ui_kit::menu_item(ui, icons::BACK, "Send Backward", Some("Alt+[")).clicked() { self.send_backward(); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::BACK, "Send to Back", Some("End / Ctrl+Shift+[")).clicked() { self.send_to_back(); ui.close_menu(); }
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::GROUP, "Group Selected", Some("Ctrl+G")).clicked() { self.group_selected(); ui.close_menu(); }
@@ -3455,6 +3502,14 @@ impl OxidePublisherApp {
                                 triggered_action = Some(DtpAction::BringToFront);
                                 ui.close_menu();
                             }
+                            if ui_kit::menu_item(ui, icons::FRONT, "Bring Forward", Some("Alt+]")).clicked() {
+                                triggered_action = Some(DtpAction::BringForward);
+                                ui.close_menu();
+                            }
+                            if ui_kit::menu_item(ui, icons::BACK, "Send Backward", Some("Alt+[")).clicked() {
+                                triggered_action = Some(DtpAction::SendBackward);
+                                ui.close_menu();
+                            }
                             if ui_kit::menu_item(ui, icons::BACK, "Send to Back", Some("End")).clicked() {
                                 triggered_action = Some(DtpAction::SendToBack);
                                 ui.close_menu();
@@ -3560,6 +3615,8 @@ impl OxidePublisherApp {
             Some(DtpAction::RotCw) => self.rotate_selected_90(true),
             Some(DtpAction::Rot180) => self.rotate_selected_180(),
             Some(DtpAction::BringToFront) => self.bring_to_front(),
+            Some(DtpAction::BringForward) => self.bring_forward(),
+            Some(DtpAction::SendBackward) => self.send_backward(),
             Some(DtpAction::SendToBack) => self.send_to_back(),
             Some(DtpAction::GroupSelected) => self.group_selected(),
             Some(DtpAction::UngroupSelected) => self.ungroup_selected(),
@@ -10473,7 +10530,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.47.1  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.48.0  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10678,7 +10735,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.47.1\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.48.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10807,7 +10864,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Picture Frames & Non-Destructive Cropping").font(semibold_font(12.5_f32)));
                                         ui.label("• Drag & drop image files (PNG, JPG, WebP, SVG, HEIC/HEIF, TIFF, BMP, GIF) directly onto the canvas, or double-click a Picture Frame to browse.");
-                                        ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop fills an editable empty Picture Frame, replaces an editable filled frame's image (crop reset and alt/decorative cleared; flip and color mode kept), or creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
+                                        ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
                                     }
@@ -10918,6 +10975,8 @@ impl OxidePublisherApp {
                                             ("Arrow / Shift + Arrow", "Nudge Selected Object 1 pt / 10 pt"),
                                             ("Delete / Backspace", "Delete Selected Element or Guideline"),
                                             ("Home / Ctrl + Shift + ]", "Bring Selected Element to Front"),
+                                            ("Alt + ]", "Bring Selected Element Forward One Step"),
+                                            ("Alt + [", "Send Selected Element Backward One Step"),
                                             ("End / Ctrl + Shift + [", "Send Selected Element to Back"),
                                             ("Shift + H / Shift + V", "Flip Selected Element Horizontal / Vertical"),
                                         ];

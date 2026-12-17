@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.47.1
+# Oxide Studio Publisher Pro 1.48.0
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses, written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -21,6 +21,11 @@ On first launch, a four-step welcome tour introduces pages, drag-and-drop, layou
 saving. Replay it from **Help → Welcome Tour**. Dragging files over the canvas shows a drop target;
 dropping an image places it on the page, dropping a `.docx` imports pages, and dropping an `.oxpub`
 opens the project.
+
+Image drops target the picture frame under the pointer whether or not it was selected, and select
+that frame afterward; unrelated objects layered above it no longer block the target. Stacking
+order supports **Bring to Front**, **Bring Forward**, **Send Backward**, and **Send to Back**
+(`Home`, `Alt+]`, `Alt+[`, `End`).
 
 The window remembers its last position and size between launches. Closing maximized restores the
 maximized state but preserves the last normal window rectangle for when it is unmaximized.
@@ -158,7 +163,9 @@ a larger icon mark, and sets the process priority to Above Normal on Windows. Ve
 optional BDO, GCash and PayPal donation QR codes under Support Development. Version 1.46.0 adds
 a first-run welcome tour and a visible drag-and-drop overlay on the canvas. Version 1.47.0 remembers
 the last window position, size, and maximized state. Version 1.47.1 fixes wrapping/clipping in the
-About dialog and Help shortcut reference. Version 1.5 "Productivity"
+About dialog and Help shortcut reference. Version 1.48.0 adds stepwise Bring Forward / Send
+Backward ordering and makes image drops target any picture frame under the pointer, even when it
+was not selected or is layered under another object. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -572,7 +579,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 727 unit tests at the time of writing
+cargo test                              # 730 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release

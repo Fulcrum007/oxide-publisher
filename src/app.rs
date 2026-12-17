@@ -1176,6 +1176,8 @@ pub enum DtpAction {
     RotCw,
     Rot180,
     BringToFront,
+    BringForward,
+    SendBackward,
     SendToBack,
     GroupSelected,
     UngroupSelected,
@@ -2240,6 +2242,33 @@ where
             .eq_ignore_ascii_case("oxpub")
             .then(|| path.to_string_lossy().to_string())
     })
+}
+
+/// Move selected elements one position in the page's BTreeMap z-order. Selections move as
+/// blocks: adjacent selected elements keep their relative order and never jump over each other.
+fn step_z_order(
+    order: &[ElementId],
+    selected: &HashSet<ElementId>,
+    forward: bool,
+) -> Vec<ElementId> {
+    let mut next = order.to_vec();
+    if next.len() < 2 {
+        return next;
+    }
+    if forward {
+        for index in (0..next.len() - 1).rev() {
+            if selected.contains(&next[index]) && !selected.contains(&next[index + 1]) {
+                next.swap(index, index + 1);
+            }
+        }
+    } else {
+        for index in 1..next.len() {
+            if selected.contains(&next[index]) && !selected.contains(&next[index - 1]) {
+                next.swap(index, index - 1);
+            }
+        }
+    }
+    next
 }
 
 impl OxidePublisherApp {
@@ -5041,6 +5070,97 @@ impl OxidePublisherApp {
             "Sent to Back".to_string()
         } else {
             format!("Sent {} Elements to Back", target_ids.len())
+        });
+    }
+
+    pub fn bring_forward(&mut self) {
+        self.move_selected_z_order(true);
+    }
+
+    pub fn send_backward(&mut self) {
+        self.move_selected_z_order(false);
+    }
+
+    fn move_selected_z_order(&mut self, forward: bool) {
+        let mut target_ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !target_ids.contains(&id) {
+                target_ids.push(id);
+            }
+        }
+        if target_ids.is_empty() {
+            return;
+        }
+        target_ids.sort_unstable();
+
+        let old_page_ids: Vec<ElementId> = self
+            .current_page_map()
+            .map(|page| page.keys().copied().collect())
+            .unwrap_or_default();
+        if old_page_ids.len() < 2 {
+            return;
+        }
+        let target_ids: Vec<ElementId> = target_ids
+            .into_iter()
+            .filter(|id| old_page_ids.contains(id))
+            .collect();
+        if target_ids.is_empty() {
+            return;
+        }
+
+        let selected_set: HashSet<ElementId> = target_ids.iter().copied().collect();
+        let desired = step_z_order(&old_page_ids, &selected_set, forward);
+        if desired == old_page_ids {
+            self.notify(if forward {
+                "Already at the Front"
+            } else {
+                "Already at the Back"
+            });
+            return;
+        }
+
+        let primary_old = self.selected_id;
+        let mut old_selected: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = primary_old {
+            if !old_selected.contains(&id) {
+                old_selected.push(id);
+            }
+        }
+
+        self.snapshot_for_undo();
+        let remap = self.reassign_page_element_ids(&desired);
+        if remap.is_empty() {
+            return;
+        }
+        self.selected_ids.clear();
+        for old_id in &old_selected {
+            if let Some(&new_id) = remap.get(old_id) {
+                self.selected_ids.insert(new_id);
+            }
+        }
+        self.selected_id = primary_old
+            .and_then(|p| remap.get(&p).copied())
+            .or_else(|| {
+                target_ids
+                    .iter()
+                    .rev()
+                    .find_map(|id| remap.get(id).copied())
+            })
+            .or_else(|| self.selected_ids.iter().next().copied());
+        self.editing_text_id = None;
+        self.editing_table_cell = None;
+        self.clear_transient_modes();
+        self.preflight_dirty = true;
+        self.notify(if forward {
+            if target_ids.len() == 1 {
+                "Brought Forward".to_string()
+            } else {
+                format!("Brought {} Elements Forward", target_ids.len())
+            }
+        } else if target_ids.len() == 1 {
+            "Sent Backward".to_string()
+        } else {
+            format!("Sent {} Elements Backward", target_ids.len())
         });
     }
 
@@ -9599,7 +9719,7 @@ impl OxidePublisherApp {
             return ImagePointerTarget::New;
         }
         let doc_pos = self.viewport.screen_to_doc(screen);
-        let Some(id) = self.top_visible_element_at(doc_pos) else {
+        let Some(id) = self.top_visible_picture_frame_at(doc_pos) else {
             return ImagePointerTarget::New;
         };
         let page = if self.doc.editing_master_page {
@@ -15636,6 +15756,26 @@ mod app_tests {
             Some(r"C:\Projects\Flyer.oxpub".to_string())
         );
         assert!(initial_project_arg_from_args(Vec::<std::ffi::OsString>::new()).is_none());
+    }
+
+    #[test]
+    fn step_z_order_moves_selected_blocks_one_position() {
+        let order = vec![1_u64, 2, 3, 4, 5];
+        let selected: HashSet<ElementId> = [2_u64, 4].into_iter().collect();
+        assert_eq!(step_z_order(&order, &selected, true), vec![1, 3, 2, 5, 4]);
+        assert_eq!(step_z_order(&order, &selected, false), vec![2, 1, 4, 3, 5]);
+
+        let block: HashSet<ElementId> = [2_u64, 3].into_iter().collect();
+        assert_eq!(step_z_order(&[1, 2, 3, 4], &block, true), vec![1, 4, 2, 3]);
+        assert_eq!(step_z_order(&[1, 2, 3, 4], &block, false), vec![2, 3, 1, 4]);
+
+        let top: HashSet<ElementId> = [4_u64].into_iter().collect();
+        assert_eq!(step_z_order(&[1, 2, 3, 4], &top, true), vec![1, 2, 3, 4]);
+        let bottom: HashSet<ElementId> = [1_u64].into_iter().collect();
+        assert_eq!(
+            step_z_order(&[1, 2, 3, 4], &bottom, false),
+            vec![1, 2, 3, 4]
+        );
     }
 
     #[test]
