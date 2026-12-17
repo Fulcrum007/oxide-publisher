@@ -1,4 +1,4 @@
-//! OXIDE STUDIO PUBLISHER PRO // Desktop Publishing (DTP) & Prepress Production Suite
+//! OXIDE STUDIO PUBLISHER PRO // Desktop Publishing for Offices, Schools & Small Businesses
 //!
 //! Inspired by Microsoft Publisher & LibreOffice Draw:
 //! 1. Complete Drawing Tools & Vector Shapes:
@@ -13,7 +13,7 @@
 //! 3. Master Pages & Multi-Page Documents:
 //!    - Master Page design mode (headers, footers, watermarks, persistent background elements)
 //!    - Multi-tab document workspace and live miniature page thumbnail sorter deck
-//! 4. Multi-Layer Prepress Architecture:
+//! 4. Multi-Layer Layout Architecture:
 //!    - Built-in Layout, Master, Annotations, and Guides layers with Visibility, Lock, and Printable toggles
 //! 5. Rich Graphic Styles & Fills:
 //!    - Solid color, Two-color Linear Gradient, Drop Shadow effects
@@ -21,7 +21,7 @@
 //! 6. DTP Alignment & Distribution Engine:
 //!    - Align Left, Center H, Right, Top, Center V, Bottom; distribute selected objects
 //!    - Picture and arrow flips; rotate 90 deg Clockwise / Counter-Clockwise
-//! 7. Prepress Preflight & Imposition:
+//! 7. Print Preflight & Imposition:
 //!    - On-demand auditing for overset text, missing/low-DPI images, bleed boundary gaps, hairline strokes
 //!    - N-Up Step & Repeat and sheet imposition with optional cut marks
 //!    - PDF 1.7 export with crop/bleed marks and correct Media/Trim/Bleed boxes.

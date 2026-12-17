@@ -1,7 +1,19 @@
-# Oxide Studio Publisher Pro 1.42.4
+# Oxide Studio Publisher Pro 1.42.5
 
-A native Windows desktop-publishing (DTP) and prepress application written in Rust with
+A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses, written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
+
+## Who this is for
+
+Oxide Studio Publisher is built for everyday desktop publishing in offices, schools, barangays,
+MSMEs, and small publishers: flyers, brochures, newsletters, certificates, cards, labels, tickets,
+decals, and short print runs. It runs offline and saves a shareable single-file project.
+
+**It is not a professional prepress replacement.** It imports DOCX but not CorelDRAW (CDR),
+Adobe Illustrator (AI), Photoshop (PSD), or PDF page layouts, and it produces RGB output without
+CMYK/spot colours, ICC profiles, PDF/X, or embedded fonts. Commercial print shops whose workflow
+depends on those formats and controls should keep CorelDRAW, Illustrator, InDesign, Photoshop, or
+another prepress suite for that production work.
 
 Version 1.6 "Typography & Tables" adds a real **rich-text engine** with threaded/auto-flowing
 text frames, linked paragraph styles, character styles and inline style runs, English
@@ -127,7 +139,8 @@ Help contents pane so topic names read as a conventional navigation list. Versio
 the top-level menus scroll within the visible screen at high UI scales, so no command is clipped.
 Version 1.42.3 gives the top menu bar a calmer borderless-at-rest treatment and tones down the
 document title in the contextual strip. Version 1.42.4 raises the compact UI type scale for better
-readability at 100% and adds a 150% UI scale choice. Version 1.5 "Productivity"
+readability at 100% and adds a 150% UI scale choice. Version 1.42.5 replaces overreaching prepress
+claims with office/SME positioning and explicit import/colour/font limits. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -147,7 +160,7 @@ and the HIG/Fluent rationale.
 - Dual rulers, draggable guides, column/row guides, baseline grid, zoom/pan, and snapping.
 - Master page design, multi-page documents, Page thumbnails with rename + drag reorder, and a
   multi-tab workspace.
-- Four prepress layers, alignment/distribution, grouping, rotation, picture cropping/flipping.
+- Four layout layers, alignment/distribution, grouping, rotation, picture cropping/flipping.
 - **Swap Images (v1.35)**: select exactly two editable, image-filled PictureFrames and click the
   in-frame swap icon (or choose **Swap Images** from the context menu). Image source, crop, flips,
   alt/decorative flags, DPI, caption and color mode exchange while frame geometry, rotation,

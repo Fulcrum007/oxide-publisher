@@ -1,12 +1,12 @@
 [package]
 name = "oxide-studio-publisher"
-version = "1.42.4"
+version = "1.42.5"
 edition = "2021"
 # `cargo run --release` should launch the GUI; the console diagnostics tool is
 # available via `cargo run --release --bin oxide-diag -- ...`.
 default-run = "oxide-studio-publisher"
 authors = ["Dan Borja"]
-description = "Oxide Studio Publisher Pro â€” Native Desktop Publishing (DTP) & Prepress Suite"
+description = "Oxide Studio Publisher Pro - Native Desktop Publishing for Offices, Schools and Small Businesses"
 
 [dependencies]
 ort = "=2.0.0-rc.15"

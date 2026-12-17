@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.42.5] — Honest positioning for office/MSME publishing (2026-12-17)
+
+- Added a "Who this is for" section to the README and clarified that Oxide Studio is an
+  office/school/barangay/MSME publishing tool, not a professional prepress replacement.
+- Documented the compatibility boundary explicitly: no CorelDRAW/AI/PSD/PDF layout import, no
+  CMYK/spot colours, ICC, PDF/X or embedded fonts; print shops needing those should keep
+  CorelDRAW/Illustrator/InDesign/Photoshop.
+- Updated the About modal and Help start page with the same honest scope statement. Changed the
+  visible "Prepress Layers" labels to "Layout Layers", "Commercial Preflight" to "Preflight",
+  "Commercial Crop & Bleed Marks" to "Crop & Bleed Marks", and toned down press-quality hover copy.
+- Updated the package/product description and source header from "Prepress Suite" to
+  "Desktop Publishing for Offices, Schools & Small Businesses".
+- No engine or format changes. 726 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.42.5`.
+
 ## [1.42.4] — Readable compact typography (2026-12-17)
 
 - Raised the UI type scale for 1x/non-Retina readability: captions 10.5→11.5 pt, small text

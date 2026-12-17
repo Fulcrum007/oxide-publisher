@@ -3777,7 +3777,7 @@ impl OxidePublisherApp {
                             };
                             deck_tab(ui, SidebarDeck::Properties, icons::PROPS, "Props", "Object Properties", &mut self.active_deck);
                             deck_tab(ui, SidebarDeck::Pages, icons::PAGES, "Pages", "Page Thumbnails", &mut self.active_deck);
-                            deck_tab(ui, SidebarDeck::Layers, icons::LAYERS, "Layers", "Prepress Layers", &mut self.active_deck);
+                            deck_tab(ui, SidebarDeck::Layers, icons::LAYERS, "Layers", "Layout Layers", &mut self.active_deck);
                             deck_tab(ui, SidebarDeck::Preflight, icons::PRINT, "Print", "Preflight & PDF", &mut self.active_deck);
                         });
                     });
@@ -5842,7 +5842,7 @@ impl OxidePublisherApp {
                                 }
                             }
                             SidebarDeck::Layers => {
-                                ui.label(ui_kit::text_section(format!("{}  Prepress Layers & Objects", icons::LAYERS)));
+        ui.label(ui_kit::text_section(format!("{}  Layout Layers & Objects", icons::LAYERS)));
                                 ui.separator();
                                 // Layer visibility / lock / printable toggles are undoable and mark
                                 // preflight dirty; capture the layer table on input frames only.
@@ -5930,7 +5930,7 @@ impl OxidePublisherApp {
                                 self.run_preflight_if_dirty();
                                 ui.horizontal(|ui| {
                                     ui.label(ui_kit::text_section(format!("{}  Preflight & Print", icons::PRINT)))
-                                        .on_hover_text("Commercial Preflight & Print");
+                                        .on_hover_text("Preflight & Print");
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if ui_kit::ghost_button(ui, &pal, Some(icons::ROTATE_CCW), "Audit").on_hover_text("Re-run preflight checks").clicked() {
                                             self.preflight_issues = PreflightEngine::audit(&self.doc);
@@ -5994,7 +5994,7 @@ impl OxidePublisherApp {
                                     }
                                 }
                                 ui.separator();
-                                ui.checkbox(&mut self.export_crop_marks, "Include Commercial Crop & Bleed Marks");
+                                ui.checkbox(&mut self.export_crop_marks, "Include Crop & Bleed Marks");
                                 ui.add_space(SPACE_1);
                                 if ui
                                     .add_enabled_ui(!job_active, |ui| {
@@ -7009,7 +7009,7 @@ impl OxidePublisherApp {
                             ui.horizontal(|ui| {
                                 ui.label(ui_kit::text_label("Resolution:"));
                                 let is_300 = self.print_setup_settings.print_dpi <= 300.0_f32;
-                                if ui.selectable_label(is_300, "300 DPI (Fast Press)").on_hover_text("Standard 300 DPI commercial press quality: 4x faster rendering, 75% less memory").clicked() {
+                                if ui.selectable_label(is_300, "300 DPI (Fast Press)").on_hover_text("Standard 300 DPI print quality: 4x faster rendering, 75% less memory").clicked() {
                                     self.print_setup_settings.print_dpi = 300.0_f32;
                                 }
                                 if ui.selectable_label(!is_300, "600 DPI (Ultra)").on_hover_text("600 DPI ultra-high resolution output for fine lines and small micro-text").clicked() {
@@ -10407,7 +10407,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.4  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.5  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10448,7 +10448,9 @@ impl OxidePublisherApp {
                         ui.add_space(4.0_f32);
                         ui.label("Oxide Studio Publisher is a desktop publishing workspace for creating polished, print-ready documents — from flyers and brochures to newsletters, cards, labels, and multi-page publications. Build pages visually with precise control over text, images, tables, shapes, guides, layers, and print output.");
                         ui.add_space(4.0_f32);
-                        ui.label("Created by Dan Borja for print shops, offices, designers, and independent publishers, it keeps the tools you use every day close at hand while running entirely on your PC. No account, cloud service, or internet connection is required.");
+                        ui.label("Created by Dan Borja for offices, schools, barangays, and small publishers, it keeps the tools you use every day close at hand while running entirely on your PC. No account, cloud service, or internet connection is required.");
+                        ui.add_space(4.0_f32);
+                        ui.label("Best for everyday office and small-business publishing. It is not a professional prepress replacement: CorelDRAW/AI/PSD/PDF import, CMYK/spot colours, ICC, PDF/X, and embedded fonts are not supported.");
 
                         ui.add_space(10.0_f32);
 
@@ -10569,7 +10571,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.4\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.5\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10617,6 +10619,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("Worth knowing").strong());
                                         ui.label("• New projects compress and embed images inside the .oxpub file by default, so one project file is easy to share. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead.");
                                         ui.label("• PDF export uses RGB colors and standard base fonts; fonts are not embedded.");
+                                        ui.label("• Best for office, school, barangay, and small-business publishing. It is not a prepress replacement: CorelDRAW/AI/PSD/PDF import, CMYK/spot colours, ICC, PDF/X, and embedded fonts are not supported.");
                                         ui.label("• Tagged PDF is intended for single-page vector exports.");
                                         ui.label("• For detailed step-by-step help, use the chapters on the left. F1 opens this guide at any time.");
                                     }
@@ -10635,7 +10638,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("• Central Pasteboard & Drafting Rulers:").strong());
                                         ui.label("  Pan with Space + Drag, Middle-Click Drag, or Hand (H). Zoom with Ctrl + Scroll, Ctrl+0 (Fit Page / Fit Spread), or Ctrl+1 (100%). View > Facing Pages shows the facing page beside the active page at the same scale; click that page to make it active and editable.");
                                         ui.label(egui::RichText::new("• Right Studio Inspector (Ctrl+\\):").strong());
-                                        ui.label("  Four switchable decks: Props (detailed object/page settings), Pages (thumbnail sorter & Master Page), Layers (4-tier prepress layers & object list), and Print (Preflight audit & PDF/Imposition summary).");
+                        ui.label("  Four switchable decks: Props (detailed object/page settings), Pages (thumbnail sorter & Master Page), Layers (4-tier layout layers & object list), and Print (Preflight audit & PDF/Imposition summary).");
                                         ui.label(egui::RichText::new("• Bottom Color Palette & Status Bar:").strong());
                                         ui.label("  1-click Fill/Outline swatches, recent colors, active page indicator, cursor coordinates, unit switcher (in / mm / pt), and zoom slider.");
                                     }
@@ -10708,7 +10711,7 @@ impl OxidePublisherApp {
                                         ui.label("• Use the Arrange menu or top toolbar to align relative to Margin Guides or Other Objects, and to distribute 3+ objects evenly.");
                                         ui.add_space(6.0_f32);
 
-                                        ui.label(egui::RichText::new("4-Tier Prepress Layer Architecture").font(semibold_font(12.5_f32)));
+                                        ui.label(egui::RichText::new("4-Tier Layout Layer Architecture").font(semibold_font(12.5_f32)));
                                         ui.label("• Layer 0 (Master Layer): Persistent master template elements.");
                                         ui.label("• Layer 1 (Layout & Artwork): Primary publication content.");
                                         ui.label("• Layer 2 (Annotations & Specs): Dimension lines and job notes.");
