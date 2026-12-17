@@ -1563,6 +1563,9 @@ pub struct OxidePublisherApp {
     pub(crate) first_frame_fit: bool,
     pub align_mode: AlignTargetMode,
     pub current_project_path: Option<String>,
+    /// File passed by Windows via a `.oxpub` association. Opened after the recovery prompt is
+    /// resolved so recovery data is never overwritten.
+    pending_initial_project_path: Option<String>,
     pub editing_table_cell: Option<(ElementId, usize, usize)>,
     pub context_menu: Option<(egui::Pos2, Option<ElementId>)>,
     pub font_cache: FontCache,
@@ -2220,6 +2223,19 @@ fn auto_paginate_tables_in_document(doc: &mut PublisherDocument) -> AutoPaginate
     report
 }
 
+fn initial_project_arg_from_args<I>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    args.into_iter().find_map(|arg| {
+        let path = std::path::PathBuf::from(arg);
+        let extension = path.extension().and_then(|extension| extension.to_str())?;
+        extension
+            .eq_ignore_ascii_case("oxpub")
+            .then(|| path.to_string_lossy().to_string())
+    })
+}
+
 impl OxidePublisherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         Self::new_with_ctx(&cc.egui_ctx)
@@ -2399,6 +2415,7 @@ impl OxidePublisherApp {
             first_frame_fit: true,
             align_mode: AlignTargetMode::RelativeToMargins,
             current_project_path: None,
+            pending_initial_project_path: None,
             editing_table_cell: None,
             context_menu: None,
             font_cache,
@@ -2441,6 +2458,24 @@ impl OxidePublisherApp {
         }
         app.show_recovery_prompt = has_recovery;
         app
+    }
+
+    /// Pick up the `.oxpub` path passed by Windows when a project is double-clicked or opened
+    /// through the file association. Opening is deferred until any recovery prompt is resolved.
+    pub fn open_initial_project_from_args(&mut self) {
+        if self.pending_initial_project_path.is_none() {
+            self.pending_initial_project_path =
+                initial_project_arg_from_args(std::env::args_os().skip(1));
+        }
+    }
+
+    pub(crate) fn open_pending_initial_project(&mut self) {
+        if self.show_recovery_prompt {
+            return;
+        }
+        if let Some(path) = self.pending_initial_project_path.take() {
+            self.open_project_from_path(&path);
+        }
     }
 
     pub fn notify(&mut self, msg: impl Into<String>) {
@@ -15487,6 +15522,21 @@ mod app_tests {
         ));
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
+    }
+
+    #[test]
+    fn initial_project_arg_accepts_the_first_oxpub_path() {
+        let args = vec![
+            std::ffi::OsString::from("--flag"),
+            std::ffi::OsString::from("notes.txt"),
+            std::ffi::OsString::from(r"C:\Projects\Flyer.oxpub"),
+            std::ffi::OsString::from("Second.oxpub"),
+        ];
+        assert_eq!(
+            initial_project_arg_from_args(args),
+            Some(r"C:\Projects\Flyer.oxpub".to_string())
+        );
+        assert!(initial_project_arg_from_args(Vec::<std::ffi::OsString>::new()).is_none());
     }
 
     #[test]

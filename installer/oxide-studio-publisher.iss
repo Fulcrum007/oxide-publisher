@@ -3,10 +3,11 @@
 ; then run: iscc installer\oxide-studio-publisher.iss
 
 #define MyAppName "Oxide Studio Publisher"
-#define MyAppVersion "1.43.0"
+#define MyAppVersion "1.44.0"
 #define MyAppPublisher "Oxide Studio"
 #define MyAppExeName "oxide-studio-publisher.exe"
 #define MyAppDiagName "oxide-diag.exe"
+#define MyAppProgId "OxideStudio.oxpub"
 
 [Setup]
 AppId={{C7A4F1D2-9B86-4A6E-8C67-4A0E8D2B6E31}
@@ -26,6 +27,7 @@ SetupIconFile=..\assets\oxide-icon.ico
 ; Per-user install: no UAC prompt, and the optional Start-menu diagnostics shortcut can write
 ; its report to the user's Documents folder without admin/elevation warnings.
 PrivilegesRequired=lowest
+ChangesAssociations=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#MyAppExeName}
@@ -48,6 +50,12 @@ Name: "{group}\Print Diagnostics (console)"; Filename: "{app}\{#MyAppDiagName}";
 Name: "{group}\Read Me"; Filename: "{app}\README.md"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\.oxpub"; ValueType: string; ValueName: ""; ValueData: "{#MyAppProgId}"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\{#MyAppProgId}"; ValueType: string; ValueName: ""; ValueData: "Oxide Studio Publisher Project"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#MyAppProgId}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKCU; Subkey: "Software\Classes\{#MyAppProgId}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent

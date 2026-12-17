@@ -52,7 +52,7 @@ def render(size: int, *, simple: bool = False) -> Image.Image:
         return max(1, int(round(v * src)))
 
     canvas = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    margin = 58
+    margin = 34
     tile_box = (p(margin), p(margin), p(BASE - margin), p(BASE - margin))
     tile_mask = rounded_mask(s, tile_box, r(190))
 
@@ -71,7 +71,7 @@ def render(size: int, *, simple: bool = False) -> Image.Image:
     # Page shadow.
     shadow = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     sdraw = ImageDraw.Draw(shadow)
-    page_box = (p(292), p(178), p(746), p(858))
+    page_box = (p(250), p(130), p(770), p(900))
     sdraw.rounded_rectangle(
         (page_box[0], page_box[1] + p(22), page_box[2], page_box[3] + p(22)),
         radius=r(38),
@@ -84,10 +84,10 @@ def render(size: int, *, simple: bool = False) -> Image.Image:
     draw.rounded_rectangle(page_box, radius=r(38), fill=(252, 253, 255, 255))
 
     # Folded top-right corner.
-    fold = [(p(610), p(178)), (p(746), p(178)), (p(746), p(314))]
+    fold = [(p(620), p(130)), (p(770), p(130)), (p(770), p(280))]
     draw.polygon(fold, fill=(214, 229, 255, 255))
     draw.line(
-        [(p(610), p(178)), (p(746), p(314))],
+        [(p(620), p(130)), (p(770), p(280))],
         fill=(168, 197, 238, 255),
         width=max(1, r(8)),
     )
@@ -95,23 +95,23 @@ def render(size: int, *, simple: bool = False) -> Image.Image:
     if not simple:
         # Amber bookmark ribbon with a swallow-tail notch.
         ribbon = [
-            (p(482), p(138)),
-            (p(542), p(138)),
-            (p(542), p(334)),
-            (p(512), p(306)),
-            (p(482), p(334)),
+            (p(482), p(92)),
+            (p(542), p(92)),
+            (p(542), p(322)),
+            (p(512), p(296)),
+            (p(482), p(322)),
         ]
         draw.polygon(ribbon, fill=(255, 178, 58, 255))
         draw.line(
-            [(p(482), p(138)), (p(482), p(334))],
+            [(p(482), p(92)), (p(482), p(322))],
             fill=(224, 142, 26, 150),
             width=max(1, r(6)),
         )
 
     # Blue O ring on the page.
-    center = p(512), p(522)
-    outer = p(134)
-    inner = p(84)
+    center = p(512), p(530)
+    outer = p(152)
+    inner = p(96)
     draw.ellipse(
         (center[0] - outer, center[1] - outer, center[0] + outer, center[1] + outer),
         fill=(9, 92, 207, 255),
@@ -123,8 +123,8 @@ def render(size: int, *, simple: bool = False) -> Image.Image:
 
     if not simple:
         # Three quiet text lines under the O.
-        for index, (left, right) in enumerate(((390, 634), (420, 604), (390, 588))):
-            y = 704 + index * 42
+        for index, (left, right) in enumerate(((382, 642), (414, 610), (382, 594))):
+            y = 724 + index * 42
             draw.rounded_rectangle(
                 (p(left), p(y), p(right), p(y + 20)),
                 radius=r(10),
@@ -133,7 +133,7 @@ def render(size: int, *, simple: bool = False) -> Image.Image:
     else:
         # Keep a single short orange rule at small sizes so the bookmark accent survives.
         draw.rounded_rectangle(
-            (p(390), p(720), p(634), p(742)),
+            (p(382), p(742), p(642), p(766)),
             radius=r(11),
             fill=(255, 178, 58, 220),
         )

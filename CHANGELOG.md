@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.44.0] — File association, CLI open, priority and larger icon (2026-12-17)
+
+- Inno Setup now registers `.oxpub` under `HKCU\Software\Classes` with the
+  `OxideStudio.oxpub` ProgID, executable icon, and open command
+  `"oxide-studio-publisher.exe" "%1"`. `ChangesAssociations=yes` notifies Explorer; uninstall
+  removes the association. The app accepts a `.oxpub` path from the command line (Windows
+  double-click / Open With) and opens it after any recovery prompt is resolved, so recovery data
+  is never overwritten.
+- Added a Windows process-priority boost to **Above Normal** at startup.
+- Enlarged the page/“O” mark inside the icon tile so it reads better at taskbar/shortcut sizes;
+  regenerated PNG/ICO assets.
+- `open_initial_project_from_args` helper plus a unit test for argument selection.
+- 727 tests pass; fmt/clippy clean. Installer smoke and registry verification: `.oxpub` points to
+  `OxideStudio.oxpub`, open command points to the installed exe, and uninstall removes both.
+
 ## [1.43.0] — Application icon (2026-12-17)
 
 - Added a new Oxide Studio Publisher icon: a white page with folded corner, amber bookmark and

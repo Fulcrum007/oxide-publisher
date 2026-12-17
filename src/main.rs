@@ -39,6 +39,8 @@ fn main() -> Result<(), eframe::Error> {
     install_crash_telemetry_hook();
     #[cfg(target_os = "windows")]
     ensure_gdiplus_started();
+    #[cfg(target_os = "windows")]
+    set_above_normal_priority();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1380.0_f32, 880.0_f32])
         .with_min_inner_size([1040.0_f32, 660.0_f32])
@@ -58,6 +60,23 @@ fn main() -> Result<(), eframe::Error> {
     eframe::run_native(
         "Oxide Studio Publisher",
         options,
-        Box::new(|cc| Box::new(OxidePublisherApp::new(cc))),
+        Box::new(|cc| {
+            let mut app = OxidePublisherApp::new(cc);
+            app.open_initial_project_from_args();
+            Box::new(app)
+        }),
     )
+}
+
+#[cfg(target_os = "windows")]
+fn set_above_normal_priority() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn SetPriorityClass(handle: *mut std::ffi::c_void, priority_class: u32) -> i32;
+    }
+    const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
 }

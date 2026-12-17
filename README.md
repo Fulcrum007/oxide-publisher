@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.43.0
+# Oxide Studio Publisher Pro 1.44.0
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses, written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -136,7 +136,9 @@ document title in the contextual strip. Version 1.42.4 raises the compact UI typ
 readability at 100% and adds a 150% UI scale choice. Version 1.42.5 moves positioning to office/SME
 publishing, Version 1.42.6 removes obsolete suite wording from documentation and sample content,
 Version 1.42.7 removes repeated unsupported-feature disclaimers, and Version 1.43.0 adds the new
-application icon for the executable, window and installer. Version 1.5 "Productivity"
+application icon for the executable, window and installer. Version 1.44.0 registers `.oxpub` as
+a per-user file association, opens a `.oxpub` path passed on the command line/double-click, uses
+a larger icon mark, and sets the process priority to Above Normal on Windows. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -550,7 +552,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 725 unit tests at the time of writing
+cargo test                              # 727 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -601,6 +603,10 @@ configured. Without a certificate the artifacts are unsigned.
   elements or non-finite values are rejected.
 - Saves, autosaves, PDFs, batch files and diagnostics are written atomically where the destination
   is a file (temp sibling + sync + rename).
+- Installing registers `.oxpub` for the current user (`HKCU\Software\Classes`) and opens the
+  selected file through `oxide-studio-publisher.exe "%1"`. Double-clicking or **Open with** opens
+  it as a project; the app also accepts a `.oxpub` path as its command-line argument. Uninstall
+  removes the association. On Windows the process runs at **Above Normal** priority.
 - Autosave is a multi-tab session under `%APPDATA%\OxideStudioPublisher` (fallback
   `%LOCALAPPDATA%`). On launch `Recover Unsaved Work?` is shown when an autosave exists; it must
   be answered with Recover or Discard, so the recovery data cannot be overwritten or silently
