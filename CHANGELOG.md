@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.46.0] — First-run welcome tour and drag-and-drop affordance (2026-12-17)
+
+- Added a four-step first-run welcome tour (pages, drag-and-drop, layout tools, save/print/share)
+  with Back/Next/Skip controls and replay from Help → Welcome Tour.
+- Persisted `onboarding_complete` in settings; the tour is shown once on a normal first launch.
+  Opening a `.oxpub` from Explorer skips it so the project is never delayed.
+- Added a foreground drop-target card while files are dragged over the window. Existing drop
+  handling remains: images place/fill, DOCX imports pages, and `.oxpub` opens a project.
+- Added Help/README documentation for both features.
+- 727 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.46.0`.
+
 ## [1.45.0] — Optional donation support (2026-12-17)
 
 - Added **Support Development** entry points in the About footer and Help sidebar.

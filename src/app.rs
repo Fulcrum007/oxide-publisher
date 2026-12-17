@@ -1382,6 +1382,8 @@ pub struct OxidePublisherApp {
     pub show_exit_confirmation_dialog: bool,
     pub show_about_dialog: bool,
     pub show_help_guide_dialog: bool,
+    pub show_onboarding_dialog: bool,
+    pub onboarding_step: usize,
     pub show_support_dialog: bool,
     pub(crate) support_qr_tab: usize,
     pub(crate) support_qr_textures: [Option<egui::TextureHandle>; 3],
@@ -2241,7 +2243,11 @@ where
 
 impl OxidePublisherApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::new_with_ctx(&cc.egui_ctx)
+        let mut app = Self::new_with_ctx(&cc.egui_ctx);
+        if !app.studio_settings.onboarding_complete && !app.show_recovery_prompt {
+            app.show_onboarding_dialog = true;
+        }
+        app
     }
 
     /// Build the app against a plain egui context. The eframe constructor only needs the context;
@@ -2292,6 +2298,8 @@ impl OxidePublisherApp {
             show_exit_confirmation_dialog: false,
             show_about_dialog: false,
             show_help_guide_dialog: false,
+            show_onboarding_dialog: false,
+            onboarding_step: 0,
             show_support_dialog: false,
             support_qr_tab: 0,
             support_qr_textures: [None, None, None],
@@ -2472,6 +2480,10 @@ impl OxidePublisherApp {
         if self.pending_initial_project_path.is_none() {
             self.pending_initial_project_path =
                 initial_project_arg_from_args(std::env::args_os().skip(1));
+            if self.pending_initial_project_path.is_some() {
+                // Opening a project from Explorer should not be delayed by the welcome tour.
+                self.show_onboarding_dialog = false;
+            }
         }
     }
 
@@ -2509,6 +2521,25 @@ impl OxidePublisherApp {
             self.support_qr_textures[tab] =
                 Some(ctx.load_texture(name, pixels, egui::TextureOptions::LINEAR));
         }
+    }
+
+    /// Close the welcome tour and remember that it was completed. Pass `open_help` when the
+    /// last action was "Open Help Center" so the user lands on the help start page.
+    pub fn complete_onboarding(&mut self, open_help: bool) {
+        self.show_onboarding_dialog = false;
+        if !self.studio_settings.onboarding_complete {
+            self.studio_settings.onboarding_complete = true;
+            self.studio_settings.save();
+        }
+        if open_help {
+            self.help_guide_tab = 0;
+            self.show_help_guide_dialog = true;
+        }
+    }
+
+    pub fn replay_onboarding(&mut self) {
+        self.onboarding_step = 0;
+        self.show_onboarding_dialog = true;
     }
 
     pub fn notify(&mut self, msg: impl Into<String>) {

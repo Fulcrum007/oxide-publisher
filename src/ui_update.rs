@@ -236,6 +236,7 @@ struct DialogFlags {
     layout_guides: bool,
     sheet_imposition: bool,
     exit_confirm: bool,
+    onboarding: bool,
     about: bool,
     support: bool,
     help: bool,
@@ -258,6 +259,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.layout_guides
         || flags.sheet_imposition
         || flags.exit_confirm
+        || flags.onboarding
         || flags.about
         || flags.support
         || flags.help
@@ -745,6 +747,7 @@ impl OxidePublisherApp {
             layout_guides: self.show_layout_guides_dialog,
             sheet_imposition: self.show_sheet_imposition_dialog,
             exit_confirm: self.show_exit_confirmation_dialog,
+            onboarding: self.show_onboarding_dialog,
             about: self.show_about_dialog,
             support: self.show_support_dialog,
             help: self.show_help_guide_dialog,
@@ -801,6 +804,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_help_guide_dialog {
             self.show_help_guide_dialog = false;
+            true
+        } else if self.show_onboarding_dialog {
+            self.complete_onboarding(false);
             true
         } else if self.show_about_dialog {
             self.show_about_dialog = false;
@@ -1653,6 +1659,37 @@ impl OxidePublisherApp {
                 let drop_screen =
                     ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
                 self.handle_dropped_files_at(dropped_paths, drop_screen);
+            }
+            if has_hovered && !modal_open {
+                egui::Area::new(egui::Id::new("oxide_drop_files_overlay"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        egui::Frame::none()
+                            .fill(pal.deck_bg)
+                            .stroke(egui::Stroke::new(2.0_f32, pal.accent))
+                            .rounding(egui::Rounding::same(12.0_f32))
+                            .inner_margin(egui::Margin::same(22.0_f32))
+                            .show(ui, |ui| {
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(icons::IMAGE)
+                                            .size(36.0_f32)
+                                            .color(pal.accent),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("Drop files to add")
+                                            .font(semibold_font(TYPE_TITLE))
+                                            .color(pal.text_main),
+                                    );
+                                    ui.label(ui_kit::text_muted(
+                                        &pal,
+                                        "Images place on the canvas  •  DOCX imports as pages  •  .oxpub opens as a project",
+                                    ));
+                                });
+                            });
+                    });
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num0)) {
                 self.first_frame_fit = true;
@@ -10414,7 +10451,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.45.0  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.46.0  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10582,7 +10619,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.45.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.46.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10592,6 +10629,10 @@ impl OxidePublisherApp {
                             if ui_kit::ghost_button(ui, &pal, Some(icons::HEART), "Support Development...").clicked() {
                                 self.show_help_guide_dialog = false;
                                 self.show_support_dialog = true;
+                            }
+                            if ui_kit::ghost_button(ui, &pal, Some(icons::STAR), "Welcome Tour...").clicked() {
+                                self.show_help_guide_dialog = false;
+                                self.replay_onboarding();
                             }
                         });
 
@@ -10636,6 +10677,7 @@ impl OxidePublisherApp {
                                         ui.label("• PDF export uses RGB colors and standard base fonts; fonts are not embedded.");
                                         ui.label("• Tagged PDF is intended for single-page vector exports.");
                                         ui.label("• Oxide Studio Publisher is free to use. Optional donations via BDO, GCash, or PayPal are available from Support Development in the About or Help window.");
+                                        ui.label("• First launch shows a four-step welcome tour. Replay it from Help → Welcome Tour; drag-and-drop works for images, DOCX files, and .oxpub projects.");
                                         ui.label("• For detailed step-by-step help, use the chapters on the left. F1 opens this guide at any time.");
                                     }
                                     1 => {

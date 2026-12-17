@@ -12,6 +12,7 @@
 //! 6. the Snippets & Templates library dialog (v1.5),
 //! 7. the Spellcheck dialog (v1.6),
 //! 8. the optional Support Development / donation QR dialog (v1.45).
+//! 9. the first-run welcome tour (replayable from Help).
 //!
 //! The windows use the shared design system (`crate::ui_kit`, `crate::icons` and
 //! `crate::theme::tokens`) for framing, typography, buttons, badges and cards. The module never
@@ -729,6 +730,10 @@ impl OxidePublisherApp {
         if self.show_support_dialog {
             render_support_dialog(self, ctx, pal);
         }
+        // 9) First-run welcome tour (also available from Help).
+        if self.show_onboarding_dialog {
+            render_onboarding_dialog(self, ctx, pal);
+        }
     }
 }
 
@@ -947,6 +952,151 @@ fn render_support_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     );
     if !open || close_requested {
         app.show_support_dialog = false;
+    }
+}
+
+fn render_onboarding_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let mut open = true;
+    let mut next = false;
+    let mut back = false;
+    let mut finish = false;
+    let mut open_help = false;
+    let step = app.onboarding_step.min(3);
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_onboarding_dialog",
+        icons::STAR,
+        "Welcome to Oxide Studio Publisher",
+        640.0,
+        false,
+        &mut open,
+        |ui| {
+            let (icon, title, description, tips): (&str, &str, &str, &[&str]) = match step {
+                0 => (
+                    icons::PAGES,
+                    "Start with a page",
+                    "Oxide Studio is an offline desktop-publishing workspace for flyers, certificates, labels, tickets, cards, and short print runs.",
+                    &[
+                        "Choose a built-in page size or a custom size.",
+                        "Open an existing .oxpub project from File or from Explorer.",
+                        "Use long documents with master pages, text styles, tables, and layers.",
+                    ],
+                ),
+                1 => (
+                    icons::IMAGE,
+                    "Drop files onto the canvas",
+                    "Drag images, Word documents, or other .oxpub projects from File Explorer directly into the app.",
+                    &[
+                        "Drop an image on a page to place it; drop it on an empty Picture Frame to fill it.",
+                        "Drop a .docx file to import its text, tables, and images as pages.",
+                        "Drop a .oxpub file to open it as a project.",
+                    ],
+                ),
+                2 => (
+                    icons::LAYERS,
+                    "Build with real layout tools",
+                    "This is a working layout app, not just a sticker maker.",
+                    &[
+                        "Use text frames, tables, shapes, guides, snapping, and layers.",
+                        "Create labels and stickers with N-up imposition and automatic serial tokens like {#serial}.",
+                        "Save reusable snippets and custom templates for repeat jobs.",
+                    ],
+                ),
+                _ => (
+                    icons::PRINT,
+                    "Save, print, and share",
+                    "Everything stays on your PC. No account or internet connection is required.",
+                    &[
+                        "Save one compressed .oxpub project with images embedded.",
+                        "Print with crop/bleed marks, or export PDF/JPG.",
+                        "Double-click an .oxpub file to reopen it in Oxide Studio.",
+                    ],
+                ),
+            };
+
+            ui.horizontal(|ui| {
+                egui::Frame::none()
+                    .fill(pal.deck_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                    .rounding(egui::Rounding::same(12.0_f32))
+                    .inner_margin(egui::Margin::same(12.0_f32))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(icon).size(40.0_f32).color(pal.accent));
+                    });
+                ui.add_space(SPACE_3);
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new(title)
+                            .font(semibold_font(TYPE_TITLE))
+                            .color(pal.text_main),
+                    );
+                    ui.add_space(SPACE_1);
+                    ui.add(egui::Label::new(ui_kit::text_muted_body(&pal, description)).wrap(true));
+                });
+            });
+
+            ui.add_space(SPACE_3);
+            egui::Frame::none()
+                .fill(pal.deck_bg)
+                .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                .rounding(egui::Rounding::same(8.0_f32))
+                .inner_margin(egui::Margin::same(12.0_f32))
+                .show(ui, |ui| {
+                    for tip in tips {
+                        ui.label(format!("•  {}", tip));
+                        ui.add_space(SPACE_1);
+                    }
+                });
+
+            ui.add_space(SPACE_2);
+            ui.horizontal(|ui| {
+                for index in 0..4 {
+                    let selected = index == step;
+                    let (rect, _) = ui
+                        .allocate_exact_size(egui::vec2(28.0_f32, 10.0_f32), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        rect.shrink2(egui::vec2(4.0_f32, 3.0_f32)),
+                        2.0_f32,
+                        if selected { pal.accent } else { pal.border },
+                    );
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let step_label = format!("Step {} of 4", step + 1);
+                    ui.label(ui_kit::text_muted(&pal, &step_label));
+                });
+            });
+
+            ui_kit::dialog_footer(ui, |ui| {
+                if step < 3 {
+                    if ui_kit::primary_button(ui, &pal, Some(icons::CHECK), "Next").clicked() {
+                        next = true;
+                    }
+                } else if ui_kit::primary_button(ui, &pal, Some(icons::CHECK), "Finish").clicked() {
+                    finish = true;
+                }
+                if step > 0 && ui_kit::secondary_button(ui, &pal, None, "Back").clicked() {
+                    back = true;
+                }
+                if step == 3
+                    && ui_kit::secondary_button(ui, &pal, Some(icons::INFO), "Open Help Center")
+                        .clicked()
+                {
+                    open_help = true;
+                }
+                if ui_kit::ghost_button(ui, &pal, None, "Skip Tour").clicked() {
+                    finish = true;
+                }
+            });
+        },
+    );
+    if !open || finish {
+        app.complete_onboarding(false);
+    } else if open_help {
+        app.complete_onboarding(true);
+    } else if next {
+        app.onboarding_step = (step + 1).min(3);
+    } else if back {
+        app.onboarding_step = step.saturating_sub(1);
     }
 }
 

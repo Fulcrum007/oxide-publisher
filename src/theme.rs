@@ -294,6 +294,9 @@ pub struct StudioSettings {
     /// data still needs a managed file.
     #[serde(default = "default_setting_true")]
     pub copy_external_images_to_project: bool,
+    /// First-run welcome tour is shown once; users can replay it from Help.
+    #[serde(default)]
+    pub onboarding_complete: bool,
 }
 
 fn default_ui_scale() -> f32 {
@@ -326,6 +329,7 @@ impl Default for StudioSettings {
             snap_threshold_px: 8.5_f32,
             auto_select_inside_groups: false,
             copy_external_images_to_project: true,
+            onboarding_complete: false,
         }
     }
 }

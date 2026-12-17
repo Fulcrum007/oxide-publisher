@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.45.0
+# Oxide Studio Publisher Pro 1.46.0
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses, written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -14,6 +14,13 @@ decals, and short print runs. It runs offline and saves a shareable single-file 
 Oxide Studio Publisher is free to use. If it saves you time, optional donations can be sent
 through BDO, GCash, or PayPal via **Support Development** in the About or Help window. Donations
 do not unlock extra features; the app is fully usable without them.
+
+## First run and drag-and-drop
+
+On first launch, a four-step welcome tour introduces pages, drag-and-drop, layout tools, and
+saving. Replay it from **Help → Welcome Tour**. Dragging files over the canvas shows a drop target;
+dropping an image places it on the page, dropping a `.docx` imports pages, and dropping an `.oxpub`
+opens the project.
 
 Version 1.6 "Typography & Tables" adds a real **rich-text engine** with threaded/auto-flowing
 text frames, linked paragraph styles, character styles and inline style runs, English
@@ -145,7 +152,8 @@ Version 1.42.7 removes repeated unsupported-feature disclaimers, and Version 1.4
 application icon for the executable, window and installer. Version 1.44.0 registers `.oxpub` as
 a per-user file association, opens a `.oxpub` path passed on the command line/double-click, uses
 a larger icon mark, and sets the process priority to Above Normal on Windows. Version 1.45.0 adds
-optional BDO, GCash and PayPal donation QR codes under Support Development. Version 1.5 "Productivity"
+optional BDO, GCash and PayPal donation QR codes under Support Development. Version 1.46.0 adds
+a first-run welcome tour and a visible drag-and-drop overlay on the canvas. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
