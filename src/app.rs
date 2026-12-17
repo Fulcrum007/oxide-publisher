@@ -1382,6 +1382,9 @@ pub struct OxidePublisherApp {
     pub show_exit_confirmation_dialog: bool,
     pub show_about_dialog: bool,
     pub show_help_guide_dialog: bool,
+    pub show_support_dialog: bool,
+    pub(crate) support_qr_tab: usize,
+    pub(crate) support_qr_textures: [Option<egui::TextureHandle>; 3],
     pub help_guide_tab: usize,
     pub author_name: String,
     pub(crate) active_tool: ToolKind,
@@ -2289,6 +2292,9 @@ impl OxidePublisherApp {
             show_exit_confirmation_dialog: false,
             show_about_dialog: false,
             show_help_guide_dialog: false,
+            show_support_dialog: false,
+            support_qr_tab: 0,
+            support_qr_textures: [None, None, None],
             help_guide_tab: 0,
             author_name: "Dan Borja".to_string(),
             active_tool: ToolKind::Pointer,
@@ -2475,6 +2481,33 @@ impl OxidePublisherApp {
         }
         if let Some(path) = self.pending_initial_project_path.take() {
             self.open_project_from_path(&path);
+        }
+    }
+
+    pub(crate) fn ensure_support_qr_texture(&mut self, ctx: &egui::Context, tab: usize) {
+        if tab >= self.support_qr_textures.len() || self.support_qr_textures[tab].is_some() {
+            return;
+        }
+        let (name, bytes): (&str, &[u8]) = match tab {
+            0 => (
+                "oxide-support-bdo-qr",
+                include_bytes!("../assets/support/bdo-qr.png"),
+            ),
+            1 => (
+                "oxide-support-gcash-qr",
+                include_bytes!("../assets/support/gcash-qr.png"),
+            ),
+            _ => (
+                "oxide-support-paypal-qr",
+                include_bytes!("../assets/support/paypal-qr.png"),
+            ),
+        };
+        if let Ok(image) = image::load_from_memory(bytes) {
+            let rgba = image.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            self.support_qr_textures[tab] =
+                Some(ctx.load_texture(name, pixels, egui::TextureOptions::LINEAR));
         }
     }
 

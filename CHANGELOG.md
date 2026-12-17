@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.45.0] — Optional donation support (2026-12-17)
+
+- Added **Support Development** entry points in the About footer and Help sidebar.
+- Added a support dialog with BDO, GCash, and PayPal tabs. Each tab shows a QR image and
+  instructions; BDO and GCash QR areas are cropped from the supplied payment posters so the codes
+  display larger. QR textures are decoded on demand and cached while the app runs.
+- Declared the app free to use in README, About and Help; donations are optional and do not unlock
+  features.
+- 727 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.45.0`.
+
 ## [1.44.0] — File association, CLI open, priority and larger icon (2026-12-17)
 
 - Inno Setup now registers `.oxpub` under `HKCU\Software\Classes` with the

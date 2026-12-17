@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.44.0
+# Oxide Studio Publisher Pro 1.45.0
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses, written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -8,6 +8,12 @@ A native Windows desktop-publishing (DTP) application for offices, schools, and 
 Oxide Studio Publisher is built for everyday desktop publishing in offices, schools, barangays,
 MSMEs, and small publishers: flyers, brochures, newsletters, certificates, cards, labels, tickets,
 decals, and short print runs. It runs offline and saves a shareable single-file project.
+
+## Support development
+
+Oxide Studio Publisher is free to use. If it saves you time, optional donations can be sent
+through BDO, GCash, or PayPal via **Support Development** in the About or Help window. Donations
+do not unlock extra features; the app is fully usable without them.
 
 Version 1.6 "Typography & Tables" adds a real **rich-text engine** with threaded/auto-flowing
 text frames, linked paragraph styles, character styles and inline style runs, English
@@ -138,7 +144,8 @@ publishing, Version 1.42.6 removes obsolete suite wording from documentation and
 Version 1.42.7 removes repeated unsupported-feature disclaimers, and Version 1.43.0 adds the new
 application icon for the executable, window and installer. Version 1.44.0 registers `.oxpub` as
 a per-user file association, opens a `.oxpub` path passed on the command line/double-click, uses
-a larger icon mark, and sets the process priority to Above Normal on Windows. Version 1.5 "Productivity"
+a larger icon mark, and sets the process priority to Above Normal on Windows. Version 1.45.0 adds
+optional BDO, GCash and PayPal donation QR codes under Support Development. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"

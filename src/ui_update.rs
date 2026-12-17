@@ -237,6 +237,7 @@ struct DialogFlags {
     sheet_imposition: bool,
     exit_confirm: bool,
     about: bool,
+    support: bool,
     help: bool,
     pending_close: bool,
     page_rename: bool,
@@ -258,6 +259,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.sheet_imposition
         || flags.exit_confirm
         || flags.about
+        || flags.support
         || flags.help
         || flags.pending_close
         || flags.page_rename
@@ -744,6 +746,7 @@ impl OxidePublisherApp {
             sheet_imposition: self.show_sheet_imposition_dialog,
             exit_confirm: self.show_exit_confirmation_dialog,
             about: self.show_about_dialog,
+            support: self.show_support_dialog,
             help: self.show_help_guide_dialog,
             pending_close: self.pending_close_tab_idx.is_some(),
             page_rename: self.show_page_rename_dialog,
@@ -801,6 +804,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_about_dialog {
             self.show_about_dialog = false;
+            true
+        } else if self.show_support_dialog {
+            self.show_support_dialog = false;
             true
         } else if self.show_exit_confirmation_dialog {
             self.show_exit_confirmation_dialog = false;
@@ -10408,7 +10414,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.44.0  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.45.0  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10450,6 +10456,7 @@ impl OxidePublisherApp {
                         ui.label("Oxide Studio Publisher is a desktop publishing workspace for creating polished, print-ready documents — from flyers and brochures to newsletters, cards, labels, and multi-page publications. Build pages visually with precise control over text, images, tables, shapes, guides, layers, and print output.");
                         ui.add_space(4.0_f32);
                         ui.label("Created by Dan Borja for offices, schools, barangays, and small publishers, it keeps the tools you use every day close at hand while running entirely on your PC. No account, cloud service, or internet connection is required.");
+                        ui.label("Oxide Studio Publisher is free to use. Optional donations through Support Development help keep it independent.");
                         ui.add_space(4.0_f32);
 
                         ui.add_space(10.0_f32);
@@ -10484,6 +10491,10 @@ impl OxidePublisherApp {
                                 self.help_guide_tab = 0;
                                 self.show_about_dialog = false;
                                 self.show_help_guide_dialog = true;
+                            }
+                            if ui_kit::secondary_button(ui, &pal, Some(icons::HEART), "Support Development...").clicked() {
+                                self.show_about_dialog = false;
+                                self.show_support_dialog = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close").clicked() {
@@ -10571,12 +10582,16 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.44.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.45.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
                                 self.show_help_guide_dialog = false;
                                 self.show_about_dialog = true;
+                            }
+                            if ui_kit::ghost_button(ui, &pal, Some(icons::HEART), "Support Development...").clicked() {
+                                self.show_help_guide_dialog = false;
+                                self.show_support_dialog = true;
                             }
                         });
 
@@ -10620,6 +10635,7 @@ impl OxidePublisherApp {
                                         ui.label("• New projects compress and embed images inside the .oxpub file by default, so one project file is easy to share. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead.");
                                         ui.label("• PDF export uses RGB colors and standard base fonts; fonts are not embedded.");
                                         ui.label("• Tagged PDF is intended for single-page vector exports.");
+                                        ui.label("• Oxide Studio Publisher is free to use. Optional donations via BDO, GCash, or PayPal are available from Support Development in the About or Help window.");
                                         ui.label("• For detailed step-by-step help, use the chapters on the left. F1 opens this guide at any time.");
                                     }
                                     1 => {

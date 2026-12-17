@@ -10,7 +10,8 @@
 //! 4. the facing-page spread preview (two pages side by side at 96 DPI, cached by content hash),
 //! 5. the Find & Replace dialog (v1.5),
 //! 6. the Snippets & Templates library dialog (v1.5),
-//! 7. the Spellcheck dialog (v1.6).
+//! 7. the Spellcheck dialog (v1.6),
+//! 8. the optional Support Development / donation QR dialog (v1.45).
 //!
 //! The windows use the shared design system (`crate::ui_kit`, `crate::icons` and
 //! `crate::theme::tokens`) for framing, typography, buttons, badges and cards. The module never
@@ -724,6 +725,10 @@ impl OxidePublisherApp {
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
         }
+        // 8) Optional support/donation QR dialog.
+        if self.show_support_dialog {
+            render_support_dialog(self, ctx, pal);
+        }
     }
 }
 
@@ -830,6 +835,119 @@ fn render_recovery_prompt(app: &mut OxidePublisherApp, ctx: &egui::Context, pal:
     );
     // `dialog_window_modal` has no close button; only Recover/Discard clear
     // `show_recovery_prompt`. Nothing else to write back here.
+}
+
+fn render_support_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let mut open = true;
+    let mut close_requested = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_support_dialog",
+        icons::HEART,
+        "Support Oxide Studio Publisher",
+        700.0,
+        false,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_title("Free to use. Optional support is appreciated.")
+                    .color(pal.text_main),
+            );
+            ui.add_space(SPACE_1);
+            ui.add(
+                egui::Label::new(ui_kit::text_muted_body(
+                    &pal,
+                    "Oxide Studio Publisher is free to use. If it saves you time, you can support development with any amount. Donations are optional and do not unlock extra features.",
+                ))
+                .wrap(true),
+            );
+            ui.add_space(SPACE_2);
+            ui.horizontal(|ui| {
+                for (index, label) in ["BDO", "GCash", "PayPal"].iter().enumerate() {
+                    let selected = app.support_qr_tab == index;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(*label).font(semibold_font(TYPE_LABEL)),
+                            )
+                            .selected(selected)
+                            .min_size(egui::vec2(110.0_f32, 30.0_f32)),
+                        )
+                        .clicked()
+                    {
+                        app.support_qr_tab = index;
+                    }
+                }
+            });
+            ui.add_space(SPACE_2);
+
+            app.ensure_support_qr_texture(ctx, app.support_qr_tab);
+            let texture = app.support_qr_textures[app.support_qr_tab].clone();
+            let (heading, instruction) = match app.support_qr_tab {
+                0 => (
+                    "BDO - PrimoDeTatak",
+                    "Account ending 3140. Scan with BDO Pay or an InstaPay-supported banking app. BDO-to-BDO transfers are free; fees may apply for non-BDO transfers.",
+                ),
+                1 => (
+                    "GCash",
+                    "Scan with GCash or an InstaPay-supported banking app. Transfer fees may apply.",
+                ),
+                _ => (
+                    "PayPal",
+                    "Scan with the PayPal app or your phone's camera.",
+                ),
+            };
+
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(340.0_f32);
+                    ui.vertical_centered(|ui| {
+                        if let Some(texture) = texture {
+                            egui::Frame::none()
+                                .fill(egui::Color32::WHITE)
+                                .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                                .rounding(egui::Rounding::same(6.0_f32))
+                                .inner_margin(egui::Margin::same(4.0_f32))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Image::new(&texture)
+                                            .max_size(egui::vec2(330.0_f32, 500.0_f32)),
+                                    );
+                                });
+                        } else {
+                            ui.label(ui_kit::text_muted(&pal, "QR image could not be loaded."));
+                        }
+                    });
+                });
+                ui.add_space(SPACE_3);
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new(heading)
+                            .font(semibold_font(TYPE_TITLE))
+                            .color(pal.accent),
+                    );
+                    ui.add_space(SPACE_1);
+                    ui.add(egui::Label::new(instruction).wrap(true));
+                    ui.add_space(SPACE_2);
+                    ui.label("Suggested: PHP 100, 300, or 500. Any amount is appreciated.");
+                    ui.add_space(SPACE_2);
+                    ui.label(ui_kit::text_muted(
+                        &pal,
+                        "Thank you for helping keep Oxide Studio Publisher independent.",
+                    ));
+                });
+            });
+
+            ui_kit::dialog_footer(ui, |ui| {
+                if ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close").clicked() {
+                    close_requested = true;
+                }
+            });
+        },
+    );
+    if !open || close_requested {
+        app.show_support_dialog = false;
+    }
 }
 
 /// Non-modal background-job progress window, anchored bottom-right so it stays out of the way of
