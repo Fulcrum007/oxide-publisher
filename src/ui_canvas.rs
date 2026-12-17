@@ -4871,7 +4871,16 @@ impl OxidePublisherApp {
                         };
                         let mut show_text_edit = |show_ui: &mut egui::Ui, text: &mut String| {
                             let ctx = show_ui.ctx().clone();
-                            with_text_edit_pointer_suppressed_ctx(
+                            // The editor's invisible TextEdit uses the app's Body text style only
+                            // for its minimum row metrics; keep that stable at the legacy 12 pt
+                            // while the visible UI typography grows. The rich galley itself is
+                            // laid out from the document's own text style.
+                            let old_style = show_ui.style().as_ref().clone();
+                            show_ui.style_mut().text_styles.insert(
+                                egui::TextStyle::Body,
+                                egui::FontId::proportional(12.0_f32),
+                            );
+                            let output = with_text_edit_pointer_suppressed_ctx(
                                 &ctx,
                                 suppress_text_edit_pointer,
                                 || {
@@ -4890,7 +4899,9 @@ impl OxidePublisherApp {
                                         .lock_focus(true)
                                         .show(show_ui)
                                 },
-                            )
+                            );
+                            *show_ui.style_mut() = old_style;
+                            output
                         };
                         // Standalone single-column WYSIWYG frames use a two-axis scroll viewport
                         // pinned to the content box. Paint the rich underlay inside that viewport so

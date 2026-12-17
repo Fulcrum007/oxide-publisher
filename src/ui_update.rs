@@ -2510,7 +2510,12 @@ impl OxidePublisherApp {
                     }
                     ui.separator();
                     ui.menu_button(format!("{}  UI Scale (DPI) {}", icons::SETTINGS, icons::CHEVRON_DOWN), |ui| {
-                        for &(scl, lbl) in &[(1.0_f32, "100% (Compact)"), (1.15_f32, "115% (Comfortable)"), (1.25_f32, "125% (High-DPI)")] {
+                        for &(scl, lbl) in &[
+                            (1.0_f32, "100% (Compact)"),
+                            (1.15_f32, "115% (Comfortable)"),
+                            (1.25_f32, "125% (High-DPI)"),
+                            (1.5_f32, "150% (Largest)"),
+                        ] {
                             if ui.selectable_label((self.scale_factor - scl).abs() < 0.02, lbl).clicked() {
                                 self.scale_factor = scl;
                                 self.studio_settings.ui_scale = scl;
@@ -10402,7 +10407,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.3  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.4  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10548,9 +10553,9 @@ impl OxidePublisherApp {
                                 let resp = ui.add(
                                     egui::Button::new(
                                         egui::RichText::new(btn_text).font(if is_sel {
-                                            semibold_font(11.5_f32)
+                                            semibold_font(TYPE_LABEL)
                                         } else {
-                                            egui::FontId::proportional(11.5_f32)
+                                            egui::FontId::proportional(TYPE_LABEL)
                                         }),
                                     )
                                     .min_size(egui::vec2(232.0_f32, 28.0_f32))
@@ -10564,7 +10569,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.3\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.4\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());

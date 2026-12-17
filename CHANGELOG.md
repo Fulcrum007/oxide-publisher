@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.42.4] — Readable compact typography (2026-12-17)
+
+- Raised the UI type scale for 1x/non-Retina readability: captions 10.5→11.5 pt, small text
+  11→12 pt, labels/buttons 12→12.5 pt, body 12.5→13 pt, section 13→14 pt, title 15→16 pt, display
+  18→19.5 pt. Menus, buttons, inspector labels and help copy are noticeably larger at 100%
+  (Compact) without changing the UI scale multiplier.
+- Added **150% (Largest)** to View → UI Scale for users who need larger text. Existing 100%,
+  115% and 125% choices remain.
+- Kept the inline WYSIWYG editor's invisible `TextEdit` row metrics at the legacy 12 pt style so
+  growing chrome typography does not make single-line/horizontal-overflow frames claim a vertical
+  scroll viewport. The rich galley still uses document typography.
+- 726 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.42.4`.
+- Live 100% screenshot confirmed the larger type fits the layout without clipping.
+
 ## [1.42.3] — UI chrome polish (2026-12-17)
 
 - Top-level menu labels now read as a calm text bar at rest (transparent inactive fill/stroke);

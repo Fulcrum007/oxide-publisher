@@ -152,14 +152,15 @@ pub mod tokens {
     pub const ICON_MD: f32 = 16.0;
     pub const ICON_LG: f32 = 18.0;
 
-    /// Type scale. Captions are never smaller than 10.5pt; body copy targets 12.5pt.
-    pub const TYPE_CAPTION: f32 = 10.5;
-    pub const TYPE_SMALL: f32 = 11.0;
-    pub const TYPE_BODY: f32 = 12.5;
-    pub const TYPE_LABEL: f32 = 12.0;
-    pub const TYPE_SECTION: f32 = 13.0;
-    pub const TYPE_TITLE: f32 = 15.0;
-    pub const TYPE_DISPLAY: f32 = 18.0;
+    /// Type scale. 1x UI stays legible on low-DPI displays without relying on ClearType:
+    /// captions stay at 11.5pt, body copy at 13pt, labels/buttons at 12.5pt.
+    pub const TYPE_CAPTION: f32 = 11.5;
+    pub const TYPE_SMALL: f32 = 12.0;
+    pub const TYPE_BODY: f32 = 13.0;
+    pub const TYPE_LABEL: f32 = 12.5;
+    pub const TYPE_SECTION: f32 = 14.0;
+    pub const TYPE_TITLE: f32 = 16.0;
+    pub const TYPE_DISPLAY: f32 = 19.5;
 
     /// Standard panel/metric sizes.
     pub const SIDEBAR_WIDTH: f32 = 316.0;
