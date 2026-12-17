@@ -10366,7 +10366,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.0  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.1  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10502,19 +10502,24 @@ impl OxidePublisherApp {
                     ui.horizontal(|ui| {
                         // LEFT PANE: Table of Contents (Standard DTP Help Sidebar)
                         ui.vertical(|ui| {
-                            ui.set_width(210.0_f32);
-                            ui.set_min_width(210.0_f32);
+                            ui.set_width(240.0_f32);
+                            ui.set_min_width(240.0_f32);
                             ui.label(egui::RichText::new("CONTENTS").font(semibold_font(10.5_f32)).color(pal.text_muted));
                             ui.add_space(4.0_f32);
                             for (idx, (icon, title)) in HELP_CHAPTERS.iter().enumerate() {
                                 let is_sel = self.help_guide_tab == idx;
                                 let btn_text = format!("{}  {}", icon, title);
-                                let resp = ui.add_sized(
-                                    [204.0_f32, 28.0_f32],
-                                    egui::SelectableLabel::new(
-                                        is_sel,
-                                        egui::RichText::new(btn_text).font(if is_sel { semibold_font(11.5_f32) } else { egui::FontId::proportional(11.5_f32) }),
-                                    ),
+                                let resp = ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new(btn_text).font(if is_sel {
+                                            semibold_font(11.5_f32)
+                                        } else {
+                                            egui::FontId::proportional(11.5_f32)
+                                        }),
+                                    )
+                                    .min_size(egui::vec2(232.0_f32, 28.0_f32))
+                                    .selected(is_sel)
+                                    .wrap(true),
                                 );
                                 if resp.clicked() {
                                     self.help_guide_tab = idx;
@@ -10523,7 +10528,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.1\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());

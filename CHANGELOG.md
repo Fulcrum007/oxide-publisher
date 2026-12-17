@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.42.1] — Help contents alignment (2026-12-17)
+
+- Reworked the Help Center contents pane from centered `SelectableLabel` rows created with
+  `add_sized` to left-aligned, full-width selectable `Button` rows. The pane is slightly wider
+  (240 px) so long topic names have more room, while selected/hover styling and icons remain.
+- No font-engine changes in this patch. The v1.42.0 font-rendering boundaries remain: epaint UI
+  chrome is grayscale AA; Windows low-DPI page previews use ClearTypeGridFit; high-DPI print/PDF
+  keeps grayscale AA; Linux/Windows-without-Segoe UI uses the system UI font fallback.
+- 725 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.42.1`.
+
 ## [1.42.0] — ClearType previews and UI font fallbacks (2026-12-17)
 
 ### Windows page previews
