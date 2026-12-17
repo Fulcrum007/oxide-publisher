@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.42.0] — ClearType previews and UI font fallbacks (2026-12-17)
+
+### Windows page previews
+- Windows GDI+ page/sheet rasters now use `ClearTypeGridFit` for on-screen previews and thumbnails
+  (requested DPI ≤ 150). High-resolution print/PDF rasters (300/600 DPI) deliberately keep
+  grayscale anti-aliasing so exported pages do not carry subpixel colour fringes. GDI+ text
+  measurement stays on the grayscale hint to keep print layout consistent.
+- Added a small pure helper for the DPI threshold and a test covering preview vs print values.
+
+### UI fonts
+- Linux (and Windows builds without Segoe UI) now select a modern system UI font fallback from the
+  font cache — Inter, Cantarell, Roboto, Noto Sans, DejaVu Sans, Liberation Sans or Ubuntu — instead
+  of leaving epaint's thin bundled fallback as the primary UI font. Semibold uses the matching
+  cached bold face when available. Added a unit test for the preference order.
+- Documented the honest boundary: application chrome is still rendered by epaint's grayscale
+  glyph atlas and cannot use ClearType/full-RGB subpixel AA without replacing the UI text
+  renderer. The function previously named `setup_cleartype_fonts` is still responsible for font
+  selection only; its documentation now states this explicitly.
+- No renderer/dependency migration was attempted. OS-level FreeType hinting/RGB settings are not
+  exposed by epaint.
+
+### Verification
+- 725 tests pass (+2 new font/preview tests); fmt/clippy clean.
+- Installer smoke: silent install → `oxide-diag 1.42.0` → silent uninstall.
+- No live visual comparison of ClearType preview text was completed; the rendering change is
+  limited to the GDI+ hint and font fallback selection.
+
 ## [1.41.0] — Compressed, self-contained projects (2026-12-17)
 
 ### Project container

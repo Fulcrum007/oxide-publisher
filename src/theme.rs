@@ -1409,6 +1409,28 @@ fn insert_cached_font(
     Some(key.to_string())
 }
 
+fn preferred_ui_font_fallback(font_cache: &FontCache) -> Option<&FontCacheEntry> {
+    const PREFERRED: &[&str] = &[
+        "Segoe UI",
+        "Inter",
+        "Cantarell",
+        "Roboto",
+        "Noto Sans",
+        "DejaVu Sans",
+        "Liberation Sans",
+        "Ubuntu",
+    ];
+    PREFERRED.iter().find_map(|family| {
+        font_cache
+            .fonts
+            .iter()
+            .find(|entry| entry.family.eq_ignore_ascii_case(family))
+    })
+}
+
+/// Builds the UI font families. epaint renders their glyphs with its grayscale coverage atlas;
+/// this selects better system outlines (Segoe UI on Windows, a Linux-friendly UI sans when
+/// Segoe is unavailable) but does not enable subpixel ClearType for UI chrome.
 pub fn setup_cleartype_fonts(
     ctx: &egui::Context,
     font_cache: &FontCache,
@@ -1447,28 +1469,69 @@ pub fn setup_cleartype_fonts(
         }
     }
     if !fonts.font_data.contains_key("segoe_ui") {
-        let alias_key = fonts
-            .families
-            .get(&egui::FontFamily::Proportional)
-            .and_then(|chain| chain.first())
-            .cloned();
-        if let Some(alias_key) = alias_key {
-            if let Some(data) = fonts.font_data.get(&alias_key).cloned() {
-                fonts.font_data.insert("segoe_ui".into(), data);
+        // Non-Windows (and Windows N editions without Segoe UI): use a proper system UI sans
+        // instead of epaint's bundled thin fallback. This does not change epaint's grayscale
+        // antialiasing engine; it only gives it better outlines to rasterize.
+        if let Some(item) = preferred_ui_font_fallback(font_cache) {
+            if insert_cached_font(
+                &mut fonts,
+                &item.regular_file,
+                item.regular_index,
+                "segoe_ui",
+            )
+            .is_some()
+            {
+                if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                    prop.insert(0, "segoe_ui".into());
+                    if has_symbol {
+                        prop.insert(1, "segoe_sym".into());
+                    }
+                }
+                if let Some(f) = item.bold_file.as_deref() {
+                    let _ =
+                        insert_cached_font(&mut fonts, f, item.bold_index, "segoe_ui_sb_fallback");
+                }
+            }
+        }
+        if !fonts.font_data.contains_key("segoe_ui") {
+            let alias_key = fonts
+                .families
+                .get(&egui::FontFamily::Proportional)
+                .and_then(|chain| chain.first())
+                .cloned();
+            if let Some(alias_key) = alias_key {
+                if let Some(data) = fonts.font_data.get(&alias_key).cloned() {
+                    fonts.font_data.insert("segoe_ui".into(), data);
+                }
             }
         }
     }
 
     // Semibold (used for headings/UI chrome).
-    let semibold_bytes = ["seguisb.ttf", "segoeuib.ttf", "segoeui.ttf"]
+    let semibold_key = ["seguisb.ttf", "segoeuib.ttf", "segoeui.ttf"]
         .iter()
-        .find_map(|name| read_valid_font_file(name, 0));
-    if let Some(sb) = semibold_bytes {
-        fonts
-            .font_data
-            .insert("segoe_ui_sb".into(), make_font_data(sb, 0));
+        .find_map(|name| read_valid_font_file(name, 0))
+        .map(|sb| {
+            fonts
+                .font_data
+                .insert("segoe_ui_sb".into(), make_font_data(sb, 0));
+            "segoe_ui_sb".to_string()
+        })
+        .or_else(|| {
+            fonts
+                .font_data
+                .contains_key("segoe_ui_sb_fallback")
+                .then(|| "segoe_ui_sb_fallback".to_string())
+        })
+        .or_else(|| {
+            fonts
+                .font_data
+                .contains_key("segoe_ui")
+                .then(|| "segoe_ui".to_string())
+        });
+    if let Some(sb_key) = semibold_key {
         let fallbacks = available_fallback_chain(&fonts);
-        let sb_chain = chain_with_fallbacks(&["segoe_ui_sb".to_string()], &fallbacks);
+        let sb_chain = chain_with_fallbacks(&[sb_key], &fallbacks);
         fonts.families.insert(semibold_family(), sb_chain);
         valid_families.insert("SegoeSemibold".to_string());
     } else if let Some(prop) = fonts.families.get(&egui::FontFamily::Proportional).cloned() {
@@ -1725,6 +1788,46 @@ pub fn apply_studio_theme(ctx: &egui::Context, dark_mode: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cache_entry(family: &str) -> FontCacheEntry {
+        FontCacheEntry {
+            family: family.to_string(),
+            regular_file: format!("{}.ttf", family.replace(' ', "")),
+            regular_index: 0,
+            bold_file: None,
+            bold_index: 0,
+            italic_file: None,
+            italic_index: 0,
+            bold_italic_file: None,
+            bold_italic_index: 0,
+        }
+    }
+
+    #[test]
+    fn ui_font_fallback_prefers_clean_modern_sans_faces() {
+        let cache = FontCache {
+            version: 1,
+            fonts: vec![
+                cache_entry("DejaVu Sans"),
+                cache_entry("Roboto"),
+                cache_entry("Inter"),
+            ],
+        };
+        assert_eq!(preferred_ui_font_fallback(&cache).unwrap().family, "Inter");
+        let cache = FontCache {
+            version: 1,
+            fonts: vec![cache_entry("DejaVu Sans")],
+        };
+        assert_eq!(
+            preferred_ui_font_fallback(&cache).unwrap().family,
+            "DejaVu Sans"
+        );
+        assert!(preferred_ui_font_fallback(&FontCache {
+            version: 1,
+            fonts: Vec::new()
+        })
+        .is_none());
+    }
 
     fn utf16be(s: &str) -> Vec<u8> {
         let mut out = Vec::new();

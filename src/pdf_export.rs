@@ -1243,6 +1243,18 @@ fn append_rich_text_frame_pdf(
     stream_ops.push_str("Q\n");
 }
 
+#[cfg(target_os = "windows")]
+fn gdi_text_rendering_hint_for_dpi(dpi: f32) -> i32 {
+    // GDI+ TextRenderingHint: ClearTypeGridFit = 5, AntiAlias = 4.
+    // Subpixel rendering is a screen/preview improvement; high-resolution print/PDF rasters
+    // keep grayscale AA so exported pages do not carry coloured subpixel fringes.
+    if dpi <= 150.0_f32 {
+        5
+    } else {
+        4
+    }
+}
+
 pub struct NativePageRasterizer;
 
 #[cfg(target_os = "windows")]
@@ -3130,7 +3142,7 @@ impl NativePageRasterizer {
                 return None;
             }
             GdipSetSmoothingMode(g, 2);
-            GdipSetTextRenderingHint(g, 4);
+            GdipSetTextRenderingHint(g, gdi_text_rendering_hint_for_dpi(dpi));
             GdipSetInterpolationMode(g, 7);
             GdipGraphicsClear(g, 0xFFFFFFFF);
 
@@ -3291,7 +3303,7 @@ impl NativePageRasterizer {
                 return None;
             }
             GdipSetSmoothingMode(g, 2);
-            GdipSetTextRenderingHint(g, 4);
+            GdipSetTextRenderingHint(g, gdi_text_rendering_hint_for_dpi(dpi));
             GdipSetInterpolationMode(g, 7);
             GdipGraphicsClear(g, 0xFFFFFFFF);
 
@@ -6641,6 +6653,15 @@ pub fn build_nup_pdf_stream_with_options(
 mod tests {
     use super::*;
     use crate::text_story::layout_story_for_frame;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn preview_text_hint_is_cleartype_while_high_dpi_keeps_grayscale_aa() {
+        assert_eq!(gdi_text_rendering_hint_for_dpi(96.0_f32), 5);
+        assert_eq!(gdi_text_rendering_hint_for_dpi(150.0_f32), 5);
+        assert_eq!(gdi_text_rendering_hint_for_dpi(300.0_f32), 4);
+        assert_eq!(gdi_text_rendering_hint_for_dpi(600.0_f32), 4);
+    }
 
     fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         if needle.is_empty() || haystack.len() < needle.len() {

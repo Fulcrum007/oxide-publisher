@@ -1,4 +1,4 @@
-# Oxide Studio Publisher Pro 1.41.0
+# Oxide Studio Publisher Pro 1.42.0
 
 A native Windows desktop-publishing (DTP) and prepress application written in Rust with
 `eframe`/`egui` 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.
@@ -119,7 +119,10 @@ launchers and the inert printer card from the print layout dialog, pins the dial
 footer so it stays reachable, and scales Artistic Text font sizes when a frame is resized. Version 1.41
 stores projects as compressed ZIP-based `.oxpub` files and embeds images by default, with an
 optional link mode and legacy JSON compatibility; the redundant Package Project command was
-removed now that a normal save produces one shareable project file. Version 1.5 "Productivity"
+removed now that a normal save produces one shareable project file. Version 1.42 uses ClearType
+subpixel text for Windows page previews and thumbnails (high-DPI print/PDF rasters keep grayscale
+AA for print fidelity) and gives Linux a modern system UI font fallback. Application chrome
+continues to use epaint's smooth grayscale antialiasing. Version 1.5 "Productivity"
 added document-wide Find & Replace, named Text Styles, Select All by type, CSV import into
 tables and a local Snippets & Custom Templates library. Version 1.4.2 added multi-selection
 resizing, 1.4.1 fixed thin line/arrow/dimension-line creation and selection, and 1.4 "Clarity"
@@ -533,7 +536,7 @@ and the HIG/Fluent rationale.
 
 ```powershell
 cargo check --all-targets
-cargo test                              # 723 unit tests at the time of writing
+cargo test                              # 725 unit tests at the time of writing
 cargo clippy --all-targets -- -D warnings
 cargo audit                             # patched serde_json/url; see .cargo/audit.toml
 cargo build --release
@@ -1167,6 +1170,11 @@ configured. Without a certificate the artifacts are unsigned.
   historical crop/alt retention. The 32-bit DIB/alpha and decode limits are unchanged; large-image
   caching by path+mtime is not yet implemented. Office/OLE private clipboard formats and remote URL
   fetching are intentionally unsupported.
+- **Font rendering:** application chrome is drawn by epaint with grayscale glyph masks, so it
+  cannot use ClearType or full-RGB subpixel antialiasing without replacing the UI text renderer.
+  Windows page previews and thumbnails use GDI+ ClearTypeGridFit at up to 150 DPI; high-DPI
+  print/PDF rasters keep grayscale AA. Linux UI selects a modern system UI font fallback but does
+  not expose FreeType hinting/subpixel settings.
 - **No CMYK/ICC/PDF-X/XMP or embedded fonts.** PDF output is RGB. The vector path is experimental:
   base-14 fonts, raw uncompressed RGB images without alpha, limited gradients/shadows/opacity/
   shape/picture clipping and justified text; it is not a print-certified prepress path.
