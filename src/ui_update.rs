@@ -10407,7 +10407,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.5  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.42.6  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10450,7 +10450,7 @@ impl OxidePublisherApp {
                         ui.add_space(4.0_f32);
                         ui.label("Created by Dan Borja for offices, schools, barangays, and small publishers, it keeps the tools you use every day close at hand while running entirely on your PC. No account, cloud service, or internet connection is required.");
                         ui.add_space(4.0_f32);
-                        ui.label("Best for everyday office and small-business publishing. It is not a professional prepress replacement: CorelDRAW/AI/PSD/PDF import, CMYK/spot colours, ICC, PDF/X, and embedded fonts are not supported.");
+                        ui.label("Best for everyday office and small-business publishing. It is not a color-managed print-production tool: CorelDRAW/AI/PSD/PDF import, CMYK/spot colours, ICC, PDF/X, and embedded fonts are not supported.");
 
                         ui.add_space(10.0_f32);
 
@@ -10571,7 +10571,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.5\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.42.6\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10619,7 +10619,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("Worth knowing").strong());
                                         ui.label("• New projects compress and embed images inside the .oxpub file by default, so one project file is easy to share. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead.");
                                         ui.label("• PDF export uses RGB colors and standard base fonts; fonts are not embedded.");
-                                        ui.label("• Best for office, school, barangay, and small-business publishing. It is not a prepress replacement: CorelDRAW/AI/PSD/PDF import, CMYK/spot colours, ICC, PDF/X, and embedded fonts are not supported.");
+                                        ui.label("• Best for office, school, barangay, and small-business publishing. It is not a color-managed print-production tool: CorelDRAW/AI/PSD/PDF import, CMYK/spot colours, ICC, PDF/X, and embedded fonts are not supported.");
                                         ui.label("• Tagged PDF is intended for single-page vector exports.");
                                         ui.label("• For detailed step-by-step help, use the chapters on the left. F1 opens this guide at any time.");
                                     }

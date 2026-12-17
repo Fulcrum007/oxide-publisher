@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.42.6] — Drop obsolete "prepress suite" wording (2026-12-17)
+
+- Removed the remaining "prepress replacement/suite" phrasing from the README, About modal,
+  Help start page, and built-in sample content. The app is described simply as an office/SME
+  publishing tool; its output is RGB PDF/JPG, with the printer/RIP handling output color.
+- Kept the concrete capability limits (no CorelDRAW/AI/PSD/PDF import, no CMYK/spot/ICC/PDF-X,
+  no embedded fonts) without positioning the product against an obsolete category.
+- 726 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.42.6`.
+
 ## [1.42.5] — Honest positioning for office/MSME publishing (2026-12-17)
 
 - Added a "Who this is for" section to the README and clarified that Oxide Studio is an

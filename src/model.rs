@@ -7762,7 +7762,7 @@ impl PublisherDocument {
             layer_id: 1,
             text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
-                text: "Designed for commercial printing and prepress production, Oxide Studio Publisher provides high-precision multi-column layout guides, dual drafting rulers, N-up imposition, automated serial numbering, preflight inspection, and native PDF 1.7 export.".to_string(),
+                text: "Designed for commercial printing and page production, Oxide Studio Publisher provides high-precision multi-column layout guides, dual drafting rulers, N-up imposition, automated serial numbering, preflight inspection, and native PDF 1.7 export.".to_string(),
                 style: TextStyle {
                     font_size: 13.0_f32,
                     line_height_factor: 1.35_f32,
@@ -7881,7 +7881,7 @@ impl PublisherDocument {
             layer_id: 0,
             text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
-                text: "OXIDE STUDIO PUBLISHING • CONFIDENTIAL PREPRESS PROOF • PAGE 1".to_string(),
+                text: "OXIDE STUDIO PUBLISHING • CONFIDENTIAL PROOF • PAGE 1".to_string(),
                 style: TextStyle {
                     font_size: 9.0_f32,
                     color: [140, 150, 165, 255],
@@ -8338,7 +8338,7 @@ impl PublisherDocument {
             layer_id: 1,
             text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
-                text: "Director of Prepress Engineering".to_string(),
+                text: "Director of Production".to_string(),
                 style: TextStyle {
                     font_size: 9.5_f32,
                     color: [0, 180, 240, 255],
