@@ -2092,6 +2092,18 @@ impl OxidePublisherApp {
                         self.import_docx();
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(
+                        ui,
+                        icons::PDF,
+                        "Import PDF Pages...",
+                        None,
+                    )
+                    .on_hover_text("Render selected pages at 150/300/600 DPI into a new document or the current page")
+                    .clicked()
+                    {
+                        self.import_pdf_pages();
+                        ui.close_menu();
+                    }
                     if !self.studio_settings.recent_files.is_empty() {
                         let recents = self.studio_settings.recent_files.clone();
                         ui.menu_button(format!("{}  Recent Projects {}", icons::CLOCK, icons::CHEVRON_DOWN), |ui| {
@@ -8057,6 +8069,86 @@ impl OxidePublisherApp {
             }
         }
 
+        if let Some(mut dialog) = self.pdf_import_dialog.clone() {
+            let mut open = true;
+            let mut import_clicked = false;
+            let mut cancel_clicked = false;
+            let fname = std::path::Path::new(&dialog.path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("document.pdf")
+                .to_string();
+            egui::Window::new(format!("{}  Import PDF Pages", icons::PDF))
+                .id(egui::Id::new("Import PDF Pages"))
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(false)
+                .default_width(430.0_f32)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
+                .show(ctx, |ui| {
+                    ui.label(format!("File: {}", fname));
+                    ui.label(format!("Pages in PDF: {}", dialog.page_count));
+                    ui.horizontal(|ui| {
+                        ui.label("Pages to import:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dialog.page_range)
+                                .desired_width(220.0_f32),
+                        );
+                    });
+                    ui.label(ui_kit::text_caption(
+                        "Examples: 1, 1-5, 2,4,7-9, or all (maximum 200 pages).",
+                    ));
+                    ui.horizontal(|ui| {
+                        ui.label("Resolution:");
+                        ui.selectable_value(&mut dialog.dpi, 150.0_f32, "150 DPI");
+                        ui.selectable_value(&mut dialog.dpi, 300.0_f32, "300 DPI");
+                        ui.selectable_value(&mut dialog.dpi, 600.0_f32, "600 DPI");
+                    });
+                    ui.radio_value(
+                        &mut dialog.destination,
+                        PdfImportDestination::NewDocument,
+                        "New document (one page per selected PDF page)",
+                    );
+                    ui.radio_value(
+                        &mut dialog.destination,
+                        PdfImportDestination::CurrentPage,
+                        "Current page (single selected page only)",
+                    );
+                    ui.label(ui_kit::text_caption(
+                        "Pages are flattened raster images; text and vectors are not editable. Large ranges at 600 DPI may take a while.",
+                    ));
+                    if !dialog.status.is_empty() {
+                        ui.colored_label(pal.danger, &dialog.status);
+                    }
+                    ui.add_space(4.0_f32);
+                    ui.horizontal(|ui| {
+                        if ui_kit::primary_button(ui, &pal, None, "Import").clicked() {
+                            import_clicked = true;
+                        }
+                        if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                });
+            if import_clicked {
+                self.pdf_import_dialog = Some(dialog);
+                match self.confirm_pdf_import() {
+                    Ok(()) => {
+                        self.pdf_import_dialog = None;
+                    }
+                    Err(err) => {
+                        if let Some(dialog) = self.pdf_import_dialog.as_mut() {
+                            dialog.status = err;
+                        }
+                    }
+                }
+            } else if cancel_clicked || !open {
+                self.pdf_import_dialog = None;
+            } else {
+                self.pdf_import_dialog = Some(dialog);
+            }
+        }
+
         if self.show_page_setup_dialog {
             let mut open = true;
             let u = self.doc.unit_system;
@@ -10548,7 +10640,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.51.0  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.52.0  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10754,7 +10846,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.51.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.52.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10883,7 +10975,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Picture Frames & Non-Destructive Cropping").font(semibold_font(12.5_f32)));
-                                        ui.label("• Drag & drop image files (PNG, JPG, WebP, SVG, HEIC/HEIF, TIFF, BMP, GIF, flattened PSD, PDF page 1, and camera RAW) directly onto the canvas, or double-click a Picture Frame to browse.");
+                                        ui.label("• Drag & drop image files (PNG, JPG, WebP, SVG, HEIC/HEIF, TIFF, BMP, GIF, flattened PSD, PDF page 1, and camera RAW) directly onto the canvas, or double-click a Picture Frame to browse. For a multi-page PDF, use File → Import PDF Pages to choose a page range and render it into a new document or the current page.");
                                         ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");

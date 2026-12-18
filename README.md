@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher Pro 1.51.0**
+# **Oxide Studio Publisher Pro 1.52.0**
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses. Built in Rust using eframe/egui 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.  
 **Design System:** See [docs/DESIGN\_SYSTEM.md](https://www.google.com/search?q=docs/DESIGN_SYSTEM.md) for UI tokens, components, accessibility targets, and HIG/Fluent design rationale.
@@ -12,7 +12,7 @@ A native Windows desktop-publishing (DTP) application for offices, schools, and 
 * [Files & Data](https://www.google.com/search?q=%23files--data)  
 * [Requirements](https://www.google.com/search?q=%23requirements)  
 * [Build, Test, Diagnostics & Release](https://www.google.com/search?q=%23build-test-diagnostics--release)  
-* [Release History (v1.4 – v1.51.0)](https://www.google.com/search?q=%23release-history-v14--v1490)  
+* [Release History (v1.4 – v1.52.0)](https://www.google.com/search?q=%23release-history-v14--v1490)  
 * [Known Limitations & Backlog](https://www.google.com/search?q=%23known-limitations--backlog)
 
 ## **Overview, Donations & License**
@@ -130,7 +130,7 @@ Released under the [Oxide Studio Publisher Donationware License](https://www.goo
 
 ### **5\. Images, Media & Accessibility**
 
-* **Supported Media & Portrait Matting:** Supports PNG, JPEG, WebP, SVG, TIFF, BMP, GIF, plus HEIC via installed Windows codecs. Also imports **flattened PSD**, **PDF page 1 at 300 DPI**, and **camera RAW** via the bundled FlashRaw decoder (DNG, CR2/CR3, NEF/NRW, ARW, RAF, RW2, ORF, PEF, SRW, and more). These three are raster sources: PSD layers, PDF text/objects, and RAW development controls are not editable. Applies EXIF orientation on the image-crate path and includes offline ONNX portrait background removal (models/u2netp.onnx).  
+* **Supported Media & Portrait Matting:** Supports PNG, JPEG, WebP, SVG, TIFF, BMP, GIF, plus HEIC via installed Windows codecs. Also imports **flattened PSD**, **PDF pages**, and **camera RAW** via the bundled FlashRaw decoder (DNG, CR2/CR3, NEF/NRW, ARW, RAF, RW2, ORF, PEF, SRW, and more). Image-picker PDF import renders page 1 at 300 DPI; **File → Import PDF Pages** supports page ranges at 150/300/600 DPI, either as a new document (one page per selected PDF page) or as a single page on the current page. These are raster sources: PSD layers, PDF text/objects, and RAW development controls are not editable. Applies EXIF orientation on the image-crate path and includes offline ONNX portrait background removal (models/u2netp.onnx).  
 * **Compressed, Self-Contained Projects (v1.41):** .oxpub files are compressed ZIP containers storing document JSON and embedded images (one copy per source path), removing the need for a separate Package Project command. Legacy JSON files open normally and migrate on next save.  
 * **Publisher-Style Import, Embedding & Clipboard (v1.36–v1.38):**  
   * **Embed vs. Link Mode:** **View → Assets & Fonts** includes **Embed images in saved project files** (enabled by default). Unchecking it links file-based imports to their original paths on save; linked pictures offer a context-menu **Make Local** command (one undo, source retained). Even in link mode, images from app-data clipboard/processed/imported-DOCX folders are collected into \<stem\>\_assets on save.  
@@ -244,12 +244,13 @@ oxide-diag runs purely in the console without opening a GUI window:
 
 The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip archive and Inno Setup installer on any v\* tag. Code signing runs only when WINDOWS\_CERT\_PFX\_BASE64 and WINDOWS\_CERT\_PASSWORD secrets are configured; otherwise artifacts are unsigned.
 
-## **Release History (v1.4 – v1.51.0)**
+## **Release History (v1.4 – v1.52.0)**
 
 *Core foundations—including background jobs with progress/cancel, PDF options, saddle-stitch booklet layout, shared text layout, page rename/reorder, multi-selection inspector edits, startup autosave recovery, CSV batch export, spread preview, printer diagnostics, and CI/release tooling—remain intact across all releases.*
 
-### **v1.40 – v1.51: Packaging, Usability & Polish**
+### **v1.40 – v1.52: Packaging, Usability & Polish**
 
+* **v1.52.0:** Added multi-page PDF import with page-range selection, DPI choices, new-document pages, and single-page current-page placement.  
 * **v1.51.0:** Added flattened PSD, PDF page 1, and camera RAW import.  
 * **v1.50.0:** Added centimeter measurements (cm) across the workspace unit selector, rulers, grids, snapping, page setup, and sheet imposition.  
 * **v1.49.1:** Upgraded the ZIP dependency to clear audit advisories and fixed oversized test fixtures that OOM'd CI.
@@ -373,7 +374,7 @@ The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip arch
 ### **Images, Assets, History & Media**
 
 * **Import, Embedding & Clipboard:** Default .oxpub saves embed images inside the ZIP; link mode keeps file paths external (pasted raster data still requires a managed file). DPI metadata is honored for PNG, JPEG, and TIFF; PSD, PDF, and camera RAW use 300 DPI; invalid/missing/other formats use 96 DPI. Clipboard paste reads only the first CF\_HDROP image. The Picture Frame tool's explicit insert/replace retains legacy crop/alt behavior (unlike double-click/Choose Image). 32-bit DIB/alpha/decode limits remain; Office/OLE private formats and remote URLs are intentionally unsupported.  
-* **Flattened PSD, PDF & Camera RAW:** PSD import uses the merged composite (RGB/grayscale, 8-bit, optional alpha); layers, masks, and live text are not retained. PDF import renders page 1 only at 300 DPI (no text/vector editing or page chooser yet). Camera RAW uses FlashRaw for common formats; unsupported cameras may fall back to installed Windows codecs. Large files remain limited by the 256 MiB source cap and 100 MP image limits.  
+* **Flattened PSD, PDF & Camera RAW:** PSD import uses the merged composite (RGB/grayscale, 8-bit, optional alpha); layers, masks, and live text are not retained. PDF image-picker import renders page 1 at 300 DPI; multi-page import uses **File → Import PDF Pages** (page range, 150/300/600 DPI, new document or single current-page placement). PDF text/vector editing is not supported, and rendering runs synchronously without a cancel button yet. Camera RAW uses FlashRaw for common formats; unsupported cameras may fall back to installed Windows codecs. Large files remain limited by the 256 MiB source cap and 100 MP image limits.  
 * **Assets & Fonts Diagnostics:** Auto-relink is filename-based and non-recursive (project folder, \<stem\>\_assets, and app-data roots—one level for DOCX), so a unique same-name file could theoretically match the wrong asset; on-open auto-relink creates no undo entry. Font availability uses exact trimmed names (case mismatches flag as missing), and replacement skips table cell formatting.  
 * **History & Libraries:** History exposes up to 40 per-tab session snapshots without action names or persistent named versions (multi-step jumps replay normal undo/redo). Snippets and templates are local-only with no sharing, cloud sync, categories, or thumbnails; snippets store raw local image paths.  
 * **Background Removal & SVG:** Background removal runs asynchronously on CPU and checks cancellation between stages (active inference cannot be interrupted; canceling after output deletes the generated file). Failed runtime init is cached; HEIC/HEIF need Windows codecs, while camera RAW uses the bundled FlashRaw decoder with a WIC fallback; EXIF orientation applies only on the image-crate path (JPEG/TIFF/WebP), not WIC/GDI+. SVG blocks external/relative \<image href\> (data URIs only), upscales small SVGs up to 4×, and loads system fonts for \<text\>.

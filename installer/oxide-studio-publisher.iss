@@ -3,7 +3,7 @@
 ; then run: iscc installer\oxide-studio-publisher.iss
 
 #define MyAppName "Oxide Studio Publisher"
-#define MyAppVersion "1.51.0"
+#define MyAppVersion "1.52.0"
 #define MyAppPublisher "Oxide Studio"
 #define MyAppExeName "oxide-studio-publisher.exe"
 #define MyAppDiagName "oxide-diag.exe"

@@ -1126,6 +1126,22 @@ enum ImageImportTarget {
     Replace(ElementId),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PdfImportDestination {
+    NewDocument,
+    CurrentPage,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PdfImportDialogState {
+    pub path: String,
+    pub page_count: usize,
+    pub page_range: String,
+    pub dpi: f32,
+    pub destination: PdfImportDestination,
+    pub status: String,
+}
+
 /// Current text selection inside the inline text editor, in UTF-8 byte offsets of the edited
 /// story text. Used to apply character styles (v1.6). Only valid while `editing_text_id` is set
 /// and the selection belongs to that element.
@@ -1563,6 +1579,7 @@ pub struct OxidePublisherApp {
     pub(crate) show_page_number_dialog: bool,
     pub(crate) show_page_setup_dialog: bool,
     pub(crate) show_insert_page_dialog: bool,
+    pub(crate) pdf_import_dialog: Option<PdfImportDialogState>,
     pub show_print_setup_dialog: bool,
     pub show_print_layout_options_subdialog: bool,
     pub print_setup_settings: PrintSetupSettings,
@@ -2453,6 +2470,7 @@ impl OxidePublisherApp {
             show_page_number_dialog: false,
             show_page_setup_dialog: false,
             show_insert_page_dialog: false,
+            pdf_import_dialog: None,
             show_print_setup_dialog: false,
             show_print_layout_options_subdialog: false,
             print_setup_settings: default_print_setup,
@@ -7539,6 +7557,231 @@ impl OxidePublisherApp {
         if let Some(path) = open_project_file_dialog() {
             self.open_project_from_path(&path);
         }
+    }
+
+    /// Pick a PDF and open the multi-page import dialog.
+    pub fn import_pdf_pages(&mut self) {
+        if let Some(path) = open_pdf_file_dialog() {
+            self.begin_pdf_import(path);
+        }
+    }
+
+    fn begin_pdf_import(&mut self, path: String) {
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.notify(format!("Could not read PDF: {}", err));
+                return;
+            }
+        };
+        if bytes.len() as u64 > crate::win32_media::MAX_IMAGE_FILE_BYTES {
+            self.notify("PDF is larger than the 256 MiB import limit.");
+            return;
+        }
+        let Some(page_count) = crate::import_formats::pdf_page_count_from_bytes(&bytes) else {
+            self.notify("Could not read this PDF or it is password-protected.");
+            return;
+        };
+        if page_count == 0 {
+            self.notify("The PDF has no pages.");
+            return;
+        }
+        self.pdf_import_dialog = Some(PdfImportDialogState {
+            path,
+            page_count,
+            page_range: "1".to_string(),
+            dpi: 300.0,
+            destination: PdfImportDestination::NewDocument,
+            status: String::new(),
+        });
+    }
+
+    /// Render and apply the pending PDF import. Errors are returned for display in the dialog.
+    pub(crate) fn confirm_pdf_import(&mut self) -> Result<(), String> {
+        let Some(state) = self.pdf_import_dialog.clone() else {
+            return Err("No PDF import is pending.".to_string());
+        };
+        let pages =
+            crate::import_formats::parse_pdf_page_range(&state.page_range, state.page_count)?;
+        if state.destination == PdfImportDestination::CurrentPage && pages.len() != 1 {
+            return Err(
+                "Choose one page for current-page placement, or import multiple pages as a new document."
+                    .to_string(),
+            );
+        }
+        let bytes =
+            std::fs::read(&state.path).map_err(|err| format!("Could not read PDF: {}", err))?;
+        if bytes.len() as u64 > crate::win32_media::MAX_IMAGE_FILE_BYTES {
+            return Err("PDF is larger than the 256 MiB import limit.".to_string());
+        }
+        let rendered = crate::import_formats::render_pdf_pages(&bytes, &pages, state.dpi)
+            .ok_or_else(|| {
+                format!(
+                    "Could not render the selected PDF pages at {:.0} DPI. They may be unsupported, too large, or too many.",
+                    state.dpi
+                )
+            })?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_dir =
+            std::env::temp_dir().join(format!("oxide_pdf_import_{}_{}", std::process::id(), stamp));
+        std::fs::create_dir_all(&temp_dir)
+            .map_err(|err| format!("Could not create PDF import workspace: {}", err))?;
+        let result = (|| -> Result<(), String> {
+            let mut temp_paths = Vec::with_capacity(rendered.len());
+            for (index, page) in rendered.iter().enumerate() {
+                let path = temp_dir.join(format!("page_{:03}.png", index + 1));
+                if !crate::import_formats::save_png_rgba(&path, page.width, page.height, &page.rgba)
+                {
+                    return Err("Could not write a rendered PDF page.".to_string());
+                }
+                temp_paths.push(path);
+            }
+            match state.destination {
+                PdfImportDestination::NewDocument => {
+                    self.import_pdf_pages_as_new_document(&state.path, &rendered, &temp_paths)
+                }
+                PdfImportDestination::CurrentPage => {
+                    self.import_pdf_page_on_current_page(&temp_paths[0], state.dpi)
+                }
+            }
+        })();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        result
+    }
+
+    fn import_pdf_pages_as_new_document(
+        &mut self,
+        source_path: &str,
+        rendered: &[crate::import_formats::PdfPageRaster],
+        temp_paths: &[std::path::PathBuf],
+    ) -> Result<(), String> {
+        let mut managed_paths = Vec::with_capacity(temp_paths.len());
+        let mut created_paths = Vec::new();
+        for temp in temp_paths {
+            match crate::asset_manager::copy_image_into_managed(None, temp) {
+                Ok(copied) => {
+                    if copied.copied {
+                        created_paths.push(copied.stored_path.clone());
+                    }
+                    managed_paths.push(copied.stored_path);
+                }
+                Err(err) => {
+                    for path in created_paths {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        let first = &rendered[0];
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::Custom {
+            width_pt: first.width_pt,
+            height_pt: first.height_pt,
+        });
+        let source_stem = std::path::Path::new(source_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("PDF Import");
+        doc.title = format!("{} (PDF).oxpub", source_stem);
+        doc.pages.clear();
+        let page_dim = doc.format.dimensions_pt();
+
+        for (index, page) in rendered.iter().enumerate() {
+            let page_id = (index + 1) as u64;
+            let mut document_page =
+                DocumentPage::new(page_id, format!("PDF Page {}", page.source_page + 1));
+            let asset_path = &managed_paths[index];
+            let asset_name = asset_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("pdf_page.png")
+                .to_string();
+            let src_w = page.width_pt.max(1.0_f32);
+            let src_h = page.height_pt.max(1.0_f32);
+            let scale = (page_dim.x / src_w).min(page_dim.y / src_h);
+            let frame_w = (src_w * scale).clamp(1.0_f32, page_dim.x);
+            let frame_h = (src_h * scale).clamp(1.0_f32, page_dim.y);
+            let frame_x = (page_dim.x - frame_w) * 0.5_f32;
+            let frame_y = (page_dim.y - frame_h) * 0.5_f32;
+            let elem_id = doc.next_element_id;
+            doc.next_element_id = doc.next_element_id.saturating_add(1);
+            let elem = LayoutElement {
+                id: elem_id,
+                name: format!("PDF Page {}", page.source_page + 1),
+                x: frame_x,
+                y: frame_y,
+                width: frame_w,
+                height: frame_h,
+                rotation_deg: 0.0_f32,
+                opacity: 1.0_f32,
+                locked: false,
+                visible: true,
+                layer_id: doc.active_layer_id,
+                text_wrap: Default::default(),
+                payload: ElementPayload::PictureFrame {
+                    asset_name,
+                    image_path: Some(asset_path.to_string_lossy().to_string()),
+                    effective_dpi: calculate_effective_dpi(
+                        page.width,
+                        page.height,
+                        frame_w,
+                        frame_h,
+                        &ImageCrop::default(),
+                    ),
+                    caption: format!("PDF Page {}", page.source_page + 1),
+                    alt_text: format!("PDF page {}", page.source_page + 1),
+                    decorative: false,
+                    stroke: StrokeStyle {
+                        color: [175, 185, 200, 255],
+                        width: 0.0_f32,
+                        dashed: false,
+                        dotted: false,
+                        dash_pattern: DashPattern::Solid,
+                    },
+                    fill: FillStyle::Solid([255, 255, 255, 255]),
+                    corner_radius: 0.0_f32,
+                    shadow: ShadowEffect::default(),
+                    crop: ImageCrop::default(),
+                    color_mode: ImageColorMode::Original,
+                    flip_h: false,
+                    flip_v: false,
+                    lock_aspect_ratio: true,
+                },
+            };
+            document_page.elements.insert(elem_id, elem);
+            doc.pages.push(document_page);
+        }
+        self.new_document_tab(doc, format!("Imported {} PDF page(s)", rendered.len()));
+        Ok(())
+    }
+
+    fn import_pdf_page_on_current_page(
+        &mut self,
+        temp_path: &std::path::Path,
+        dpi: f32,
+    ) -> Result<(), String> {
+        let sources = [temp_path.to_path_buf()];
+        let Some(mut prepared) = self.prepare_image_imports(&sources) else {
+            return Err("Could not copy the rendered PDF page.".to_string());
+        };
+        if let Some(image) = prepared.images.first_mut() {
+            image.source_dpi = dpi;
+        }
+        let target = self
+            .selected_empty_picture_frame()
+            .map(ImageImportTarget::FillEmpty)
+            .unwrap_or(ImageImportTarget::New);
+        let anchor = self.viewport_center_doc();
+        if !self.finish_single_image_import(&mut prepared, target, anchor) {
+            return Err("Could not place the rendered PDF page.".to_string());
+        }
+        Ok(())
     }
 
     /// Pick a Word document and import it into a new editable tab.

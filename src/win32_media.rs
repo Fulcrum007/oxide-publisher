@@ -1938,6 +1938,43 @@ pub fn open_image_file_dialog() -> Option<String> {
     }
 }
 
+pub fn open_pdf_file_dialog() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut file_buf = vec![0u16; DIALOG_FILE_BUF_LEN];
+        let title = to_wide_nul("Import PDF Pages");
+        let filter: Vec<u16> = "PDF Documents (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = active_window_hwnd();
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_OPEN_FLAGS;
+        let res = unsafe { GetOpenFileNameW(&mut ofn) };
+        if res != 0 {
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
+            let path = String::from_utf16_lossy(&file_buf[..len]);
+            if !path.is_empty() && std::path::Path::new(&path).exists() {
+                return Some(path);
+            }
+        } else {
+            report_commdlg_error();
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 /// Zero-dependency BMP fallback (24/32bpp BI_RGB only). Validates the file header, DIB header
 /// size, pixel offset, full pixel-data extent, and dimension limits before allocating.
 pub fn parse_bmp_bytes(data: &[u8]) -> Option<(usize, usize, Vec<u8>)> {

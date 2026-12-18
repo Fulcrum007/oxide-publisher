@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.52.0] — Multi-page PDF import (2026-12-19)
+
+- Added **File → Import PDF Pages...** with page-range parsing (`1`, `1-5`, `2,4,7-9`,
+  `all`), 150/300/600 DPI choices, and a 200-page source limit.
+- New-document mode renders each selected PDF page as a flattened picture at the chosen
+  DPI on its own page; the document page size follows the first selected page. Current-page mode
+  places one selected page as a picture (or fills a selected empty picture frame).
+- Added aggregate render memory limits and page-range/unit tests. 740 tests pass;
+  fmt/clippy clean. Installer smoke: `oxide-diag 1.52.0`.
+
 ## [1.51.0] — PSD, PDF, and camera RAW import (2026-12-19)
 
 - Added **flattened PSD import** for 8-bit RGB/grayscale PSDs, preserving the merged composite
