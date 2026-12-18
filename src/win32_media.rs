@@ -3242,7 +3242,17 @@ mod tests {
         };
         let rows = h_raw.unsigned_abs() as usize;
         let offset = 54usize;
-        let size = offset + rows * row_bytes;
+        let pixel_bytes = rows
+            .checked_mul(row_bytes)
+            .expect("test BMP dimensions overflow");
+        let size = offset
+            .checked_add(pixel_bytes)
+            .expect("test BMP size overflow");
+        assert!(
+            size <= 64 * 1024 * 1024,
+            "test BMP fixture would allocate {} bytes; use make_bmp_header for oversized headers",
+            size
+        );
         let mut v = vec![0u8; size];
         v[0..2].copy_from_slice(b"BM");
         v[2..6].copy_from_slice(&(size as u32).to_le_bytes());
@@ -3259,6 +3269,31 @@ mod tests {
         v
     }
 
+    /// Header-only BMP fixture for tests that declare absurd dimensions. This intentionally does
+    /// not allocate the declared pixel payload; on a 16 GiB CI runner a full fixture for
+    /// `h == i32::MIN` would request 17,179,869,238 bytes.
+    fn make_bmp_header(w: u32, h_raw: i32, bpp: u16) -> Vec<u8> {
+        let row_bytes = if bpp == 32 {
+            (w as usize) * 4
+        } else {
+            ((w as usize) * 24).div_ceil(32) * 4
+        };
+        let rows = h_raw.unsigned_abs() as usize;
+        let pixel_bytes = rows.saturating_mul(row_bytes);
+        let size = 54usize.saturating_add(pixel_bytes);
+        let mut v = vec![0u8; 54];
+        v[0..2].copy_from_slice(b"BM");
+        v[2..6].copy_from_slice(&(size as u32).to_le_bytes());
+        v[10..14].copy_from_slice(&(54u32).to_le_bytes());
+        v[14..18].copy_from_slice(&40u32.to_le_bytes());
+        v[18..22].copy_from_slice(&(w as i32).to_le_bytes());
+        v[22..26].copy_from_slice(&h_raw.to_le_bytes());
+        v[26..28].copy_from_slice(&1u16.to_le_bytes());
+        v[28..30].copy_from_slice(&bpp.to_le_bytes());
+        v[34..38].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+        v
+    }
+
     fn make_dib(w: u32, h_raw: i32, bpp: u16, comp: u32, pixels: &[u8]) -> Vec<u8> {
         let row_bytes = if bpp == 32 {
             (w as usize) * 4
@@ -3266,16 +3301,44 @@ mod tests {
             ((w as usize) * 24).div_ceil(32) * 4
         };
         let rows = h_raw.unsigned_abs() as usize;
-        let mut v = vec![0u8; 40 + rows * row_bytes];
+        let pixel_bytes = rows
+            .checked_mul(row_bytes)
+            .expect("test DIB dimensions overflow");
+        assert!(
+            pixel_bytes <= 64 * 1024 * 1024,
+            "test DIB fixture would allocate {} bytes; use make_dib_header for oversized headers",
+            pixel_bytes
+        );
+        let mut v = vec![0u8; 40 + pixel_bytes];
         v[0..4].copy_from_slice(&40u32.to_le_bytes());
         v[4..8].copy_from_slice(&(w as i32).to_le_bytes());
         v[8..12].copy_from_slice(&h_raw.to_le_bytes());
         v[12..14].copy_from_slice(&1u16.to_le_bytes());
         v[14..16].copy_from_slice(&bpp.to_le_bytes());
         v[16..20].copy_from_slice(&comp.to_le_bytes());
-        v[34..38].copy_from_slice(&((rows * row_bytes) as u32).to_le_bytes());
-        let n = pixels.len().min(rows * row_bytes);
+        v[34..38].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+        let n = pixels.len().min(pixel_bytes);
         v[40..40 + n].copy_from_slice(&pixels[..n]);
+        v
+    }
+
+    /// Header-only DIB fixture for oversized dimensions; see `make_bmp_header`.
+    fn make_dib_header(w: u32, h_raw: i32, bpp: u16, comp: u32) -> Vec<u8> {
+        let row_bytes = if bpp == 32 {
+            (w as usize) * 4
+        } else {
+            ((w as usize) * 24).div_ceil(32) * 4
+        };
+        let rows = h_raw.unsigned_abs() as usize;
+        let pixel_bytes = rows.saturating_mul(row_bytes);
+        let mut v = vec![0u8; 40];
+        v[0..4].copy_from_slice(&40u32.to_le_bytes());
+        v[4..8].copy_from_slice(&(w as i32).to_le_bytes());
+        v[8..12].copy_from_slice(&h_raw.to_le_bytes());
+        v[12..14].copy_from_slice(&1u16.to_le_bytes());
+        v[14..16].copy_from_slice(&bpp.to_le_bytes());
+        v[16..20].copy_from_slice(&comp.to_le_bytes());
+        v[34..38].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
         v
     }
 
@@ -3298,10 +3361,10 @@ mod tests {
     #[test]
     fn parse_bmp_rejects_malformed_and_oversized_headers() {
         // Huge declared dimensions with only a 54-byte file: must fail without allocating.
-        let huge = make_bmp(100_000, 100_000, 24, &[]);
+        let huge = make_bmp_header(100_000, 100_000, 24);
         assert!(parse_bmp_bytes(&huge).is_none());
 
-        let min_h = make_bmp(2, i32::MIN, 24, &[]);
+        let min_h = make_bmp_header(2, i32::MIN, 24);
         assert!(parse_bmp_bytes(&min_h).is_none());
 
         // Truncated pixel data (header intact, pixel rows cut off).
@@ -3351,10 +3414,10 @@ mod tests {
 
     #[test]
     fn parse_dib_rejects_malformed_and_oversized_headers() {
-        let huge = make_dib(100_000, 100_000, 32, 0, &[]);
+        let huge = make_dib_header(100_000, 100_000, 32, 0);
         assert!(parse_dib_to_rgba(&huge).is_none());
 
-        let min_h = make_dib(2, i32::MIN, 32, 0, &[]);
+        let min_h = make_dib_header(2, i32::MIN, 32, 0);
         assert!(parse_dib_to_rgba(&min_h).is_none());
 
         let mut truncated = make_dib(2, 2, 32, 0, &dib_test_pixels_32());
