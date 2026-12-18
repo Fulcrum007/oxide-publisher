@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher Pro 1.50.0**
+# **Oxide Studio Publisher Pro 1.51.0**
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses. Built in Rust using eframe/egui 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.  
 **Design System:** See [docs/DESIGN\_SYSTEM.md](https://www.google.com/search?q=docs/DESIGN_SYSTEM.md) for UI tokens, components, accessibility targets, and HIG/Fluent design rationale.
@@ -12,7 +12,7 @@ A native Windows desktop-publishing (DTP) application for offices, schools, and 
 * [Files & Data](https://www.google.com/search?q=%23files--data)  
 * [Requirements](https://www.google.com/search?q=%23requirements)  
 * [Build, Test, Diagnostics & Release](https://www.google.com/search?q=%23build-test-diagnostics--release)  
-* [Release History (v1.4 – v1.50.0)](https://www.google.com/search?q=%23release-history-v14--v1490)  
+* [Release History (v1.4 – v1.51.0)](https://www.google.com/search?q=%23release-history-v14--v1490)  
 * [Known Limitations & Backlog](https://www.google.com/search?q=%23known-limitations--backlog)
 
 ## **Overview, Donations & License**
@@ -130,13 +130,13 @@ Released under the [Oxide Studio Publisher Donationware License](https://www.goo
 
 ### **5\. Images, Media & Accessibility**
 
-* **Supported Media & Portrait Matting:** Supports PNG, JPEG, WebP, SVG, TIFF, BMP, GIF, plus HEIC via installed Windows codecs. Applies EXIF orientation on the image-crate path and includes offline ONNX portrait background removal (models/u2netp.onnx).  
+* **Supported Media & Portrait Matting:** Supports PNG, JPEG, WebP, SVG, TIFF, BMP, GIF, plus HEIC via installed Windows codecs. Also imports **flattened PSD**, **PDF page 1 at 300 DPI**, and **camera RAW** via the bundled FlashRaw decoder (DNG, CR2/CR3, NEF/NRW, ARW, RAF, RW2, ORF, PEF, SRW, and more). These three are raster sources: PSD layers, PDF text/objects, and RAW development controls are not editable. Applies EXIF orientation on the image-crate path and includes offline ONNX portrait background removal (models/u2netp.onnx).  
 * **Compressed, Self-Contained Projects (v1.41):** .oxpub files are compressed ZIP containers storing document JSON and embedded images (one copy per source path), removing the need for a separate Package Project command. Legacy JSON files open normally and migrate on next save.  
 * **Publisher-Style Import, Embedding & Clipboard (v1.36–v1.38):**  
   * **Embed vs. Link Mode:** **View → Assets & Fonts** includes **Embed images in saved project files** (enabled by default). Unchecking it links file-based imports to their original paths on save; linked pictures offer a context-menu **Make Local** command (one undo, source retained). Even in link mode, images from app-data clipboard/processed/imported-DOCX folders are collected into \<stem\>\_assets on save.  
   * **Managed Copies:** External images dropped, pasted, or inserted copy by default to \<project-stem\>\_assets beside a saved project (or app-data clipboard\_assets until saved), keeping base names with \_2, \_3 suffixes for collisions.  
   * **Smart Drop & Paste Rules:** Single drops land at the pointer (clamped to page), fill empty editable PictureFrames, replace filled frames (resetting crop and clearing alt/decorative), or create a new frame above other objects. Multi-file drops create offset frames selected together in one undo. Internal picture paste places a new frame at the pointer preserving crop/rotation/effects/alt; external paste creates a new frame or fills a selected empty placeholder. **Copy** copies displayed pixels (with crop/flip/color); **Copy Source** copies the raw source file. Failed copies or rejected files leave no undo snapshot or managed file.  
-  * **DPI-Aware Natural Sizing & Replace (v1.37):** New-frame sizing reads PNG pHYs, JPEG JFIF/EXIF, and TIFF DPI metadata (96-DPI fallback). Changing a picture on a filled frame via double-click or Choose Image resets crop and clears alt/decorative just like drop replacement.  
+  * **DPI-Aware Natural Sizing & Replace (v1.37):** New-frame sizing reads PNG pHYs, JPEG JFIF/EXIF, and TIFF DPI metadata (96-DPI fallback). PSD, PDF, and camera RAW use 300 DPI for natural sizing. Changing a picture on a filled frame via double-click or Choose Image resets crop and clears alt/decorative just like drop replacement.  
 * **Swap Images (v1.35):** Select exactly two filled, editable PictureFrames and click the in-frame swap icon (or **Swap Images** in the context menu) to exchange image source, crop, flips, alt/decorative flags, DPI, caption, and color mode while keeping each frame's geometry, rotation, styling, text wrap, layer, and name (one undo). Missing image links swap too; the swap icon is selection UI only and never exports.  
 * **Explicit Picture Framing Commands (v1.39):** Context menu adds **Fit Frame to Image** (clears crop and adjusts frame height to match full image aspect, keeping width/position), **Fill Frame with Image** (centered proportional crop without changing frame geometry, clamped/reported at extreme aspects), and **Reset Picture** (clears crop and both flips to restore full image extent).  
 * **Picture Accessibility Foundations (v1.12):** Picture Properties includes an **Accessibility** section with **Alt text** and **Decorative image (no alt text required)** (marking decorative disables without erasing alt text). Word DOCX import maps DrawingML wp:docPr/@descr (or @title if blank) without falling back to filenames/captions. Preflight adds a non-blocking **Image Missing Alt Text** advisory for real, non-decorative images with blank alt text. Stored as optional JSON fields (alt\_text, decorative) omitted at defaults.
@@ -244,12 +244,13 @@ oxide-diag runs purely in the console without opening a GUI window:
 
 The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip archive and Inno Setup installer on any v\* tag. Code signing runs only when WINDOWS\_CERT\_PFX\_BASE64 and WINDOWS\_CERT\_PASSWORD secrets are configured; otherwise artifacts are unsigned.
 
-## **Release History (v1.4 – v1.50.0)**
+## **Release History (v1.4 – v1.51.0)**
 
 *Core foundations—including background jobs with progress/cancel, PDF options, saddle-stitch booklet layout, shared text layout, page rename/reorder, multi-selection inspector edits, startup autosave recovery, CSV batch export, spread preview, printer diagnostics, and CI/release tooling—remain intact across all releases.*
 
-### **v1.40 – v1.50: Packaging, Usability & Polish**
+### **v1.40 – v1.51: Packaging, Usability & Polish**
 
+* **v1.51.0:** Added flattened PSD, PDF page 1, and camera RAW import.  
 * **v1.50.0:** Added centimeter measurements (cm) across the workspace unit selector, rulers, grids, snapping, page setup, and sheet imposition.  
 * **v1.49.1:** Upgraded the ZIP dependency to clear audit advisories and fixed oversized test fixtures that OOM'd CI.
 * **v1.49.0:** Added the Donationware License.
@@ -371,10 +372,11 @@ The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip arch
 
 ### **Images, Assets, History & Media**
 
-* **Import, Embedding & Clipboard:** Default .oxpub saves embed images inside the ZIP; link mode keeps file paths external (pasted raster data still requires a managed file). DPI metadata is honored for PNG, JPEG, and TIFF only (invalid/missing/other formats use 96 DPI). Clipboard paste reads only the first CF\_HDROP image. The Picture Frame tool's explicit insert/replace retains legacy crop/alt behavior (unlike double-click/Choose Image). 32-bit DIB/alpha/decode limits remain; Office/OLE private formats and remote URLs are intentionally unsupported.  
+* **Import, Embedding & Clipboard:** Default .oxpub saves embed images inside the ZIP; link mode keeps file paths external (pasted raster data still requires a managed file). DPI metadata is honored for PNG, JPEG, and TIFF; PSD, PDF, and camera RAW use 300 DPI; invalid/missing/other formats use 96 DPI. Clipboard paste reads only the first CF\_HDROP image. The Picture Frame tool's explicit insert/replace retains legacy crop/alt behavior (unlike double-click/Choose Image). 32-bit DIB/alpha/decode limits remain; Office/OLE private formats and remote URLs are intentionally unsupported.  
+* **Flattened PSD, PDF & Camera RAW:** PSD import uses the merged composite (RGB/grayscale, 8-bit, optional alpha); layers, masks, and live text are not retained. PDF import renders page 1 only at 300 DPI (no text/vector editing or page chooser yet). Camera RAW uses FlashRaw for common formats; unsupported cameras may fall back to installed Windows codecs. Large files remain limited by the 256 MiB source cap and 100 MP image limits.  
 * **Assets & Fonts Diagnostics:** Auto-relink is filename-based and non-recursive (project folder, \<stem\>\_assets, and app-data roots—one level for DOCX), so a unique same-name file could theoretically match the wrong asset; on-open auto-relink creates no undo entry. Font availability uses exact trimmed names (case mismatches flag as missing), and replacement skips table cell formatting.  
 * **History & Libraries:** History exposes up to 40 per-tab session snapshots without action names or persistent named versions (multi-step jumps replay normal undo/redo). Snippets and templates are local-only with no sharing, cloud sync, categories, or thumbnails; snippets store raw local image paths.  
-* **Background Removal & SVG:** Background removal runs asynchronously on CPU and checks cancellation between stages (active inference cannot be interrupted; canceling after output deletes the generated file). Failed runtime init is cached; HEIC/HEIF/RAW need Windows codecs; EXIF orientation applies only on the image-crate path (JPEG/TIFF/WebP), not WIC/GDI+. SVG blocks external/relative \<image href\> (data URIs only), upscales small SVGs up to 4×, and loads system fonts for \<text\>.
+* **Background Removal & SVG:** Background removal runs asynchronously on CPU and checks cancellation between stages (active inference cannot be interrupted; canceling after output deletes the generated file). Failed runtime init is cached; HEIC/HEIF need Windows codecs, while camera RAW uses the bundled FlashRaw decoder with a WIC fallback; EXIF orientation applies only on the image-crate path (JPEG/TIFF/WebP), not WIC/GDI+. SVG blocks external/relative \<image href\> (data URIs only), upscales small SVGs up to 4×, and loads system fonts for \<text\>.
 
 ### **Printing, PDF, Preflight, Data Merge, Performance & Distribution**
 

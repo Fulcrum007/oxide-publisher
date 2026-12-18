@@ -9,6 +9,7 @@ pub mod asset_manager;
 pub mod docx_import;
 pub mod find_replace;
 pub mod icons;
+pub mod import_formats;
 pub mod imposition;
 pub mod jobs;
 pub mod library;

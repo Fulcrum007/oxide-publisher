@@ -10418,6 +10418,9 @@ impl OxidePublisherApp {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        if crate::import_formats::is_import_format_extension(&ext) {
+            return true;
+        }
         if matches!(
             ext.as_str(),
             "png"

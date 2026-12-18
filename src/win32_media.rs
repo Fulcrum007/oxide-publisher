@@ -41,9 +41,9 @@ const IDYES: i32 = 6;
 
 /// Hard limits for decoded images. They protect the manual BMP/DIB/SVG/WIC/GDI+ paths from
 /// unbounded allocations triggered by untrusted files or clipboard contents.
-const MAX_IMAGE_EDGE: usize = 16_384;
-const MAX_IMAGE_PIXELS: usize = 100_000_000;
-const MAX_IMAGE_FILE_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_EDGE: usize = 16_384;
+pub(crate) const MAX_IMAGE_PIXELS: usize = 100_000_000;
+pub(crate) const MAX_IMAGE_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_CLIPBOARD_DIB_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SOURCE_METADATA_BYTES: u64 = 4 * 1024 * 1024;
@@ -51,7 +51,7 @@ const MAX_SVG_EDGE: u32 = 4096;
 const MAX_SVG_PIXELS: u64 = 20_000_000;
 
 /// Returns true when the given pixel dimensions are non-zero and within the application limits.
-fn image_dims_within_limits(w: usize, h: usize) -> bool {
+pub(crate) fn image_dims_within_limits(w: usize, h: usize) -> bool {
     w > 0
         && h > 0
         && w <= MAX_IMAGE_EDGE
@@ -1894,11 +1894,19 @@ pub fn open_image_file_dialog() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         let mut file_buf = vec![0u16; DIALOG_FILE_BUF_LEN];
-        let title = to_wide_nul("Select Image (WebP, SVG, HEIC, PNG, JPG, BMP)");
+        let title = to_wide_nul("Select Image (PSD, PDF, Camera RAW, PNG, JPG, ...)");
         // Double-null terminated filter string.
-        let filter: Vec<u16> = "All Supported Images (*.png;*.jpg;*.jpeg;*.webp;*.svg;*.heic;*.heif;*.bmp;*.tif;*.tiff;*.gif;*.ico)\0*.png;*.jpg;*.jpeg;*.webp;*.svg;*.heic;*.heif;*.bmp;*.tif;*.tiff;*.gif;*.ico\0WebP Images (*.webp)\0*.webp\0SVG Vector Graphics (*.svg)\0*.svg\0HEIC/HEIF Photos (*.heic;*.heif)\0*.heic;*.heif\0PNG & JPEG (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0TIFF Images (*.tif;*.tiff)\0*.tif;*.tiff\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+        let raw_pattern = crate::import_formats::raw_filter_pattern();
+        let all_pattern = format!(
+            "*.png;*.jpg;*.jpeg;*.webp;*.svg;*.heic;*.heif;*.bmp;*.tif;*.tiff;*.gif;*.ico;*.pdf;*.psd;{}",
+            raw_pattern
+        );
+        let filter_text = format!(
+            "All Supported Images ({all})\0{all}\0PDF Documents (*.pdf)\0*.pdf\0Photoshop Images (*.psd)\0*.psd\0Camera RAW ({raw})\0{raw}\0WebP Images (*.webp)\0*.webp\0SVG Vector Graphics (*.svg)\0*.svg\0HEIC/HEIF Photos (*.heic;*.heif)\0*.heic;*.heif\0PNG & JPEG (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0TIFF Images (*.tif;*.tiff)\0*.tif;*.tiff\0All Files (*.*)\0*.*\0\0",
+            all = all_pattern,
+            raw = raw_pattern,
+        );
+        let filter: Vec<u16> = filter_text.encode_utf16().collect();
 
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -2583,6 +2591,15 @@ pub fn probe_image_dimensions(path: &str) -> Option<(usize, usize)> {
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
+    if crate::import_formats::is_psd_path(p) {
+        return crate::import_formats::probe_psd_dimensions(p);
+    }
+    if crate::import_formats::is_pdf_path(p) {
+        return crate::import_formats::probe_pdf_dimensions(p);
+    }
+    if crate::import_formats::is_raw_path(p) {
+        return crate::import_formats::probe_raw_dimensions(p);
+    }
     if ext != "svg" {
         if let Ok(reader) = image::ImageReader::open(p) {
             if let Ok(reader) = reader.with_guessed_format() {
@@ -2613,6 +2630,13 @@ pub fn probe_image_dimensions(path: &str) -> Option<(usize, usize)> {
 /// means no usable metadata and callers should use the 96-DPI fallback. Only the first 4 MiB of
 /// the source is scanned, which covers normal metadata while bounding import work.
 pub(crate) fn source_image_dpi(path: &str) -> Option<f32> {
+    let p = std::path::Path::new(path);
+    if crate::import_formats::is_pdf_path(p) {
+        return Some(crate::import_formats::PDF_IMPORT_DPI);
+    }
+    if crate::import_formats::is_psd_path(p) || crate::import_formats::is_raw_path(p) {
+        return Some(crate::import_formats::OTHER_IMPORT_DPI);
+    }
     use std::io::Read as _;
     let mut file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
@@ -2883,13 +2907,33 @@ pub fn load_image_bytes(path: &str) -> Option<(usize, usize, Vec<u8>)> {
         }
     }
 
-    // 2. Raster decoding via the `image` crate (WebP, PNG, JPEG, TIFF, BMP, GIF), with EXIF
+    // 2. Flattened PSD, PDF, and bundled camera RAW import.
+    if crate::import_formats::is_pdf_path(p) {
+        return crate::import_formats::load_pdf_rgba(file_bytes)
+            .filter(|res| image_dims_within_limits(res.0, res.1));
+    }
+    if crate::import_formats::is_psd_path(p) {
+        if let Some(res) = crate::import_formats::load_psd_rgba(&file_bytes) {
+            if image_dims_within_limits(res.0, res.1) {
+                return Some(res);
+            }
+        }
+    }
+    if crate::import_formats::is_raw_path(p) {
+        if let Some(res) = crate::import_formats::load_raw_rgba(&file_bytes) {
+            if image_dims_within_limits(res.0, res.1) {
+                return Some(res);
+            }
+        }
+    }
+
+    // 3. Raster decoding via the `image` crate (WebP, PNG, JPEG, TIFF, BMP, GIF), with EXIF
     //    orientation and allocation/dimension limits.
     if let Some(res) = decode_image_with_orientation(&file_bytes) {
         return Some(res);
     }
 
-    // 3. Native Windows WIC decoding (HEIC, HEIF, RAW, and installed system codecs).
+    // 4. Native Windows WIC decoding (HEIC, HEIF, RAW, and installed system codecs).
     #[cfg(target_os = "windows")]
     {
         if let Some(res) = decode_windows_wic(path) {
@@ -2899,7 +2943,7 @@ pub fn load_image_bytes(path: &str) -> Option<(usize, usize, Vec<u8>)> {
         }
     }
 
-    // 4. Windows GDI+ fallback (JPEG, PNG, BMP, GIF, TIFF, ICO, ...).
+    // 5. Windows GDI+ fallback (JPEG, PNG, BMP, GIF, TIFF, ICO, ...).
     #[cfg(target_os = "windows")]
     {
         if let Some(res) = decode_windows_gdiplus(path) {
@@ -2909,7 +2953,7 @@ pub fn load_image_bytes(path: &str) -> Option<(usize, usize, Vec<u8>)> {
         }
     }
 
-    // 5. Direct zero-dependency BMP fallback (validated 24/32bpp BI_RGB only).
+    // 6. Direct zero-dependency BMP fallback (validated 24/32bpp BI_RGB only).
     if let Some(res) = parse_bmp_bytes(&file_bytes) {
         if image_dims_within_limits(res.0, res.1) {
             return Some(res);

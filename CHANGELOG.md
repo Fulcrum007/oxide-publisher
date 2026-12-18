@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.51.0] — PSD, PDF, and camera RAW import (2026-12-19)
+
+- Added **flattened PSD import** for 8-bit RGB/grayscale PSDs, preserving the merged composite
+  and transparency. PSD layers, masks, and live text are not retained; CMYK and 16-bit PSDs are
+  rejected (PSB is not supported).
+- Added **PDF page import**: page 1 is rendered at 300 DPI as a flattened raster (with standard
+  fonts/embedded fonts). PDF text/vector editing and page selection are not included.
+- Added **camera RAW import** via the bundled FlashRaw decoder (DNG, CR2/CR3, NEF/NRW, ARW,
+  RAF, RW2, ORF, PEF, SRW, and more), with WIC fallback where available. Added explicit
+  memory/dimension limits and 300 DPI natural sizing.
+- Updated the image picker, drag-and-drop support, Help text, README, and format limits.
+- 738 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.51.0`.
+
 ## [1.50.0] — Centimeter measurements (2026-12-18)
 
 - Added **centimeters (cm)** to the workspace `UnitSystem` alongside inches, millimeters, and points.
