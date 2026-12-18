@@ -578,6 +578,7 @@ impl OxidePublisherApp {
             let (step_pt, major_mult) = match self.doc.unit_system {
                 UnitSystem::Inches => (18.0_f32, 4), // 0.25 in minor, 1.0 in major (72 pt)
                 UnitSystem::Millimeters => (5.0_f32 * POINTS_PER_MM, 2), // 5 mm minor, 10 mm major (~28.35 pt)
+                UnitSystem::Centimeters => (0.5_f32 * POINTS_PER_CM, 2), // 5 mm minor, 1 cm major
                 UnitSystem::Points => (18.0_f32, 4),
             };
 
@@ -7717,6 +7718,7 @@ impl OxidePublisherApp {
             let unit_label = match self.doc.unit_system {
                 UnitSystem::Inches => "in",
                 UnitSystem::Millimeters => "mm",
+                UnitSystem::Centimeters => "cm",
                 UnitSystem::Points => "pt",
             };
             painter.text(
@@ -7733,7 +7735,8 @@ impl OxidePublisherApp {
                     if corner_rect.contains(pos) {
                         self.doc.unit_system = match self.doc.unit_system {
                             UnitSystem::Inches => UnitSystem::Millimeters,
-                            UnitSystem::Millimeters => UnitSystem::Points,
+                            UnitSystem::Millimeters => UnitSystem::Centimeters,
+                            UnitSystem::Centimeters => UnitSystem::Points,
                             UnitSystem::Points => UnitSystem::Inches,
                         };
                         self.notify(format!(
@@ -7785,6 +7788,25 @@ impl OxidePublisherApp {
                         1
                     };
                     (step, subs, POINTS_PER_MM)
+                }
+                UnitSystem::Centimeters => {
+                    let step = if self.viewport.zoom >= 0.6 {
+                        POINTS_PER_CM
+                    } else if self.viewport.zoom >= 0.3 {
+                        2.0 * POINTS_PER_CM
+                    } else {
+                        5.0 * POINTS_PER_CM
+                    };
+                    let subs = if self.viewport.zoom >= 1.4 {
+                        10
+                    } else if self.viewport.zoom >= 0.7 {
+                        5
+                    } else if self.viewport.zoom >= 0.35 {
+                        2
+                    } else {
+                        1
+                    };
+                    (step, subs, POINTS_PER_CM)
                 }
                 UnitSystem::Points => {
                     let step = if self.viewport.zoom >= 1.4 {
@@ -9735,6 +9757,7 @@ fn alignment_grid_step_pt(unit: crate::units::UnitSystem) -> f32 {
     match unit {
         crate::units::UnitSystem::Inches => 18.0_f32,
         crate::units::UnitSystem::Millimeters => 5.0_f32 * POINTS_PER_MM,
+        crate::units::UnitSystem::Centimeters => 0.5_f32 * POINTS_PER_CM,
         crate::units::UnitSystem::Points => 18.0_f32,
     }
 }

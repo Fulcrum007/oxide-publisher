@@ -3021,6 +3021,7 @@ impl OxidePublisherApp {
                         let dim_spd = match u {
                             UnitSystem::Inches => 0.05_f32,
                             UnitSystem::Millimeters => 1.0_f32,
+                            UnitSystem::Centimeters => 0.1_f32,
                             UnitSystem::Points => 1.0_f32,
                         };
                         ui.label(ui_kit::text_label("X:"));
@@ -3558,7 +3559,7 @@ impl OxidePublisherApp {
                     ui_kit::toolbar_separator(ui);
                     ui.label(ui_kit::text_muted(&pal, self.doc.format.label()));
                     ui_kit::toolbar_separator(ui);
-                    ui.label(ui_kit::text_muted(&pal, format!("Bleed: {:.3} in", self.doc.margins.bleed / POINTS_PER_INCH)));
+                    ui.label(ui_kit::text_muted(&pal, format!("Bleed: {}", self.doc.unit_system.format(self.doc.margins.bleed))));
                     ui_kit::toolbar_separator(ui);
                     if ui_kit::toolbar_button(ui, &pal, icons::PAGE_SETUP, "Page Setup", "Open Page Setup (dimensions & margins)", false).clicked() {
                         self.show_page_setup_dialog = true;
@@ -4044,6 +4045,7 @@ impl OxidePublisherApp {
                                         let dim_spd = match u {
                                             UnitSystem::Inches => 0.05_f32,
                                             UnitSystem::Millimeters => 1.0_f32,
+                                            UnitSystem::Centimeters => 0.1_f32,
                                             UnitSystem::Points => 1.0_f32,
                                         };
                                         let _ = ui_kit::section(ui, &pal, icons::OBJECTS, "Transform & Rotation", true, |ui| {
@@ -5394,6 +5396,7 @@ impl OxidePublisherApp {
                                     let spd = match u {
                                         UnitSystem::Inches => 0.05_f32,
                                         UnitSystem::Millimeters => 1.0_f32,
+                                        UnitSystem::Centimeters => 0.1_f32,
                                         UnitSystem::Points => 1.0_f32,
                                     };
 
@@ -6523,6 +6526,11 @@ impl OxidePublisherApp {
                             &mut self.doc.unit_system,
                             UnitSystem::Millimeters,
                             "mm",
+                        );
+                        ui.selectable_value(
+                            &mut self.doc.unit_system,
+                            UnitSystem::Centimeters,
+                            "cm",
                         );
                         ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Points, "pt");
 
@@ -7859,6 +7867,7 @@ impl OxidePublisherApp {
                             let lo_spd = match u {
                                 UnitSystem::Inches => 0.05_f32,
                                 UnitSystem::Millimeters => 0.5_f32,
+                                UnitSystem::Centimeters => 0.05_f32,
                                 UnitSystem::Points => 1.0_f32,
                             };
                             egui::Grid::new("lo_all_sheets_grid").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
@@ -8056,6 +8065,7 @@ impl OxidePublisherApp {
             let spd = match u {
                 UnitSystem::Inches => 0.05_f32,
                 UnitSystem::Millimeters => 1.0_f32,
+                UnitSystem::Centimeters => 0.1_f32,
                 UnitSystem::Points => 1.0_f32,
             };
 
@@ -8073,6 +8083,7 @@ impl OxidePublisherApp {
                     ui.label(ui_kit::text_label("Measurement Units:"));
                     ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Inches, "in");
                     ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Millimeters, "mm");
+                    ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Centimeters, "cm");
                     ui.selectable_value(&mut self.doc.unit_system, UnitSystem::Points, "pt");
                 });
                 ui.separator();
@@ -8362,6 +8373,7 @@ impl OxidePublisherApp {
                     let gut_spd = match self.doc.unit_system {
                         UnitSystem::Inches => 0.05_f32,
                         UnitSystem::Millimeters => 0.5_f32,
+                        UnitSystem::Centimeters => 0.05_f32,
                         UnitSystem::Points => 1.0_f32,
                     };
                     let gut_suf = format!(" {}", self.doc.unit_system.label());
@@ -8388,6 +8400,7 @@ impl OxidePublisherApp {
                     let gut_spd = match self.doc.unit_system {
                         UnitSystem::Inches => 0.05_f32,
                         UnitSystem::Millimeters => 0.5_f32,
+                        UnitSystem::Centimeters => 0.05_f32,
                         UnitSystem::Points => 1.0_f32,
                     };
                     let gut_suf = format!(" {}", self.doc.unit_system.label());
@@ -8603,7 +8616,12 @@ impl OxidePublisherApp {
                     let prev_unit = self.sheet_imposition_cfg.unit;
                     ui.horizontal(|ui| {
                         ui.label("Units:");
-                        for u in [SheetUnit::Points, SheetUnit::Inches, SheetUnit::Millimeters] {
+                        for u in [
+                            SheetUnit::Inches,
+                            SheetUnit::Millimeters,
+                            SheetUnit::Centimeters,
+                            SheetUnit::Points,
+                        ] {
                             if ui
                                 .selectable_label(self.sheet_imposition_cfg.unit == u, u.label())
                                 .clicked()
@@ -10530,7 +10548,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.49.1  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.50.0  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10736,7 +10754,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.49.1\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.50.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10825,7 +10843,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Page Setup & Units").font(semibold_font(12.5_f32)));
                                         ui.label("• Open Page -> Page Setup & Margins to pick standard presets (Letter, A4, A3, Tabloid, US Calling Card, Vehicle Decal, 3.5×3.5, 4×6, 5×7) or enter custom Width/Height.");
-                                        ui.label("• Click 'Swap W↔H' to flip orientation, or click the top-left ruler corner to cycle between Inches (in), Millimeters (mm), and Points (pt).");
+                                        ui.label("• Click 'Swap W↔H' to flip orientation, or click the top-left ruler corner to cycle between Inches (in), Millimeters (mm), Centimeters (cm), and Points (pt).");
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Multi-Page Management").font(semibold_font(12.5_f32)));

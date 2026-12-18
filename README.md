@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher Pro 1.49.1**
+# **Oxide Studio Publisher Pro 1.50.0**
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses. Built in Rust using eframe/egui 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.  
 **Design System:** See [docs/DESIGN\_SYSTEM.md](https://www.google.com/search?q=docs/DESIGN_SYSTEM.md) for UI tokens, components, accessibility targets, and HIG/Fluent design rationale.
@@ -12,7 +12,7 @@ A native Windows desktop-publishing (DTP) application for offices, schools, and 
 * [Files & Data](https://www.google.com/search?q=%23files--data)  
 * [Requirements](https://www.google.com/search?q=%23requirements)  
 * [Build, Test, Diagnostics & Release](https://www.google.com/search?q=%23build-test-diagnostics--release)  
-* [Release History (v1.4 – v1.49.1)](https://www.google.com/search?q=%23release-history-v14--v1490)  
+* [Release History (v1.4 – v1.50.0)](https://www.google.com/search?q=%23release-history-v14--v1490)  
 * [Known Limitations & Backlog](https://www.google.com/search?q=%23known-limitations--backlog)
 
 ## **Overview, Donations & License**
@@ -57,6 +57,7 @@ Released under the [Oxide Studio Publisher Donationware License](https://www.goo
 ### **1\. Canvas, Layout & Workspace**
 
 * **Drawing & Framing Tools:** Vector shapes, lines, arrows, dimension lines, connectors, picture frames, multi-column text frames, tables, and rich fills, strokes, and shadows.  
+* **Measurement Units:** Switch between inches (in), millimeters (mm), centimeters (cm), and points (pt) from the status bar, Page Setup, or the ruler-corner button; sheet imposition has its own unit selector.  
 * **Precision Guides & Workspace:** Dual rulers, draggable guides, column/row guides, baseline grid, zoom/pan, magnetic snapping, master pages, multi-page documents, page thumbnails (rename and drag-to-reorder), 4 layout layers, alignment/distribution, grouping, rotation, picture cropping/flipping, and a multi-tab workspace.  
 * **Strict Marquee Selection:** Drag-selecting only picks objects fully enclosed inside the marquee box. Groups are selected only when all editable members are enclosed.  
 * **Overlapping Objects & Group Selection:**  
@@ -243,12 +244,13 @@ oxide-diag runs purely in the console without opening a GUI window:
 
 The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip archive and Inno Setup installer on any v\* tag. Code signing runs only when WINDOWS\_CERT\_PFX\_BASE64 and WINDOWS\_CERT\_PASSWORD secrets are configured; otherwise artifacts are unsigned.
 
-## **Release History (v1.4 – v1.49.1)**
+## **Release History (v1.4 – v1.50.0)**
 
 *Core foundations—including background jobs with progress/cancel, PDF options, saddle-stitch booklet layout, shared text layout, page rename/reorder, multi-selection inspector edits, startup autosave recovery, CSV batch export, spread preview, printer diagnostics, and CI/release tooling—remain intact across all releases.*
 
-### **v1.40 – v1.49: Packaging, Usability & Polish**
+### **v1.40 – v1.50: Packaging, Usability & Polish**
 
+* **v1.50.0:** Added centimeter measurements (cm) across the workspace unit selector, rulers, grids, snapping, page setup, and sheet imposition.  
 * **v1.49.1:** Upgraded the ZIP dependency to clear audit advisories and fixed oversized test fixtures that OOM'd CI.
 * **v1.49.0:** Added the Donationware License.
 * **v1.48.0:** Added stepwise Bring Forward / Send Backward ordering; image drops now target any picture frame under the pointer even if unselected or covered by another object.  

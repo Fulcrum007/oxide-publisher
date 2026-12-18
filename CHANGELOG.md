@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.50.0] — Centimeter measurements (2026-12-18)
+
+- Added **centimeters (cm)** to the workspace `UnitSystem` alongside inches, millimeters, and points.
+  Rulers, cursor/status readouts, page setup, numeric field steps, grid/snap intervals, bleed readout,
+  Help text, and the ruler-corner unit cycle now support cm.
+- Added cm to the Batch / ID Sheet Imposition unit selector and its point conversions.
+- Added conversion/format and document-serialization tests. 732 tests pass; fmt/clippy clean.
+
 ## [1.49.1] — Dependency audit and CI hardening (2026-12-18)
 
 - Upgraded the ZIP dependency from 2.6.1 to 9.10.0 to clear the RustSec advisories

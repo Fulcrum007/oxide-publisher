@@ -1264,6 +1264,7 @@ pub enum SheetUnit {
     Points,
     Inches,
     Millimeters,
+    Centimeters,
 }
 
 impl SheetUnit {
@@ -1272,6 +1273,7 @@ impl SheetUnit {
             Self::Points => "pt",
             Self::Inches => "in",
             Self::Millimeters => "mm",
+            Self::Centimeters => "cm",
         }
     }
 
@@ -1280,6 +1282,7 @@ impl SheetUnit {
             Self::Points => val,
             Self::Inches => val * 72.0_f64,
             Self::Millimeters => val * (72.0_f64 / 25.4_f64),
+            Self::Centimeters => val * (72.0_f64 / 2.54_f64),
         }
     }
 
@@ -1288,6 +1291,7 @@ impl SheetUnit {
             Self::Points => pt,
             Self::Inches => pt / 72.0_f64,
             Self::Millimeters => pt * (25.4_f64 / 72.0_f64),
+            Self::Centimeters => pt * (2.54_f64 / 72.0_f64),
         }
     }
 }
@@ -9331,6 +9335,7 @@ impl OxidePublisherApp {
             SheetUnit::Points => UnitSystem::Points,
             SheetUnit::Inches => UnitSystem::Inches,
             SheetUnit::Millimeters => UnitSystem::Millimeters,
+            SheetUnit::Centimeters => UnitSystem::Centimeters,
         };
         sheet_doc.margins = PageMargins {
             top: margin_pt,
