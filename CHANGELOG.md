@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.49.1] — Dependency audit and CI hardening (2026-12-18)
+
+- Upgraded the ZIP dependency from 2.6.1 to 9.10.0 to clear the RustSec advisories
+  (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545, -0548); adapted ZIP entry-name handling to the
+  new `ZipResult<Cow<str>>` API.
+- Fixed oversized BMP/DIB test fixtures that could request 17,179,869,238 bytes (the
+  `i32::MIN` height case) and OOM a 16 GiB CI runner. Oversized headers now use header-only
+  fixtures with a 64 MiB allocation guard.
+- Granted `checks: write` to the CI workflow so `rustsec/audit-check` can publish its check result.
+- 730 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.49.1`.
+
 ## [1.49.0] — Donationware License (2026-12-17)
 
 - Added the **Oxide Studio Publisher Donationware License 1.0** (`LICENSE`): free to use,
