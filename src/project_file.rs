@@ -246,7 +246,10 @@ pub fn decode_project_bytes(
             let mut entry = archive
                 .by_index(index)
                 .map_err(|err| format!("Could not read project archive entry: {}", err))?;
-            let Some(name) = entry.name().strip_prefix(ASSET_PREFIX).map(str::to_string) else {
+            let entry_name = entry
+                .name()
+                .map_err(|err| format!("Could not read project archive entry name: {}", err))?;
+            let Some(name) = entry_name.strip_prefix(ASSET_PREFIX).map(str::to_string) else {
                 continue;
             };
             if !valid_asset_name(&name) {
@@ -407,10 +410,12 @@ mod tests {
         let mut archive = ZipArchive::new(Cursor::new(&reencoded)).unwrap();
         let asset_entries = (0..archive.len())
             .filter_map(|index| {
-                archive
-                    .by_index(index)
-                    .ok()
-                    .map(|entry| entry.name().to_string())
+                archive.by_index(index).ok().map(|entry| {
+                    entry
+                        .name()
+                        .map(|name| name.to_string())
+                        .unwrap_or_default()
+                })
             })
             .filter(|name| name.starts_with(ASSET_PREFIX))
             .count();

@@ -649,7 +649,10 @@ fn read_zip_part(
     let index = match archive.index_for_name(name) {
         Some(index) => Some(index),
         None => {
-            let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+            let names: Vec<String> = archive
+                .file_names()
+                .filter_map(|name| name.ok().map(|name| name.into_owned()))
+                .collect();
             names
                 .iter()
                 .position(|candidate| candidate == name)
