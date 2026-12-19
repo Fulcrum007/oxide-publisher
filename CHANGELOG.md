@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.53.2] — Lean About dialog and changelog split (2026-12-19)
+
+- Reduced the About dialog to identity, license, a one-sentence offline guarantee, and an
+  Updates section. Removed the feature-grid marketing block; features remain in Help and README.
+- Simplified the startup update checkbox label; the GitHub/network explanation now lives in the
+  Updates section and update confirmation flow.
+- Moved the long release history out of README; the top-level pitch now links to this CHANGELOG.
+- 744 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.53.2`.
+
 ## [1.53.1] — Trust and privacy positioning (2026-12-19)
 
 - Reworked the README top section with a concise pitch, download/issue/license links, and

@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher Pro 1.53.1**
+# **Oxide Studio Publisher Pro 1.53.2**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -6,7 +6,7 @@ Create flyers, brochures, newsletters, certificates, cards, labels, tickets, dec
 
 **Offline by default, not by assumption:** no telemetry and no cloud sync. The only network access is an update check you manually trigger or explicitly opt into in About. Startup checks are off by default and run at most once every 24 hours.
 
-[Download the latest release](https://github.com/Fulcrum007/oxide-publisher/releases) · [Report an issue](https://github.com/Fulcrum007/oxide-publisher/issues) · [Read the license](LICENSE)
+[Download the latest release](https://github.com/Fulcrum007/oxide-publisher/releases) · [Report an issue](https://github.com/Fulcrum007/oxide-publisher/issues) · [Read the license](LICENSE) · [Full changelog](CHANGELOG.md)
 
 **Design System:** See [docs/DESIGN\_SYSTEM.md](docs/DESIGN_SYSTEM.md) for UI tokens, components, accessibility targets, and HIG/Fluent design rationale.  
 
@@ -19,7 +19,7 @@ Create flyers, brochures, newsletters, certificates, cards, labels, tickets, dec
 * [Files & Data](#files--data)  
 * [Requirements](#requirements)  
 * [Build, Test, Diagnostics & Release](#build-test-diagnostics--release)  
-* [Release History (v1.4 – v1.53.1)](#release-history-v14--v1531)  
+* [Full Changelog](CHANGELOG.md)  
 * [Known Limitations & Backlog](#known-limitations--backlog)
 
 ## **Overview, Network & Privacy, Donations & License**
@@ -259,82 +259,6 @@ oxide-diag runs purely in the console without opening a GUI window:
 ```
 
 The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip archive and Inno Setup installer on any v\* tag. Code signing runs only when WINDOWS\_CERT\_PFX\_BASE64 and WINDOWS\_CERT\_PASSWORD secrets are configured; otherwise artifacts are unsigned.
-
-## **Release History (v1.4 – v1.53.1)**
-
-*Core foundations—including background jobs with progress/cancel, PDF options, saddle-stitch booklet layout, shared text layout, page rename/reorder, multi-selection inspector edits, startup autosave recovery, CSV batch export, spread preview, printer diagnostics, and CI/release tooling—remain intact across all releases.*
-
-### **v1.40 – v1.53: Packaging, Usability & Polish**
-
-* **v1.53.1:** Rewrote the README pitch and Network & Privacy section; added explicit unsigned-release acknowledgment before update installation; clarified that update checks are the only network feature.  
-* **v1.53.0:** Added opt-in automatic update checks, GitHub installer download with SHA-256 verification, and Install and Restart.  
-* **v1.52.1:** Synchronized README, About dialog, and Help Center with the new PSD/PDF/camera RAW and multi-page PDF import features.  
-* **v1.52.0:** Added multi-page PDF import with page-range selection, DPI choices, new-document pages, and single-page current-page placement.  
-* **v1.51.0:** Added flattened PSD, PDF page 1, and camera RAW import.  
-* **v1.50.0:** Added centimeter measurements (cm) across the workspace unit selector, rulers, grids, snapping, page setup, and sheet imposition.  
-* **v1.49.1:** Upgraded the ZIP dependency to clear audit advisories and fixed oversized test fixtures that OOM'd CI.
-* **v1.49.0:** Added the Donationware License.
-* **v1.48.0:** Added stepwise Bring Forward / Send Backward ordering; image drops now target any picture frame under the pointer even if unselected or covered by another object.  
-* **v1.47.1:** Fixed text wrapping and clipping in the About dialog and Help shortcut reference.  
-* **v1.47.0:** Remembered last window position, size, and maximized state.  
-* **v1.46.0:** Added the 4-step first-run welcome tour and visible canvas drag-and-drop overlay.  
-* **v1.45.0:** Added optional BDO, GCash, and PayPal donation QR codes under Support Development.  
-* **v1.44.0:** Registered per-user .oxpub file association, command-line/double-click project opening, larger icon mark, and Above Normal Windows process priority.  
-* **v1.43.0:** Added new application icon for the executable, window, and installer.  
-* **v1.42.5 – v1.42.7:** Updated positioning for office/SME publishing (1.42.5), removed obsolete suite wording (1.42.6), and removed repeated unsupported-feature disclaimers (1.42.7).  
-* **v1.42.1 – v1.42.4:** Left-aligned/widened Help contents pane (1.42.1), made top-level menus scrollable at high UI scales (1.42.2), refined borderless-at-rest menu bar and toned down contextual document title (1.42.3), raised compact UI type scale at 100%, and added a 150% UI scale option (1.42.4).  
-* **v1.42:** Enabled ClearType subpixel rendering for Windows page previews and thumbnails (keeping grayscale AA for print/PDF rasters and epaint UI chrome) and modern Linux system UI font fallback.  
-* **v1.41:** Switched .oxpub to a compressed ZIP container embedding images by default (optional link mode \+ legacy JSON compatibility); removed the redundant Package Project command.  
-* **v1.40:** Rewrote About/Help in task-oriented language, removed starter-template launchers and the inert print-dialog printer card, pinned the print dialog export/close footer, and added proportional font scaling when resizing Artistic Text frames.
-
-### **v1.35 – v1.39: Image Workflow Upgrades**
-
-* **v1.39:** Added **Fit Frame to Image**, **Fill Frame with Image**, and **Reset Picture** commands.  
-* **v1.38:** Added copy-vs-link import preference (Assets & Fonts), **Make Local** for linked pictures, automatic collection of app-data clipboard/processed/DOCX images into \<stem\>\_assets on save, and linked/local status in the picture context menu.  
-* **v1.37:** Added PNG/JPEG/TIFF DPI metadata reading for natural new-frame size (96-DPI fallback); unified Change Picture crop-reset/alt-clear rules with drop-on-filled.  
-* **v1.36:** Expanded Publisher-style image handling: pointer-aware drop placement, drop-to-fill/replace rules, default managed asset copies, multi-file offset drops, displayed-pixel Copy, Copy Source, and pointer-anchored internal/external paste.  
-* **v1.35:** Added **Swap Images** via in-frame swap icon or context menu for two selected filled PictureFrames.
-
-### **v1.26 – v1.34: WYSIWYG Inline Text Editing**
-
-* **v1.34.1:** Fixed rotated single-frame resize drift by computing geometry from drag-start rect.  
-* **v1.34:** Extended the WYSIWYG scroll viewport to right-side horizontal overflow for wide left-aligned lines (including artistic/no-wrap and FitHeight).  
-* **v1.33:** Added internal vertical overflow scroll viewport for standalone single-column WYSIWYG frames.  
-* **v1.32:** Added literal tab-character WYSIWYG support (Tab inserts \\t without leaving editor).  
-* **v1.31:** Extended threaded WYSIWYG to per-frame multi-column chains (1–6 columns, including mixed chains), chain-wide navigation/selection, and anchor switching.  
-* **v1.30:** Extended WYSIWYG to single-column threaded stories with caret-following anchor and canvas pan compensation.  
-* **v1.29:** Added standalone multi-column WYSIWYG editing with column-aware selection/navigation and focus retry/guard fixes.  
-* **v1.28:** Extended WYSIWYG to auto-size (FitHeight/FitBoth) and artistic/no-wrap frames when lines fit.  
-* **v1.27:** Broadened WYSIWYG to empty frames, Top/Center/Bottom vertical alignment, justified lines, and auto-shrink-to-fit.  
-* **v1.26:** Introduced WYSIWYG inline editing via committed rich underlay and custom egui galley for standalone single-column top-aligned fixed frames.
-
-### **v1.14 – v1.25: Styles, Sections, Tables, Tagged PDF & Facing Pages**
-
-* **v1.25:** Added session-only **Facing Pages** view on the main canvas with click-to-activate and Fit Spread.  
-* **v1.24:** Added **Next style** on paragraph styles and **Insert → Next-Style Paragraph (new frame)**.  
-* **v1.23:** Upgraded experimental Tagged PDF with semantic heading roles (/H1–/H6, /Title, /Subtitle) and /Table → /TR → /TH//TD structure.  
-* **v1.22:** Added native paragraph spacing before/after (space\_before\_pt/space\_after\_pt) on text styles.  
-* **v1.21:** Added opt-in content-driven table row auto-fit (auto\_row\_heights).  
-* **v1.20:** Added page-numbering sections with section-aware {\#page}/{\#p}/{\#serial} tokens and page-mutation coherence.  
-* **v1.19:** Added persisted table header\_rows and document-wide **Auto-Paginate Tables**.  
-* **v1.18:** Added explicit cross-page text threading and **Continue Story on Next Page**.  
-* **v1.17:** Added the **Character Style Manager** with tri-state overrides and usage tracking.  
-* **v1.16:** Added opt-in experimental **Tagged PDF** export for the vector path.  
-* **v1.15:** Added based-on paragraph style inheritance with per-field override masks and cycle-safe base changes.  
-* **v1.14:** Added the **Style Manager** for paragraph styles and rich-run previews in the inline text editor.
-
-### **v1.4 – v1.13: Core Engine, Typography, Word Import & Diagnostics**
-
-* **v1.13:** Added row-level table pagination for Word import (tblHeader repeats) and manual **Split Table Across Pages**.  
-* **v1.12:** Added image accessibility foundations (Alt text, Decorative flag, Word DrawingML alt import, preflight advisory).  
-* **v1.11:** Added Assets & Fonts diagnostics (missing image auto-relink/Locate, font replacement), vector-PDF table cell wrapping, and the Undo/Redo History window.  
-* **v1.10:** Added first-line/hanging indents, Reveal Formatting, Heading Navigation, Document Statistics, Formatting Marks (¶), and DOCX mapping for indents, anchored wraps, and PAGE/NUMPAGES fields.  
-* **v1.9:** Added Affinity-inspired layout controls: Artistic text, frame auto-size, Alt-click overlap cycling, group-member selection, Interaction & Snapping manager, object text wrap, and editable Word DOCX import with report.  
-* **v1.8.0:** Added Publisher-style direct text editing (click-to-caret, border handles, double-click word select, immediate typing on draw).  
-* **v1.6.1:** Made threaded editing follow the caret across linked frames with chain-wide overset checks.  
-* **v1.6 ("Typography & Tables"):** Added rich-text engine, threaded frames, linked paragraph styles, character styles/runs, offline English hyphenation, Windows spellcheck, and table upgrades (TSV/CSV paste, multi-cell formatting, merge/split, auto-fit).  
-* **v1.5 ("Productivity"):** Added Find & Replace, named Text Styles, Select All by type, table CSV import, and local Snippets & Custom Templates.  
-* **v1.4.2 / v1.4.1 / v1.4 ("Clarity"):** Added multi-selection resizing (1.4.2), fixed thin line/arrow/dimension-line creation and selection (1.4.1), and introduced the Phosphor/light-dark design system, contextual toolbar, and unified dialogs/menus (1.4).
 
 ## **Known Limitations & Backlog**
 

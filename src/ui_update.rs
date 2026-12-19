@@ -10651,7 +10651,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.53.1  •  Local desktop application  •  Offline-first; update checks optional"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.53.2  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10679,28 +10679,28 @@ impl OxidePublisherApp {
                                     }
                                     ui.end_row();
 
-                                    ui.label(egui::RichText::new("Availability:").size(11.5_f32).color(pal.text_muted));
-                                    ui.label(egui::RichText::new("Offline-first  •  Update checks optional  •  No telemetry  •  Files stay on your PC").size(11.0_f32));
-                                    ui.end_row();
                                 });
                             });
 
                         ui.add_space(10.0_f32);
 
                         // Introduction & Overview
-                        ui.label(egui::RichText::new("Introduction & Overview").font(semibold_font(13.5_f32)).color(pal.accent));
+                        ui.label(egui::RichText::new("About & Privacy").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
-                        ui.label("Oxide Studio Publisher is a desktop publishing workspace for creating polished, print-ready documents — from flyers and brochures to newsletters, cards, labels, and multi-page publications. Build pages visually with precise control over text, images, tables, shapes, guides, layers, and print output.");
-                        ui.add_space(4.0_f32);
-                        ui.label("Created by Dan Borja for offices, schools, barangays, and small publishers, it keeps the tools you use every day close at hand while running entirely on your PC. No account or cloud service is required, and no internet connection is needed unless you opt into update checks.");
-                        ui.label("Oxide Studio Publisher is free to use. Optional donations through Support Development help keep it independent.");
+                        ui.label("A free desktop publishing workspace for print-ready flyers, brochures, newsletters, cards, labels, and multi-page publications.");
+                        ui.label("Offline by default: no network request is made on first launch or during normal editing. Update checks are the only network feature, and startup checks are off until you enable them.");
                         ui.label("Released under the Oxide Studio Publisher Donationware License: free for personal and commercial use; donations optional; resale prohibited.");
+                        ui.label("Optional donations through Support Development help keep it independent.");
+
+                        ui.add_space(8.0_f32);
+                        ui.label(egui::RichText::new("Updates").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
                         if ui
                             .checkbox(
                                 &mut self.studio_settings.check_updates_on_startup,
-                                "Check for updates on startup (contacts GitHub)",
+                                "Check for updates on startup",
                             )
+                            .on_hover_text("Off by default. Checks at most once every 24 hours.")
                             .changed()
                         {
                             self.studio_settings.save();
@@ -10710,72 +10710,8 @@ impl OxidePublisherApp {
                             self.check_for_updates();
                         }
                         ui.label(ui_kit::text_caption(
-                            "Update checks use GitHub Releases. Release installers are currently unsigned; automatic installation verifies the published SHA-256 digest and requires explicit acknowledgment before running the installer.",
+                            "Update checks contact GitHub Releases. Installers are currently unsigned; automatic installation verifies the published SHA-256 digest and requires explicit acknowledgment before running the installer.",
                         ));
-
-                        ui.add_space(10.0_f32);
-
-                        // Capabilities
-                        ui.label(egui::RichText::new("Built for Everyday Publishing").font(semibold_font(13.5_f32)).color(pal.accent));
-                        ui.add_space(4.0_f32);
-                        let specs = [
-                            (
-                                "Page Layout",
-                                "Multi-page documents, master pages, guides, snapping, layers, linked text frames, and tables",
-                            ),
-                            (
-                                "Type & Design",
-                                "Paragraph and character styles, artistic text, vector shapes, gradients, outlines, and shadows",
-                            ),
-                            (
-                                "Images",
-                                "PNG/JPEG/WebP/SVG/HEIC/TIFF/BMP/GIF, flattened PSD, camera RAW, and PDF pages; multi-page PDF import; compressed embedded assets, fill/fit, cropping, color modes, and alt text",
-                            ),
-                            (
-                                "Print & Share",
-                                "One-page, N-up and booklet printing, PDF export, preflight checks, and shareable single-file projects",
-                            ),
-                            (
-                                "Updates",
-                                "Optional startup check, manual Check for Updates, SHA-256-verified GitHub installer download, and Install and Restart",
-                            ),
-                        ];
-                        for (index, (label, description)) in specs.iter().enumerate() {
-                            let row_fill = if index % 2 == 0 {
-                                pal.deck_bg
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            };
-                            egui::Frame::none()
-                                .fill(row_fill)
-                                .inner_margin(egui::Margin::symmetric(6.0_f32, 4.0_f32))
-                                .show(ui, |ui| {
-                                    ui.horizontal_top(|ui| {
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(112.0_f32, 0.0_f32),
-                                            egui::Layout::top_down(egui::Align::Min),
-                                            |ui| {
-                                                ui.set_min_width(112.0_f32);
-                                                ui.label(
-                                                    egui::RichText::new(*label)
-                                                        .font(semibold_font(11.0_f32)),
-                                                );
-                                            },
-                                        );
-                                        let description_width =
-                                            ui.available_width().max(80.0_f32);
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(description_width, 0.0_f32),
-                                            egui::Layout::top_down(egui::Align::Min),
-                                            |ui| {
-                                                ui.add(
-                                                    egui::Label::new(*description).wrap(true),
-                                                );
-                                            },
-                                        );
-                                    });
-                                });
-                        }
 
                         });
 
@@ -11028,7 +10964,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.53.1\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.53.2\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11088,6 +11024,7 @@ impl OxidePublisherApp {
                                         ui.label("• PDF export uses RGB colors and standard base fonts; fonts are not embedded.");
                                         ui.label("• Tagged PDF is intended for single-page vector exports.");
                                         ui.label("• Oxide Studio Publisher is free to use. Optional donations via BDO, GCash, or PayPal are available from Support Development in the About or Help window.");
+                                        ui.label("• Network & Privacy: no account, cloud sync, or telemetry. Normal editing is offline; the only network feature is update checking, which contacts GitHub only when you use Check for Updates or enable the opt-in startup check.");
                                         ui.label("• Updates: use Help → Check for Updates... or the button in About. Startup checking is off by default; enable it in About to check at most once every 24 hours. The app downloads the GitHub installer, verifies its SHA-256 digest, then Install and Restart (after explicit unsigned-release acknowledgment) closes the app, runs the installer silently, and reopens the new version. Save or close unsaved documents before installing.");
                                         ui.label("• License: Oxide Studio Publisher Donationware License — free for personal and commercial use, optional donations, no resale. The full text is in LICENSE beside the installed app.");
                                         ui.label("• First launch shows a four-step welcome tour. Replay it from Help → Welcome Tour; drag-and-drop works for images, DOCX files, and .oxpub projects.");
