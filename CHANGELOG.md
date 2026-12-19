@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] — Code-signing readiness
+
+- Release workflow now signs and verifies the final Inno Setup installer in addition to
+  `oxide-studio-publisher.exe` and `oxide-diag.exe` when signing secrets are configured.
+- Added stricter signing-secret validation and temporary PFX cleanup in the release workflow.
+- Added `docs/CODE_SIGNING.md` with certificate options, GitHub Actions secret setup,
+  cloud-HSM guidance, verification steps, and SmartScreen expectations.
+- Added PFX/P12 ignore patterns. Public releases remain unsigned until a certificate is configured.
+
 ## [1.53.2] — Lean About dialog and changelog split (2026-12-19)
 
 - Reduced the About dialog to identity, license, a one-sentence offline guarantee, and an

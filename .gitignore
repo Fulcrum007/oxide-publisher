@@ -2,6 +2,8 @@
 /dist/
 *.pdb
 *.zip
+*.pfx
+*.p12
 
 # Runtime/user artifacts that must not be committed
 /Untitled_Document.pdf

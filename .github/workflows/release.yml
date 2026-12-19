@@ -34,21 +34,55 @@ jobs:
         if: ${{ env.SIGNING_CERT != '' }}
         shell: pwsh
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PASS)) {
+            throw 'WINDOWS_CERT_PASSWORD is required when WINDOWS_CERT_PFX_BASE64 is set.'
+          }
           $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT))
-          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
-          if (-not $signtool) { throw 'signtool.exe not found' }
-          & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:SIGNING_PASS /tr http://timestamp.digicert.com /td SHA256 target\release\oxide-studio-publisher.exe
-          if ($LASTEXITCODE -ne 0) { throw 'signing main exe failed' }
-          & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:SIGNING_PASS /tr http://timestamp.digicert.com /td SHA256 target\release\oxide-diag.exe
-          if ($LASTEXITCODE -ne 0) { throw 'signing diag exe failed' }
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT))
+            $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+            if (-not $signtool) { throw 'signtool.exe not found' }
+            foreach ($file in @('target\release\oxide-studio-publisher.exe', 'target\release\oxide-diag.exe')) {
+              & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:SIGNING_PASS /tr http://timestamp.digicert.com /td SHA256 $file
+              if ($LASTEXITCODE -ne 0) { throw "signing $file failed" }
+              & $signtool.FullName verify /pa /v $file
+              if ($LASTEXITCODE -ne 0) { throw "signature verification failed for $file" }
+            }
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+          }
 
       - name: Package zip and installer
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
           ./scripts/build-release.ps1 -SkipChecks -Installer
+
+      - name: Sign installer (optional; requires signing secrets)
+        if: ${{ env.SIGNING_CERT != '' }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PASS)) {
+            throw 'WINDOWS_CERT_PASSWORD is required when WINDOWS_CERT_PFX_BASE64 is set.'
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT))
+            $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+            if (-not $signtool) { throw 'signtool.exe not found' }
+            $installers = @(Get-ChildItem 'dist' -Filter 'oxide-studio-publisher-*-setup.exe' -File -ErrorAction SilentlyContinue)
+            if ($installers.Count -eq 0) { throw 'No installer found to sign.' }
+            foreach ($installer in $installers) {
+              & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:SIGNING_PASS /tr http://timestamp.digicert.com /td SHA256 $installer.FullName
+              if ($LASTEXITCODE -ne 0) { throw "signing $($installer.Name) failed" }
+              & $signtool.FullName verify /pa /v $installer.FullName
+              if ($LASTEXITCODE -ne 0) { throw "signature verification failed for $($installer.Name)" }
+            }
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+          }
 
       - name: Upload release assets
         if: startsWith(github.ref, 'refs/tags/')

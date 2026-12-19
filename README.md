@@ -33,7 +33,7 @@ Oxide Studio Publisher is designed for everyday desktop publishing in offices, s
 * **No account, no cloud service, no telemetry, and no background sync.** Documents, images, fonts, and settings stay on your PC.
 * **Update checks are the only network feature.** They contact `api.github.com` for the public `Fulcrum007/oxide-publisher` release metadata, then `github.com` for a verified installer when you choose to download one.
 * **Update checks are opt-in or manual.** Startup checking is off by default, is enabled in About, and is cached for 24 hours. The Help menu and About dialog can check manually at any time.
-* **Installer downloads are SHA-256 verified.** Release installers are currently unsigned; the update dialog requires an explicit acknowledgment before running one.
+* **Installer downloads are SHA-256 verified.** Release installers are currently unsigned; the update dialog requires an explicit acknowledgment before running one. The release workflow is ready to sign both the executables and setup installer once certificate secrets are configured; see [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md).
 
 ### **Support Development**
 
@@ -258,7 +258,7 @@ oxide-diag runs purely in the console without opening a GUI window:
 .\scripts\print-matrix.ps1                         # generates test PDFs + diagnostics for manual checks
 ```
 
-The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip archive and Inno Setup installer on any v\* tag. Code signing runs only when WINDOWS\_CERT\_PFX\_BASE64 and WINDOWS\_CERT\_PASSWORD secrets are configured; otherwise artifacts are unsigned.
+The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip archive and Inno Setup installer on any v\* tag. Code signing runs only when WINDOWS\_CERT\_PFX\_BASE64 and WINDOWS\_CERT\_PASSWORD secrets are configured; when configured it signs and verifies both executables and the setup installer. Otherwise artifacts are unsigned. See [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) for certificate options and secret setup.
 
 ## **Known Limitations & Backlog**
 
