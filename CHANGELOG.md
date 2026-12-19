@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.52.1] — Documentation sync (2026-12-19)
+
+- Updated the About dialog and Help Center to describe flattened PSD, PDF page 1, camera RAW,
+  and multi-page PDF import, including page ranges, DPI choices, destinations, and their
+  flattened/uneditable limits.
+- Kept README, in-app Help, About capabilities, and CHANGELOG aligned with the new import features.
+- 740 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.52.1`.
+
 ## [1.52.0] — Multi-page PDF import (2026-12-19)
 
 - Added **File → Import PDF Pages...** with page-range parsing (`1`, `1-5`, `2,4,7-9`,

@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher Pro 1.52.0**
+# **Oxide Studio Publisher Pro 1.52.1**
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses. Built in Rust using eframe/egui 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.  
 **Design System:** See [docs/DESIGN\_SYSTEM.md](https://www.google.com/search?q=docs/DESIGN_SYSTEM.md) for UI tokens, components, accessibility targets, and HIG/Fluent design rationale.
@@ -12,7 +12,7 @@ A native Windows desktop-publishing (DTP) application for offices, schools, and 
 * [Files & Data](https://www.google.com/search?q=%23files--data)  
 * [Requirements](https://www.google.com/search?q=%23requirements)  
 * [Build, Test, Diagnostics & Release](https://www.google.com/search?q=%23build-test-diagnostics--release)  
-* [Release History (v1.4 – v1.52.0)](https://www.google.com/search?q=%23release-history-v14--v1490)  
+* [Release History (v1.4 – v1.52.1)](https://www.google.com/search?q=%23release-history-v14--v1490)  
 * [Known Limitations & Backlog](https://www.google.com/search?q=%23known-limitations--backlog)
 
 ## **Overview, Donations & License**
@@ -244,12 +244,13 @@ oxide-diag runs purely in the console without opening a GUI window:
 
 The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip archive and Inno Setup installer on any v\* tag. Code signing runs only when WINDOWS\_CERT\_PFX\_BASE64 and WINDOWS\_CERT\_PASSWORD secrets are configured; otherwise artifacts are unsigned.
 
-## **Release History (v1.4 – v1.52.0)**
+## **Release History (v1.4 – v1.52.1)**
 
 *Core foundations—including background jobs with progress/cancel, PDF options, saddle-stitch booklet layout, shared text layout, page rename/reorder, multi-selection inspector edits, startup autosave recovery, CSV batch export, spread preview, printer diagnostics, and CI/release tooling—remain intact across all releases.*
 
 ### **v1.40 – v1.52: Packaging, Usability & Polish**
 
+* **v1.52.1:** Synchronized README, About dialog, and Help Center with the new PSD/PDF/camera RAW and multi-page PDF import features.  
 * **v1.52.0:** Added multi-page PDF import with page-range selection, DPI choices, new-document pages, and single-page current-page placement.  
 * **v1.51.0:** Added flattened PSD, PDF page 1, and camera RAW import.  
 * **v1.50.0:** Added centimeter measurements (cm) across the workspace unit selector, rulers, grids, snapping, page setup, and sheet imposition.  
