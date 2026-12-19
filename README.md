@@ -1,8 +1,10 @@
-# **Oxide Studio Publisher Pro 1.53.2**
+# **Oxide Studio Publisher Pro 1.54.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
 Create flyers, brochures, newsletters, certificates, cards, labels, tickets, decals, and short print runs on one PC. Save each project as a single `.oxpub` file with embedded images. No account or cloud upload is required.
+
+The source code is open source under the **Apache License 2.0**. Donations remain optional.
 
 **Offline by default, not by assumption:** no telemetry and no cloud sync. The only network access is an update check you manually trigger or explicitly opt into in About. Startup checks are off by default and run at most once every 24 hours.
 
@@ -13,6 +15,8 @@ Create flyers, brochures, newsletters, certificates, cards, labels, tickets, dec
 ## **Contents**
 
 * [Overview, Network & Privacy, Donations & License](#overview-network--privacy-donations--license)  
+* [Code signing policy](#code-signing-policy)  
+* [Privacy policy](docs/PRIVACY.md)  
 * [Getting Started & Workspace Basics](#getting-started--workspace-basics)  
 * [Features](#features)  
 * [Print & PDF Behavior](#print--pdf-behavior)  
@@ -34,19 +38,30 @@ Oxide Studio Publisher is designed for everyday desktop publishing in offices, s
 * **Update checks are the only network feature.** They contact `api.github.com` for the public `Fulcrum007/oxide-publisher` release metadata, then `github.com` for a verified installer when you choose to download one.
 * **Update checks are opt-in or manual.** Startup checking is off by default, is enabled in About, and is cached for 24 hours. The Help menu and About dialog can check manually at any time.
 * **Installer downloads are SHA-256 verified.** Release installers are currently unsigned; the update dialog requires an explicit acknowledgment before running one. The release workflow is ready to sign both the executables and setup installer once certificate secrets are configured; see [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md).
+* **Privacy:** See [docs/PRIVACY.md](docs/PRIVACY.md) for the full policy.
 
 ### **Support Development**
 
-Oxide Studio Publisher is free to use. If it saves you time, you can send optional donations via **BDO**, **GCash**, or **PayPal** through **Support Development** in the **About** or **Help** window. Donations do not unlock extra features—the entire app is available without them.
+Oxide Studio Publisher remains donationware: free and open source, with optional donations. If it saves you time, you can send donations via **BDO**, **GCash**, or **PayPal** through **Support Development** in the **About** or **Help** window. Donations do not unlock extra features—the entire app is available without them.
 
 ### **License**
 
-Released under the [Oxide Studio Publisher Donationware License](LICENSE):
+Released under the [Apache License 2.0](LICENSE):
 
-* Free to use, including for commercial work.  
-* Donations are completely optional.  
-* The software itself may not be sold.  
-* All copies must retain the license notice.
+* Free to use, modify, and redistribute, including for commercial work.
+* Resale and redistribution are permitted under the Apache License 2.0.
+* Donations remain completely optional; they do not unlock features.
+* Keep the copyright, NOTICE, and license notices with redistributed copies.
+
+### **Code signing policy**
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+SignPath Foundation signing is being applied for; until it is configured, release artifacts remain unsigned.
+
+* Authors, committers, and reviewers: Dan Borja ([@Fulcrum007](https://github.com/Fulcrum007))
+* Approvers: Dan Borja ([@Fulcrum007](https://github.com/Fulcrum007))
+* Privacy policy: [docs/PRIVACY.md](docs/PRIVACY.md)
 
 ## **Getting Started & Workspace Basics**
 

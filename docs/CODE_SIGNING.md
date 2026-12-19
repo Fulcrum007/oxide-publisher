@@ -4,6 +4,9 @@ Oxide Studio Publisher releases can be signed with an Authenticode certificate. 
 workflow is already wired for signing; public releases stay unsigned until the two repository
 secrets below are configured.
 
+The project is licensed under Apache-2.0. Its SignPath Foundation code-signing policy is in the
+README; SignPath Foundation signing is being applied for.
+
 ## What gets signed
 
 When signing is configured, the `Release` workflow signs and verifies:

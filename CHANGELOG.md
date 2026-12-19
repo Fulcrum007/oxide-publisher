@@ -1,13 +1,21 @@
 # Changelog
 
-## [Unreleased] — Code-signing readiness
+## [1.54.0] — Apache-2.0 relicensing and SignPath readiness (2026-12-19)
 
-- Release workflow now signs and verifies the final Inno Setup installer in addition to
-  `oxide-studio-publisher.exe` and `oxide-diag.exe` when signing secrets are configured.
-- Added stricter signing-secret validation and temporary PFX cleanup in the release workflow.
-- Added `docs/CODE_SIGNING.md` with certificate options, GitHub Actions secret setup,
-  cloud-HSM guidance, verification steps, and SmartScreen expectations.
-- Added PFX/P12 ignore patterns. Public releases remain unsigned until a certificate is configured.
+- Relicensed Oxide Studio Publisher from the custom Donationware License to the
+  **Apache License 2.0**. Donations remain optional; the no-resale restriction and commercial
+  redistribution restriction were removed.
+- Added `NOTICE` and updated the package to include `NOTICE`, privacy policy, code-signing, and
+  design documentation.
+- Added the README **Code signing policy** and `docs/PRIVACY.md`; documented SignPath Foundation
+  application status and the local-only data/network behavior.
+- Release workflow signs and verifies the final Inno Setup installer in addition to
+  `oxide-studio-publisher.exe` and `oxide-diag.exe` when signing secrets are configured, with
+  stricter signing-secret validation and temporary PFX cleanup.
+- Added PFX/P12 ignore patterns. Public releases remain unsigned until SignPath approval or a
+  certificate is configured.
+- Updated About and Help license wording. 744 tests pass; fmt/clippy clean. Installer smoke:
+  `oxide-diag 1.54.0`.
 
 ## [1.53.2] — Lean About dialog and changelog split (2026-12-19)
 

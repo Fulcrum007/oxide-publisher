@@ -43,6 +43,10 @@ $files = @(
     'README.md',
     'CHANGELOG.md',
     'LICENSE',
+    'NOTICE',
+    'docs\CODE_SIGNING.md',
+    'docs\DESIGN_SYSTEM.md',
+    'docs\PRIVACY.md',
     'docs\PRINT_TEST_MATRIX.md'
 )
 foreach ($f in $files) {
