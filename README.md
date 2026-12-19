@@ -1,25 +1,39 @@
-# **Oxide Studio Publisher Pro 1.53.0**
+# **Oxide Studio Publisher Pro 1.53.1**
 
-A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses. Built in Rust using eframe/egui 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.  
-**Design System:** See [docs/DESIGN\_SYSTEM.md](https://www.google.com/search?q=docs/DESIGN_SYSTEM.md) for UI tokens, components, accessibility targets, and HIG/Fluent design rationale.
+**Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
+
+Create flyers, brochures, newsletters, certificates, cards, labels, tickets, decals, and short print runs on one PC. Save each project as a single `.oxpub` file with embedded images. No account or cloud upload is required.
+
+**Offline by default, not by assumption:** no telemetry and no cloud sync. The only network access is an update check you manually trigger or explicitly opt into in About. Startup checks are off by default and run at most once every 24 hours.
+
+[Download the latest release](https://github.com/Fulcrum007/oxide-publisher/releases) · [Report an issue](https://github.com/Fulcrum007/oxide-publisher/issues) · [Read the license](LICENSE)
+
+**Design System:** See [docs/DESIGN\_SYSTEM.md](docs/DESIGN_SYSTEM.md) for UI tokens, components, accessibility targets, and HIG/Fluent design rationale.  
 
 ## **Contents**
 
-* [Overview, Donations & License](https://www.google.com/search?q=%23overview-donations--license)  
-* [Getting Started & Workspace Basics](https://www.google.com/search?q=%23getting-started--workspace-basics)  
-* [Features](https://www.google.com/search?q=%23features)  
-* [Print & PDF Behavior](https://www.google.com/search?q=%23print--pdf-behavior)  
-* [Files & Data](https://www.google.com/search?q=%23files--data)  
-* [Requirements](https://www.google.com/search?q=%23requirements)  
-* [Build, Test, Diagnostics & Release](https://www.google.com/search?q=%23build-test-diagnostics--release)  
-* [Release History (v1.4 – v1.53.0)](https://www.google.com/search?q=%23release-history-v14--v1490)  
-* [Known Limitations & Backlog](https://www.google.com/search?q=%23known-limitations--backlog)
+* [Overview, Network & Privacy, Donations & License](#overview-network--privacy-donations--license)  
+* [Getting Started & Workspace Basics](#getting-started--workspace-basics)  
+* [Features](#features)  
+* [Print & PDF Behavior](#print--pdf-behavior)  
+* [Files & Data](#files--data)  
+* [Requirements](#requirements)  
+* [Build, Test, Diagnostics & Release](#build-test-diagnostics--release)  
+* [Release History (v1.4 – v1.53.1)](#release-history-v14--v1531)  
+* [Known Limitations & Backlog](#known-limitations--backlog)
 
-## **Overview, Donations & License**
+## **Overview, Network & Privacy, Donations & License**
 
 ### **Who This Is For**
 
-Oxide Studio Publisher is designed for everyday desktop publishing in offices, schools, barangays, MSMEs, and small publishers—including flyers, brochures, newsletters, certificates, cards, labels, tickets, decals, and short print runs. It works completely offline and saves projects as a single shareable file.
+Oxide Studio Publisher is designed for everyday desktop publishing in offices, schools, barangays, MSMEs, and small publishers—including flyers, brochures, newsletters, certificates, cards, labels, tickets, decals, and short print runs. It is offline-first and saves projects as a single shareable file.
+
+### **Network & Privacy**
+
+* **No account, no cloud service, no telemetry, and no background sync.** Documents, images, fonts, and settings stay on your PC.
+* **Update checks are the only network feature.** They contact `api.github.com` for the public `Fulcrum007/oxide-publisher` release metadata, then `github.com` for a verified installer when you choose to download one.
+* **Update checks are opt-in or manual.** Startup checking is off by default, is enabled in About, and is cached for 24 hours. The Help menu and About dialog can check manually at any time.
+* **Installer downloads are SHA-256 verified.** Release installers are currently unsigned; the update dialog requires an explicit acknowledgment before running one.
 
 ### **Support Development**
 
@@ -27,7 +41,7 @@ Oxide Studio Publisher is free to use. If it saves you time, you can send option
 
 ### **License**
 
-Released under the [Oxide Studio Publisher Donationware License](https://www.google.com/search?q=LICENSE):
+Released under the [Oxide Studio Publisher Donationware License](LICENSE):
 
 * Free to use, including for commercial work.  
 * Donations are completely optional.  
@@ -156,7 +170,7 @@ Released under the [Oxide Studio Publisher Donationware License](https://www.goo
 * **Undo/Redo History Window (**View → History…**, v1.11):** Shows up to 40 session undo/redo states for the active tab with page/object summaries. Clicking a state jumps via the standard undo/redo path to keep view state, preflight, and selection consistent.  
 * **Snippets & Custom Templates (v1.5, File/Insert → Templates & Snippets…):** Save selections as reusable snippets (preserving relative positions and groups with fresh IDs on insert) or save full documents as named templates (accessible under **File → New from Custom Template**). Stored locally in app data.  
 * **Data Merge & Batch Export:** Uses {\#column} tokens with CSV preview and **Data Merge & Batch Export** to generate one PDF per row.  
-* **Automatic Updates (v1.53.0):** **Help → Check for Updates...** (or the button in About) checks public GitHub Releases, compares versions, shows release notes and installer size, downloads the installer over HTTPS, verifies its SHA-256 digest, and can **Install and Restart**. Startup checks are opt-in in About and cached for 24 hours; the app remains offline unless checking. Release installers are currently unsigned.  
+* **Automatic Updates (v1.53.0):** **Help → Check for Updates...** (or the button in About) checks public GitHub Releases, compares versions, shows release notes and installer size, downloads the installer over HTTPS, verifies its SHA-256 digest, and can **Install and Restart**. Startup checks are opt-in in About and cached for 24 hours; the app remains offline unless checking. Release installers are currently unsigned, so Install and Restart requires explicit acknowledgment.  
 * **On-Demand Preflight:** Checks overset text, missing/low-DPI images, missing alt text, hairlines, bleed, and master content per page after token expansion.  
 * **Background Jobs & Crash Recovery:** Asynchronous progress/cancel dialog for PDF export, print spooling, background removal, and CSV batch export. Multi-tab autosave triggers a mandatory **Recover Unsaved Work?** (Recover/Discard) prompt on startup.  
 * **Diagnostics & CLI:** Built-in Print Diagnostics, crash-log/app-data shortcuts, and the standalone console utility oxide-diag (print-diagnostics, print-sample, export-pdf, spellcheck, spellcheck-project).
@@ -246,12 +260,13 @@ oxide-diag runs purely in the console without opening a GUI window:
 
 The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip archive and Inno Setup installer on any v\* tag. Code signing runs only when WINDOWS\_CERT\_PFX\_BASE64 and WINDOWS\_CERT\_PASSWORD secrets are configured; otherwise artifacts are unsigned.
 
-## **Release History (v1.4 – v1.53.0)**
+## **Release History (v1.4 – v1.53.1)**
 
 *Core foundations—including background jobs with progress/cancel, PDF options, saddle-stitch booklet layout, shared text layout, page rename/reorder, multi-selection inspector edits, startup autosave recovery, CSV batch export, spread preview, printer diagnostics, and CI/release tooling—remain intact across all releases.*
 
 ### **v1.40 – v1.53: Packaging, Usability & Polish**
 
+* **v1.53.1:** Rewrote the README pitch and Network & Privacy section; added explicit unsigned-release acknowledgment before update installation; clarified that update checks are the only network feature.  
 * **v1.53.0:** Added opt-in automatic update checks, GitHub installer download with SHA-256 verification, and Install and Restart.  
 * **v1.52.1:** Synchronized README, About dialog, and Help Center with the new PSD/PDF/camera RAW and multi-page PDF import features.  
 * **v1.52.0:** Added multi-page PDF import with page-range selection, DPI choices, new-document pages, and single-page current-page placement.  

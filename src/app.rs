@@ -1586,6 +1586,7 @@ pub struct OxidePublisherApp {
     pub(crate) update_latest: Option<updater::ReleaseInfo>,
     pub(crate) update_error: Option<String>,
     pub(crate) update_downloaded: Option<String>,
+    pub(crate) update_install_ack: bool,
     pub(crate) update_check_silent: bool,
     pub(crate) update_check_rx:
         Option<std::sync::mpsc::Receiver<Result<updater::ReleaseInfo, String>>>,
@@ -2488,6 +2489,7 @@ impl OxidePublisherApp {
             update_latest: None,
             update_error: None,
             update_downloaded: None,
+            update_install_ack: false,
             update_check_silent: false,
             update_check_rx: None,
             update_download_rx: None,
@@ -3201,6 +3203,7 @@ impl OxidePublisherApp {
             self.update_error = None;
             self.update_latest = None;
             self.update_downloaded = None;
+            self.update_install_ack = false;
         } else {
             self.update_error = None;
         }
@@ -3236,6 +3239,7 @@ impl OxidePublisherApp {
                                     release.version
                                 ));
                             }
+                            self.update_install_ack = false;
                             self.update_latest = Some(release);
                             self.update_error = None;
                         }
@@ -3310,6 +3314,7 @@ impl OxidePublisherApp {
         }
         self.update_error = None;
         self.update_downloading = true;
+        self.update_install_ack = false;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(crate::updater::download_installer(&release));
@@ -3318,6 +3323,13 @@ impl OxidePublisherApp {
     }
 
     pub fn install_update_and_restart(&mut self) {
+        if !self.update_install_ack {
+            self.update_error = Some(
+                "Confirm that you understand this release is unsigned before installing."
+                    .to_string(),
+            );
+            return;
+        }
         let Some(path) = self.update_downloaded.clone() else {
             self.update_error = Some("Download the update first.".to_string());
             return;

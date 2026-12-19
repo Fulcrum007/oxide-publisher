@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.53.1] — Trust and privacy positioning (2026-12-19)
+
+- Reworked the README top section with a concise pitch, download/issue/license links, and
+  a dedicated **Network & Privacy** section. Replaced “works completely offline” with the
+  accurate **offline-first** positioning and documented the exact GitHub endpoints used by
+  update checks.
+- Added explicit acknowledgment of unsigned installers before **Install and Restart**.
+- Clarified in About and Help that update checks are the only network feature, startup checks
+  are off by default, and document/image/settings data stays local.
+- 744 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.53.1`.
+
 ## [1.53.0] — Automatic updates (2026-12-19)
 
 - Added **Help → Check for Updates...** and an About dialog button. The app reads the latest

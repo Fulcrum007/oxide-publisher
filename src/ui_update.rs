@@ -10651,7 +10651,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.53.0  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.53.1  •  Local desktop application  •  Offline-first; update checks optional"));
                                     });
                                 });
                             });
@@ -10680,7 +10680,7 @@ impl OxidePublisherApp {
                                     ui.end_row();
 
                                     ui.label(egui::RichText::new("Availability:").size(11.5_f32).color(pal.text_muted));
-                                    ui.label(egui::RichText::new("Local and offline  •  No telemetry  •  Your files stay on your PC").size(11.0_f32));
+                                    ui.label(egui::RichText::new("Offline-first  •  Update checks optional  •  No telemetry  •  Files stay on your PC").size(11.0_f32));
                                     ui.end_row();
                                 });
                             });
@@ -10710,7 +10710,7 @@ impl OxidePublisherApp {
                             self.check_for_updates();
                         }
                         ui.label(ui_kit::text_caption(
-                            "Update checks use GitHub Releases. Release installers are currently unsigned; automatic installation verifies the published SHA-256 digest before running the installer.",
+                            "Update checks use GitHub Releases. Release installers are currently unsigned; automatic installation verifies the published SHA-256 digest and requires explicit acknowledgment before running the installer.",
                         ));
 
                         ui.add_space(10.0_f32);
@@ -10889,7 +10889,8 @@ impl OxidePublisherApp {
                                 if ui
                                     .add_enabled(
                                         self.update_downloaded.is_some()
-                                            && !self.update_downloading,
+                                            && !self.update_downloading
+                                            && self.update_install_ack,
                                         egui::Button::new("Install and Restart"),
                                     )
                                     .clicked()
@@ -10897,6 +10898,12 @@ impl OxidePublisherApp {
                                     install_restart = true;
                                 }
                             });
+                            if self.update_downloaded.is_some() {
+                                ui.checkbox(
+                                    &mut self.update_install_ack,
+                                    "I understand this release is unsigned and want to install it",
+                                );
+                            }
                             ui.label(ui_kit::text_caption(
                                 "Install and Restart closes the app, runs the verified installer silently, and reopens the new version. Save or close all unsaved documents first.",
                             ));
@@ -11021,7 +11028,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.53.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.53.1\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11081,7 +11088,7 @@ impl OxidePublisherApp {
                                         ui.label("• PDF export uses RGB colors and standard base fonts; fonts are not embedded.");
                                         ui.label("• Tagged PDF is intended for single-page vector exports.");
                                         ui.label("• Oxide Studio Publisher is free to use. Optional donations via BDO, GCash, or PayPal are available from Support Development in the About or Help window.");
-                                        ui.label("• Updates: use Help → Check for Updates... or the button in About. Startup checking is off by default; enable it in About to check at most once every 24 hours. The app downloads the GitHub installer, verifies its SHA-256 digest, then Install and Restart closes the app, runs the installer silently, and reopens the new version. Releases are currently unsigned; save or close unsaved documents before installing.");
+                                        ui.label("• Updates: use Help → Check for Updates... or the button in About. Startup checking is off by default; enable it in About to check at most once every 24 hours. The app downloads the GitHub installer, verifies its SHA-256 digest, then Install and Restart (after explicit unsigned-release acknowledgment) closes the app, runs the installer silently, and reopens the new version. Save or close unsaved documents before installing.");
                                         ui.label("• License: Oxide Studio Publisher Donationware License — free for personal and commercial use, optional donations, no resale. The full text is in LICENSE beside the installed app.");
                                         ui.label("• First launch shows a four-step welcome tour. Replay it from Help → Welcome Tour; drag-and-drop works for images, DOCX files, and .oxpub projects.");
                                         ui.label("• For detailed step-by-step help, use the chapters on the left. F1 opens this guide at any time.");
