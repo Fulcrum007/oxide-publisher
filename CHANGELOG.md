@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.53.0] — Automatic updates (2026-12-19)
+
+- Added **Help → Check for Updates...** and an About dialog button. The app reads the latest
+  public GitHub Release, compares versions, shows release notes and installer size, and can open
+  the release page.
+- Added opt-in **Check for updates on startup** (off by default, 24-hour check cache) with a
+  non-blocking notification when a newer release exists.
+- Added HTTPS installer download with published **SHA-256 verification**, background check/download
+  workers, and **Install and Restart** (saves settings, blocks when documents have unsaved changes,
+  runs the installer silently in the current install folder, and relaunches the app).
+- Releases remain unsigned; the About dialog and update window warn about this and about the
+  GitHub/network access used by update checks.
+- Updated About, Help, README, and release notes. 744 tests pass; fmt/clippy clean. Installer
+  smoke: `oxide-diag 1.53.0`.
+
 ## [1.52.1] — Documentation sync (2026-12-19)
 
 - Updated the About dialog and Help Center to describe flattened PSD, PDF page 1, camera RAW,

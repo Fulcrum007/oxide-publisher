@@ -1580,6 +1580,16 @@ pub struct OxidePublisherApp {
     pub(crate) show_page_setup_dialog: bool,
     pub(crate) show_insert_page_dialog: bool,
     pub(crate) pdf_import_dialog: Option<PdfImportDialogState>,
+    pub(crate) update_dialog_open: bool,
+    pub(crate) update_checking: bool,
+    pub(crate) update_downloading: bool,
+    pub(crate) update_latest: Option<updater::ReleaseInfo>,
+    pub(crate) update_error: Option<String>,
+    pub(crate) update_downloaded: Option<String>,
+    pub(crate) update_check_silent: bool,
+    pub(crate) update_check_rx:
+        Option<std::sync::mpsc::Receiver<Result<updater::ReleaseInfo, String>>>,
+    pub(crate) update_download_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     pub show_print_setup_dialog: bool,
     pub show_print_layout_options_subdialog: bool,
     pub print_setup_settings: PrintSetupSettings,
@@ -2299,6 +2309,7 @@ impl OxidePublisherApp {
         if !app.studio_settings.onboarding_complete && !app.show_recovery_prompt {
             app.show_onboarding_dialog = true;
         }
+        app.maybe_start_startup_update_check();
         app
     }
 
@@ -2471,6 +2482,15 @@ impl OxidePublisherApp {
             show_page_setup_dialog: false,
             show_insert_page_dialog: false,
             pdf_import_dialog: None,
+            update_dialog_open: false,
+            update_checking: false,
+            update_downloading: false,
+            update_latest: None,
+            update_error: None,
+            update_downloaded: None,
+            update_check_silent: false,
+            update_check_rx: None,
+            update_download_rx: None,
             show_print_setup_dialog: false,
             show_print_layout_options_subdialog: false,
             print_setup_settings: default_print_setup,
@@ -3128,6 +3148,192 @@ impl OxidePublisherApp {
         self.job_cancel = Some(cancel.clone());
         self.job_started_at = Some(Instant::now());
         Some(JobReporter::new(tx, cancel))
+    }
+
+    fn update_now_unix() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0)
+    }
+
+    /// Manual "Check for Updates" action; opens the update dialog and starts a background check.
+    pub fn check_for_updates(&mut self) {
+        self.update_dialog_open = true;
+        self.start_update_check(true);
+    }
+
+    /// Opt-in startup check. Respects the 24-hour cache and does not run during recovery or the
+    /// first-run tour.
+    pub fn maybe_start_startup_update_check(&mut self) {
+        if !self.studio_settings.check_updates_on_startup
+            || self.show_recovery_prompt
+            || !self.studio_settings.onboarding_complete
+        {
+            return;
+        }
+        let now = Self::update_now_unix();
+        if now.saturating_sub(self.studio_settings.last_update_check_unix) < 86_400 {
+            return;
+        }
+        self.start_update_check(false);
+    }
+
+    fn start_update_check(&mut self, manual: bool) {
+        if self.update_checking {
+            if manual {
+                self.update_check_silent = false;
+                self.update_dialog_open = true;
+            }
+            return;
+        }
+        if self.update_downloading {
+            if manual {
+                self.update_dialog_open = true;
+                self.update_error = Some(
+                    "An update download is already in progress. Wait for it to finish.".to_string(),
+                );
+            }
+            return;
+        }
+        if manual {
+            self.update_dialog_open = true;
+            self.update_error = None;
+            self.update_latest = None;
+            self.update_downloaded = None;
+        } else {
+            self.update_error = None;
+        }
+        self.update_check_silent = !manual;
+        self.update_checking = true;
+        self.studio_settings.last_update_check_unix = Self::update_now_unix();
+        self.studio_settings.save();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::updater::fetch_latest_release());
+        });
+        self.update_check_rx = Some(rx);
+    }
+
+    /// Drain update-check and update-download workers. Safe to call every frame.
+    pub fn poll_updates(&mut self, ctx: &egui::Context) {
+        let mut waiting = false;
+        if let Some(rx) = self.update_check_rx.take() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    let silent = self.update_check_silent;
+                    self.update_check_silent = false;
+                    self.update_checking = false;
+                    match result {
+                        Ok(release) => {
+                            let newer = crate::updater::is_newer_version(
+                                &release.version,
+                                crate::updater::current_version(),
+                            );
+                            if silent && newer {
+                                self.notify(format!(
+                                    "Update {} available — use Help → Check for Updates...",
+                                    release.version
+                                ));
+                            }
+                            self.update_latest = Some(release);
+                            self.update_error = None;
+                        }
+                        Err(err) => {
+                            if !silent {
+                                self.update_error = Some(err);
+                            }
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.update_check_rx = Some(rx);
+                    waiting = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.update_checking = false;
+                    let silent = self.update_check_silent;
+                    self.update_check_silent = false;
+                    if !silent {
+                        self.update_error =
+                            Some("The update check ended unexpectedly.".to_string());
+                    }
+                }
+            }
+        }
+        if let Some(rx) = self.update_download_rx.take() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.update_downloading = false;
+                    match result {
+                        Ok(path) => {
+                            self.update_downloaded = Some(path);
+                            self.update_error = None;
+                        }
+                        Err(err) => {
+                            self.update_error = Some(err);
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.update_download_rx = Some(rx);
+                    waiting = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.update_downloading = false;
+                    self.update_error = Some("The update download ended unexpectedly.".to_string());
+                }
+            }
+        }
+        if waiting || self.update_checking || self.update_downloading {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    pub fn start_update_download(&mut self) {
+        if self.update_downloading || self.update_downloaded.is_some() {
+            return;
+        }
+        let Some(release) = self.update_latest.clone() else {
+            self.update_error = Some("Check for updates first.".to_string());
+            return;
+        };
+        if !crate::updater::is_newer_version(&release.version, crate::updater::current_version()) {
+            return;
+        }
+        if release.sha256.as_deref().unwrap_or("").is_empty() {
+            self.update_error = Some(
+                "This release has no SHA-256 digest, so automatic installation is disabled. Use Open Release Page."
+                    .to_string(),
+            );
+            return;
+        }
+        self.update_error = None;
+        self.update_downloading = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::updater::download_installer(&release));
+        });
+        self.update_download_rx = Some(rx);
+    }
+
+    pub fn install_update_and_restart(&mut self) {
+        let Some(path) = self.update_downloaded.clone() else {
+            self.update_error = Some("Download the update first.".to_string());
+            return;
+        };
+        if self.has_any_unsaved_changes() {
+            self.update_error = Some(
+                "Save or close every document with unsaved changes before installing the update."
+                    .to_string(),
+            );
+            return;
+        }
+        self.studio_settings.save();
+        match crate::updater::install_and_restart(std::path::Path::new(&path)) {
+            Ok(()) => std::process::exit(0),
+            Err(err) => self.update_error = Some(err),
+        }
     }
 
     /// Drain background job events and apply completed outcomes on the UI

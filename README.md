@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher Pro 1.52.1**
+# **Oxide Studio Publisher Pro 1.53.0**
 
 A native Windows desktop-publishing (DTP) application for offices, schools, and small businesses. Built in Rust using eframe/egui 0.27, Win32/GDI+/WIC interop, and ONNX portrait background removal.  
 **Design System:** See [docs/DESIGN\_SYSTEM.md](https://www.google.com/search?q=docs/DESIGN_SYSTEM.md) for UI tokens, components, accessibility targets, and HIG/Fluent design rationale.
@@ -12,7 +12,7 @@ A native Windows desktop-publishing (DTP) application for offices, schools, and 
 * [Files & Data](https://www.google.com/search?q=%23files--data)  
 * [Requirements](https://www.google.com/search?q=%23requirements)  
 * [Build, Test, Diagnostics & Release](https://www.google.com/search?q=%23build-test-diagnostics--release)  
-* [Release History (v1.4 – v1.52.1)](https://www.google.com/search?q=%23release-history-v14--v1490)  
+* [Release History (v1.4 – v1.53.0)](https://www.google.com/search?q=%23release-history-v14--v1490)  
 * [Known Limitations & Backlog](https://www.google.com/search?q=%23known-limitations--backlog)
 
 ## **Overview, Donations & License**
@@ -156,6 +156,7 @@ Released under the [Oxide Studio Publisher Donationware License](https://www.goo
 * **Undo/Redo History Window (**View → History…**, v1.11):** Shows up to 40 session undo/redo states for the active tab with page/object summaries. Clicking a state jumps via the standard undo/redo path to keep view state, preflight, and selection consistent.  
 * **Snippets & Custom Templates (v1.5, File/Insert → Templates & Snippets…):** Save selections as reusable snippets (preserving relative positions and groups with fresh IDs on insert) or save full documents as named templates (accessible under **File → New from Custom Template**). Stored locally in app data.  
 * **Data Merge & Batch Export:** Uses {\#column} tokens with CSV preview and **Data Merge & Batch Export** to generate one PDF per row.  
+* **Automatic Updates (v1.53.0):** **Help → Check for Updates...** (or the button in About) checks public GitHub Releases, compares versions, shows release notes and installer size, downloads the installer over HTTPS, verifies its SHA-256 digest, and can **Install and Restart**. Startup checks are opt-in in About and cached for 24 hours; the app remains offline unless checking. Release installers are currently unsigned.  
 * **On-Demand Preflight:** Checks overset text, missing/low-DPI images, missing alt text, hairlines, bleed, and master content per page after token expansion.  
 * **Background Jobs & Crash Recovery:** Asynchronous progress/cancel dialog for PDF export, print spooling, background removal, and CSV batch export. Multi-tab autosave triggers a mandatory **Recover Unsaved Work?** (Recover/Discard) prompt on startup.  
 * **Diagnostics & CLI:** Built-in Print Diagnostics, crash-log/app-data shortcuts, and the standalone console utility oxide-diag (print-diagnostics, print-sample, export-pdf, spellcheck, spellcheck-project).
@@ -199,6 +200,7 @@ Released under the [Oxide Studio Publisher Donationware License](https://www.goo
   * **Windows 10:** Requires the DirectML redistributable in System32 or alongside the executable (the installer warns if missing).  
   * **Packaging Caution:** Never ship the zero-byte DirectML.dll placeholder or debug symlink created by ort in target/; scripts/build-release.ps1 excludes them automatically.  
 * **CPU Inference:** Background removal runs on ONNX Runtime's CPU provider—a GPU is not required even though DirectML is linked.  
+* **Updates:** Internet access is needed only when the user checks for or downloads an update; update checks use public GitHub Releases and are off by default at startup.  
 * **Icons:** Bundled at build time via egui-phosphor 0.5 (MIT/Apache-2.0; Phosphor Icons MIT). Embedded directly in the executable with no runtime downloads.
 
 ## **Build, Test, Diagnostics & Release**
@@ -244,12 +246,13 @@ oxide-diag runs purely in the console without opening a GUI window:
 
 The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip archive and Inno Setup installer on any v\* tag. Code signing runs only when WINDOWS\_CERT\_PFX\_BASE64 and WINDOWS\_CERT\_PASSWORD secrets are configured; otherwise artifacts are unsigned.
 
-## **Release History (v1.4 – v1.52.1)**
+## **Release History (v1.4 – v1.53.0)**
 
 *Core foundations—including background jobs with progress/cancel, PDF options, saddle-stitch booklet layout, shared text layout, page rename/reorder, multi-selection inspector edits, startup autosave recovery, CSV batch export, spread preview, printer diagnostics, and CI/release tooling—remain intact across all releases.*
 
-### **v1.40 – v1.52: Packaging, Usability & Polish**
+### **v1.40 – v1.53: Packaging, Usability & Polish**
 
+* **v1.53.0:** Added opt-in automatic update checks, GitHub installer download with SHA-256 verification, and Install and Restart.  
 * **v1.52.1:** Synchronized README, About dialog, and Help Center with the new PSD/PDF/camera RAW and multi-page PDF import features.  
 * **v1.52.0:** Added multi-page PDF import with page-range selection, DPI choices, new-document pages, and single-page current-page placement.  
 * **v1.51.0:** Added flattened PSD, PDF page 1, and camera RAW import.  
@@ -386,7 +389,7 @@ The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip arch
 * **Experimental Tagged PDF (v1.16 / v1.23):** Vector and single-page only (N-up/Booklet rejected; requesting tagged with vector disabled fails validation). Not PDF/UA or PDF/A. Headings rely strictly on style names; tables omit thead/tbody, /Scope, /Headers, /Summary, and count attributes; /Lang is not BCP-47 validated and marks documents dirty even for untagged exports; batch summaries omit the tagged flag; oxide-diag emits untagged PDFs.  
 * **Booklet & Printing:** Booklet supports 2-up only (no 4-up signatures), external duplexing, and linear creep (interior crop marks suppress if creep overlaps halves). Hardware printing is not verified in CI (use docs/PRINT\_TEST\_MATRIX.md); the background spooler uses the PrintDlg HDC cross-thread (drivers rejecting cross-thread DCs would require a CreateDCW fallback); PrintDlg is modal.  
 * **Preflight & Data Merge:** Preflight flags unfilled picture placeholders as errors; master text checks per page (non-text once); plain frames use 0.55-em estimation; frames shorter than one line overflow; auto-shrink failing at 5 pt is flagged. Data merge has no column-mapping UI, inherits current print range/options, uses document title for metadata, and keeps completed PDFs on cancel.  
-* **Performance & Distribution:** Print and spread previews recompute per-page hashes each frame, and undo stores up to 40 full-document clones—100+ page documents and 600 DPI exports can be slow (exports/prints cancel between pages/sheets). No auto-updater or included code-signing certificate; clean Windows 10 installer and hardware printer checks remain manual (oxide-diag also requires DirectML on Windows 10).  
+* **Performance & Distribution:** Print and spread previews recompute per-page hashes each frame, and undo stores up to 40 full-document clones—100+ page documents and 600 DPI exports can be slow (exports/prints cancel between pages/sheets). Auto-update uses GitHub Releases and verifies the published SHA-256 digest, but installers are currently unsigned; clean Windows 10 installer and hardware printer checks remain manual (oxide-diag also requires DirectML on Windows 10).  
 * **Unit Test Coverage Note:** Several newer app-level undo wrappers (Style Manager inheritance, Cross-page continuation, Auto-Paginate Tables, Next-Style, Facing Pages UI) are covered by pure model tests and live UI verification rather than app-instance unit tests.
 
 ### **Backlog (Not Yet Implemented)**

@@ -297,6 +297,13 @@ pub struct StudioSettings {
     /// First-run welcome tour is shown once; users can replay it from Help.
     #[serde(default)]
     pub onboarding_complete: bool,
+    /// Opt-in startup check for new GitHub Releases. Off by default to preserve the offline
+    /// default; the manual Help menu check works regardless.
+    #[serde(default)]
+    pub check_updates_on_startup: bool,
+    /// Unix timestamp of the last completed update check, used to avoid GitHub API rate limits.
+    #[serde(default)]
+    pub last_update_check_unix: u64,
     /// Last normal (non-maximized) window geometry in egui points. Positions are outer-window
     /// top-left coordinates; sizes are inner content sizes.
     #[serde(default = "default_window_width")]
@@ -350,6 +357,8 @@ impl Default for StudioSettings {
             auto_select_inside_groups: false,
             copy_external_images_to_project: true,
             onboarding_complete: false,
+            check_updates_on_startup: false,
+            last_update_check_unix: 0,
             window_width: default_window_width(),
             window_height: default_window_height(),
             window_x: None,

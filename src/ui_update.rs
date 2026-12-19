@@ -282,6 +282,7 @@ struct DialogFlags {
     find_replace: bool,
     library: bool,
     spellcheck: bool,
+    update: bool,
 }
 
 fn any_dialog_flag(flags: &DialogFlags) -> bool {
@@ -305,6 +306,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.find_replace
         || flags.library
         || flags.spellcheck
+        || flags.update
 }
 
 /// Drag-and-drop payload for reordering page thumbnails in the Pages deck.
@@ -793,6 +795,7 @@ impl OxidePublisherApp {
             find_replace: self.show_find_replace_dialog,
             library: self.show_library_dialog,
             spellcheck: self.show_spellcheck_dialog,
+            update: self.update_dialog_open,
         }
     }
 
@@ -845,6 +848,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_about_dialog {
             self.show_about_dialog = false;
+            true
+        } else if self.update_dialog_open {
+            self.update_dialog_open = false;
             true
         } else if self.show_support_dialog {
             self.show_support_dialog = false;
@@ -1323,6 +1329,7 @@ impl OxidePublisherApp {
         // 1a. Drain completed background jobs early (PDF/N-up/batch/print/ONNX outcomes are
         // applied on the UI thread, with notifications, before panels read document state).
         self.poll_jobs(ctx);
+        self.poll_updates(ctx);
         let job_active = self.job_active();
         if job_active {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -2756,6 +2763,10 @@ impl OxidePublisherApp {
                 ui.menu_button("Help", |ui| {
                     if ui_kit::menu_item(ui, icons::INFO, "Quick Start & User Guide", Some("F1")).clicked() {
                         self.show_help_guide_dialog = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::ROTATE_180, "Check for Updates...", None).on_hover_text("Check GitHub Releases for a newer version").clicked() {
+                        self.check_for_updates();
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::INFO, "About Oxide Studio Publisher...", None).clicked() {
@@ -10640,7 +10651,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.52.1  •  Local desktop application  •  Works offline"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.53.0  •  Local desktop application  •  Works offline"));
                                     });
                                 });
                             });
@@ -10681,10 +10692,26 @@ impl OxidePublisherApp {
                         ui.add_space(4.0_f32);
                         ui.label("Oxide Studio Publisher is a desktop publishing workspace for creating polished, print-ready documents — from flyers and brochures to newsletters, cards, labels, and multi-page publications. Build pages visually with precise control over text, images, tables, shapes, guides, layers, and print output.");
                         ui.add_space(4.0_f32);
-                        ui.label("Created by Dan Borja for offices, schools, barangays, and small publishers, it keeps the tools you use every day close at hand while running entirely on your PC. No account, cloud service, or internet connection is required.");
+                        ui.label("Created by Dan Borja for offices, schools, barangays, and small publishers, it keeps the tools you use every day close at hand while running entirely on your PC. No account or cloud service is required, and no internet connection is needed unless you opt into update checks.");
                         ui.label("Oxide Studio Publisher is free to use. Optional donations through Support Development help keep it independent.");
                         ui.label("Released under the Oxide Studio Publisher Donationware License: free for personal and commercial use; donations optional; resale prohibited.");
                         ui.add_space(4.0_f32);
+                        if ui
+                            .checkbox(
+                                &mut self.studio_settings.check_updates_on_startup,
+                                "Check for updates on startup (contacts GitHub)",
+                            )
+                            .changed()
+                        {
+                            self.studio_settings.save();
+                        }
+                        if ui_kit::secondary_button(ui, &pal, Some(icons::ROTATE_180), "Check for Updates...").clicked() {
+                            self.show_about_dialog = false;
+                            self.check_for_updates();
+                        }
+                        ui.label(ui_kit::text_caption(
+                            "Update checks use GitHub Releases. Release installers are currently unsigned; automatic installation verifies the published SHA-256 digest before running the installer.",
+                        ));
 
                         ui.add_space(10.0_f32);
 
@@ -10707,6 +10734,10 @@ impl OxidePublisherApp {
                             (
                                 "Print & Share",
                                 "One-page, N-up and booklet printing, PDF export, preflight checks, and shareable single-file projects",
+                            ),
+                            (
+                                "Updates",
+                                "Optional startup check, manual Check for Updates, SHA-256-verified GitHub installer download, and Install and Restart",
                             ),
                         ];
                         for (index, (label, description)) in specs.iter().enumerate() {
@@ -10787,6 +10818,150 @@ impl OxidePublisherApp {
         }
 
         // ====================================================================
+        // CHECK FOR UPDATES MODAL
+        // ====================================================================
+        if self.update_dialog_open {
+            let mut open = true;
+            let mut close_clicked = false;
+            let mut check_again = false;
+            let mut download_installer = false;
+            let mut install_restart = false;
+            let mut open_release_page = false;
+            let latest = self.update_latest.clone();
+            egui::Window::new(format!("{}  Check for Updates", icons::ROTATE_180))
+                .id(egui::Id::new("Check for Updates"))
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(false)
+                .default_width(520.0_f32)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "Current version: {}",
+                        crate::updater::current_version()
+                    ));
+                    if self.update_checking {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Checking GitHub Releases...");
+                        });
+                    }
+                    if let Some(err) = &self.update_error {
+                        ui.colored_label(pal.danger, err);
+                    }
+                    if let Some(release) = &latest {
+                        let newer = crate::updater::is_newer_version(
+                            &release.version,
+                            crate::updater::current_version(),
+                        );
+                        ui.label(format!("Latest release: {}", release.version));
+                        if newer {
+                            ui.label(format!(
+                                "Installer: {} ({:.1} MiB)",
+                                release.asset_name,
+                                release.size as f32 / (1024.0 * 1024.0)
+                            ));
+                            if let Some(path) = &self.update_downloaded {
+                                ui.label(format!("Downloaded and verified: {}", path));
+                            }
+                            if release.sha256.is_none() {
+                                ui.colored_label(
+                                    pal.warning,
+                                    "This release has no SHA-256 digest; automatic installation is disabled.",
+                                );
+                            }
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        !self.update_downloading
+                                            && self.update_downloaded.is_none()
+                                            && release.sha256.is_some(),
+                                        egui::Button::new("Download Installer"),
+                                    )
+                                    .clicked()
+                                {
+                                    download_installer = true;
+                                }
+                                if self.update_downloading {
+                                    ui.spinner();
+                                    ui.label("Downloading...");
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.update_downloaded.is_some()
+                                            && !self.update_downloading,
+                                        egui::Button::new("Install and Restart"),
+                                    )
+                                    .clicked()
+                                {
+                                    install_restart = true;
+                                }
+                            });
+                            ui.label(ui_kit::text_caption(
+                                "Install and Restart closes the app, runs the verified installer silently, and reopens the new version. Save or close all unsaved documents first.",
+                            ));
+                        } else {
+                            ui.label("You are using the latest version.");
+                        }
+                        if !release.notes.trim().is_empty() {
+                            ui.add_space(4.0_f32);
+                            ui.label(ui_kit::text_label("Release Notes:"));
+                            egui::ScrollArea::vertical()
+                                .max_height(180.0_f32)
+                                .show(ui, |ui| {
+                                    ui.label(release.notes.trim());
+                                });
+                        }
+                    } else if !self.update_checking {
+                        ui.label("No release information is available yet.");
+                    }
+                    ui.add_space(6.0_f32);
+                    ui.label(ui_kit::text_caption(
+                        "Update checks contact GitHub Releases. Downloaded installers are verified against the release SHA-256 digest before installation. Releases are currently unsigned.",
+                    ));
+                    ui.add_space(4.0_f32);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !self.update_checking && !self.update_downloading,
+                                egui::Button::new("Check Again"),
+                            )
+                            .clicked()
+                        {
+                            check_again = true;
+                        }
+                        if latest.is_some() && ui.button("Open Release Page").clicked() {
+                            open_release_page = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Close").clicked() {
+                                close_clicked = true;
+                            }
+                        });
+                    });
+                });
+            if !open || close_clicked {
+                self.update_dialog_open = false;
+            }
+            if check_again {
+                self.check_for_updates();
+            }
+            if download_installer {
+                self.start_update_download();
+            }
+            if install_restart {
+                self.install_update_and_restart();
+            }
+            if open_release_page {
+                if let Some(release) = &latest {
+                    if !open_path_in_default_app(&release.html_url) {
+                        self.update_error = Some("Could not open the release page.".to_string());
+                    }
+                }
+            }
+        }
+
+        // ====================================================================
         // DESKTOP PUBLISHING HELP CENTER (TWO-PANE TOC + DOCUMENTATION VIEW)
         // ====================================================================
         if self.show_help_guide_dialog {
@@ -10846,7 +11021,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.52.1\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.53.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -10906,6 +11081,7 @@ impl OxidePublisherApp {
                                         ui.label("• PDF export uses RGB colors and standard base fonts; fonts are not embedded.");
                                         ui.label("• Tagged PDF is intended for single-page vector exports.");
                                         ui.label("• Oxide Studio Publisher is free to use. Optional donations via BDO, GCash, or PayPal are available from Support Development in the About or Help window.");
+                                        ui.label("• Updates: use Help → Check for Updates... or the button in About. Startup checking is off by default; enable it in About to check at most once every 24 hours. The app downloads the GitHub installer, verifies its SHA-256 digest, then Install and Restart closes the app, runs the installer silently, and reopens the new version. Releases are currently unsigned; save or close unsaved documents before installing.");
                                         ui.label("• License: Oxide Studio Publisher Donationware License — free for personal and commercial use, optional donations, no resale. The full text is in LICENSE beside the installed app.");
                                         ui.label("• First launch shows a four-step welcome tour. Replay it from Help → Welcome Tour; drag-and-drop works for images, DOCX files, and .oxpub projects.");
                                         ui.label("• For detailed step-by-step help, use the chapters on the left. F1 opens this guide at any time.");
