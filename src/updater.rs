@@ -3,7 +3,7 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const UPDATE_REPOSITORY: &str = "Fulcrum007/oxide-publisher";
@@ -144,6 +144,22 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{:02x}", byte)).collect()
 }
 
+/// Inno Setup rejects `\\?\` verbatim paths in `/DIR` (the `?` is an invalid folder-name
+/// character), so convert any Rust canonicalized path back to a normal Windows path before
+/// handing it to the update launcher.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(path_str) = path.to_str() else {
+        return path;
+    };
+    if let Some(unc) = path_str.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(normal) = path_str.strip_prefix(r"\\?\") {
+        return PathBuf::from(normal);
+    }
+    path
+}
+
 pub fn download_installer(release: &ReleaseInfo) -> Result<String, String> {
     let Some(expected) = release.sha256.as_ref().filter(|sha| !sha.is_empty()) else {
         return Err(
@@ -218,11 +234,12 @@ pub fn install_and_restart(installer: &Path) -> Result<(), String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let exe = std::env::current_exe()
             .map_err(|err| format!("Could not locate the running application: {}", err))?;
-        let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+        let exe = strip_verbatim_prefix(exe);
         let install_dir = exe
             .parent()
             .ok_or_else(|| "Could not determine the application folder.".to_string())?;
         let script = std::env::temp_dir().join(format!("oxide-update-{}.cmd", std::process::id()));
+        let installer = strip_verbatim_prefix(installer.to_path_buf());
         let script_text = format!(
             "@echo off\r\nping 127.0.0.1 -n 3 >nul\r\nstart \"\" /wait \"{}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /DIR=\"{}\"\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
             installer.display(),
@@ -291,5 +308,19 @@ mod tests {
             "assets":[{"name":"x-setup.exe","browser_download_url":"https://example.com/x-setup.exe"}]
         }"#;
         assert!(parse_latest_release_json(json).is_err());
+    }
+
+    #[test]
+    fn strips_verbatim_prefix_before_passing_install_dir() {
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(
+                r"\\?\C:\Users\PDT\AppData\Local\Programs\Oxide Studio Publisher"
+            )),
+            PathBuf::from(r"C:\Users\PDT\AppData\Local\Programs\Oxide Studio Publisher")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\folder")),
+            PathBuf::from(r"\\server\share\folder")
+        );
     }
 }

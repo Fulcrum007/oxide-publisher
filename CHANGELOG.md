@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.54.1] — Fix automatic update installer path (2026-12-20)
+
+- Fixed auto-update **Install and Restart** failing on normal Windows installations and
+  reopening the previous version. The helper was passing a Rust-canonicalized `\\?\` path to
+  Inno Setup's `/DIR`, which is not a valid folder name; the path is now normalized before the
+  update launcher runs.
+- Added a regression test for verbatim-path normalization. 745 tests pass; fmt/clippy clean.
+  Installer smoke: `oxide-diag 1.54.1`.
+
 ## [1.54.0] — Apache-2.0 relicensing and SignPath readiness (2026-12-19)
 
 - Relicensed Oxide Studio Publisher from the custom Donationware License to the

@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.54.0**
+# **Oxide Studio Publisher 1.54.1**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
