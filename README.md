@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.55.0**
+# **Oxide Studio Publisher 1.55.1**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -86,6 +86,7 @@ SignPath Foundation signing is being applied for; until it is configured, releas
 ### **1\. Canvas, Layout & Workspace**
 
 * **Drawing & Framing Tools:** Vector shapes, lines, arrows, dimension lines, connectors, picture frames, multi-column text frames, tables, and rich fills, strokes, and shadows.  
+* **Neutral Shape Defaults:** New area shapes use fill `#F2F4F7` and border `#374151` at 1.25 pt; lines, arrows, and connectors use no fill and the same stroke. Empty picture frames use fill `#F7F8FA` and border `#9CA3AF`; selection accents remain UI-only.  
 * **Measurement Units:** Switch between inches (in), millimeters (mm), centimeters (cm), and points (pt) from the status bar, Page Setup, or the ruler-corner button; sheet imposition has its own unit selector.  
 * **Precision Guides & Workspace:** Dual rulers, draggable guides, column/row guides, baseline grid, zoom/pan, magnetic snapping, master pages, multi-page documents, page thumbnails (rename and drag-to-reorder), 4 layout layers, alignment/distribution, grouping, rotation, picture cropping/flipping, and a multi-tab workspace.  
 * **Strict Marquee Selection:** Drag-selecting only picks objects fully enclosed inside the marquee box. Groups are selected only when all editable members are enclosed.  

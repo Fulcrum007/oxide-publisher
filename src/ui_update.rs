@@ -2448,8 +2448,8 @@ impl OxidePublisherApp {
                                 caption: "Image Asset".into(),
                                 alt_text: String::new(),
                                 decorative: false,
-                                stroke: StrokeStyle { color: [175, 185, 200, 255], width: 1.5_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
-                                fill: FillStyle::Solid([245, 248, 252, 255]),
+                                stroke: StrokeStyle { color: crate::app::DEFAULT_PICTURE_STROKE, width: 1.5_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                                fill: FillStyle::Solid(crate::app::DEFAULT_PICTURE_FILL),
                                 corner_radius: 0.0_f32,
                                 shadow: ShadowEffect::default(),
                                 crop: ImageCrop::default(),
@@ -3300,7 +3300,7 @@ impl OxidePublisherApp {
                                     }
                                     FillStyle::None => {
                                         if ui_kit::toolbar_button(ui, &pal, icons::PLUS, "Add Fill", "Add a solid fill", false).clicked() {
-                                            topbar_new_fill = Some(FillStyle::Solid([230, 240, 255, 255]));
+                                            topbar_new_fill = Some(FillStyle::Solid(crate::app::DEFAULT_SHAPE_FILL));
                                         }
                                     }
                                     FillStyle::LinearGradient { start_color, end_color, angle_deg } => {
@@ -3803,13 +3803,13 @@ impl OxidePublisherApp {
                                 alt_text: String::new(),
                                 decorative: false,
                                 stroke: StrokeStyle {
-                                    color: [175, 185, 200, 255],
+                                    color: crate::app::DEFAULT_PICTURE_STROKE,
                                     width: 1.5_f32,
                                     dashed: false,
                                     dotted: false,
                                     dash_pattern: DashPattern::Solid,
                                 },
-                                fill: FillStyle::Solid([245, 248, 252, 255]),
+                                fill: FillStyle::Solid(crate::app::DEFAULT_PICTURE_FILL),
                                 corner_radius: 0.0_f32,
                                 shadow: ShadowEffect::default(),
                                 crop: ImageCrop::default(),
@@ -4275,7 +4275,7 @@ impl OxidePublisherApp {
                                                         }
                                                         FillStyle::None => {
                                                             if ui_kit::toolbar_button(ui, &pal, icons::PLUS, "Add Solid Fill", "Add a solid fill", false).clicked() {
-                                                                switch_fill = Some(FillStyle::Solid([230, 240, 255, 255]));
+                                                                switch_fill = Some(FillStyle::Solid(crate::app::DEFAULT_SHAPE_FILL));
                                                             }
                                                         }
                                                     }
@@ -10652,7 +10652,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.55.0  •  Local desktop application  •  No account required"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.55.1  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10966,7 +10966,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.55.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.55.1\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11093,6 +11093,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("Vector Shapes, Lines & Tables").font(semibold_font(12.5_f32)));
                                         ui.label("• 20+ native vector shapes (Rectangles, Rounded Rects, Ellipses, Triangles, Stars 4/5/6, Callouts, Hearts, Clouds, Ribbon Banners, Cylinders, Arrows, Dimension Lines, Orthogonal Connectors).");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
+                                        ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");
                                         ui.add_space(6.0_f32);
 

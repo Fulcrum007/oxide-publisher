@@ -1222,6 +1222,31 @@ pub enum DtpAction {
     DelTableCol,
 }
 
+pub(crate) const DEFAULT_SHAPE_FILL: [u8; 4] = [242, 244, 247, 255];
+pub(crate) const DEFAULT_SHAPE_STROKE: [u8; 4] = [55, 65, 81, 255];
+pub(crate) const DEFAULT_SHAPE_STROKE_WIDTH: f32 = 1.25_f32;
+pub(crate) const DEFAULT_PICTURE_FILL: [u8; 4] = [247, 248, 250, 255];
+pub(crate) const DEFAULT_PICTURE_STROKE: [u8; 4] = [156, 163, 175, 255];
+
+pub(crate) fn default_shape_payload(kind: ShapeKind) -> ElementPayload {
+    ElementPayload::Shape {
+        kind,
+        fill: if kind.is_thin_line() {
+            FillStyle::None
+        } else {
+            FillStyle::Solid(DEFAULT_SHAPE_FILL)
+        },
+        stroke: StrokeStyle {
+            color: DEFAULT_SHAPE_STROKE,
+            width: DEFAULT_SHAPE_STROKE_WIDTH,
+            dashed: false,
+            dotted: false,
+            dash_pattern: DashPattern::Solid,
+        },
+        shadow: ShadowEffect::default(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlignTargetMode {
     RelativeToMargins,
@@ -2353,8 +2378,8 @@ impl OxidePublisherApp {
             },
             last_canvas_rect: None,
             eyedropper_target: None,
-            active_fill_color: [0, 110, 220, 255],
-            active_stroke_color: [0, 0, 0, 255],
+            active_fill_color: DEFAULT_SHAPE_FILL,
+            active_stroke_color: DEFAULT_SHAPE_STROKE,
             eyedropper_loaded_color: None,
             recent_colors: Vec::new(),
             eyedropper_page_buffer: None,
@@ -12589,22 +12614,7 @@ impl OxidePublisherApp {
             visible: true,
             layer_id: self.doc.active_layer_id,
             text_wrap: Default::default(),
-            payload: ElementPayload::Shape {
-                kind,
-                fill: if kind.is_thin_line() {
-                    FillStyle::None
-                } else {
-                    FillStyle::Solid([230, 240, 255, 255])
-                },
-                stroke: StrokeStyle {
-                    color: [40, 110, 220, 255],
-                    width: 1.5_f32,
-                    dashed: false,
-                    dotted: false,
-                    dash_pattern: DashPattern::Solid,
-                },
-                shadow: ShadowEffect::default(),
-            },
+            payload: default_shape_payload(kind),
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -18560,6 +18570,25 @@ mod app_tests {
         assert!(rgba[(32 * w + 32) * 4 + 3] > 200);
         assert_eq!(rgba[3], 0);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn new_shapes_use_neutral_default_fill_and_stroke() {
+        let ElementPayload::Shape { fill, stroke, .. } = default_shape_payload(ShapeKind::Ellipse)
+        else {
+            panic!("expected shape payload");
+        };
+        assert_eq!(fill, FillStyle::Solid([242, 244, 247, 255]));
+        assert_eq!(stroke.color, [55, 65, 81, 255]);
+        assert_eq!(stroke.width, 1.25_f32);
+
+        let ElementPayload::Shape { fill, stroke, .. } = default_shape_payload(ShapeKind::Line)
+        else {
+            panic!("expected shape payload");
+        };
+        assert_eq!(fill, FillStyle::None);
+        assert_eq!(stroke.color, [55, 65, 81, 255]);
+        assert_eq!(stroke.width, 1.25_f32);
     }
 }
 

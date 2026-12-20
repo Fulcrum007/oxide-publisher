@@ -5508,121 +5508,30 @@ impl OxidePublisherApp {
                         merged_cells: Vec::new(),
                         cell_formats: Vec::new(),
                     },
-                    ToolKind::Rectangle => ElementPayload::Shape {
-                        kind: ShapeKind::Rectangle {
+                    ToolKind::Rectangle => {
+                        crate::app::default_shape_payload(ShapeKind::Rectangle {
                             corner_radius: 0.0_f32,
-                        },
-                        fill: FillStyle::Solid([240, 245, 255, 255]),
-                        stroke: StrokeStyle::default(),
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::RoundedRect => ElementPayload::Shape {
-                        kind: ShapeKind::RoundedRect {
+                        })
+                    }
+                    ToolKind::RoundedRect => {
+                        crate::app::default_shape_payload(ShapeKind::RoundedRect {
                             corner_radius: 16.0_f32,
-                        },
-                        fill: FillStyle::Solid([240, 245, 255, 255]),
-                        stroke: StrokeStyle::default(),
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Ellipse => ElementPayload::Shape {
-                        kind: ShapeKind::Ellipse,
-                        fill: FillStyle::Solid([255, 245, 240, 255]),
-                        stroke: StrokeStyle {
-                            color: [220, 90, 40, 255],
-                            ..Default::default()
-                        },
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Triangle => ElementPayload::Shape {
-                        kind: ShapeKind::Triangle,
-                        fill: FillStyle::Solid([245, 255, 240, 255]),
-                        stroke: StrokeStyle {
-                            color: [40, 160, 60, 255],
-                            ..Default::default()
-                        },
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Diamond => ElementPayload::Shape {
-                        kind: ShapeKind::Diamond,
-                        fill: FillStyle::Solid([255, 250, 235, 255]),
-                        stroke: StrokeStyle {
-                            color: [220, 140, 20, 255],
-                            ..Default::default()
-                        },
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Star => ElementPayload::Shape {
-                        kind: ShapeKind::Star5,
-                        fill: FillStyle::Solid([255, 250, 200, 255]),
-                        stroke: StrokeStyle {
-                            color: [200, 130, 0, 255],
-                            ..Default::default()
-                        },
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Hexagon => ElementPayload::Shape {
-                        kind: ShapeKind::Hexagon,
-                        fill: FillStyle::Solid([240, 240, 255, 255]),
-                        stroke: StrokeStyle {
-                            color: [100, 70, 200, 255],
-                            ..Default::default()
-                        },
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Callout => ElementPayload::Shape {
-                        kind: ShapeKind::Callout,
-                        fill: FillStyle::Solid([255, 255, 240, 255]),
-                        stroke: StrokeStyle {
-                            color: [50, 80, 140, 255],
-                            ..Default::default()
-                        },
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Heart => ElementPayload::Shape {
-                        kind: ShapeKind::Heart,
-                        fill: FillStyle::Solid([255, 230, 235, 255]),
-                        stroke: StrokeStyle {
-                            color: [220, 30, 60, 255],
-                            ..Default::default()
-                        },
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Cloud => ElementPayload::Shape {
-                        kind: ShapeKind::Cloud,
-                        fill: FillStyle::Solid([240, 248, 255, 255]),
-                        stroke: StrokeStyle {
-                            color: [70, 130, 200, 255],
-                            ..Default::default()
-                        },
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Octagon => ElementPayload::Shape {
-                        kind: ShapeKind::Octagon,
-                        fill: FillStyle::Solid([255, 235, 235, 255]),
-                        stroke: StrokeStyle {
-                            color: [200, 30, 30, 255],
-                            ..Default::default()
-                        },
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Line => ElementPayload::Shape {
-                        kind: ShapeKind::Line,
-                        fill: FillStyle::None,
-                        stroke: StrokeStyle::default(),
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::Arrow => ElementPayload::Shape {
-                        kind: ShapeKind::Arrow,
-                        fill: FillStyle::None,
-                        stroke: StrokeStyle::default(),
-                        shadow: ShadowEffect::default(),
-                    },
-                    ToolKind::DimensionLine => ElementPayload::Shape {
-                        kind: ShapeKind::DimensionLine,
-                        fill: FillStyle::None,
-                        stroke: StrokeStyle::default(),
-                        shadow: ShadowEffect::default(),
-                    },
+                        })
+                    }
+                    ToolKind::Ellipse => crate::app::default_shape_payload(ShapeKind::Ellipse),
+                    ToolKind::Triangle => crate::app::default_shape_payload(ShapeKind::Triangle),
+                    ToolKind::Diamond => crate::app::default_shape_payload(ShapeKind::Diamond),
+                    ToolKind::Star => crate::app::default_shape_payload(ShapeKind::Star5),
+                    ToolKind::Hexagon => crate::app::default_shape_payload(ShapeKind::Hexagon),
+                    ToolKind::Callout => crate::app::default_shape_payload(ShapeKind::Callout),
+                    ToolKind::Heart => crate::app::default_shape_payload(ShapeKind::Heart),
+                    ToolKind::Cloud => crate::app::default_shape_payload(ShapeKind::Cloud),
+                    ToolKind::Octagon => crate::app::default_shape_payload(ShapeKind::Octagon),
+                    ToolKind::Line => crate::app::default_shape_payload(ShapeKind::Line),
+                    ToolKind::Arrow => crate::app::default_shape_payload(ShapeKind::Arrow),
+                    ToolKind::DimensionLine => {
+                        crate::app::default_shape_payload(ShapeKind::DimensionLine)
+                    }
                     ToolKind::PictureFrame => ElementPayload::PictureFrame {
                         asset_name: "image_frame.png".to_string(),
                         image_path: None,
@@ -5630,9 +5539,9 @@ impl OxidePublisherApp {
                         caption: "Image Caption".into(),
                         alt_text: String::new(),
                         decorative: false,
-                        fill: FillStyle::Solid([245, 246, 250, 255]),
+                        fill: FillStyle::Solid(crate::app::DEFAULT_PICTURE_FILL),
                         stroke: StrokeStyle {
-                            color: [175, 182, 195, 255],
+                            color: crate::app::DEFAULT_PICTURE_STROKE,
                             width: 1.0_f32,
                             dashed: false,
                             dotted: false,
@@ -5646,14 +5555,9 @@ impl OxidePublisherApp {
                         flip_v: false,
                         lock_aspect_ratio: true,
                     },
-                    _ => ElementPayload::Shape {
-                        kind: ShapeKind::Rectangle {
-                            corner_radius: 0.0_f32,
-                        },
-                        fill: FillStyle::None,
-                        stroke: StrokeStyle::default(),
-                        shadow: ShadowEffect::default(),
-                    },
+                    _ => crate::app::default_shape_payload(ShapeKind::Rectangle {
+                        corner_radius: 0.0_f32,
+                    }),
                 };
 
                 let is_text_frame = matches!(payload, ElementPayload::TextFrame { .. });

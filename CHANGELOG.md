@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.55.1] — Neutral default shape colors (2026-12-20)
+
+- Changed new area-shape defaults to a neutral fill (`#F2F4F7`) and dark slate border
+  (`#374151`) at 1.25 pt. Lines, arrows, and connectors use no fill and the same stroke.
+- Changed empty picture-frame placeholders to `#F7F8FA` fill and `#9CA3AF` border.
+- Aligned the active fill/outline swatch defaults with the new shape defaults.
+- Updated README and Help documentation. 751 tests pass; fmt/clippy clean. Installer smoke:
+  `oxide-diag 1.55.1`.
+
 ## [1.55.0] — Image clipping to shapes (2026-12-20)
 
 - Added **Clip Image to Shape** to the canvas context menu when exactly one picture frame and
