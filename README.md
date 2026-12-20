@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.54.1**
+# **Oxide Studio Publisher 1.55.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -168,6 +168,7 @@ SignPath Foundation signing is being applied for; until it is configured, releas
   * **DPI-Aware Natural Sizing & Replace (v1.37):** New-frame sizing reads PNG pHYs, JPEG JFIF/EXIF, and TIFF DPI metadata (96-DPI fallback). PSD, PDF, and camera RAW use 300 DPI for natural sizing. Changing a picture on a filled frame via double-click or Choose Image resets crop and clears alt/decorative just like drop replacement.  
 * **Swap Images (v1.35):** Select exactly two filled, editable PictureFrames and click the in-frame swap icon (or **Swap Images** in the context menu) to exchange image source, crop, flips, alt/decorative flags, DPI, caption, and color mode while keeping each frame's geometry, rotation, styling, text wrap, layer, and name (one undo). Missing image links swap too; the swap icon is selection UI only and never exports.  
 * **Explicit Picture Framing Commands (v1.39):** Context menu adds **Fit Frame to Image** (clears crop and adjusts frame height to match full image aspect, keeping width/position), **Fill Frame with Image** (centered proportional crop without changing frame geometry, clamped/reported at extreme aspects), and **Reset Picture** (clears crop and both flips to restore full image extent).  
+* **Image Clipping to Shape (v1.55.0):** Select one picture frame and one closed shape above it, then choose **Clip Image to Shape** from the canvas context menu. All closed area shapes work; line, arrow, dimension-line, and connector shapes are rejected. The shape is removed and Undo restores both objects. The clipped result is baked into a transparent PNG asset (existing crop, flips, and color mode are applied first); this is not a live release-clip path.
 * **Picture Accessibility Foundations (v1.12):** Picture Properties includes an **Accessibility** section with **Alt text** and **Decorative image (no alt text required)** (marking decorative disables without erasing alt text). Word DOCX import maps DrawingML wp:docPr/@descr (or @title if blank) without falling back to filenames/captions. Preflight adds a non-blocking **Image Missing Alt Text** advisory for real, non-decorative images with blank alt text. Stored as optional JSON fields (alt\_text, decorative) omitted at defaults.
 
 ### **6\. Productivity, Navigation, Import & Diagnostics**

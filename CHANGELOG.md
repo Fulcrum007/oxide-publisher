@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.55.0] — Image clipping to shapes (2026-12-20)
+
+- Added **Clip Image to Shape** to the canvas context menu when exactly one picture frame and
+  one closed shape above it are selected. All closed area shapes are supported; line, arrow,
+  dimension-line, and connector shapes are rejected.
+- The shape is removed after clipping and Undo restores both objects. The result is baked into
+  a transparent PNG in the project's managed image folder (crop, flips, and color mode are applied
+  before masking, and the image frame is normalized to a plain clipped picture).
+- Added shape-mask rendering, clipping tests, README/About/Help documentation, and a regression
+  test. 750 tests pass; fmt/clippy clean. Installer smoke: `oxide-diag 1.55.0`.
+
 ## [1.54.1] — Fix automatic update installer path (2026-12-20)
 
 - Fixed auto-update **Install and Restart** failing on normal Windows installations and

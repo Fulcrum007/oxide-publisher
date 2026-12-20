@@ -7099,6 +7099,7 @@ impl OxidePublisherApp {
             // Right-clicking the facing preview must not open the active page's object menu.
             if !facing_hover {
                 let swap_available = self.swap_image_pair().is_some();
+                let clip_image_available = self.clip_image_to_shape_candidate().is_some();
                 response.context_menu(|ui| {
                     ui.set_min_width(200.0_f32);
                     if let Some(id) = self.selected_id {
@@ -7114,6 +7115,16 @@ impl OxidePublisherApp {
                             .unwrap_or_else(|| "Object".into());
                         ui.label(ui_kit::text_accent(&pal, &elem_name));
                         ui.separator();
+                        if clip_image_available
+                            && ui_kit::menu_item(ui, icons::CROP, "Clip Image to Shape", None)
+                                .on_hover_text(
+                                    "Use the selected closed shape above the picture as a clipping path",
+                                )
+                                .clicked()
+                        {
+                            ctx_action = Some(DtpAction::ClipImageToShape);
+                            ui.close_menu();
+                        }
                         if ui_kit::menu_item(ui, icons::TRIM, "Cut", Some("Ctrl+X")).clicked() {
                             ctx_action = Some(DtpAction::Cut);
                             ui.close_menu();
@@ -7610,6 +7621,7 @@ impl OxidePublisherApp {
                 DtpAction::SendToBack => self.send_to_back(),
                 DtpAction::GroupSelected => self.group_selected(),
                 DtpAction::UngroupSelected => self.ungroup_selected(),
+                DtpAction::ClipImageToShape => self.clip_selected_image_to_shape(),
                 DtpAction::FlipH => self.flip_selected_horizontal(),
                 DtpAction::FlipV => self.flip_selected_vertical(),
                 DtpAction::RotCcw => self.rotate_selected_90_ccw(),

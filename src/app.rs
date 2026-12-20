@@ -1197,6 +1197,7 @@ pub enum DtpAction {
     SendToBack,
     GroupSelected,
     UngroupSelected,
+    ClipImageToShape,
     Duplicate,
     Delete,
     Copy,
@@ -7207,6 +7208,177 @@ impl OxidePublisherApp {
             .element_groups
             .retain(|_, g| !target_gids.contains(g));
         self.notify("Ungrouped objects (Ctrl+Shift+G)");
+    }
+
+    /// The selected image + top closed shape pair eligible for "Clip Image to Shape", if any.
+    pub(crate) fn clip_image_to_shape_candidate(&self) -> Option<(ElementId, ElementId)> {
+        let ids = self.active_selected_unlocked_ids();
+        if ids.len() != 2 {
+            return None;
+        }
+        let page = self.current_page_map()?;
+        let image_id = ids.iter().copied().find(|id| {
+            matches!(
+                page.get(id).map(|elem| &elem.payload),
+                Some(ElementPayload::PictureFrame {
+                    image_path: Some(path),
+                    ..
+                }) if !path.trim().is_empty()
+            )
+        })?;
+        let shape_id = ids.iter().copied().find(|id| {
+            *id != image_id
+                && matches!(
+                    page.get(id).map(|elem| &elem.payload),
+                    Some(ElementPayload::Shape { kind, .. }) if !kind.is_line_like()
+                )
+        })?;
+        let image_pos = page.keys().position(|id| *id == image_id)?;
+        let shape_pos = page.keys().position(|id| *id == shape_id)?;
+        (shape_pos > image_pos).then_some((image_id, shape_id))
+    }
+
+    /// Clip the selected picture to the selected shape above it. The clip is baked into a new
+    /// transparent PNG so canvas, print previews, and PDF export all use the same mask; undo
+    /// restores the original image frame and shape.
+    pub fn clip_selected_image_to_shape(&mut self) {
+        let Some((image_id, shape_id)) = self.clip_image_to_shape_candidate() else {
+            self.notify("Select one picture and one closed shape above it to clip");
+            return;
+        };
+        let (image_elem, shape_elem) = {
+            let Some(page) = self.current_page_map() else {
+                self.notify("No active page is available for clipping");
+                return;
+            };
+            let (Some(image_elem), Some(shape_elem)) =
+                (page.get(&image_id).cloned(), page.get(&shape_id).cloned())
+            else {
+                self.notify("The selected picture or shape no longer exists");
+                return;
+            };
+            (image_elem, shape_elem)
+        };
+        let shape_kind = match &shape_elem.payload {
+            ElementPayload::Shape { kind, .. } => *kind,
+            _ => return,
+        };
+        let ElementPayload::PictureFrame {
+            image_path: Some(source_path),
+            crop,
+            color_mode,
+            flip_h,
+            flip_v,
+            ..
+        } = &image_elem.payload
+        else {
+            self.notify("The selected picture has no image source");
+            return;
+        };
+        let Some((image_w, image_h, source_rgba)) = crate::win32_media::displayed_image_rgba(
+            source_path,
+            *color_mode,
+            crop,
+            *flip_h,
+            *flip_v,
+        ) else {
+            self.notify("Could not load the selected picture for clipping");
+            return;
+        };
+        let Some(mask_alpha) = crate::shape_clip::clip_mask_alpha(
+            shape_kind,
+            [
+                shape_elem.x,
+                shape_elem.y,
+                shape_elem.width,
+                shape_elem.height,
+            ],
+            shape_elem.rotation_deg,
+            [
+                image_elem.x,
+                image_elem.y,
+                image_elem.width,
+                image_elem.height,
+            ],
+            image_elem.rotation_deg,
+            (image_w, image_h),
+        ) else {
+            self.notify("The selected shape has no closed area over the picture");
+            return;
+        };
+        let mut masked_rgba = source_rgba;
+        for (pixel, coverage) in masked_rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(mask_alpha.iter())
+        {
+            pixel[3] = ((pixel[3] as u16 * *coverage as u16) / 255_u16) as u8;
+        }
+        let source_stem = std::path::Path::new(source_path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("image");
+        let base_stem = format!("{source_stem}_clip");
+        let Some(saved_path) = crate::asset_manager::save_generated_png(
+            self.current_project_path
+                .as_deref()
+                .map(std::path::Path::new),
+            &base_stem,
+            image_w,
+            image_h,
+            &masked_rgba,
+        )
+        .ok() else {
+            self.notify("Could not save the clipped image asset");
+            return;
+        };
+        self.snapshot_for_undo();
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page.elements
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx].elements
+            };
+            if let Some(elem) = page.get_mut(&image_id) {
+                if let ElementPayload::PictureFrame {
+                    image_path,
+                    effective_dpi,
+                    crop,
+                    color_mode,
+                    flip_h,
+                    flip_v,
+                    corner_radius,
+                    stroke,
+                    shadow,
+                    ..
+                } = &mut elem.payload
+                {
+                    *image_path = Some(saved_path.to_string_lossy().into_owned());
+                    *effective_dpi = calculate_effective_dpi(
+                        image_w,
+                        image_h,
+                        elem.width,
+                        elem.height,
+                        &ImageCrop::default(),
+                    );
+                    *crop = ImageCrop::default();
+                    *color_mode = ImageColorMode::Original;
+                    *flip_h = false;
+                    *flip_v = false;
+                    *corner_radius = 0.0_f32;
+                    stroke.width = 0.0_f32;
+                    shadow.enabled = false;
+                }
+            }
+            page.remove(&shape_id);
+        }
+        self.doc.element_groups.remove(&shape_id);
+        self.select_single(Some(image_id));
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.notify(format!("Clipped image to shape '{}'", shape_elem.name));
     }
 
     pub fn export_page_proof_image(&mut self) {
@@ -18280,6 +18452,114 @@ mod app_tests {
         assert!(clamped);
         assert!((extreme.left - 0.475).abs() < 0.0001 && (extreme.right - 0.475).abs() < 0.0001);
         assert!(picture_fill_frame_crop(0.0, 100.0, 100.0, 100.0).is_none());
+    }
+
+    #[test]
+    fn picture_clip_bakes_a_shape_mask_and_removes_the_shape() {
+        let dir = temp_test_dir("picture_clip");
+        let source = dir.join("source.png");
+        let project = dir.join("project.oxpub");
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([220, 35, 35, 255]))
+            .save(&source)
+            .expect("write source image");
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.current_project_path = Some(project.to_string_lossy().to_string());
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0].elements.insert(
+            1,
+            LayoutElement {
+                id: 1,
+                name: "Picture".to_string(),
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+                rotation_deg: 0.0,
+                opacity: 1.0,
+                locked: false,
+                visible: true,
+                layer_id: 1,
+                text_wrap: Default::default(),
+                payload: ElementPayload::PictureFrame {
+                    asset_name: "source.png".to_string(),
+                    image_path: Some(source.to_string_lossy().to_string()),
+                    effective_dpi: 300,
+                    caption: String::new(),
+                    alt_text: String::new(),
+                    decorative: false,
+                    fill: FillStyle::None,
+                    stroke: StrokeStyle::default(),
+                    corner_radius: 4.0,
+                    shadow: ShadowEffect::default(),
+                    crop: ImageCrop::default(),
+                    color_mode: ImageColorMode::Original,
+                    flip_h: false,
+                    flip_v: false,
+                    lock_aspect_ratio: true,
+                },
+            },
+        );
+        doc.pages[0].elements.insert(
+            2,
+            LayoutElement {
+                id: 2,
+                name: "Ellipse Clip".to_string(),
+                x: 25.0,
+                y: 25.0,
+                width: 50.0,
+                height: 50.0,
+                rotation_deg: 0.0,
+                opacity: 1.0,
+                locked: false,
+                visible: true,
+                layer_id: 1,
+                text_wrap: Default::default(),
+                payload: ElementPayload::Shape {
+                    kind: ShapeKind::Ellipse,
+                    fill: FillStyle::None,
+                    stroke: StrokeStyle::default(),
+                    shadow: ShadowEffect::default(),
+                },
+            },
+        );
+        doc.next_element_id = 3;
+        app.doc = doc;
+        app.selected_id = Some(2);
+        app.selected_ids = [1, 2].into_iter().collect();
+        assert!(app.clip_image_to_shape_candidate().is_some());
+        app.clip_selected_image_to_shape();
+        assert!(!app.doc.pages[0].elements.contains_key(&2));
+        let ElementPayload::PictureFrame {
+            image_path,
+            effective_dpi,
+            crop,
+            color_mode,
+            flip_h,
+            flip_v,
+            corner_radius,
+            stroke,
+            shadow,
+            ..
+        } = &app.doc.pages[0].elements[&1].payload
+        else {
+            panic!("picture frame should remain");
+        };
+        let saved = image_path.as_ref().expect("clipped image path");
+        assert_ne!(saved, &source.to_string_lossy());
+        assert_eq!(*crop, ImageCrop::default());
+        assert_eq!(*color_mode, ImageColorMode::Original);
+        assert!(!*flip_h && !*flip_v);
+        assert_eq!(*corner_radius, 0.0);
+        assert_eq!(stroke.width, 0.0);
+        assert!(!shadow.enabled);
+        assert!(*effective_dpi > 0);
+        let (w, h, rgba) = crate::win32_media::load_image_bytes(saved).expect("saved image");
+        assert_eq!((w, h), (64, 64));
+        assert!(rgba[(32 * w + 32) * 4 + 3] > 200);
+        assert_eq!(rgba[3], 0);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 

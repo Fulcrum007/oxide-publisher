@@ -428,6 +428,53 @@ pub fn copy_image_into_managed(
     }
 }
 
+/// Write a generated RGBA image (for example an image clipped to a shape) into the current
+/// project's managed image folder. The filename is unique and sanitized; an existing file is
+/// never overwritten.
+pub fn save_generated_png(
+    project_path: Option<&Path>,
+    base_stem: &str,
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+) -> Result<PathBuf, String> {
+    if width == 0
+        || height == 0
+        || rgba.len()
+            != width
+                .checked_mul(height)
+                .and_then(|pixels| pixels.checked_mul(4))
+                .ok_or_else(|| "Generated image dimensions are too large.".to_string())?
+    {
+        return Err("Generated image has invalid dimensions or pixel data.".to_string());
+    }
+    let dir = managed_image_directory(project_path);
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| format!("Could not create image folder '{}': {}", dir.display(), err))?;
+    let stem = crate::jobs::sanitize_file_stem(base_stem);
+    let mut suffix = 1usize;
+    loop {
+        let candidate_name = if suffix == 1 {
+            format!("{}.png", stem)
+        } else {
+            format!("{}_{}.png", stem, suffix)
+        };
+        let candidate = dir.join(candidate_name);
+        if candidate.exists() {
+            suffix += 1;
+            continue;
+        }
+        if crate::import_formats::save_png_rgba(&candidate, width, height, rgba) {
+            return Ok(candidate);
+        }
+        let _ = std::fs::remove_file(&candidate);
+        return Err(format!(
+            "Could not save generated image '{}'.",
+            candidate.display()
+        ));
+    }
+}
+
 /// App-data image folders whose contents belong to the user's active documents rather than a
 /// specific project. They are collected into `<stem>_assets` when a project is saved.
 pub fn managed_appdata_image_roots() -> Vec<PathBuf> {
