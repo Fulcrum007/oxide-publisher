@@ -76,6 +76,8 @@ const MAX_PRINT_DPI: f32 = 600.0;
 const MAX_START_ROW_COL: usize = 64;
 /// Maximum booklet creep compensation accepted from a file/UI (1 inch).
 const MAX_BOOKLET_CREEP_PT: f32 = 72.0;
+/// Maximum back-side duplex registration offset accepted from a file/UI (1 inch).
+const MAX_BACK_SIDE_OFFSET_PT: f32 = 72.0;
 /// Maximum number of elements accepted from a single external clipboard payload.
 pub const MAX_PASTED_ELEMENTS: usize = 1_000;
 /// Maximum number of named text styles kept in a document (`PublisherDocument::text_styles`).
@@ -2612,6 +2614,14 @@ pub struct PrintSetupSettings {
     /// maximum shift at the innermost physical sheet, linear from 0 at the outermost sheet.
     #[serde(default)]
     pub booklet_creep_pt: f32,
+    /// Print-only duplex registration compensation. Positive X moves back-side content right;
+    /// positive Y moves it down. Applies to odd output sheet indices (back sides).
+    #[serde(default)]
+    pub back_side_offset_enabled: bool,
+    #[serde(default)]
+    pub back_side_offset_x_pt: f32,
+    #[serde(default)]
+    pub back_side_offset_y_pt: f32,
 }
 
 fn default_print_dpi() -> f32 {
@@ -2653,6 +2663,9 @@ impl Default for PrintSetupSettings {
             pdf_tagged: false,
             pdf_language: default_pdf_language(),
             booklet_creep_pt: 0.0_f32,
+            back_side_offset_enabled: false,
+            back_side_offset_x_pt: 0.0_f32,
+            back_side_offset_y_pt: 0.0_f32,
         }
     }
 }
@@ -4576,6 +4589,16 @@ impl PublisherDocument {
             require_finite(setup.tile_gap_v, "Print setup", "tile_gap_v")?;
             require_finite(setup.print_dpi, "Print setup", "print_dpi")?;
             require_finite(setup.booklet_creep_pt, "Print setup", "booklet_creep_pt")?;
+            require_finite(
+                setup.back_side_offset_x_pt,
+                "Print setup",
+                "back_side_offset_x_pt",
+            )?;
+            require_finite(
+                setup.back_side_offset_y_pt,
+                "Print setup",
+                "back_side_offset_y_pt",
+            )?;
         }
         for (idx, page) in self.pages.iter().enumerate() {
             for (id, elem) in &page.elements {
@@ -5182,6 +5205,16 @@ impl PublisherDocument {
             setup.start_col = setup.start_col.clamp(1, MAX_START_ROW_COL);
             setup.print_dpi = clamp_num(setup.print_dpi, MIN_PRINT_DPI, MAX_PRINT_DPI);
             setup.booklet_creep_pt = clamp_num(setup.booklet_creep_pt, 0.0, MAX_BOOKLET_CREEP_PT);
+            setup.back_side_offset_x_pt = clamp_num(
+                setup.back_side_offset_x_pt,
+                -MAX_BACK_SIDE_OFFSET_PT,
+                MAX_BACK_SIDE_OFFSET_PT,
+            );
+            setup.back_side_offset_y_pt = clamp_num(
+                setup.back_side_offset_y_pt,
+                -MAX_BACK_SIDE_OFFSET_PT,
+                MAX_BACK_SIDE_OFFSET_PT,
+            );
             setup.page_range_text = sanitize_page_range_text(&setup.page_range_text);
         }
 
@@ -11866,6 +11899,9 @@ mod tests {
         assert_eq!(defaults.pdf_jpeg_quality, PdfJpegQuality::Auto);
         assert!(!defaults.pdf_vector);
         assert_eq!(defaults.booklet_creep_pt, 0.0);
+        assert!(!defaults.back_side_offset_enabled);
+        assert_eq!(defaults.back_side_offset_x_pt, 0.0);
+        assert_eq!(defaults.back_side_offset_y_pt, 0.0);
 
         // Old files without the v1.3 fields default cleanly.
         let old: PrintSetupSettings = serde_json::from_str("{}").unwrap();
@@ -11877,6 +11913,9 @@ mod tests {
         setup.pdf_jpeg_quality = PdfJpegQuality::Maximum;
         setup.pdf_vector = true;
         setup.booklet_creep_pt = 1.5;
+        setup.back_side_offset_enabled = true;
+        setup.back_side_offset_x_pt = -3.0;
+        setup.back_side_offset_y_pt = 2.0;
         let json = serde_json::to_string(&setup).unwrap();
         assert!(
             json.contains("\"layout_mode\":\"Booklet\""),
@@ -11907,6 +11946,18 @@ mod tests {
         let repaired = doc.print_setup.as_ref().unwrap();
         assert_eq!(repaired.booklet_creep_pt, MAX_BOOKLET_CREEP_PT);
         assert_eq!(repaired.layout_mode, PrintLayoutMode::OnePagePerSheet);
+
+        let mut doc = blank_doc();
+        doc.print_setup = Some(PrintSetupSettings {
+            back_side_offset_enabled: true,
+            back_side_offset_x_pt: -500.0,
+            back_side_offset_y_pt: 500.0,
+            ..defaults.clone()
+        });
+        doc.repair_loaded_document().unwrap();
+        let repaired = doc.print_setup.as_ref().unwrap();
+        assert_eq!(repaired.back_side_offset_x_pt, -MAX_BACK_SIDE_OFFSET_PT);
+        assert_eq!(repaired.back_side_offset_y_pt, MAX_BACK_SIDE_OFFSET_PT);
 
         let mut doc = blank_doc();
         doc.print_setup = Some(PrintSetupSettings {

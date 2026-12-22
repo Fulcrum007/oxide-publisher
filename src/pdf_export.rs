@@ -3243,6 +3243,7 @@ impl NativePageRasterizer {
         settings: &PrintSetupSettings,
         sheet_idx: usize,
         dpi: f32,
+        apply_duplex_compensation: bool,
     ) -> Option<(u32, u32, Vec<u8>)> {
         if !ensure_gdiplus_started() {
             return None;
@@ -3306,6 +3307,22 @@ impl NativePageRasterizer {
             GdipSetTextRenderingHint(g, gdi_text_rendering_hint_for_dpi(dpi));
             GdipSetInterpolationMode(g, 7);
             GdipGraphicsClear(g, 0xFFFFFFFF);
+            if apply_duplex_compensation && settings.back_side_offset_enabled && sheet_idx % 2 == 1
+            {
+                // The mirror pass runs after GDI+ rendering, so reverse X here to keep
+                // the operator-facing sign convention (positive = physical right).
+                let dx = settings.back_side_offset_x_pt
+                    * scale
+                    * if settings.mirror_image {
+                        -1.0_f32
+                    } else {
+                        1.0_f32
+                    };
+                let dy = settings.back_side_offset_y_pt * scale;
+                if dx != 0.0_f32 || dy != 0.0_f32 {
+                    GdipTranslateWorldTransform(g, dx, dy, 0);
+                }
+            }
 
             let cols = grid.cols.max(1);
             let rows = grid.rows.max(1);
@@ -6609,7 +6626,7 @@ pub fn build_nup_pdf_stream_with_options(
             if is_cancelled(cancel) {
                 return Err(cancelled_error());
             }
-            let (w, h, rgb) = NativePageRasterizer::render_sheet_layout_to_rgb(doc, settings, s_idx, dpi)
+            let (w, h, rgb) = NativePageRasterizer::render_sheet_layout_to_rgb(doc, settings, s_idx, dpi, false)
                 .ok_or_else(|| format!(
                     "Failed to rasterize sheet {} of {} at {:.0} DPI. Reduce DPI, page size, or layout complexity and retry.",
                     s_idx + 1,
@@ -7565,6 +7582,86 @@ mod tests {
         count_non_white_rect(rgb, width_px, height_px, x0, x1, 0, height_px)
     }
 
+    #[cfg(target_os = "windows")]
+    fn non_white_bounds(rgb: &[u8], width_px: u32, height_px: u32) -> Option<(u32, u32, u32, u32)> {
+        let w = width_px as usize;
+        let h = height_px as usize;
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        let mut found = false;
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y * w + x) * 3;
+                if rgb[idx] < 240 || rgb[idx + 1] < 240 || rgb[idx + 2] < 240 {
+                    found = true;
+                    min_x = min_x.min(x as u32);
+                    min_y = min_y.min(y as u32);
+                    max_x = max_x.max(x as u32);
+                    max_y = max_y.max(y as u32);
+                }
+            }
+        }
+        found.then_some((min_x, min_y, max_x, max_y))
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn duplex_back_side_offset_moves_only_back_sheet() {
+        let doc = text_page_doc(PageFormat::LetterPortrait, 2, "PAGE {#page}");
+        let mut settings = PrintSetupSettings {
+            target_paper: PageFormat::LetterPortrait,
+            layout_mode: PrintLayoutMode::OnePagePerSheet,
+            draw_crop_marks: false,
+            draw_cut_guides: false,
+            print_dpi: 72.0,
+            back_side_offset_enabled: true,
+            back_side_offset_x_pt: 36.0,
+            back_side_offset_y_pt: 18.0,
+            ..PrintSetupSettings::default()
+        };
+        let (w, h, front_base) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 0, 72.0, false)
+                .expect("front render");
+        let (_, _, front_with_offset) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 0, 72.0, true)
+                .expect("front compensated render");
+        assert_eq!(
+            front_base, front_with_offset,
+            "front sheet must not be shifted"
+        );
+
+        let (_, _, back_base) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 1, 72.0, false)
+                .expect("back render");
+        let (_, _, back_shifted) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 1, 72.0, true)
+                .expect("back compensated render");
+        let (base_x, base_y, _, _) = non_white_bounds(&back_base, w, h).expect("back base ink");
+        let (shifted_x, shifted_y, _, _) =
+            non_white_bounds(&back_shifted, w, h).expect("back shifted ink");
+        assert!(
+            shifted_x >= base_x + 30,
+            "back should shift right by roughly 36 px: {} -> {}",
+            base_x,
+            shifted_x
+        );
+        assert!(
+            shifted_y >= base_y + 12,
+            "back should shift down by roughly 18 px: {} -> {}",
+            base_y,
+            shifted_y
+        );
+
+        // PDF export uses no duplex compensation.
+        settings.print_dpi = 72.0;
+        let (_, _, pdf_sheet) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 1, 72.0, false)
+                .expect("PDF-style render");
+        assert_eq!(pdf_sheet, back_base);
+    }
+
     #[test]
     fn pdf_export_options_default_quality_and_jpeg_bytes() {
         let opts = PdfExportOptions::default();
@@ -8252,7 +8349,7 @@ mod tests {
         let settings = booklet_settings(12.0);
         // 72 DPI: sheet = 792x612 pixels, page = 396x612 pixels.
         let (w, h, side0) =
-            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 0, 72.0)
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 0, 72.0, false)
                 .expect("render booklet side 0");
         assert_eq!((w, h), (792, 612));
         // Side 0: only page 1 on the right half (x=396).
@@ -8268,7 +8365,7 @@ mod tests {
 
         // Side 2: only page 3 on the right half; creep shifts it to x=384.
         let (_, _, side2) =
-            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 2, 72.0)
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 2, 72.0, false)
                 .expect("render booklet side 2");
         assert_eq!(
             count_non_white(&side2, w, h, 0, 380),
@@ -8282,7 +8379,7 @@ mod tests {
 
         // Side 3: pages 4 (left, creep-shifted to x=12) and 5 (right, x=384).
         let (_, _, side3) =
-            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 3, 72.0)
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 3, 72.0, false)
                 .expect("render booklet side 3");
         assert!(
             count_non_white(&side3, w, h, 0, 380) > 0,

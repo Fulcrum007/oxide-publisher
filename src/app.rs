@@ -9773,6 +9773,7 @@ impl OxidePublisherApp {
                             &settings_for_job,
                             s_idx,
                             dpi,
+                            true,
                         )
                     {
                         let expected_len = (w_px as usize)

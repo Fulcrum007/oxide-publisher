@@ -7168,6 +7168,71 @@ impl OxidePublisherApp {
                             });
 
                             ui.add_space(SPACE_1);
+                            let _ = ui_kit::card(ui, &pal, |ui| {
+                                ui.set_width(left_w - 38.0_f32);
+                                ui.label(
+                                    ui_kit::text_section(format!(
+                                        "{}  Duplex Registration",
+                                        icons::PRINT
+                                    ))
+                                    .color(pal.accent),
+                                );
+                                ui.checkbox(
+                                    &mut self.print_setup_settings.back_side_offset_enabled,
+                                    "Compensate back-side alignment (print only)",
+                                )
+                                .on_hover_text(
+                                    "Shifts every odd output sheet index (the back side of a duplex sheet). Turn off for single-sided jobs.",
+                                );
+                                let mut offset_x_mm =
+                                    self.print_setup_settings.back_side_offset_x_pt / POINTS_PER_MM;
+                                let mut offset_y_mm =
+                                    self.print_setup_settings.back_side_offset_y_pt / POINTS_PER_MM;
+                                ui.horizontal(|ui| {
+                                    ui.label(ui_kit::text_label("Back X:"));
+                                    let x_changed = ui
+                                        .add_enabled(
+                                            self.print_setup_settings.back_side_offset_enabled,
+                                            egui::DragValue::new(&mut offset_x_mm)
+                                                .speed(0.1_f32)
+                                                .clamp_range(-25.4_f32..=25.4_f32)
+                                                .suffix(" mm"),
+                                        )
+                                        .on_hover_text(
+                                            "Positive moves back-side content right; negative moves it left.",
+                                        )
+                                        .changed();
+                                    ui.label(ui_kit::text_label("Y:"));
+                                    let y_changed = ui
+                                        .add_enabled(
+                                            self.print_setup_settings.back_side_offset_enabled,
+                                            egui::DragValue::new(&mut offset_y_mm)
+                                                .speed(0.1_f32)
+                                                .clamp_range(-25.4_f32..=25.4_f32)
+                                                .suffix(" mm"),
+                                        )
+                                        .on_hover_text(
+                                            "Positive moves back-side content down; negative moves it up.",
+                                        )
+                                        .changed();
+                                    if x_changed {
+                                        self.print_setup_settings.back_side_offset_x_pt =
+                                            offset_x_mm * POINTS_PER_MM;
+                                    }
+                                    if y_changed {
+                                        self.print_setup_settings.back_side_offset_y_pt =
+                                            offset_y_mm * POINTS_PER_MM;
+                                    }
+                                });
+                                ui.label(ui_kit::text_caption(
+                                    "Positive X shifts back-side content right; negative left. Positive Y shifts down. Applies to odd output sheet indices in Print and Print Preview; PDF export is not shifted.",
+                                ));
+                                ui.label(ui_kit::text_caption(
+                                    "Use only for duplex or manual-duplex jobs. Save profiles by keeping different document templates.",
+                                ));
+                            });
+
+                            ui.add_space(SPACE_1);
                             // PDF export options (single-page + N-up/booklet exporters read these from PrintSetupSettings).
                             ui.horizontal(|ui| {
                                 ui.label(ui_kit::text_label("PDF image quality:"));
@@ -7621,6 +7686,9 @@ impl OxidePublisherApp {
                                 self.print_setup_settings.draw_crop_marks.hash(&mut hasher);
                                 self.print_setup_settings.mirror_image.hash(&mut hasher);
                                 (self.print_setup_settings.booklet_creep_pt.to_bits()).hash(&mut hasher);
+                                self.print_setup_settings.back_side_offset_enabled.hash(&mut hasher);
+                                (self.print_setup_settings.back_side_offset_x_pt.to_bits()).hash(&mut hasher);
+                                (self.print_setup_settings.back_side_offset_y_pt.to_bits()).hash(&mut hasher);
                                 (self.print_setup_settings.sheet_margin_left.to_bits()).hash(&mut hasher);
                                 (self.print_setup_settings.sheet_margin_top.to_bits()).hash(&mut hasher);
                                 (self.print_setup_settings.sheet_margin_right.to_bits()).hash(&mut hasher);
@@ -7635,7 +7703,7 @@ impl OxidePublisherApp {
 
                                 let needs_render = self.print_preview_tex.as_ref().map(|(k, _)| *k != preview_key).unwrap_or(true);
                                 if needs_render {
-                                    if let Some((w_px, h_px, rgb)) = NativePageRasterizer::render_sheet_layout_to_rgb(&self.doc, &self.print_setup_settings, cur_sheet, 96.0_f32) {
+                                    if let Some((w_px, h_px, rgb)) = NativePageRasterizer::render_sheet_layout_to_rgb(&self.doc, &self.print_setup_settings, cur_sheet, 96.0_f32, true) {
                                         let color_img = egui::ColorImage::from_rgb([w_px as usize, h_px as usize], &rgb);
                                         let tex = ctx.load_texture("oxide_wysiwyg_print_preview", color_img, egui::TextureOptions::LINEAR);
                                         self.print_preview_tex = Some((preview_key, tex));
@@ -10652,7 +10720,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.55.1  •  Local desktop application  •  No account required"));
+                                        ui.label(ui_kit::text_muted(&pal, "Version 1.56.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10690,6 +10758,7 @@ impl OxidePublisherApp {
                         ui.add_space(4.0_f32);
                         ui.label("A free, open-source desktop publishing workspace for print-ready flyers, brochures, newsletters, cards, labels, and multi-page publications.");
                         ui.label("Pictures can be clipped to any closed shape from the canvas context menu.");
+                        ui.label("Print Setup includes back-side duplex registration offsets for duplex jobs.");
                         ui.label("Offline by default: no network request is made on first launch or during normal editing. Update checks are the only network feature, and startup checks are off until you enable them.");
                         ui.label("Released under the Apache License 2.0: free to use, modify, and redistribute, including commercial use; donations are optional.");
                         ui.label("Optional donations through Support Development help keep it independent.");
@@ -10966,7 +11035,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.55.1\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.56.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11186,6 +11255,7 @@ impl OxidePublisherApp {
                                         ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste.");
                                         ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cut borders, and crop marks.");
                                         ui.label("• Output Options: Choose 300 DPI (Fast Press) or 600 DPI (Ultra), and enable 'Mirror Output' for inside-glass decals or heat-transfer/sublimation printing.");
+                                        ui.label("• Duplex Registration: enable back-side compensation and set X/Y in mm. Positive X shifts the back right; positive Y shifts it down. Applies to odd output sheet indices (back sides) in Print and Print Preview; PDF exports are not shifted. Practical range ±25.4 mm; use only for duplex/manual-duplex jobs.");
                                         ui.label("• Use Export PDF or Close in the pinned footer below the scrolling settings; printer selection is handled by the standard Windows print dialog.");
                                     }
                                     _ => {

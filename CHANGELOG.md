@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.56.0] — Back-side duplex registration compensation (2026-12-22)
+
+- Added **Print Setup → Duplex Registration** with an enable switch and back-side X/Y offsets
+  from −25.4 to +25.4 mm. Positive X shifts back-side content right; positive Y shifts it down.
+- Applied the offset to odd output sheet indices (booklet back sides, N-up/one-page second
+  sides) in Windows printing and Print Preview. PDF export and the document itself are unchanged.
+- Added offsets to print setup serialization/repair/validation and preview-cache hashing.
+- Updated How It Works/Help/README documentation. 752 tests pass; fmt/clippy clean. Installer
+  smoke: `oxide-diag 1.56.0`.
+
 ## [1.55.1] — Neutral default shape colors (2026-12-20)
 
 - Changed new area-shape defaults to a neutral fill (`#F2F4F7`) and dark slate border
