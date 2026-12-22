@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.58.1] — Move Print Setup window vertically (2026-12-22)
+
+- Bounded the Print Setup dialog height to the workspace height minus a movement margin
+  (clamped to 460–560 pt) and set a matching window max height. The dialog no longer fills the
+  entire workspace height, so its title bar can be dragged vertically as well as horizontally.
+- Kept the left settings pane scrollable and sized the preview from the bounded dialog height,
+  so print controls remain reachable at the new height.
+- Added a regression test for the bounded dialog-height calculation and updated the README,
+  About, and Help text. 761 tests pass; fmt/clippy clean.
+
 ## [1.58.0] — Curved text inline editing (2026-12-22)
 
 - Curved text frames now use the normal inline editor on click and F2, including caret placement,

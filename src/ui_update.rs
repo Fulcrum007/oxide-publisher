@@ -21,6 +21,12 @@ fn menu_scroll_max_height(screen_height: f32) -> f32 {
     (screen_height - 80.0_f32).max(240.0_f32)
 }
 
+/// Inner height for the Print Setup dialog. Keeping it well below the workspace height leaves
+/// room to drag the window vertically instead of pinning it to the available screen height.
+fn print_setup_dialog_height(screen_height: f32) -> f32 {
+    (screen_height - 180.0_f32).clamp(460.0_f32, 560.0_f32)
+}
+
 #[cfg(target_os = "windows")]
 fn os_cursor_viewport_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
     #[repr(C)]
@@ -7108,19 +7114,22 @@ impl OxidePublisherApp {
                 .print_preview_sheet_idx
                 .min(grid.total_sheets.saturating_sub(1));
 
+            // Keep this dialog shorter than the screen so it can be dragged in both axes.
+            // Using the full `ui.available_height()` for the left pane and preview made the
+            // window as tall as the workspace, leaving only horizontal movement.
+            let max_dialog_h = print_setup_dialog_height(ctx.screen_rect().height());
             egui::Window::new(format!("{}  Print & Multi-Up Layout Setup", icons::PRINT))
                 .id(egui::Id::new("Print & Multi-Up Layout Setup"))
                 .open(&mut open)
                 .resizable(true)
                 .collapsible(false)
-                .default_size([960.0_f32, 540.0_f32])
+                .default_size([960.0_f32, max_dialog_h])
                 .min_size([800.0_f32, 460.0_f32])
+                .max_height(max_dialog_h)
                 .show(ctx, |ui| {
-                    // Capture the dialog's available height before entering the horizontal row:
-                    // inside a horizontal layout `available_height()` is only one row tall, which
-                    // previously collapsed the left scroll viewport to ~64 px and hid every control
-                    // below the Print/Copies tile.
-                    let dialog_h = ui.available_height();
+                    // Fixed height keeps the window movable; inside a horizontal row
+                    // `available_height()` is only one row tall, so the sidebar uses this value.
+                    let dialog_h = max_dialog_h;
                     ui.horizontal(|ui| {
                         // --------------------------------------------------------------------
                         // LEFT SIDEBAR: scrollable Publisher Print Pane (v1.3 adds PDF/Booklet
@@ -7705,7 +7714,7 @@ impl OxidePublisherApp {
 
                             // Canvas Area for True Sheet Geometry with Publisher Rulers
                             let avail_w = ui.available_width().max(420.0);
-                            let avail_h = ui.available_height().max(380.0);
+                            let avail_h = (dialog_h - 80.0_f32).max(380.0_f32);
                             let (p_rect, _resp) = ui.allocate_exact_size(egui::vec2(avail_w, avail_h), egui::Sense::hover());
 
                             let painter = ui.painter_at(p_rect);
@@ -10820,7 +10829,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.58.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.58.1  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10859,6 +10868,7 @@ impl OxidePublisherApp {
                         ui.label("A free, open-source desktop publishing workspace for print-ready flyers, brochures, newsletters, cards, labels, and multi-page publications.");
                         ui.label("Pictures can be clipped to any closed shape from the canvas context menu.");
                         ui.label("Curved arc and circle text supports inline editing and the Text inspector.");
+                        ui.label("The Print Setup window is height-bounded so it can be moved in both directions.");
                         ui.label("Print Setup includes back-side duplex registration offsets for duplex jobs.");
                         ui.label("Offline by default: no network request is made on first launch or during normal editing. Update checks are the only network feature, and startup checks are off until you enable them.");
                         ui.label("Released under the Apache License 2.0: free to use, modify, and redistribute, including commercial use; donations are optional.");
@@ -11136,7 +11146,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.58.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.58.1\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11359,6 +11369,7 @@ impl OxidePublisherApp {
                                         ui.label("• Output Options: Choose 300 DPI (Fast Press) or 600 DPI (Ultra), and enable 'Mirror Output' for inside-glass decals or heat-transfer/sublimation printing.");
                                         ui.label("• Duplex Registration: enable back-side compensation and set X/Y in mm. Positive X shifts the back right; positive Y shifts it down. Applies to odd output sheet indices (back sides) in Print and Print Preview; PDF exports are not shifted. Practical range ±25.4 mm; use only for duplex/manual-duplex jobs.");
                                         ui.label("• Use Export PDF or Close in the pinned footer below the scrolling settings; printer selection is handled by the standard Windows print dialog.");
+                                        ui.label("• Print Setup keeps a bounded height so the window can be moved vertically as well as horizontally; the settings sidebar scrolls and the preview fits the dialog.");
                                     }
                                     _ => {
                                         ui.heading(egui::RichText::new("Keyboard Shortcuts Reference").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -11842,6 +11853,13 @@ mod ui_helper_tests {
         assert_eq!(menu_scroll_max_height(720.0_f32), 640.0_f32);
         assert_eq!(menu_scroll_max_height(300.0_f32), 240.0_f32);
         assert_eq!(menu_scroll_max_height(0.0_f32), 240.0_f32);
+    }
+
+    #[test]
+    fn print_setup_dialog_leaves_vertical_screen_room() {
+        assert_eq!(print_setup_dialog_height(835.0_f32), 560.0_f32);
+        assert_eq!(print_setup_dialog_height(600.0_f32), 460.0_f32);
+        assert!(print_setup_dialog_height(900.0_f32) < 900.0_f32);
     }
 
     #[test]
