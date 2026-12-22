@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.58.4] — Keep app copies across printer presets (2026-12-23)
+
+- The Print property sheet now uses `PD_EXCLUSIONFLAGS` with
+  `PD_EXCL_COPIESANDCOLLATE` so driver property pages do not duplicate Copies/Collate controls.
+- Added an `IPrintDialogCallback::HandleMessage` path for the native Copies edit. When a printer
+  preset or driver Properties dialog writes a new copy count while the Copies edit is not
+  focused, the app restores its **Copies of print job** value. Deliberate edits to the native
+  Copies field (typing or the spinner) are detected and preserved.
+- Added a final pre-spool safety net: if the selected driver preset still left a different
+  copies value and the user did not edit the native Copies field, `DM_COPIES` is reapplied and
+  `ResetDCW` updates the printer DC before `StartDoc`.
+- The driver's own **Printing Preferences** preset editor may still display the preset's saved
+  copy count while it is open; after it closes, the native Print dialog and the job use the app
+  value. 762 tests pass; fmt/clippy clean.
+
 ## [1.58.3] — Preserve print copies when switching printers (2026-12-23)
 
 - Switched the Windows print flow from `PrintDlgW` to `PrintDlgExW` with an

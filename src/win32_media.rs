@@ -21,6 +21,15 @@ extern "system" {
     pub(crate) fn GetAsyncKeyState(vKey: i32) -> i16;
     pub(crate) fn GetActiveWindow() -> *mut std::ffi::c_void;
     pub(crate) fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    pub(crate) fn GetFocus() -> *mut std::ffi::c_void;
+    pub(crate) fn GetDlgItem(hDlg: *mut std::ffi::c_void, nIDDlgItem: i32)
+        -> *mut std::ffi::c_void;
+    pub(crate) fn SetDlgItemInt(
+        hDlg: *mut std::ffi::c_void,
+        nIDDlgItem: i32,
+        uValue: u32,
+        bSigned: i32,
+    ) -> i32;
     pub(crate) fn MessageBoxW(
         hWnd: *mut std::ffi::c_void,
         lpText: *const u16,
@@ -346,18 +355,29 @@ pub struct PRINTDLGEXW {
 #[repr(C)]
 pub(crate) struct PrintDialogCallback {
     vtbl: *const PrintDialogCallbackVtbl,
+    copies: u32,
+    suppress_copy_reset: std::sync::atomic::AtomicBool,
+    user_edited_copies: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(target_os = "windows")]
 impl PrintDialogCallback {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(copies: u32) -> Self {
         Self {
             vtbl: &PRINT_DIALOG_CALLBACK_VTBL,
+            copies,
+            suppress_copy_reset: std::sync::atomic::AtomicBool::new(false),
+            user_edited_copies: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     pub(crate) fn as_unknown(&mut self) -> *mut std::ffi::c_void {
         self as *mut Self as *mut std::ffi::c_void
+    }
+
+    pub(crate) fn copies_were_user_edited(&self) -> bool {
+        self.user_edited_copies
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -461,13 +481,52 @@ unsafe extern "system" fn print_dialog_callback_selection_change(
 
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn print_dialog_callback_handle_message(
-    _this: *mut std::ffi::c_void,
-    _h_dlg: *mut std::ffi::c_void,
-    _msg: u32,
-    _w_param: usize,
+    this: *mut std::ffi::c_void,
+    h_dlg: *mut std::ffi::c_void,
+    msg: u32,
+    w_param: usize,
     _l_param: isize,
     _result: *mut isize,
 ) -> i32 {
+    // The native Print property sheet's lower General page sends EN_CHANGE when its
+    // Copies edit changes. A driver preset or the printer Properties dialog can write
+    // the preset's copy count into that edit. Restore the app's count only when the
+    // edit does not own focus, so deliberate typing in the Copies field still works.
+    const WM_COMMAND: u32 = 0x0111;
+    const EN_CHANGE: u32 = 0x0300;
+    const IDC_COPIES_EDIT: i32 = 0x0482; // edt3 in the COMMDLG print template
+    if msg == WM_COMMAND {
+        let id = (w_param & 0xFFFF) as i32;
+        let notification = ((w_param >> 16) & 0xFFFF) as u32;
+        if id == IDC_COPIES_EDIT && notification == EN_CHANGE && !this.is_null() && !h_dlg.is_null()
+        {
+            let callback = &*(this as *const PrintDialogCallback);
+            if callback.copies > 1
+                && !callback
+                    .suppress_copy_reset
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                let edit = GetDlgItem(h_dlg, IDC_COPIES_EDIT);
+                // Spinner focus (0x270F in the standard Print template) also counts as
+                // deliberate user interaction with the Copies field.
+                let spinner = GetDlgItem(h_dlg, 0x270F);
+                let focus = GetFocus();
+                if focus == edit || focus == spinner {
+                    callback
+                        .user_edited_copies
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                } else if !edit.is_null() {
+                    callback
+                        .suppress_copy_reset
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    SetDlgItemInt(h_dlg, IDC_COPIES_EDIT, callback.copies, 0);
+                    callback
+                        .suppress_copy_reset
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+    }
     S_FALSE
 }
 
@@ -516,6 +575,10 @@ extern "system" {
     pub(crate) fn EndPage(hdc: *mut std::ffi::c_void) -> i32;
     pub(crate) fn DeleteDC(hdc: *mut std::ffi::c_void) -> i32;
     pub(crate) fn GetDeviceCaps(hdc: *mut std::ffi::c_void, nIndex: i32) -> i32;
+    pub(crate) fn ResetDCW(
+        hdc: *mut std::ffi::c_void,
+        lpdm: *const std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
     pub(crate) fn StretchDIBits(
         hdc: *mut std::ffi::c_void,
         xDest: i32,
@@ -3482,7 +3545,9 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn print_dialog_callback_keeps_copies_across_printer_changes() {
-        let mut callback = PrintDialogCallback::new();
+        let mut callback = PrintDialogCallback::new(3);
+        assert_eq!(callback.copies, 3);
+        assert!(!callback.copies_were_user_edited());
         let unknown = callback.as_unknown();
         let vtbl = unsafe { &*callback.vtbl };
         let mut out = std::ptr::null_mut();

@@ -10832,7 +10832,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.58.3  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.58.4  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10872,7 +10872,7 @@ impl OxidePublisherApp {
                         ui.label("Pictures can be clipped to any closed shape from the canvas context menu.");
                         ui.label("Curved arc and circle text supports inline editing and the Text inspector.");
                         ui.label("The Print Setup window is height-bounded and can be moved across the full app screen, both vertically and horizontally.");
-                        ui.label("The native Print dialog keeps the application's print-copy count when switching printers.");
+                        ui.label("The native Print dialog keeps the application's print-copy count when switching printers or applying printer presets.");
                         ui.label("Print Setup includes back-side duplex registration offsets for duplex jobs.");
                         ui.label("Offline by default: no network request is made on first launch or during normal editing. Update checks are the only network feature, and startup checks are off until you enable them.");
                         ui.label("Released under the Apache License 2.0: free to use, modify, and redistribute, including commercial use; donations are optional.");
@@ -11150,7 +11150,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.58.3\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.58.4\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11374,7 +11374,7 @@ impl OxidePublisherApp {
                                         ui.label("• Duplex Registration: enable back-side compensation and set X/Y in mm. Positive X shifts the back right; positive Y shifts it down. Applies to odd output sheet indices (back sides) in Print and Print Preview; PDF exports are not shifted. Practical range ±25.4 mm; use only for duplex/manual-duplex jobs.");
                                         ui.label("• Use Export PDF or Close in the pinned footer below the scrolling settings; printer selection is handled by the standard Windows print dialog.");
                                         ui.label("• Print Setup keeps a bounded height and can move across the full app screen, including over the top menus and bottom status bar; it is draggable vertically and horizontally, the settings sidebar scrolls, and the preview fits the dialog.");
-                                        ui.label("• The Windows print dialog preserves the application's Copies of print job value when you switch printers; it does not fall back to 1.");
+                                        ui.label("• The Windows print dialog preserves the application's Copies of print job value when you switch printers or apply a driver preset. The driver's own Printing Preferences window may still show the preset's saved copy count while open, but the native Print dialog and the job use the app value.");
                                     }
                                     _ => {
                                         ui.heading(egui::RichText::new("Keyboard Shortcuts Reference").font(semibold_font(16.0_f32)).color(pal.accent));

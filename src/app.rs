@@ -9610,7 +9610,7 @@ impl OxidePublisherApp {
                 nFromPage: 1,
                 nToPage: max_page_u32,
             }];
-            let mut callback = PrintDialogCallback::new();
+            let mut callback = PrintDialogCallback::new(job_copies as u32);
             let mut pd_ex: PRINTDLGEXW = unsafe { std::mem::zeroed() };
             pd_ex.lStructSize = std::mem::size_of::<PRINTDLGEXW>() as u32;
             pd_ex.hwndOwner = owner_hwnd as *mut std::ffi::c_void;
@@ -9619,7 +9619,9 @@ impl OxidePublisherApp {
             pd_ex.Flags = 0x00000100 /* PD_RETURNDC */
                 | 0x00040000 /* PD_USEDEVMODECOPIESANDCOLLATE */
                 | 0x00000004 /* PD_NOSELECTION */
-                | 0x00080000 /* PD_DISABLEPRINTTOFILE */;
+                | 0x00080000 /* PD_DISABLEPRINTTOFILE */
+                | 0x01000000 /* PD_EXCLUSIONFLAGS */;
+            pd_ex.ExclusionFlags = 0x0000_1100; // PD_EXCL_COPIESANDCOLLATE (DM_COPIES | DM_COLLATE)
             pd_ex.nPageRanges = 1;
             pd_ex.nMaxPageRanges = 1;
             pd_ex.lpPageRanges = page_ranges.as_mut_ptr();
@@ -9630,6 +9632,7 @@ impl OxidePublisherApp {
             pd_ex.nStartPage = 0xFFFF_FFFF_u32; // START_PAGE_GENERAL
             let hr = unsafe { PrintDlgExW(&mut pd_ex) };
             let result_action = if hr == 0 { pd_ex.dwResultAction } else { 0 };
+            let copies_were_user_edited = callback.copies_were_user_edited();
 
             // PrintDlgEx uses the handles supplied in PRINTDLGEXW; transfer the final values
             // back to the PRINTDLG used for cleanup and the spool job.
@@ -9672,7 +9675,7 @@ impl OxidePublisherApp {
                 return;
             }
 
-            let hdc = pd.hDC;
+            let mut hdc = pd.hDC;
 
             // The user may have changed the copy count in the native Print
             // dialog; read the final DM_COPIES for an accurate notification.
@@ -9686,6 +9689,34 @@ impl OxidePublisherApp {
                             reported_copies = dm_copies as usize;
                         }
                         GlobalUnlock(pd.hDevMode);
+                    }
+                }
+            }
+
+            // Driver presets (for example "CTO Stickers - Panlabas") carry their own
+            // dmCopies value and can reset the native Copies edit to 1 even when the
+            // user does not switch printers. If that happened, reapply the app's
+            // Copies of print job to the DEVMODE and the existing printer DC before
+            // spooling. Deliberate non-1 choices in the native dialog are preserved.
+            if !copies_were_user_edited && reported_copies != job_copies && !pd.hDevMode.is_null() {
+                unsafe {
+                    let dm_ptr = GlobalLock(pd.hDevMode) as *mut u8;
+                    if !dm_ptr.is_null() {
+                        let fields = std::ptr::read_unaligned(dm_ptr.add(72) as *const u32);
+                        std::ptr::write_unaligned(
+                            dm_ptr.add(72) as *mut u32,
+                            fields | 0x0000_0100, // DM_COPIES
+                        );
+                        std::ptr::write_unaligned(
+                            dm_ptr.add(86) as *mut i16,
+                            job_copies.clamp(1, 999) as i16,
+                        );
+                        let reset = ResetDCW(hdc, dm_ptr as *const std::ffi::c_void);
+                        GlobalUnlock(pd.hDevMode);
+                        if !reset.is_null() {
+                            hdc = reset;
+                            reported_copies = job_copies;
+                        }
                     }
                 }
             }
