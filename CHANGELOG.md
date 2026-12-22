@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.58.2] — Print Setup can reach the full app screen height (2026-12-23)
+
+- Let the Print Setup window move across the full app screen rectangle instead of stopping at
+  the central workspace area between the top menus and bottom status bar. With its bounded
+  height, the title bar can now be dragged all the way toward the top or bottom of the screen.
+- Updated the README, About, and Help wording for the full-screen movement range. 761 tests
+  pass; fmt/clippy clean.
+
 ## [1.58.1] — Move Print Setup window vertically (2026-12-22)
 
 - Bounded the Print Setup dialog height to the workspace height minus a movement margin

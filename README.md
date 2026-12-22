@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.58.1**
+# **Oxide Studio Publisher 1.58.2**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -202,7 +202,7 @@ SignPath Foundation signing is being applied for; until it is configured, releas
 
 * **Windows Raster PDF (PDF 1.7):** Single-page and N-up PDFs render via GDI+ at 300 or 600 DPI, embed JPEG pages, and write Media, Crop, Trim, and Bleed boxes. Any page/sheet failure aborts export; a 200 MP raster cap prevents out-of-memory crashes with a clear error.  
 * **PDF Export Options:** JPEG quality presets (Auto / Compact / High / Maximum), document metadata (title, author, creator), page range (all, custom, or current previewed page—single-page honors page range; N-up/Booklet honor side/sheet range), crop marks, and an experimental **Vector PDF** builder in Print Setup.  
-* **Movable Print Setup Window:** The Print Setup dialog keeps a bounded height below the workspace height, so it can be dragged vertically as well as horizontally. The settings sidebar scrolls and the preview sizes to the dialog.  
+* **Movable Print Setup Window:** The Print Setup dialog keeps a bounded height and can move across the full app-screen rectangle, including over the top menus and bottom status bar. It can be dragged vertically as well as horizontally; the settings sidebar scrolls and the preview sizes to the dialog.
 * **Tagged PDF (Experimental, v1.16 / v1.23):** Opt-in under Print Setup (auto-enables Vector PDF; single-page only—N-up/Booklet rejected).  
   * Writes a structure tree and marked content (/StructTreeRoot → /Document → per-page /Sect), /MarkInfo, /Tabs /S, /StructParents \+ /ParentTree, /Lang (default en-US, editable in Print Setup), and /ViewerPreferences /DisplayDocTitle.  
   * **Headings & Text:** Linked paragraph styles named Heading 1–Heading 6, Title, or Subtitle map to /H1–/H6, /Title, /Subtitle; standard text emits /P.  
