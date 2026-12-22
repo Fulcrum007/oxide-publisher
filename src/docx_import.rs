@@ -2997,6 +2997,7 @@ fn make_text_frame_payload(
         artistic: false,
         auto_size: TextAutoSize::Fixed,
         first_line_indent_pt,
+        text_path: None,
     }
 }
 

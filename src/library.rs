@@ -706,6 +706,7 @@ mod tests {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         }
     }

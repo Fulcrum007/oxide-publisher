@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.57.0] — Curved text for logos and badges (2026-12-22)
+
+- Added **Insert → Curved Text (Arc)** and **Inspector → Curved Text** for any text frame.
+  Text frames can now render single-line text on an arc or full circle.
+- Added path controls for Start angle, Sweep angle, Baseline offset, Tracking, Start/Center/End
+  alignment, and Fit text to path. Negative sweeps support bottom arcs and reverse reading
+  direction.
+- Added shared ab_glyph-based path layout with glyph rotation at the path tangent. Glyph
+  positions are consistent across canvas, Windows print, Print Preview, raster PDF, and the
+  vector PDF path (base-14 substitutions apply as with other vector text).
+- Curved text keeps editable text in the document, supports font size/family/bold/italic,
+  fill, outline, drop shadow, page/serial/CSV token expansion, templates, copy/paste, undo,
+  and repair/validation of path settings.
+- Inline canvas editing is disabled for curved text (edit content in the inspector);
+  underline/strikethrough are not applied to curved glyphs. Curved text is single-line and
+  ascenders may extend outside the frame box.
+- Updated README, About, Help, changelog, and added layout, serialization, raster, and vector
+  PDF regression tests. 758 tests pass; fmt/clippy clean.
+
 ## [1.56.0] — Back-side duplex registration compensation (2026-12-22)
 
 - Added **Print Setup → Duplex Registration** with an enable switch and back-side X/Y offsets

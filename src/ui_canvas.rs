@@ -2735,6 +2735,7 @@ impl OxidePublisherApp {
                     padding_pt,
                     is_overset,
                     flow_prev,
+                    text_path,
                     ..
                 } => {
                     // Suppress the frame that hosts the inline editor overlay (the caret frame
@@ -2744,452 +2745,481 @@ impl OxidePublisherApp {
                         .map(|eid| self.text_edit_frame_id.unwrap_or(eid) == id)
                         .unwrap_or(false);
                     let zoom = self.viewport.zoom;
-                    // Frame geometry (padding / columns / gutter) is shared by the legacy and rich
-                    // paths and matches both layout cores' column formula.
-                    let metrics = canvas_frame_metrics(
-                        elem.width,
-                        elem.height,
-                        *padding_pt,
-                        *columns,
-                        *column_gutter_pt,
-                    );
-                    let pad_t = metrics.padding[0] * zoom;
-                    let pad_b = metrics.padding[2] * zoom;
-                    let pad_l = metrics.padding[3] * zoom;
-                    let usable_h = metrics.content_height * zoom;
-                    let col_count = metrics.column_count;
-                    let col_gutter = metrics.column_gutter * zoom;
-                    let col_w = metrics.column_width * zoom;
-                    let mut show_overset = *is_overset;
-
-                    // v1.6: frames with inline runs, hyphenation or flow links use the shared
-                    // rich/threaded engine; plain frames keep the legacy text_layout path below.
-                    let rich_layout = if crate::text_story::renders_with_rich_path(elem)
-                        || crate::text_story::page_has_text_wrap_obstacles(&self.doc, elements_map)
-                    {
-                        let measurer = EguiRichTextMeasurer {
-                            ctx: ui.ctx(),
-                            valid_font_families: &self.valid_font_families,
-                            zoom,
-                        };
-                        story_scope.layout_frame(self.doc.active_page_idx, id, &measurer)
-                    } else {
-                        None
-                    };
-                    let rich_active = rich_layout.is_some();
-                    if let Some(rich) = rich_layout {
-                        show_overset |= rich.overflow;
+                    if let Some(path_settings) = text_path {
                         if !is_being_edited {
-                            if rich.empty_story {
-                                // Placeholder only on the story head; continuation frames never
-                                // show a placeholder. Checking `flow_prev` as well keeps broken
-                                // links (degraded single-frame chains) from hinting on a frame
-                                // that is still a continuation.
-                                let story_head = !rich.is_continuation && flow_prev.is_none();
-                                if story_head {
-                                    let base = &rich.base_style;
-                                    let hint_family = resolve_safe_font_family(
-                                        &self.valid_font_families,
-                                        &base.font_family,
-                                        base.bold,
-                                        base.italic,
-                                    );
-                                    let hint_font_id =
-                                        egui::FontId::new(rich.font_size * zoom, hint_family);
-                                    paint_text_placeholder_hint(
-                                        &painter,
-                                        r_screen,
-                                        pad_l,
-                                        pad_t,
-                                        col_w,
-                                        hint_font_id,
-                                        pal.text_disabled,
-                                    );
-                                }
-                            } else if !rich.lines.is_empty() {
-                                paint_rich_text_lines(
-                                    &painter,
-                                    op,
-                                    &rich.lines,
-                                    r_screen,
-                                    zoom,
-                                    rad,
-                                    center,
-                                    metrics,
-                                    &self.valid_font_families,
-                                );
-                                if self.show_formatting_marks {
-                                    paint_rich_formatting_marks(
-                                        &painter,
-                                        &rich.lines,
-                                        r_screen,
-                                        zoom,
-                                        rad,
-                                        center,
-                                        pal.text_muted,
-                                    );
-                                }
-                            }
+                            let display_text = self
+                                .doc
+                                .format_text_for_page(text, self.doc.active_page_idx);
+                            paint_curved_text_frame(
+                                &painter,
+                                &display_text,
+                                style,
+                                path_settings,
+                                elem,
+                                center,
+                                rad,
+                                zoom,
+                                &rot_pt,
+                                &self.valid_font_families,
+                                op,
+                            );
                         }
-                    }
-
-                    // Legacy plain-text path (unchanged behavior for frames that do not use rich
-                    // text, hyphenation or flow links; also the safe fallback if story resolution
-                    // returns None).
-                    if !rich_active {
-                        let is_empty = text.trim().is_empty();
-                        let display_text = if is_empty {
-                            String::new()
-                        } else {
-                            self.doc
-                                .format_text_for_page(text, self.doc.active_page_idx)
-                        };
-                        let tc = if is_empty {
-                            pal.text_disabled
-                        } else {
-                            apply_op(style.color)
-                        };
-
-                        let font_family = resolve_safe_font_family(
-                            &self.valid_font_families,
-                            &style.font_family,
-                            style.bold,
-                            style.italic,
-                        );
-
-                        // Shared text layout core (text_layout.rs): wrapping, column assignment,
-                        // vertical metrics and auto-shrink are the exact algorithm preflight/export use.
-                        let text_layout = layout_canvas_text(
-                            ui.ctx(),
-                            zoom,
-                            &font_family,
-                            &display_text,
-                            style,
+                    } else {
+                        // Frame geometry (padding / columns / gutter) is shared by the legacy and rich
+                        // paths and matches both layout cores' column formula.
+                        let metrics = canvas_frame_metrics(
                             elem.width,
                             elem.height,
                             *padding_pt,
                             *columns,
                             *column_gutter_pt,
                         );
-                        let fitted_font_size = text_layout.result.font_size;
-                        let font_id =
-                            egui::FontId::new(fitted_font_size * zoom, font_family.clone());
-                        show_overset = *is_overset || text_layout.result.overflow;
+                        let pad_t = metrics.padding[0] * zoom;
+                        let pad_b = metrics.padding[2] * zoom;
+                        let pad_l = metrics.padding[3] * zoom;
+                        let usable_h = metrics.content_height * zoom;
+                        let col_count = metrics.column_count;
+                        let col_gutter = metrics.column_gutter * zoom;
+                        let col_w = metrics.column_width * zoom;
+                        let mut show_overset = *is_overset;
 
-                        // Render columns if not currently in inline text edit mode
-                        if !is_being_edited {
-                            if text.trim().is_empty() {
-                                // Placeholder hint sits on paper; text_disabled keeps it quiet but
-                                // readable in both themes (and matches the empty-frame placeholder ink).
-                                paint_text_placeholder_hint(
-                                    &painter,
-                                    r_screen,
-                                    pad_l,
-                                    pad_t,
-                                    col_w,
-                                    font_id.clone(),
-                                    pal.text_disabled,
-                                );
-                            } else if !text_layout.result.lines.is_empty() {
-                                let lines = &text_layout.result.lines;
-                                let col_heights =
-                                    text_column_heights(lines, col_count, metrics.padding[0]);
-                                let justify_flags = if style.align == HorizontalAlign::Justified {
-                                    justified_line_flags(
-                                        lines,
-                                        &text_layout.meta,
-                                        col_count,
-                                        metrics.column_width,
-                                    )
-                                } else {
-                                    Vec::new()
-                                };
-                                let measurer = EguiTextMeasurer {
-                                    ctx: ui.ctx(),
-                                    font_family: font_family.clone(),
-                                    zoom,
-                                };
-                                let underline_stroke = if style.underline {
-                                    egui::Stroke::new(1.2_f32 * zoom, tc)
-                                } else {
-                                    egui::Stroke::NONE
-                                };
-                                let shadow = if style.shadow.enabled {
-                                    Some((
-                                        egui::vec2(
-                                            style.shadow.offset_x * zoom,
-                                            style.shadow.offset_y * zoom,
-                                        ),
-                                        apply_op(style.shadow.color),
-                                    ))
-                                } else {
-                                    None
-                                };
-                                let outline = if style.outline_width > 0.0_f32
-                                    && style.outline_color[3] > 0
-                                {
-                                    Some((
-                                        (style.outline_width * zoom).max(0.5_f32),
-                                        apply_op(style.outline_color),
-                                    ))
-                                } else {
-                                    None
-                                };
-                                let faux_bold = if style.bold
-                                    && !self
-                                        .valid_font_families
-                                        .contains(&format!("{}-Bold", style.font_family))
-                                {
-                                    Some(egui::vec2(0.6_f32 * zoom, 0.0_f32))
-                                } else {
-                                    None
-                                };
-                                let strike = if style.strikethrough {
-                                    Some(egui::Stroke::new(
-                                        (fitted_font_size * 0.08_f32 * zoom).max(1.2_f32),
-                                        tc,
-                                    ))
-                                } else {
-                                    None
-                                };
-
-                                for (line_index, line) in lines.iter().enumerate() {
-                                    if line.text.is_empty() {
-                                        continue;
+                        // v1.6: frames with inline runs, hyphenation or flow links use the shared
+                        // rich/threaded engine; plain frames keep the legacy text_layout path below.
+                        let rich_layout = if crate::text_story::renders_with_rich_path(elem)
+                            || crate::text_story::page_has_text_wrap_obstacles(
+                                &self.doc,
+                                elements_map,
+                            ) {
+                            let measurer = EguiRichTextMeasurer {
+                                ctx: ui.ctx(),
+                                valid_font_families: &self.valid_font_families,
+                                zoom,
+                            };
+                            story_scope.layout_frame(self.doc.active_page_idx, id, &measurer)
+                        } else {
+                            None
+                        };
+                        let rich_active = rich_layout.is_some();
+                        if let Some(rich) = rich_layout {
+                            show_overset |= rich.overflow;
+                            if !is_being_edited {
+                                if rich.empty_story {
+                                    // Placeholder only on the story head; continuation frames never
+                                    // show a placeholder. Checking `flow_prev` as well keeps broken
+                                    // links (degraded single-frame chains) from hinting on a frame
+                                    // that is still a continuation.
+                                    let story_head = !rich.is_continuation && flow_prev.is_none();
+                                    if story_head {
+                                        let base = &rich.base_style;
+                                        let hint_family = resolve_safe_font_family(
+                                            &self.valid_font_families,
+                                            &base.font_family,
+                                            base.bold,
+                                            base.italic,
+                                        );
+                                        let hint_font_id =
+                                            egui::FontId::new(rich.font_size * zoom, hint_family);
+                                        paint_text_placeholder_hint(
+                                            &painter,
+                                            r_screen,
+                                            pad_l,
+                                            pad_t,
+                                            col_w,
+                                            hint_font_id,
+                                            pal.text_disabled,
+                                        );
                                     }
-                                    let c = line.column.min(col_count.saturating_sub(1));
-                                    let used_h = col_heights.get(c).copied().unwrap_or(0.0_f32);
-                                    let v_shift_pt = text_vertical_shift(
-                                        *vertical_align,
-                                        metrics.content_height,
-                                        used_h,
-                                    );
-                                    let align_offset_pt = text_align_offset(
-                                        style.align,
-                                        metrics.column_width,
-                                        line.width,
-                                    );
-                                    let anchor_unrotated = egui::pos2(
-                                        r_screen.left() + (line.x + align_offset_pt) * zoom,
-                                        r_screen.top() + (line.y + v_shift_pt) * zoom,
-                                    );
-                                    let anchor = CanvasTextAnchor::new(
-                                        anchor_unrotated,
-                                        rad != 0.0_f32,
+                                } else if !rich.lines.is_empty() {
+                                    paint_rich_text_lines(
+                                        &painter,
+                                        op,
+                                        &rich.lines,
+                                        r_screen,
+                                        zoom,
                                         rad,
                                         center,
+                                        metrics,
+                                        &self.valid_font_families,
                                     );
-                                    let line_height_px = line.line_height * zoom;
-                                    let col_painter = if rad == 0.0_f32 {
-                                        let col_left_screen = r_screen.left() + line.x * zoom;
-                                        let col_clip = egui::Rect::from_min_size(
-                                            egui::pos2(
-                                                col_left_screen - 1.0_f32,
-                                                r_screen.top() + pad_t,
-                                            ),
-                                            egui::vec2(col_w + 2.0_f32, usable_h),
-                                        )
-                                        .intersect(r_screen.expand(1.0_f32));
-                                        painter.with_clip_rect(col_clip)
-                                    } else {
-                                        painter.clone()
-                                    };
-
-                                    // Justified lines are rendered word-by-word so the gaps stretch to the
-                                    // column width; last-in-paragraph / last-in-column lines stay left aligned
-                                    // (same rule egui's per-column justified LayoutJob used before).
-                                    let justified = style.align == HorizontalAlign::Justified
-                                        && justify_flags.get(line_index).copied().unwrap_or(false);
-                                    if justified {
-                                        if let Some(placements) = justify_line_words(
-                                            &line.text,
-                                            metrics.column_width,
-                                            |t| measurer.measure_width(t, fitted_font_size),
-                                        ) {
-                                            let mut strike_y = line_height_px * 0.5_f32;
-                                            let mut underline_y: Option<f32> = None;
-                                            let mut first_word = true;
-                                            for (word, offset_pt) in &placements {
-                                                let word_anchor = CanvasTextAnchor::new(
-                                                    anchor_unrotated
-                                                        + egui::vec2(offset_pt * zoom, 0.0_f32),
-                                                    rad != 0.0_f32,
-                                                    rad,
-                                                    center,
-                                                );
-                                                // Underline is drawn as one continuous segment below (egui's
-                                                // underline spans gaps between glyphs; per-word formats would
-                                                // leave gaps at the stretched justification spaces).
-                                                let galley = build_text_line_galley(
-                                                    &col_painter,
-                                                    word,
-                                                    &font_id,
-                                                    line_height_px,
-                                                    style.italic,
-                                                    egui::Stroke::NONE,
-                                                );
-                                                if first_word {
-                                                    if let Some(row) = galley.rows.first() {
-                                                        strike_y = row.rect.center().y;
-                                                        underline_y = row
-                                                            .glyphs
-                                                            .first()
-                                                            .map(|g| g.logical_rect().bottom());
-                                                    }
-                                                    first_word = false;
-                                                }
-                                                paint_text_run(
-                                                    &col_painter,
-                                                    word_anchor,
-                                                    &galley,
-                                                    tc,
-                                                    shadow,
-                                                    outline,
-                                                    faux_bold,
-                                                );
-                                            }
-                                            if style.underline {
-                                                if let Some(uy) = underline_y {
-                                                    paint_text_underline(
-                                                        &col_painter,
-                                                        anchor,
-                                                        uy,
-                                                        0.0_f32,
-                                                        col_w,
-                                                        underline_stroke,
-                                                    );
-                                                }
-                                            }
-                                            if let Some(st_stroke) = strike {
-                                                paint_text_strikethrough(
-                                                    &col_painter,
-                                                    anchor,
-                                                    &[(0.0_f32, col_w, strike_y)],
-                                                    st_stroke,
-                                                );
-                                            }
-                                            continue;
-                                        }
-                                    }
-
-                                    let galley = build_text_line_galley(
-                                        &col_painter,
-                                        &line.text,
-                                        &font_id,
-                                        line_height_px,
-                                        style.italic,
-                                        underline_stroke,
-                                    );
-                                    paint_text_run(
-                                        &col_painter,
-                                        anchor,
-                                        &galley,
-                                        tc,
-                                        shadow,
-                                        outline,
-                                        faux_bold,
-                                    );
-                                    if let Some(st_stroke) = strike {
-                                        let spans: Vec<(f32, f32, f32)> = galley
-                                            .rows
-                                            .iter()
-                                            .map(|row| {
-                                                (
-                                                    row.rect.min.x,
-                                                    row.rect.max.x,
-                                                    row.rect.center().y,
-                                                )
-                                            })
-                                            .collect();
-                                        paint_text_strikethrough(
-                                            &col_painter,
-                                            anchor,
-                                            &spans,
-                                            st_stroke,
+                                    if self.show_formatting_marks {
+                                        paint_rich_formatting_marks(
+                                            &painter,
+                                            &rich.lines,
+                                            r_screen,
+                                            zoom,
+                                            rad,
+                                            center,
+                                            pal.text_muted,
                                         );
                                     }
                                 }
                             }
                         }
-                        if self.show_formatting_marks
-                            && !is_being_edited
-                            && !text.trim().is_empty()
-                            && !text_layout.result.lines.is_empty()
-                        {
-                            let legacy_col_heights = text_column_heights(
-                                &text_layout.result.lines,
-                                col_count,
-                                metrics.padding[0],
-                            );
-                            paint_legacy_formatting_marks(
-                                &painter,
-                                &text_layout.result.lines,
-                                &text_layout.meta,
-                                r_screen,
-                                zoom,
-                                rad,
-                                center,
-                                metrics,
-                                style,
-                                *vertical_align,
-                                &legacy_col_heights,
-                                pal.text_muted,
-                            );
-                        }
-                    } // if !rich_active
 
-                    // Faint column division guidelines when frame is selected
-                    if self.selected_id == Some(id) && col_count > 1 {
-                        let col_div_stroke = egui::Stroke::new(
-                            1.0_f32,
-                            egui::Color32::from_rgba_unmultiplied(
-                                pal.column_guide.r(),
-                                pal.column_guide.g(),
-                                pal.column_guide.b(),
-                                110,
-                            ),
-                        );
-                        for c in 0..col_count - 1 {
-                            let gx1 =
-                                r_screen.left() + pad_l + c as f32 * (col_w + col_gutter) + col_w;
-                            let gx2 = gx1 + col_gutter;
-                            painter.line_segment(
-                                [
-                                    rot_pt(egui::pos2(gx1, r_screen.top() + pad_t)),
-                                    rot_pt(egui::pos2(gx1, r_screen.bottom() - pad_b)),
-                                ],
-                                col_div_stroke,
+                        // Legacy plain-text path (unchanged behavior for frames that do not use rich
+                        // text, hyphenation or flow links; also the safe fallback if story resolution
+                        // returns None).
+                        if !rich_active {
+                            let is_empty = text.trim().is_empty();
+                            let display_text = if is_empty {
+                                String::new()
+                            } else {
+                                self.doc
+                                    .format_text_for_page(text, self.doc.active_page_idx)
+                            };
+                            let tc = if is_empty {
+                                pal.text_disabled
+                            } else {
+                                apply_op(style.color)
+                            };
+
+                            let font_family = resolve_safe_font_family(
+                                &self.valid_font_families,
+                                &style.font_family,
+                                style.bold,
+                                style.italic,
                             );
-                            if col_gutter > 2.0_f32 {
+
+                            // Shared text layout core (text_layout.rs): wrapping, column assignment,
+                            // vertical metrics and auto-shrink are the exact algorithm preflight/export use.
+                            let text_layout = layout_canvas_text(
+                                ui.ctx(),
+                                zoom,
+                                &font_family,
+                                &display_text,
+                                style,
+                                elem.width,
+                                elem.height,
+                                *padding_pt,
+                                *columns,
+                                *column_gutter_pt,
+                            );
+                            let fitted_font_size = text_layout.result.font_size;
+                            let font_id =
+                                egui::FontId::new(fitted_font_size * zoom, font_family.clone());
+                            show_overset = *is_overset || text_layout.result.overflow;
+
+                            // Render columns if not currently in inline text edit mode
+                            if !is_being_edited {
+                                if text.trim().is_empty() {
+                                    // Placeholder hint sits on paper; text_disabled keeps it quiet but
+                                    // readable in both themes (and matches the empty-frame placeholder ink).
+                                    paint_text_placeholder_hint(
+                                        &painter,
+                                        r_screen,
+                                        pad_l,
+                                        pad_t,
+                                        col_w,
+                                        font_id.clone(),
+                                        pal.text_disabled,
+                                    );
+                                } else if !text_layout.result.lines.is_empty() {
+                                    let lines = &text_layout.result.lines;
+                                    let col_heights =
+                                        text_column_heights(lines, col_count, metrics.padding[0]);
+                                    let justify_flags = if style.align == HorizontalAlign::Justified
+                                    {
+                                        justified_line_flags(
+                                            lines,
+                                            &text_layout.meta,
+                                            col_count,
+                                            metrics.column_width,
+                                        )
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    let measurer = EguiTextMeasurer {
+                                        ctx: ui.ctx(),
+                                        font_family: font_family.clone(),
+                                        zoom,
+                                    };
+                                    let underline_stroke = if style.underline {
+                                        egui::Stroke::new(1.2_f32 * zoom, tc)
+                                    } else {
+                                        egui::Stroke::NONE
+                                    };
+                                    let shadow = if style.shadow.enabled {
+                                        Some((
+                                            egui::vec2(
+                                                style.shadow.offset_x * zoom,
+                                                style.shadow.offset_y * zoom,
+                                            ),
+                                            apply_op(style.shadow.color),
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    let outline = if style.outline_width > 0.0_f32
+                                        && style.outline_color[3] > 0
+                                    {
+                                        Some((
+                                            (style.outline_width * zoom).max(0.5_f32),
+                                            apply_op(style.outline_color),
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    let faux_bold = if style.bold
+                                        && !self
+                                            .valid_font_families
+                                            .contains(&format!("{}-Bold", style.font_family))
+                                    {
+                                        Some(egui::vec2(0.6_f32 * zoom, 0.0_f32))
+                                    } else {
+                                        None
+                                    };
+                                    let strike = if style.strikethrough {
+                                        Some(egui::Stroke::new(
+                                            (fitted_font_size * 0.08_f32 * zoom).max(1.2_f32),
+                                            tc,
+                                        ))
+                                    } else {
+                                        None
+                                    };
+
+                                    for (line_index, line) in lines.iter().enumerate() {
+                                        if line.text.is_empty() {
+                                            continue;
+                                        }
+                                        let c = line.column.min(col_count.saturating_sub(1));
+                                        let used_h = col_heights.get(c).copied().unwrap_or(0.0_f32);
+                                        let v_shift_pt = text_vertical_shift(
+                                            *vertical_align,
+                                            metrics.content_height,
+                                            used_h,
+                                        );
+                                        let align_offset_pt = text_align_offset(
+                                            style.align,
+                                            metrics.column_width,
+                                            line.width,
+                                        );
+                                        let anchor_unrotated = egui::pos2(
+                                            r_screen.left() + (line.x + align_offset_pt) * zoom,
+                                            r_screen.top() + (line.y + v_shift_pt) * zoom,
+                                        );
+                                        let anchor = CanvasTextAnchor::new(
+                                            anchor_unrotated,
+                                            rad != 0.0_f32,
+                                            rad,
+                                            center,
+                                        );
+                                        let line_height_px = line.line_height * zoom;
+                                        let col_painter = if rad == 0.0_f32 {
+                                            let col_left_screen = r_screen.left() + line.x * zoom;
+                                            let col_clip = egui::Rect::from_min_size(
+                                                egui::pos2(
+                                                    col_left_screen - 1.0_f32,
+                                                    r_screen.top() + pad_t,
+                                                ),
+                                                egui::vec2(col_w + 2.0_f32, usable_h),
+                                            )
+                                            .intersect(r_screen.expand(1.0_f32));
+                                            painter.with_clip_rect(col_clip)
+                                        } else {
+                                            painter.clone()
+                                        };
+
+                                        // Justified lines are rendered word-by-word so the gaps stretch to the
+                                        // column width; last-in-paragraph / last-in-column lines stay left aligned
+                                        // (same rule egui's per-column justified LayoutJob used before).
+                                        let justified = style.align == HorizontalAlign::Justified
+                                            && justify_flags
+                                                .get(line_index)
+                                                .copied()
+                                                .unwrap_or(false);
+                                        if justified {
+                                            if let Some(placements) = justify_line_words(
+                                                &line.text,
+                                                metrics.column_width,
+                                                |t| measurer.measure_width(t, fitted_font_size),
+                                            ) {
+                                                let mut strike_y = line_height_px * 0.5_f32;
+                                                let mut underline_y: Option<f32> = None;
+                                                let mut first_word = true;
+                                                for (word, offset_pt) in &placements {
+                                                    let word_anchor = CanvasTextAnchor::new(
+                                                        anchor_unrotated
+                                                            + egui::vec2(offset_pt * zoom, 0.0_f32),
+                                                        rad != 0.0_f32,
+                                                        rad,
+                                                        center,
+                                                    );
+                                                    // Underline is drawn as one continuous segment below (egui's
+                                                    // underline spans gaps between glyphs; per-word formats would
+                                                    // leave gaps at the stretched justification spaces).
+                                                    let galley = build_text_line_galley(
+                                                        &col_painter,
+                                                        word,
+                                                        &font_id,
+                                                        line_height_px,
+                                                        style.italic,
+                                                        egui::Stroke::NONE,
+                                                    );
+                                                    if first_word {
+                                                        if let Some(row) = galley.rows.first() {
+                                                            strike_y = row.rect.center().y;
+                                                            underline_y = row
+                                                                .glyphs
+                                                                .first()
+                                                                .map(|g| g.logical_rect().bottom());
+                                                        }
+                                                        first_word = false;
+                                                    }
+                                                    paint_text_run(
+                                                        &col_painter,
+                                                        word_anchor,
+                                                        &galley,
+                                                        tc,
+                                                        shadow,
+                                                        outline,
+                                                        faux_bold,
+                                                    );
+                                                }
+                                                if style.underline {
+                                                    if let Some(uy) = underline_y {
+                                                        paint_text_underline(
+                                                            &col_painter,
+                                                            anchor,
+                                                            uy,
+                                                            0.0_f32,
+                                                            col_w,
+                                                            underline_stroke,
+                                                        );
+                                                    }
+                                                }
+                                                if let Some(st_stroke) = strike {
+                                                    paint_text_strikethrough(
+                                                        &col_painter,
+                                                        anchor,
+                                                        &[(0.0_f32, col_w, strike_y)],
+                                                        st_stroke,
+                                                    );
+                                                }
+                                                continue;
+                                            }
+                                        }
+
+                                        let galley = build_text_line_galley(
+                                            &col_painter,
+                                            &line.text,
+                                            &font_id,
+                                            line_height_px,
+                                            style.italic,
+                                            underline_stroke,
+                                        );
+                                        paint_text_run(
+                                            &col_painter,
+                                            anchor,
+                                            &galley,
+                                            tc,
+                                            shadow,
+                                            outline,
+                                            faux_bold,
+                                        );
+                                        if let Some(st_stroke) = strike {
+                                            let spans: Vec<(f32, f32, f32)> = galley
+                                                .rows
+                                                .iter()
+                                                .map(|row| {
+                                                    (
+                                                        row.rect.min.x,
+                                                        row.rect.max.x,
+                                                        row.rect.center().y,
+                                                    )
+                                                })
+                                                .collect();
+                                            paint_text_strikethrough(
+                                                &col_painter,
+                                                anchor,
+                                                &spans,
+                                                st_stroke,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            if self.show_formatting_marks
+                                && !is_being_edited
+                                && !text.trim().is_empty()
+                                && !text_layout.result.lines.is_empty()
+                            {
+                                let legacy_col_heights = text_column_heights(
+                                    &text_layout.result.lines,
+                                    col_count,
+                                    metrics.padding[0],
+                                );
+                                paint_legacy_formatting_marks(
+                                    &painter,
+                                    &text_layout.result.lines,
+                                    &text_layout.meta,
+                                    r_screen,
+                                    zoom,
+                                    rad,
+                                    center,
+                                    metrics,
+                                    style,
+                                    *vertical_align,
+                                    &legacy_col_heights,
+                                    pal.text_muted,
+                                );
+                            }
+                        } // if !rich_active
+
+                        // Faint column division guidelines when frame is selected
+                        if self.selected_id == Some(id) && col_count > 1 {
+                            let col_div_stroke = egui::Stroke::new(
+                                1.0_f32,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    pal.column_guide.r(),
+                                    pal.column_guide.g(),
+                                    pal.column_guide.b(),
+                                    110,
+                                ),
+                            );
+                            for c in 0..col_count - 1 {
+                                let gx1 = r_screen.left()
+                                    + pad_l
+                                    + c as f32 * (col_w + col_gutter)
+                                    + col_w;
+                                let gx2 = gx1 + col_gutter;
                                 painter.line_segment(
                                     [
-                                        rot_pt(egui::pos2(gx2, r_screen.top() + pad_t)),
-                                        rot_pt(egui::pos2(gx2, r_screen.bottom() - pad_b)),
+                                        rot_pt(egui::pos2(gx1, r_screen.top() + pad_t)),
+                                        rot_pt(egui::pos2(gx1, r_screen.bottom() - pad_b)),
                                     ],
                                     col_div_stroke,
                                 );
+                                if col_gutter > 2.0_f32 {
+                                    painter.line_segment(
+                                        [
+                                            rot_pt(egui::pos2(gx2, r_screen.top() + pad_t)),
+                                            rot_pt(egui::pos2(gx2, r_screen.bottom() - pad_b)),
+                                        ],
+                                        col_div_stroke,
+                                    );
+                                }
                             }
                         }
-                    }
 
-                    if show_overset {
-                        let badge_rect = egui::Rect::from_min_size(
-                            rot_pt(r_screen.right_bottom()) - egui::vec2(14.0_f32, 14.0_f32),
-                            egui::vec2(14.0_f32, 14.0_f32),
-                        );
-                        painter.rect_filled(badge_rect, RADIUS_SM, pal.danger);
-                        painter.rect_stroke(
-                            badge_rect,
-                            RADIUS_SM,
-                            egui::Stroke::new(1.0_f32, pal.paper_fill),
-                        );
-                        painter.text(
-                            badge_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            icons::WARNING,
-                            egui::FontId::new(9.5_f32, egui::FontFamily::Proportional),
-                            pal.on_accent,
-                        );
+                        if show_overset {
+                            let badge_rect = egui::Rect::from_min_size(
+                                rot_pt(r_screen.right_bottom()) - egui::vec2(14.0_f32, 14.0_f32),
+                                egui::vec2(14.0_f32, 14.0_f32),
+                            );
+                            painter.rect_filled(badge_rect, RADIUS_SM, pal.danger);
+                            painter.rect_stroke(
+                                badge_rect,
+                                RADIUS_SM,
+                                egui::Stroke::new(1.0_f32, pal.paper_fill),
+                            );
+                            painter.text(
+                                badge_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                icons::WARNING,
+                                egui::FontId::new(9.5_f32, egui::FontFamily::Proportional),
+                                pal.on_accent,
+                            );
+                        }
                     }
                 }
                 ElementPayload::Table {
@@ -5487,6 +5517,7 @@ impl OxidePublisherApp {
                         artistic: false,
                         auto_size: crate::model::TextAutoSize::Fixed,
                         first_line_indent_pt: 0.0,
+                        text_path: None,
                     },
                     ToolKind::Table => ElementPayload::Table {
                         rows: 3,
@@ -8656,6 +8687,28 @@ impl OxidePublisherApp {
         if !interior {
             return None;
         }
+        let frame = if self.doc.editing_master_page {
+            self.doc.master_page.elements.get(&frame_id)
+        } else {
+            self.doc
+                .pages
+                .get(self.doc.active_page_idx)
+                .and_then(|page| page.elements.get(&frame_id))
+        };
+        if frame
+            .map(|elem| {
+                matches!(
+                    elem.payload,
+                    ElementPayload::TextFrame {
+                        text_path: Some(_),
+                        ..
+                    }
+                )
+            })
+            .unwrap_or(false)
+        {
+            return None;
+        }
         // A click inside the frame currently hosting the editor belongs to that TextEdit widget
         // (caret placement, drag-selection, double-click word selection).
         if self.editing_text_id.is_some() && self.text_edit_frame_id == Some(frame_id) {
@@ -8676,6 +8729,29 @@ impl OxidePublisherApp {
         raw_offset: usize,
         take_snapshot: bool,
     ) {
+        let clicked_elem = if self.doc.editing_master_page {
+            self.doc.master_page.elements.get(&clicked_frame)
+        } else {
+            self.doc
+                .pages
+                .get(self.doc.active_page_idx)
+                .and_then(|page| page.elements.get(&clicked_frame))
+        };
+        if clicked_elem
+            .map(|elem| {
+                matches!(
+                    elem.payload,
+                    ElementPayload::TextFrame {
+                        text_path: Some(_),
+                        ..
+                    }
+                )
+            })
+            .unwrap_or(false)
+        {
+            self.notify("Curved text is edited in the Properties inspector");
+            return;
+        }
         let (head, head_container) = {
             let scope = crate::text_story::StoryScope::new(&self.doc);
             let (head, _chain) = scope.chain(clicked_frame);
@@ -11074,6 +11150,93 @@ fn paint_text_placeholder_hint(
         color,
     );
     painter.add(egui::Shape::Text(shape));
+}
+
+/// Draw single-line text along an arc/circle. Glyphs are placed from the shared ab_glyph
+/// metrics and each glyph is rendered with the same font at its path tangent.
+#[allow(clippy::too_many_arguments)]
+fn paint_curved_text_frame(
+    painter: &egui::Painter,
+    text: &str,
+    style: &TextStyle,
+    path_settings: &TextPathSettings,
+    elem: &LayoutElement,
+    center: egui::Pos2,
+    elem_rotation_rad: f32,
+    zoom: f32,
+    rot_pt: &impl Fn(egui::Pos2) -> egui::Pos2,
+    valid_font_families: &std::collections::HashSet<String>,
+    opacity: f32,
+) {
+    let Some(layout) =
+        crate::curved_text::layout_text_path(text, style, path_settings, elem.width, elem.height)
+    else {
+        return;
+    };
+    let family = resolve_safe_font_family(
+        valid_font_families,
+        &style.font_family,
+        style.bold,
+        style.italic,
+    );
+    let font_id = egui::FontId::new((layout.font_size * zoom).max(0.5_f32), family);
+    let apply_op = |c: [u8; 4]| -> egui::Color32 {
+        let a = ((c[3] as f32) * opacity.clamp(0.0_f32, 1.0_f32)).round() as u8;
+        egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
+    };
+    let fill = apply_op(style.color);
+    let mut glyphs = Vec::with_capacity(layout.glyphs.len());
+    for glyph in &layout.glyphs {
+        if glyph.ch.is_whitespace() {
+            continue;
+        }
+        let angle = glyph.angle_rad + elem_rotation_rad;
+        let up = egui::vec2(angle.sin(), -angle.cos());
+        let baseline =
+            rot_pt(center + egui::vec2(glyph.baseline.0 * zoom, glyph.baseline.1 * zoom));
+        let top_left = baseline + up * (layout.ascent * zoom);
+        let galley = painter.layout_no_wrap(
+            glyph.ch.to_string(),
+            font_id.clone(),
+            egui::Color32::PLACEHOLDER,
+        );
+        glyphs.push((top_left, angle, galley));
+    }
+    if glyphs.is_empty() {
+        return;
+    }
+    let draw_glyphs = |offset: egui::Vec2, color: egui::Color32| {
+        for (pos, angle, galley) in &glyphs {
+            let mut shape = egui::epaint::TextShape::new(*pos + offset, galley.clone(), color);
+            shape.override_text_color = Some(color);
+            shape.angle = *angle;
+            painter.add(egui::Shape::Text(shape));
+        }
+    };
+    if style.shadow.enabled {
+        draw_glyphs(
+            egui::vec2(style.shadow.offset_x * zoom, style.shadow.offset_y * zoom),
+            apply_op(style.shadow.color),
+        );
+    }
+    if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+        let ow = (style.outline_width * zoom).max(0.5_f32);
+        let d = ow * std::f32::consts::FRAC_1_SQRT_2;
+        let outline = apply_op(style.outline_color);
+        for offset in [
+            egui::vec2(-ow, 0.0_f32),
+            egui::vec2(ow, 0.0_f32),
+            egui::vec2(0.0_f32, -ow),
+            egui::vec2(0.0_f32, ow),
+            egui::vec2(-d, -d),
+            egui::vec2(d, -d),
+            egui::vec2(-d, d),
+            egui::vec2(d, d),
+        ] {
+            draw_glyphs(offset, outline);
+        }
+    }
+    draw_glyphs(egui::Vec2::ZERO, fill);
 }
 
 /// Paint the rich-layout lines of one frame.
@@ -14589,6 +14752,7 @@ mod tests {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         let elements: BTreeMap<ElementId, LayoutElement> = BTreeMap::from([(1, frame)]);
@@ -14759,6 +14923,7 @@ mod tests {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         assert!(table_cell_at_doc_pt(&text, egui::pos2(5.0, 5.0)).is_none());
@@ -15200,6 +15365,7 @@ mod tests {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         // Center maps to the frame-local center regardless of rotation.
@@ -15946,6 +16112,7 @@ mod tests {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         }
     }

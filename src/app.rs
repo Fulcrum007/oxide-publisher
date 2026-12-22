@@ -5121,6 +5121,7 @@ impl OxidePublisherApp {
                         artistic: false,
                         auto_size: crate::model::TextAutoSize::Fixed,
                         first_line_indent_pt: 0.0,
+                        text_path: None,
                     },
                 };
                 let page = if self.doc.editing_master_page {
@@ -5489,6 +5490,7 @@ impl OxidePublisherApp {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -5543,6 +5545,7 @@ impl OxidePublisherApp {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -5600,6 +5603,7 @@ impl OxidePublisherApp {
                 artistic: true,
                 auto_size: crate::model::TextAutoSize::FitBoth,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -5662,6 +5666,7 @@ impl OxidePublisherApp {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -5680,6 +5685,63 @@ impl OxidePublisherApp {
         self.text_edit_preferred_frame = None;
         self.text_edit_seed_fresh = true;
         self.notify("Added Heading");
+    }
+
+    pub fn insert_curved_text(&mut self) {
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let page_dim = self.doc.format.dimensions_pt();
+        let size = 240.0_f32;
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Curved Text #{}", new_id),
+            x: (page_dim.x - size) * 0.5_f32,
+            y: (page_dim.y - size) * 0.5_f32,
+            width: size,
+            height: size,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            text_wrap: Default::default(),
+            payload: ElementPayload::TextFrame {
+                text: "CURVED TEXT".to_string(),
+                style: TextStyle {
+                    font_family: "Segoe UI".to_string(),
+                    font_size: 36.0_f32,
+                    bold: true,
+                    align: HorizontalAlign::Center,
+                    color: [24, 32, 48, 255],
+                    ..Default::default()
+                },
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [2.0_f32; 4],
+                vertical_align: VerticalAlign::Center,
+                is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0,
+                text_path: Some(crate::model::TextPathSettings::default()),
+            },
+        };
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        page.elements.insert(new_id, elem);
+        self.select_single(Some(new_id));
+        self.active_tool = ToolKind::Pointer;
+        self.clear_inline_editors();
+        self.print_preview_tex = None;
+        self.notify("Added Curved Text — edit it in the Properties inspector");
     }
 
     pub fn insert_body_text(&mut self) {
@@ -5724,6 +5786,7 @@ impl OxidePublisherApp {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         let page = if self.doc.editing_master_page {
@@ -11440,6 +11503,7 @@ impl OxidePublisherApp {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
 
@@ -17038,6 +17102,7 @@ mod app_tests {
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         }
     }

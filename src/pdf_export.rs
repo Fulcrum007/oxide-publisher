@@ -1137,6 +1137,75 @@ fn append_vector_text_run(
     }
 }
 
+/// Emit one rotated glyph for text-on-path in the vector PDF builder. Positions are PDF user
+/// coordinates, `angle_rad` is the clockwise screen-space glyph angle, and the base-14 font tag
+/// follows the same family mapping as normal vector text.
+#[allow(clippy::too_many_arguments)]
+fn append_vector_curved_glyph(
+    stream_ops: &mut String,
+    ch: char,
+    px: f32,
+    py: f32,
+    angle_rad: f32,
+    font_tag: &str,
+    font_size: f32,
+    style: &TextStyle,
+    tr: f32,
+    tg: f32,
+    tb: f32,
+) {
+    if ch.is_whitespace() {
+        return;
+    }
+    let clean = escape_pdf_string(&ch.to_string());
+    let cos = angle_rad.cos();
+    let sin = angle_rad.sin();
+    let emit_matrix = |ops: &mut String, x: f32, y: f32| {
+        ops.push_str(&format!(
+            "{:.5} {:.5} {:.5} {:.5} {:.2} {:.2} Tm\n",
+            cos, -sin, sin, cos, x, y
+        ));
+    };
+    if style.shadow.enabled {
+        let sr = style.shadow.color[0] as f32 / 255.0_f32;
+        let sg = style.shadow.color[1] as f32 / 255.0_f32;
+        let sb = style.shadow.color[2] as f32 / 255.0_f32;
+        stream_ops.push_str("q\n0 Tr ");
+        stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", sr, sg, sb));
+        stream_ops.push_str("BT\n");
+        stream_ops.push_str(&format!("{} {:.2} Tf\n", font_tag, font_size));
+        emit_matrix(
+            stream_ops,
+            px + style.shadow.offset_x,
+            py - style.shadow.offset_y,
+        );
+        stream_ops.push_str(&format!("({}) Tj\nET\nQ\n", clean));
+    }
+    if style.outline_width > 0.0_f32 && style.outline_color[3] > 0 {
+        let or = style.outline_color[0] as f32 / 255.0_f32;
+        let og = style.outline_color[1] as f32 / 255.0_f32;
+        let ob = style.outline_color[2] as f32 / 255.0_f32;
+        let sw = (style.outline_width * 1.5_f32).max(0.75_f32);
+        stream_ops.push_str("q\n");
+        stream_ops.push_str(&format!(
+            "{:.2} w 1 J 1 j {:.3} {:.3} {:.3} RG {:.3} {:.3} {:.3} rg\n",
+            sw, or, og, ob, tr, tg, tb
+        ));
+        stream_ops.push_str("BT\n");
+        stream_ops.push_str(&format!("{} {:.2} Tf\n", font_tag, font_size));
+        stream_ops.push_str("2 Tr\n");
+        emit_matrix(stream_ops, px, py);
+        stream_ops.push_str(&format!("({}) Tj\nET\nQ\n", clean));
+    } else {
+        stream_ops.push_str("q\n0 Tr ");
+        stream_ops.push_str(&format!("{:.3} {:.3} {:.3} rg\n", tr, tg, tb));
+        stream_ops.push_str("BT\n");
+        stream_ops.push_str(&format!("{} {:.2} Tf\n", font_tag, font_size));
+        emit_matrix(stream_ops, px, py);
+        stream_ops.push_str(&format!("({}) Tj\nET\nQ\n", clean));
+    }
+}
+
 /// Underline/strikethrough for a laid-out line. `width` is the natural line
 /// width normally, or the full column width for stretched justified lines.
 #[allow(clippy::too_many_arguments)]
@@ -1633,6 +1702,92 @@ impl NativePageRasterizer {
         GdipDeleteStringFormat(fmt);
     }
 
+    /// Draw one TextFrame whose payload has a curved text path. The element's rotation has
+    /// already been applied by the caller; positions here are relative to the frame center.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn render_curved_text_frame(
+        elem: &LayoutElement,
+        text: &str,
+        style: &TextStyle,
+        path_settings: &TextPathSettings,
+        g: *mut std::ffi::c_void,
+        scale: f32,
+        opacity: f32,
+    ) {
+        if g.is_null() || text.trim().is_empty() {
+            return;
+        }
+        let Some(layout) = crate::curved_text::layout_text_path(
+            text,
+            style,
+            path_settings,
+            elem.width,
+            elem.height,
+        ) else {
+            return;
+        };
+        let fam_name = if style.font_family.is_empty() {
+            "Segoe UI"
+        } else {
+            &style.font_family
+        };
+        let family = Self::create_font_family(fam_name).unwrap_or(std::ptr::null_mut());
+        if family.is_null() {
+            return;
+        }
+        let fmt = if let Some(fmt) = Self::create_string_format(0x00005000, 0) {
+            GdipSetStringFormatAlign(fmt, 0);
+            GdipSetStringFormatLineAlign(fmt, 0);
+            fmt
+        } else {
+            GdipDeleteFontFamily(family);
+            return;
+        };
+        let mut gdi_style = 0;
+        if style.bold {
+            gdi_style |= 1;
+        }
+        if style.italic {
+            gdi_style |= 2;
+        }
+        let font_size_px = (layout.font_size * scale).max(0.5_f32);
+        let ex = elem.x * scale;
+        let ey = elem.y * scale;
+        let ew = elem.width * scale;
+        let eh = elem.height * scale;
+        let cx = ex + ew * 0.5_f32;
+        let cy = ey + eh * 0.5_f32;
+        for glyph in &layout.glyphs {
+            if glyph.ch.is_whitespace() {
+                continue;
+            }
+            let mut glyph_state = 0u32;
+            if GdipSaveGraphics(g, &mut glyph_state) != 0 {
+                continue;
+            }
+            let bx = cx + glyph.baseline.0 * scale;
+            let by = cy + glyph.baseline.1 * scale;
+            GdipTranslateWorldTransform(g, bx, by, 0);
+            GdipRotateWorldTransform(g, glyph.angle_rad.to_degrees(), 0);
+            Self::draw_text_run(
+                g,
+                family,
+                fmt,
+                gdi_style,
+                font_size_px,
+                &glyph.ch.to_string(),
+                0.0_f32,
+                -layout.ascent * scale,
+                style,
+                scale,
+                opacity,
+            );
+            GdipRestoreGraphics(g, glyph_state);
+        }
+        GdipDeleteStringFormat(fmt);
+        GdipDeleteFontFamily(family);
+    }
+
     /// Renders all supplied elements into a GDI+ graphics context.
     ///
     /// # Safety
@@ -1687,6 +1842,28 @@ impl NativePageRasterizer {
                 // Rich/threaded text: resolve the story for this frame and bypass
                 // the legacy TextFrame layout. If resolution fails (e.g. a
                 // malformed payload), fall through to the legacy path below.
+                if let ElementPayload::TextFrame {
+                    text,
+                    style,
+                    text_path: Some(path_settings),
+                    ..
+                } = &elem.payload
+                {
+                    let display_text = doc.format_text_for_page(text, item_idx);
+                    Self::render_curved_text_frame(
+                        elem,
+                        &display_text,
+                        style,
+                        path_settings,
+                        g,
+                        scale,
+                        elem.opacity.clamp(0.0_f32, 1.0_f32),
+                    );
+                    if rotation_saved {
+                        GdipRestoreGraphics(g, elem_state);
+                    }
+                    continue;
+                }
                 let own_elements = story_scope.frame_elements(elem.id);
                 if renders_with_rich_path(elem)
                     || own_elements
@@ -5053,6 +5230,58 @@ impl NativePdfExport {
                 ));
             }
 
+            if let ElementPayload::TextFrame {
+                text,
+                style,
+                text_path: Some(path_settings),
+                ..
+            } = &elem.payload
+            {
+                let display_text = doc.format_text_for_page(text, idx);
+                if !display_text.trim().is_empty() {
+                    if let Some(layout) = crate::curved_text::layout_text_path(
+                        &display_text,
+                        style,
+                        path_settings,
+                        elem.width,
+                        elem.height,
+                    ) {
+                        tags.begin(stream_ops, text_frame_tag_role(doc, elem), None);
+                        stream_ops.push_str("q\n");
+                        let center_x = elem.x + elem.width * 0.5_f32;
+                        let center_y = pdf_y + elem.height * 0.5_f32;
+                        let family = vector_font_family(&style.font_family);
+                        let font_tag = vector_font_tag(family, style.bold, style.italic);
+                        let tr = style.color[0] as f32 / 255.0_f32;
+                        let tg = style.color[1] as f32 / 255.0_f32;
+                        let tb = style.color[2] as f32 / 255.0_f32;
+                        for glyph in &layout.glyphs {
+                            let px = center_x + glyph.baseline.0;
+                            let py = center_y - glyph.baseline.1;
+                            append_vector_curved_glyph(
+                                stream_ops,
+                                glyph.ch,
+                                px,
+                                py,
+                                glyph.angle_rad,
+                                font_tag,
+                                layout.font_size,
+                                style,
+                                tr,
+                                tg,
+                                tb,
+                            );
+                        }
+                        stream_ops.push_str("Q\n");
+                        tags.end(stream_ops);
+                    }
+                }
+                if is_rotated {
+                    stream_ops.push_str("Q\n");
+                }
+                continue;
+            }
+
             // Rich/threaded text: resolve the story for this frame and bypass
             // the legacy TextFrame path. On resolution failure fall back safely.
             let own_elements = story_scope.frame_elements(elem.id);
@@ -6803,6 +7032,7 @@ mod tests {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         doc.master_page.elements.insert(elem.id, elem);
@@ -7407,6 +7637,7 @@ mod tests {
                     artistic: false,
                     auto_size: crate::model::TextAutoSize::Fixed,
                     first_line_indent_pt: 0.0,
+                    text_path: None,
                 },
             };
             doc.pages[i].elements.insert(elem.id, elem);
@@ -7457,6 +7688,7 @@ mod tests {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         }
     }

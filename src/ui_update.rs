@@ -1771,8 +1771,11 @@ impl OxidePublisherApp {
                         page.elements
                             .get(&id)
                             .map(|e| match e.payload {
-                                ElementPayload::TextFrame { .. } => {
-                                    if e.visible && !self.element_is_locked_for_edit(e) {
+                                ElementPayload::TextFrame { ref text_path, .. } => {
+                                    if text_path.is_none()
+                                        && e.visible
+                                        && !self.element_is_locked_for_edit(e)
+                                    {
                                         1u8
                                     } else {
                                         0u8
@@ -2290,6 +2293,13 @@ impl OxidePublisherApp {
                         self.insert_heading();
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(ui, icons::TEXT, "Curved Text (Arc)", None)
+                        .on_hover_text("Add text on an arc/circle for logos, badges, and seals")
+                        .clicked()
+                    {
+                        self.insert_curved_text();
+                        ui.close_menu();
+                    }
                     if ui_kit::menu_item(ui, icons::TEXT, "Next-Style Paragraph (new frame)", None)
                         .on_hover_text("Create a new independent text frame after the selected frame's story using its paragraph style's Next style; set Next style in Style Manager. Use it after a heading.")
                         .clicked()
@@ -2408,6 +2418,7 @@ impl OxidePublisherApp {
                                                 artistic: false,
                                                 auto_size: crate::model::TextAutoSize::Fixed,
                                                 first_line_indent_pt: 0.0,
+                                                text_path: None,
                                             },
                                         };
                                         let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
@@ -4336,7 +4347,7 @@ impl OxidePublisherApp {
                                                 });
                                                 draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
-                                            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, hyphenate, artistic, auto_size, runs, first_line_indent_pt, .. } => {
+                                            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, hyphenate, artistic, auto_size, runs, first_line_indent_pt, text_path, .. } => {
                                                 let is_continuation = sb_text_flow.as_ref().map(|info| info.is_continuation).unwrap_or(false);
                                                 if is_continuation {
                                                     ui.label(ui_kit::text_muted(
@@ -4349,6 +4360,98 @@ impl OxidePublisherApp {
                                                     ));
                                                     ui.add_space(SPACE_2);
                                                 } else {
+                                                let _ = ui_kit::section(ui, &pal, icons::TEXT, "Curved Text", true, |ui| {
+                                                    let mut enabled = text_path.is_some();
+                                                    if ui.checkbox(&mut enabled, "Arc / circular text")
+                                                        .on_hover_text("Render this frame's text along an arc or circle. The frame's width/height define the path circle.")
+                                                        .changed()
+                                                    {
+                                                        if enabled {
+                                                            *text_path = Some(crate::model::TextPathSettings::default());
+                                                        } else {
+                                                            *text_path = None;
+                                                        }
+                                                    }
+                                                    if let Some(path) = text_path.as_mut() {
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(ui_kit::text_label("Preset:"));
+                                                            if ui.button("Top arc").clicked() {
+                                                                path.mode = crate::model::TextPathMode::Arc;
+                                                                path.start_angle_deg = -180.0_f32;
+                                                                path.sweep_angle_deg = 180.0_f32;
+                                                            }
+                                                            if ui.button("Bottom arc").clicked() {
+                                                                path.mode = crate::model::TextPathMode::Arc;
+                                                                path.start_angle_deg = 180.0_f32;
+                                                                path.sweep_angle_deg = -180.0_f32;
+                                                            }
+                                                            if ui.button("Full circle").clicked() {
+                                                                path.mode = crate::model::TextPathMode::Circle;
+                                                                path.start_angle_deg = -90.0_f32;
+                                                                path.sweep_angle_deg = 360.0_f32;
+                                                            }
+                                                        });
+                                                        let previous_mode = path.mode;
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(ui_kit::text_label("Path:"));
+                                                            egui::ComboBox::from_id_source("text_path_mode_cb")
+                                                                .selected_text(match path.mode {
+                                                                    crate::model::TextPathMode::Arc => "Arc",
+                                                                    crate::model::TextPathMode::Circle => "Circle",
+                                                                })
+                                                                .show_ui(ui, |ui| {
+                                                                    ui.selectable_value(&mut path.mode, crate::model::TextPathMode::Arc, "Arc");
+                                                                    ui.selectable_value(&mut path.mode, crate::model::TextPathMode::Circle, "Circle");
+                                                                });
+                                                        });
+                                                        if path.mode != previous_mode {
+                                                            match path.mode {
+                                                                crate::model::TextPathMode::Arc => {
+                                                                    path.start_angle_deg = -180.0_f32;
+                                                                    path.sweep_angle_deg = 180.0_f32;
+                                                                }
+                                                                crate::model::TextPathMode::Circle => {
+                                                                    path.start_angle_deg = -90.0_f32;
+                                                                    path.sweep_angle_deg = 360.0_f32;
+                                                                }
+                                                            }
+                                                        }
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(ui_kit::text_label("Start:"));
+                                                            ui.add(egui::DragValue::new(&mut path.start_angle_deg).speed(1.0_f32).suffix("°"));
+                                                            ui.label(ui_kit::text_label("Sweep:"));
+                                                            ui.add(egui::DragValue::new(&mut path.sweep_angle_deg).speed(1.0_f32).clamp_range(-720.0_f32..=720.0_f32).suffix("°"));
+                                                        });
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(ui_kit::text_label("Baseline offset:"));
+                                                            ui.add(egui::DragValue::new(&mut path.baseline_offset_pt).speed(0.25_f32).clamp_range(-100.0_f32..=100.0_f32).suffix(" pt"));
+                                                        });
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(ui_kit::text_label("Tracking:"));
+                                                            ui.add(egui::DragValue::new(&mut path.tracking_pt).speed(0.1_f32).clamp_range(-20.0_f32..=100.0_f32).suffix(" pt"));
+                                                        });
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(ui_kit::text_label("Align:"));
+                                                            egui::ComboBox::from_id_source("text_path_align_cb")
+                                                                .selected_text(match path.align {
+                                                                    crate::model::TextPathAlign::Start => "Start",
+                                                                    crate::model::TextPathAlign::Center => "Center",
+                                                                    crate::model::TextPathAlign::End => "End",
+                                                                })
+                                                                .show_ui(ui, |ui| {
+                                                                    ui.selectable_value(&mut path.align, crate::model::TextPathAlign::Start, "Start");
+                                                                    ui.selectable_value(&mut path.align, crate::model::TextPathAlign::Center, "Center");
+                                                                    ui.selectable_value(&mut path.align, crate::model::TextPathAlign::End, "End");
+                                                                });
+                                                        });
+                                                        ui.checkbox(&mut path.fit_to_path, "Fit text to path")
+                                                            .on_hover_text("Shrink the font when the text is longer than the requested arc or circle.");
+                                                        ui.label(ui_kit::text_caption(
+                                                            "Single-line path text. Radius is half of the smaller frame dimension; glyphs may extend beyond the frame box. Edit content, font, color, outline and shadow below. Inline canvas editing and underline/strikethrough are disabled for curved text.",
+                                                        ));
+                                                    }
+                                                });
+                                                ui.add_space(SPACE_1);
                                                 let _ = ui_kit::section(ui, &pal, icons::TEXT, "Text & Typography", true, |ui| {
                                                     ui.label(ui_kit::text_label("Content:"));
                                                     ui.text_edit_multiline(text);
@@ -10720,7 +10823,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                        ui.label(ui_kit::text_muted(&pal, "Version 1.56.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.57.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10758,6 +10861,7 @@ impl OxidePublisherApp {
                         ui.add_space(4.0_f32);
                         ui.label("A free, open-source desktop publishing workspace for print-ready flyers, brochures, newsletters, cards, labels, and multi-page publications.");
                         ui.label("Pictures can be clipped to any closed shape from the canvas context menu.");
+                        ui.label("Curved arc and circle text is available from Insert and the Text inspector.");
                         ui.label("Print Setup includes back-side duplex registration offsets for duplex jobs.");
                         ui.label("Offline by default: no network request is made on first launch or during normal editing. Update checks are the only network feature, and startup checks are off until you enable them.");
                         ui.label("Released under the Apache License 2.0: free to use, modify, and redistribute, including commercial use; donations are optional.");
@@ -11035,7 +11139,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.56.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.57.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11147,6 +11251,7 @@ impl OxidePublisherApp {
                                         ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. Double-click selects a word; Esc finishes editing.");
                                         ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Fit text to frame (shrink font)'.");
                                         ui.label("• Text type: Text frames wrap and flow; Artistic Text is for headlines and display type, never wraps, and scales its font size proportionally when you drag its frame handles. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H); Insert -> Artistic Text creates one immediately.");
+                                        ui.label("• Curved text: Insert -> Curved Text (Arc) adds text on an arc/circle, or enable Arc / circular text in Inspector -> Curved Text for an existing frame. Use the Top arc, Bottom arc and Full circle presets (or edit Start, Sweep, Baseline offset, Tracking, Align and Fit text to path); the path center is the frame center and radius is half the smaller frame dimension. Negative sweep reverses orientation for bottom arcs. Curved text is single-line and edited in the inspector (inline canvas editing is disabled); the frame's base style, outline/shadow and token formatting still apply, while inline character runs and underline/strikethrough are not applied to curved glyphs.");
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
                                         ui.label("• Paragraph spacing (Inspector -> Text & Typography and the Style Manager): Space before and Space after add a vertical gap of after + before at every paragraph transition in a story. The gap counts toward line/frame/column flow, overflow and auto-size, but is suppressed before the story's first paragraph, after its last paragraph and at the top of a new frame/column; it is not extra lines and does not change caret source offsets.");
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
@@ -12189,6 +12294,7 @@ mod ui_helper_tests {
                 artistic: false,
                 auto_size: crate::model::TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         }
     }

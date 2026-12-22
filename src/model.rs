@@ -1491,6 +1491,54 @@ impl Default for ImageCrop {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TextPathMode {
+    #[default]
+    Arc,
+    Circle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TextPathAlign {
+    Start,
+    #[default]
+    Center,
+    End,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextPathSettings {
+    /// Arc or full-circle preset. The actual geometry is controlled by start_angle_deg,
+    /// sweep_angle_deg, and the selected shape's frame.
+    pub mode: TextPathMode,
+    /// Angle in degrees where the path starts: 0 = right, 90 = bottom, -90 = top.
+    pub start_angle_deg: f32,
+    /// Signed angular span. Positive runs clockwise on screen; negative reverses the path.
+    pub sweep_angle_deg: f32,
+    /// Positive moves the baseline outward from the circular path.
+    pub baseline_offset_pt: f32,
+    /// Extra spacing between glyphs in points.
+    pub tracking_pt: f32,
+    pub align: TextPathAlign,
+    /// Shrink the font to fit the text within the requested angular span.
+    pub fit_to_path: bool,
+}
+
+impl Default for TextPathSettings {
+    fn default() -> Self {
+        Self {
+            mode: TextPathMode::Arc,
+            start_angle_deg: -180.0_f32,
+            sweep_angle_deg: 180.0_f32,
+            baseline_offset_pt: 0.0_f32,
+            tracking_pt: 0.0_f32,
+            align: TextPathAlign::Center,
+            fit_to_path: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ElementPayload {
     TextFrame {
@@ -1547,6 +1595,11 @@ pub enum ElementPayload {
         /// as `0.0`.
         #[serde(default)]
         first_line_indent_pt: f32,
+        /// Optional single-line text-on-path layout for logo/badge text. When present, the
+        /// frame's width/height describe the path circle and the text is rendered along an
+        /// arc instead of normal wrapped paragraphs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_path: Option<TextPathSettings>,
     },
     Shape {
         #[serde(default)]
@@ -2241,7 +2294,14 @@ impl PreflightEngine {
             }
 
             let is_text_frame = matches!(elem.payload, ElementPayload::TextFrame { .. });
-            if check_text && is_text_frame {
+            let is_curved_text = matches!(
+                elem.payload,
+                ElementPayload::TextFrame {
+                    text_path: Some(_),
+                    ..
+                }
+            );
+            if check_text && is_text_frame && !is_curved_text {
                 if let ElementPayload::TextFrame {
                     text,
                     style,
@@ -6020,11 +6080,22 @@ fn check_element_finite(
             column_gutter_pt,
             padding_pt,
             first_line_indent_pt,
+            text_path,
             ..
         } => {
             check_text_style_finite(style, context)?;
             require_finite(*column_gutter_pt, context, "column_gutter_pt")?;
             require_finite(*first_line_indent_pt, context, "first_line_indent_pt")?;
+            if let Some(path) = text_path {
+                require_finite(path.start_angle_deg, context, "text_path.start_angle_deg")?;
+                require_finite(path.sweep_angle_deg, context, "text_path.sweep_angle_deg")?;
+                require_finite(
+                    path.baseline_offset_pt,
+                    context,
+                    "text_path.baseline_offset_pt",
+                )?;
+                require_finite(path.tracking_pt, context, "text_path.tracking_pt")?;
+            }
             for (idx, pad) in padding_pt.iter().enumerate() {
                 require_finite(*pad, context, &format!("padding_pt[{}]", idx))?;
             }
@@ -6852,6 +6923,7 @@ fn clamp_element(elem: &mut LayoutElement) {
             column_gutter_pt,
             padding_pt,
             first_line_indent_pt,
+            text_path,
             text,
             runs,
             ..
@@ -6869,6 +6941,12 @@ fn clamp_element(elem: &mut LayoutElement) {
             };
             for pad in padding_pt.iter_mut() {
                 *pad = clamp_num(*pad, 0.0, MAX_TEXT_PADDING_PT);
+            }
+            if let Some(path) = text_path {
+                path.start_angle_deg = clamp_num(path.start_angle_deg, -720.0, 720.0);
+                path.sweep_angle_deg = clamp_num(path.sweep_angle_deg, -720.0, 720.0);
+                path.baseline_offset_pt = clamp_num(path.baseline_offset_pt, -100.0, 100.0);
+                path.tracking_pt = clamp_num(path.tracking_pt, -20.0, 100.0);
             }
             clamp_text_style(style);
             // Structural run cleanup: snap to character boundaries, clip, resolve overlaps
@@ -7739,6 +7817,7 @@ impl PublisherDocument {
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
 
@@ -7815,6 +7894,7 @@ impl PublisherDocument {
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
 
@@ -7934,6 +8014,7 @@ impl PublisherDocument {
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
         master.elements.insert(master_footer.id, master_footer);
@@ -8050,6 +8131,7 @@ impl PublisherDocument {
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
 
@@ -8158,6 +8240,7 @@ impl PublisherDocument {
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
 
@@ -8354,6 +8437,7 @@ impl PublisherDocument {
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
 
@@ -8390,6 +8474,7 @@ impl PublisherDocument {
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         };
 
@@ -8557,6 +8642,7 @@ impl PublisherDocument {
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
                     first_line_indent_pt: 0.0,
+                    text_path: None,
                 },
             };
 
@@ -8595,6 +8681,7 @@ impl PublisherDocument {
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
                     first_line_indent_pt: 0.0,
+                    text_path: None,
                 },
             };
 
@@ -8662,6 +8749,7 @@ impl PublisherDocument {
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
                     first_line_indent_pt: 0.0,
+                    text_path: None,
                 },
             };
 
@@ -8700,6 +8788,7 @@ impl PublisherDocument {
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
                     first_line_indent_pt: 0.0,
+                    text_path: None,
                 },
             };
 
@@ -8738,6 +8827,7 @@ impl PublisherDocument {
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
                     first_line_indent_pt: 0.0,
+                    text_path: None,
                 },
             };
 
@@ -8814,6 +8904,7 @@ impl PublisherDocument {
                     artistic: false,
                     auto_size: TextAutoSize::Fixed,
                     first_line_indent_pt: 0.0,
+                    text_path: None,
                 },
             };
 
@@ -8970,6 +9061,7 @@ mod tests {
                 artistic: false,
                 auto_size: TextAutoSize::Fixed,
                 first_line_indent_pt: 0.0,
+                text_path: None,
             },
         }
     }
@@ -9378,6 +9470,7 @@ mod tests {
                 artistic,
                 auto_size,
                 first_line_indent_pt,
+                text_path,
             } => {
                 assert_eq!(text, "legacy");
                 assert_eq!(columns, 1);
@@ -9395,6 +9488,7 @@ mod tests {
                 assert!(!artistic);
                 assert_eq!(auto_size, TextAutoSize::Fixed);
                 assert_eq!(first_line_indent_pt, 0.0);
+                assert_eq!(text_path, None);
             }
             _ => panic!("expected TextFrame"),
         }
@@ -19098,6 +19192,7 @@ mod tests {
             auto_size,
             first_line_indent_pt,
             is_overset,
+            text_path,
         } = &new_elem.payload
         else {
             panic!("expected TextFrame");
@@ -19117,6 +19212,7 @@ mod tests {
         assert!(!*artistic);
         assert_eq!(*auto_size, TextAutoSize::Fixed);
         assert!(!*is_overset);
+        assert_eq!(*text_path, None);
         assert_eq!(new_elem.x, 50.0);
         assert_eq!(new_elem.width, 300.0);
         assert_eq!(new_elem.y, 100.0 + 60.0 + NEXT_STYLE_PARAGRAPH_GAP_PT);
