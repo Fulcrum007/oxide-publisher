@@ -1771,11 +1771,8 @@ impl OxidePublisherApp {
                         page.elements
                             .get(&id)
                             .map(|e| match e.payload {
-                                ElementPayload::TextFrame { ref text_path, .. } => {
-                                    if text_path.is_none()
-                                        && e.visible
-                                        && !self.element_is_locked_for_edit(e)
-                                    {
+                                ElementPayload::TextFrame { .. } => {
+                                    if e.visible && !self.element_is_locked_for_edit(e) {
                                         1u8
                                     } else {
                                         0u8
@@ -4447,7 +4444,7 @@ impl OxidePublisherApp {
                                                         ui.checkbox(&mut path.fit_to_path, "Fit text to path")
                                                             .on_hover_text("Shrink the font when the text is longer than the requested arc or circle.");
                                                         ui.label(ui_kit::text_caption(
-                                                            "Single-line path text. Radius is half of the smaller frame dimension; glyphs may extend beyond the frame box. Edit content, font, color, outline and shadow below. Inline canvas editing and underline/strikethrough are disabled for curved text.",
+                                                            "Single-line path text. Radius is half of the smaller frame dimension; glyphs may extend beyond the frame box. Click inside to edit inline; the canvas shows a flat preview until editing finishes. Underline/strikethrough are not applied to curved glyphs.",
                                                         ));
                                                     }
                                                 });
@@ -10823,7 +10820,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.57.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.58.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10861,7 +10858,7 @@ impl OxidePublisherApp {
                         ui.add_space(4.0_f32);
                         ui.label("A free, open-source desktop publishing workspace for print-ready flyers, brochures, newsletters, cards, labels, and multi-page publications.");
                         ui.label("Pictures can be clipped to any closed shape from the canvas context menu.");
-                        ui.label("Curved arc and circle text is available from Insert and the Text inspector.");
+                        ui.label("Curved arc and circle text supports inline editing and the Text inspector.");
                         ui.label("Print Setup includes back-side duplex registration offsets for duplex jobs.");
                         ui.label("Offline by default: no network request is made on first launch or during normal editing. Update checks are the only network feature, and startup checks are off until you enable them.");
                         ui.label("Released under the Apache License 2.0: free to use, modify, and redistribute, including commercial use; donations are optional.");
@@ -11139,7 +11136,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.57.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.58.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11251,7 +11248,7 @@ impl OxidePublisherApp {
                                         ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. Double-click selects a word; Esc finishes editing.");
                                         ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Fit text to frame (shrink font)'.");
                                         ui.label("• Text type: Text frames wrap and flow; Artistic Text is for headlines and display type, never wraps, and scales its font size proportionally when you drag its frame handles. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H); Insert -> Artistic Text creates one immediately.");
-                                        ui.label("• Curved text: Insert -> Curved Text (Arc) adds text on an arc/circle, or enable Arc / circular text in Inspector -> Curved Text for an existing frame. Use the Top arc, Bottom arc and Full circle presets (or edit Start, Sweep, Baseline offset, Tracking, Align and Fit text to path); the path center is the frame center and radius is half the smaller frame dimension. Negative sweep reverses orientation for bottom arcs. Curved text is single-line and edited in the inspector (inline canvas editing is disabled); the frame's base style, outline/shadow and token formatting still apply, while inline character runs and underline/strikethrough are not applied to curved glyphs.");
+                                        ui.label("• Curved text: Insert -> Curved Text (Arc) adds text on an arc/circle, or enable Arc / circular text in Inspector -> Curved Text for an existing frame. Use the Top arc, Bottom arc and Full circle presets (or edit Start, Sweep, Baseline offset, Tracking, Align and Fit text to path); the path center is the frame center and radius is half the smaller frame dimension. Negative sweep reverses orientation for bottom arcs. Curved text is single-line; click inside or press F2 to use inline editing, which temporarily shows a flat editing preview and returns to the curve when the edit finishes. The frame's base style, outline/shadow and token formatting still apply, while inline character runs and underline/strikethrough are not applied to curved glyphs.");
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
                                         ui.label("• Paragraph spacing (Inspector -> Text & Typography and the Style Manager): Space before and Space after add a vertical gap of after + before at every paragraph transition in a story. The gap counts toward line/frame/column flow, overflow and auto-size, but is suppressed before the story's first paragraph, after its last paragraph and at the top of a new frame/column; it is not extra lines and does not change caret source offsets.");
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");

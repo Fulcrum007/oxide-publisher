@@ -2763,6 +2763,14 @@ impl OxidePublisherApp {
                                 &self.valid_font_families,
                                 op,
                             );
+                        } else {
+                            painter.text(
+                                rot_pt(egui::pos2(r_screen.left(), r_screen.top() - 4.0_f32)),
+                                egui::Align2::LEFT_BOTTOM,
+                                "Curved text — editing flat",
+                                egui::FontId::proportional(TYPE_CAPTION),
+                                pal.text_muted,
+                            );
                         }
                     } else {
                         // Frame geometry (padding / columns / gutter) is shared by the legacy and rich
@@ -8687,28 +8695,6 @@ impl OxidePublisherApp {
         if !interior {
             return None;
         }
-        let frame = if self.doc.editing_master_page {
-            self.doc.master_page.elements.get(&frame_id)
-        } else {
-            self.doc
-                .pages
-                .get(self.doc.active_page_idx)
-                .and_then(|page| page.elements.get(&frame_id))
-        };
-        if frame
-            .map(|elem| {
-                matches!(
-                    elem.payload,
-                    ElementPayload::TextFrame {
-                        text_path: Some(_),
-                        ..
-                    }
-                )
-            })
-            .unwrap_or(false)
-        {
-            return None;
-        }
         // A click inside the frame currently hosting the editor belongs to that TextEdit widget
         // (caret placement, drag-selection, double-click word selection).
         if self.editing_text_id.is_some() && self.text_edit_frame_id == Some(frame_id) {
@@ -8737,7 +8723,7 @@ impl OxidePublisherApp {
                 .get(self.doc.active_page_idx)
                 .and_then(|page| page.elements.get(&clicked_frame))
         };
-        if clicked_elem
+        let is_curved_text = clicked_elem
             .map(|elem| {
                 matches!(
                     elem.payload,
@@ -8747,11 +8733,7 @@ impl OxidePublisherApp {
                     }
                 )
             })
-            .unwrap_or(false)
-        {
-            self.notify("Curved text is edited in the Properties inspector");
-            return;
-        }
+            .unwrap_or(false);
         let (head, head_container) = {
             let scope = crate::text_story::StoryScope::new(&self.doc);
             let (head, _chain) = scope.chain(clicked_frame);
@@ -8803,7 +8785,9 @@ impl OxidePublisherApp {
         self.text_edit_selection = None;
         self.text_edit_frame_id = None;
         self.text_edit_caret = Some(raw_offset);
-        if head != clicked_frame {
+        if is_curved_text {
+            self.notify("Editing Curved Text as straight text (Esc to finish)");
+        } else if head != clicked_frame {
             self.notify("Editing Threaded Story (Esc to finish)");
         } else {
             self.notify("Editing Text (Esc to finish)");
@@ -23006,6 +22990,54 @@ mod tests {
         assert_eq!(
             wysiwyg_scroll_editor_offset(&harness.ctx, 1),
             offset_before_pointer
+        );
+    }
+
+    #[test]
+    fn real_app_curved_text_keeps_inline_editing_and_restores_the_path() {
+        let mut frame =
+            wysiwyg_test_frame(1, "ARC", 200.0, 200.0, TextStyle::default(), [2.0_f32; 4]);
+        if let ElementPayload::TextFrame { text_path, .. } = &mut frame.payload {
+            *text_path = Some(crate::model::TextPathSettings::default());
+        }
+        let doc = wysiwyg_test_doc(vec![frame], Vec::new());
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        harness.app.begin_text_edit_at_frame_offset(1, 3, true);
+        mark_pending_inline_text_editor_focus(&harness.ctx, 1);
+        for _ in 0..8 {
+            harness.run(Vec::new());
+        }
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        assert!(harness.ctx.wants_keyboard_input());
+        harness.run(vec![egui::Event::Text("X".to_string())]);
+        assert_eq!(harness.text(), "ARCX");
+        harness.run(vec![
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, None);
+        let ElementPayload::TextFrame { text_path, .. } =
+            &harness.app.doc.pages[0].elements[&1].payload
+        else {
+            panic!("expected text frame");
+        };
+        assert!(
+            text_path.is_some(),
+            "inline editing must not remove the path"
         );
     }
 

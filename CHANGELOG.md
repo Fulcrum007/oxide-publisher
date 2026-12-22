@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.58.0] — Curved text inline editing (2026-12-22)
+
+- Curved text frames now use the normal inline editor on click and F2, including caret placement,
+  selection, word selection, typing, paste, and IME through the existing text editor.
+- While a curved frame is being edited, the canvas hides the arc glyphs and shows a temporary
+  **flat editing preview**. Finishing the edit (Esc or clicking away) restores the curved
+  rendering while keeping the `text_path` settings; the path is not removed by editing.
+- Added a canvas hint for this temporary flat-edit state and updated the Text inspector caption,
+  Help, README, About, and the curved-text limits. The initial click/caret mapping and the edit
+  session itself remain straight during the preview; inline character runs and
+  underline/strikethrough still do not apply to curved glyphs.
+- Added a regression test covering typing into a curved frame and preserving the curved path
+  after exiting inline editing. 760 tests pass; fmt/clippy clean.
+
 ## [1.57.0] — Curved text for logos and badges (2026-12-22)
 
 - Added **Insert → Curved Text (Arc)** and **Inspector → Curved Text** for any text frame.

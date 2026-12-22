@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.57.0**
+# **Oxide Studio Publisher 1.58.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -130,11 +130,11 @@ SignPath Foundation signing is being applied for; until it is configured, releas
   * Any text frame can toggle between **Frame text** and **Artistic** in **Inspector → Text & Typography**, and choose **Fixed frame size**, **Fit frame height to text** (wraps at current width), or **Fit frame to text (W & H)** (measures natural unwrapped lines using explicit newlines). Auto-size runs on idle frames (skipped mid-drag); **Fit text to frame (shrink font)** remains a separate option.
   * Applies to standalone frames (linked stories ignore auto-size/Artistic until unlinked). Dragging handles on a standalone Artistic Text frame scales its base font size proportionally; multi-selection resize scales by the geometric mean.
 
-* **Curved Text (Arc & Circle) (v1.57.0):**
+* **Curved Text (Arc & Circle) (v1.57.0, v1.58.0 inline editing):**
   * **Insert → Curved Text (Arc)** creates a logo/badge text object. Select any text frame and enable **Arc / circular text** in **Inspector → Curved Text** to convert it.
   * Set **Start**, **Sweep**, **Baseline offset**, **Tracking**, **Align**, and **Fit text to path**. The path center is the frame center and its radius is half of the smaller frame dimension; negative sweep reverses reading direction for bottom arcs.
   * Glyphs are rotated to the path tangent and rendered on the canvas, Windows print, Print Preview, raster PDF, and the vector PDF path. The frame's base font (family/size/bold/italic), fill, outline, drop shadow, and `{#page}`/`{#serial}`/CSV token expansion apply. Inline character-style runs are not used by the curved layout.
-  * Curved text is a single line. Inline canvas editing is disabled (edit content in the inspector), underline/strikethrough are not applied to curved glyphs, and ascenders may extend outside the frame box. Fit-to-path shrinks the font when needed.
+  * Curved text is a single line. Clicking inside starts the normal inline editor, but while editing the canvas temporarily shows a **flat editing preview**; finishing returns to the curved layout. Underline/strikethrough are not applied to curved glyphs, and ascenders may extend outside the frame box. Fit-to-path shrinks the font when needed.
 * **First-Line & Hanging Indentation (v1.10):**  
   * Set signed point values in **Inspector → Text & Typography → First-line indent**. Positive values indent each paragraph's first line; negative values create a hanging indent (clamped to the frame/column edge in column 0). Continuation lines align to the normal left edge. Non-zero indents route through the rich layout engine; zero keeps the legacy path.  
   * While inline editing, Tab inserts a literal tab character (\\t) at the caret (tables keep Tab-to-next-cell; Ctrl+Tab switches document tabs).  
@@ -290,7 +290,7 @@ The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip arch
 
 * **Cross-Backend Metric Differences:** Canvas, preflight, and PDF exporters share the rich/threaded story engine (for frames with runs, hyphenation, or flow links) and the legacy text\_layout core (for plain single frames). However, because egui, approximate layout, GDI+, and PDF base-14 use different font metrics, line breaks and fitted sizes can vary near boundaries.  
 * **Raster & Vector Text Quirks:** Raster rich text draws span-by-span, which can make rendered word gaps slightly wider than on canvas. Vector PDF substitutes base-14 fonts and replaces unsupported WinAnsi glyphs with ?. Table cells wrap in canvas (11 pt Segoe UI, top-aligned), raster PDF (GDI+), and vector PDF (10 pt base-14 estimate, vertically centered), so wrapping and vertical placement differ across backends.
-* **Curved Text Limits:** Curved text is deliberately single-line and does not wrap. Inline editing and underline/strikethrough are unavailable on the path; use the inspector for content and outline/shadow styling. Complex-script shaping on a curve is not supported (Latin/logo typography is the target). Glyph ascenders can extend beyond the frame box, and the vector PDF path uses the same base-14 substitutions as other vector text.
+* **Curved Text Limits:** Curved text is deliberately single-line and does not wrap. Inline editing works through the normal editor but temporarily uses a flat preview for the duration of the edit; click/caret mapping during that session follows the straight editor, not the curve. Underline/strikethrough are not retained on the path. Complex-script shaping on a curve is not supported (Latin/logo typography is the target). Glyph ascenders can extend beyond the frame box, and the vector PDF path uses the same base-14 substitutions as other vector text.
 * **UI Font Rendering:** Application chrome uses epaint grayscale glyph masks and cannot use ClearType without replacing the UI text renderer. Windows page previews and thumbnails use GDI+ ClearTypeGridFit up to 150 DPI, while print/PDF rasters keep grayscale antialiasing. Linux picks a modern system UI font fallback without exposing FreeType hinting/subpixel controls.
 
 ### **Inline & WYSIWYG Text Editing**
