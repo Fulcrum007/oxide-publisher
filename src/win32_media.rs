@@ -303,6 +303,186 @@ pub struct PRINTDLGW {
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
+#[allow(non_snake_case, non_camel_case_types)]
+pub struct PRINTPAGERANGE {
+    pub nFromPage: u32,
+    pub nToPage: u32,
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[allow(non_snake_case, non_camel_case_types)]
+pub struct PRINTDLGEXW {
+    pub lStructSize: u32,
+    pub hwndOwner: *mut std::ffi::c_void,
+    pub hDevMode: *mut std::ffi::c_void,
+    pub hDevNames: *mut std::ffi::c_void,
+    pub hDC: *mut std::ffi::c_void,
+    pub Flags: u32,
+    pub Flags2: u32,
+    pub ExclusionFlags: u32,
+    pub nPageRanges: u32,
+    pub nMaxPageRanges: u32,
+    pub lpPageRanges: *mut PRINTPAGERANGE,
+    pub nMinPage: u32,
+    pub nMaxPage: u32,
+    pub nCopies: u32,
+    pub hInstance: *mut std::ffi::c_void,
+    pub lpPrintTemplateName: *const u16,
+    pub lpCallback: *mut std::ffi::c_void,
+    pub nPropertyPages: u32,
+    pub lphPropertyPages: *mut *mut std::ffi::c_void,
+    pub nStartPage: u32,
+    pub dwResultAction: u32,
+}
+
+/// Minimal `IPrintDialogCallback` implementation used to keep the application's copy
+/// count when the user switches printers in the native Print property sheet.
+///
+/// `IPrintDialogCallback::SelectionChange` normally lets the print dialog reset
+/// Copies/Collate/Print Range to the newly selected driver's defaults. Returning
+/// `S_OK` suppresses that reset. The object is stack-scoped around `PrintDlgExW`.
+#[cfg(target_os = "windows")]
+#[repr(C)]
+pub(crate) struct PrintDialogCallback {
+    vtbl: *const PrintDialogCallbackVtbl,
+}
+
+#[cfg(target_os = "windows")]
+impl PrintDialogCallback {
+    pub(crate) fn new() -> Self {
+        Self {
+            vtbl: &PRINT_DIALOG_CALLBACK_VTBL,
+        }
+    }
+
+    pub(crate) fn as_unknown(&mut self) -> *mut std::ffi::c_void {
+        self as *mut Self as *mut std::ffi::c_void
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[cfg(target_os = "windows")]
+const IID_IUNKNOWN: Guid = Guid {
+    data1: 0,
+    data2: 0,
+    data3: 0,
+    data4: [0xC0, 0, 0, 0, 0, 0, 0, 0x46],
+};
+
+#[cfg(target_os = "windows")]
+const IID_IPRINTDIALOGCALLBACK: Guid = Guid {
+    data1: 0x5852_A2C3,
+    data2: 0x6530,
+    data3: 0x11D1,
+    data4: [0xB6, 0xA3, 0x00, 0x00, 0xF8, 0x75, 0x7B, 0xF9],
+};
+
+#[cfg(target_os = "windows")]
+const S_OK: i32 = 0;
+#[cfg(target_os = "windows")]
+const S_FALSE: i32 = 1;
+#[cfg(target_os = "windows")]
+const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct PrintDialogCallbackVtbl {
+    query_interface: unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *const Guid,
+        *mut *mut std::ffi::c_void,
+    ) -> i32,
+    add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    init_done: unsafe extern "system" fn(*mut std::ffi::c_void) -> i32,
+    selection_change: unsafe extern "system" fn(*mut std::ffi::c_void) -> i32,
+    handle_message: unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *mut std::ffi::c_void,
+        u32,
+        usize,
+        isize,
+        *mut isize,
+    ) -> i32,
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_callback_query_interface(
+    this: *mut std::ffi::c_void,
+    riid: *const Guid,
+    ppv: *mut *mut std::ffi::c_void,
+) -> i32 {
+    if riid.is_null() || ppv.is_null() {
+        return E_NOINTERFACE;
+    }
+    let requested = std::ptr::read_unaligned(riid);
+    if requested == IID_IUNKNOWN || requested == IID_IPRINTDIALOGCALLBACK {
+        *ppv = this;
+        S_OK
+    } else {
+        *ppv = std::ptr::null_mut();
+        E_NOINTERFACE
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_callback_add_ref(_this: *mut std::ffi::c_void) -> u32 {
+    1
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_callback_release(_this: *mut std::ffi::c_void) -> u32 {
+    1
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_callback_init_done(_this: *mut std::ffi::c_void) -> i32 {
+    S_FALSE
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_callback_selection_change(
+    _this: *mut std::ffi::c_void,
+) -> i32 {
+    // Let the dialog switch printers, but keep the application's Copies/Collate/Print Range
+    // values instead of resetting them to the newly selected driver's defaults.
+    S_OK
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_callback_handle_message(
+    _this: *mut std::ffi::c_void,
+    _h_dlg: *mut std::ffi::c_void,
+    _msg: u32,
+    _w_param: usize,
+    _l_param: isize,
+    _result: *mut isize,
+) -> i32 {
+    S_FALSE
+}
+
+#[cfg(target_os = "windows")]
+static PRINT_DIALOG_CALLBACK_VTBL: PrintDialogCallbackVtbl = PrintDialogCallbackVtbl {
+    query_interface: print_dialog_callback_query_interface,
+    add_ref: print_dialog_callback_add_ref,
+    release: print_dialog_callback_release,
+    init_done: print_dialog_callback_init_done,
+    selection_change: print_dialog_callback_selection_change,
+    handle_message: print_dialog_callback_handle_message,
+};
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
 #[allow(non_snake_case)]
 pub struct BITMAPINFOHEADER {
     pub biSize: u32,
@@ -1008,6 +1188,7 @@ extern "system" {
     pub(crate) fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
     pub(crate) fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
     pub(crate) fn PrintDlgW(lppd: *mut PRINTDLGW) -> i32;
+    pub(crate) fn PrintDlgExW(lppd: *mut PRINTDLGEXW) -> i32;
     pub(crate) fn CommDlgExtendedError() -> u32;
 }
 
@@ -3297,6 +3478,33 @@ pub fn remove_background_onnx(image_path: &str, backdrop: IdBackdrop) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn print_dialog_callback_keeps_copies_across_printer_changes() {
+        let mut callback = PrintDialogCallback::new();
+        let unknown = callback.as_unknown();
+        let vtbl = unsafe { &*callback.vtbl };
+        let mut out = std::ptr::null_mut();
+        let hr = unsafe { (vtbl.query_interface)(unknown, &IID_IPRINTDIALOGCALLBACK, &mut out) };
+        assert_eq!(hr, S_OK);
+        assert_eq!(out, unknown);
+        assert_eq!(unsafe { (vtbl.selection_change)(unknown) }, S_OK);
+        assert_eq!(unsafe { (vtbl.init_done)(unknown) }, S_FALSE);
+        assert_eq!(unsafe { (vtbl.add_ref)(unknown) }, 1);
+        assert_eq!(unsafe { (vtbl.release)(unknown) }, 1);
+
+        let unknown_iid = Guid {
+            data1: 0x1234_5678,
+            data2: 0x9ABC,
+            data3: 0xDEF0,
+            data4: [1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        let mut rejected = std::ptr::null_mut();
+        let hr = unsafe { (vtbl.query_interface)(unknown, &unknown_iid, &mut rejected) };
+        assert_eq!(hr, E_NOINTERFACE);
+        assert!(rejected.is_null());
+    }
 
     fn temp_path(name: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};

@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.58.3] — Preserve print copies when switching printers (2026-12-23)
+
+- Switched the Windows print flow from `PrintDlgW` to `PrintDlgExW` with an
+  `IPrintDialogCallback` whose `SelectionChange` suppresses the native dialog's automatic reset
+  of Copies, Collate, and Print Range. Changing printers now keeps the application's
+  `Copies of print job` value instead of falling back to 1.
+- Added page-range handling for `PrintDlgExW` (single range, matching the previous behavior) and
+  retained driver-managed copy/collation output.
+- Added a callback unit test for interface lookup and the suppressed-reset return value, and
+  documented the behavior in README, About, and Help. 762 tests pass; fmt/clippy clean.
+
 ## [1.58.2] — Print Setup can reach the full app screen height (2026-12-23)
 
 - Let the Print Setup window move across the full app screen rectangle instead of stopping at

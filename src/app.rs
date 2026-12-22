@@ -9605,20 +9605,49 @@ impl OxidePublisherApp {
                 }
             }
 
-            pd.Flags = 0x00000100 /* PD_RETURNDC */
+            let max_page_u32 = grid.total_sheets.max(1).min(u32::MAX as usize) as u32;
+            let mut page_ranges = [PRINTPAGERANGE {
+                nFromPage: 1,
+                nToPage: max_page_u32,
+            }];
+            let mut callback = PrintDialogCallback::new();
+            let mut pd_ex: PRINTDLGEXW = unsafe { std::mem::zeroed() };
+            pd_ex.lStructSize = std::mem::size_of::<PRINTDLGEXW>() as u32;
+            pd_ex.hwndOwner = owner_hwnd as *mut std::ffi::c_void;
+            pd_ex.hDevMode = pd.hDevMode;
+            pd_ex.hDevNames = pd.hDevNames;
+            pd_ex.Flags = 0x00000100 /* PD_RETURNDC */
                 | 0x00040000 /* PD_USEDEVMODECOPIESANDCOLLATE */
                 | 0x00000004 /* PD_NOSELECTION */
                 | 0x00080000 /* PD_DISABLEPRINTTOFILE */;
-            let max_page_u16 = grid.total_sheets.max(1).min(u16::MAX as usize) as u16;
-            pd.nMinPage = 1;
-            pd.nMaxPage = max_page_u16;
-            pd.nFromPage = 1;
-            pd.nToPage = max_page_u16;
-            pd.nCopies = job_copies as u16;
+            pd_ex.nPageRanges = 1;
+            pd_ex.nMaxPageRanges = 1;
+            pd_ex.lpPageRanges = page_ranges.as_mut_ptr();
+            pd_ex.nMinPage = 1;
+            pd_ex.nMaxPage = max_page_u32;
+            pd_ex.nCopies = job_copies as u32;
+            pd_ex.lpCallback = callback.as_unknown();
+            pd_ex.nStartPage = 0xFFFF_FFFF_u32; // START_PAGE_GENERAL
+            let hr = unsafe { PrintDlgExW(&mut pd_ex) };
+            let result_action = if hr == 0 { pd_ex.dwResultAction } else { 0 };
 
-            let ret = unsafe { PrintDlgW(&mut pd) };
-            if ret == 0 {
-                // User clicked Cancel in Windows Print Dialog — free driver handles
+            // PrintDlgEx uses the handles supplied in PRINTDLGEXW; transfer the final values
+            // back to the PRINTDLG used for cleanup and the spool job.
+            pd.hDevMode = pd_ex.hDevMode;
+            pd.hDevNames = pd_ex.hDevNames;
+            pd.hDC = pd_ex.hDC;
+            pd.Flags = pd_ex.Flags;
+            if pd_ex.nPageRanges > 0 {
+                pd.nFromPage = page_ranges[0].nFromPage.min(u16::MAX as u32) as u16;
+                pd.nToPage = page_ranges[0].nToPage.min(u16::MAX as u32) as u16;
+            } else {
+                pd.nFromPage = 1;
+                pd.nToPage = max_page_u32.min(u16::MAX as u32) as u16;
+            }
+            pd.nCopies = pd_ex.nCopies.min(u16::MAX as u32) as u16;
+
+            if result_action != 1 {
+                // PD_RESULT_PRINT is 1. Cancel/Apply must not start a print job.
                 unsafe {
                     if !pd.hDevMode.is_null() {
                         GlobalFree(pd.hDevMode);

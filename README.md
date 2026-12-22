@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.58.2**
+# **Oxide Studio Publisher 1.58.3**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -212,7 +212,7 @@ SignPath Foundation signing is being applied for; until it is configured, releas
 * **Crop Marks & Master Pages:** Crop marks reserve at least 18 pt bleed; interior N-up marks fit available gutters (zero-gutter sheets omit interior marks). Master-page items always print and export—**Show Master Page Items** affects canvas display only.  
 * **Booklet Mode (2-Up Saddle Stitch):** Pairs front/back sides per physical sheet, pads pages to a multiple of 4, and shifts left/right pages toward the spine by sheet\_index \* creep. Print duplex ("flip on short edge") and fold. Target sheet must hold two document pages (e.g., A3 landscape for A4 portrait). Preview, print, and PDF match unless the print-only Duplex Registration back-side offset is enabled.  
 * **Duplex Back-Side Registration:** Print Setup → Duplex Registration enables print-only X/Y compensation for back sides (odd output sheet indices), from −25.4 to +25.4 mm. Positive X shifts the back right; positive Y shifts it down. The shift appears in Print Preview and Windows printer output, but not in PDF exports or the document itself. Use only for duplex or manual-duplex jobs; the values are saved in the document's Print Setup, so keep one template per printer/paper combination.  
-* **Windows Printing & Non-Windows Fallback:** Opens PrintDlg on the UI thread and spools sheets on a background worker (single StartDoc, AbortDoc on cancel). The printer driver handles copies and collation (PD\_USEDEVMODECOPIESANDCOLLATE), sheets scale and center into the printable area, and "Print to file" is disabled. Non-Windows builds fall back to base-14 vector PDF and synchronous lp.
+* **Windows Printing & Non-Windows Fallback:** Opens the native print property sheet with `PrintDlgExW` on the UI thread and spools sheets on a background worker (single StartDoc, AbortDoc on cancel). An `IPrintDialogCallback` keeps the application's Copies, Collate, and Print Range values when the user switches printers, so the `Copies of print job` setting is not reset to 1. The printer driver handles copies and collation (`PD_USEDEVMODECOPIESANDCOLLATE`), sheets scale and center into the printable area, and "Print to file" is disabled. Non-Windows builds fall back to base-14 vector PDF and synchronous lp.
 
 ## **Files & Data**
 
