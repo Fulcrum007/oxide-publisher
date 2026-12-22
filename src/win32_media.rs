@@ -345,29 +345,30 @@ pub struct PRINTDLGEXW {
     pub dwResultAction: u32,
 }
 
-/// Minimal `IPrintDialogCallback` implementation used to keep the application's copy
-/// count when the user switches printers in the native Print property sheet.
-///
-/// `IPrintDialogCallback::SelectionChange` normally lets the print dialog reset
-/// Copies/Collate/Print Range to the newly selected driver's defaults. Returning
-/// `S_OK` suppresses that reset. The object is stack-scoped around `PrintDlgExW`.
+/// Minimal `IPrintDialogCallback` + `IObjectWithSite` implementation used by the Print
+/// property sheet. The stack-scoped callback keeps the app's copies when a driver preset or
+/// printer switch writes a different value into the native Copies field.
 #[cfg(target_os = "windows")]
 #[repr(C)]
 pub(crate) struct PrintDialogCallback {
-    vtbl: *const PrintDialogCallbackVtbl,
+    object_vtbl: *const ObjectWithSiteVtbl,
+    callback_vtbl: *const PrintDialogCallbackVtbl,
     copies: u32,
     suppress_copy_reset: std::sync::atomic::AtomicBool,
     user_edited_copies: std::sync::atomic::AtomicBool,
+    site: std::cell::Cell<*mut std::ffi::c_void>,
 }
 
 #[cfg(target_os = "windows")]
 impl PrintDialogCallback {
     pub(crate) fn new(copies: u32) -> Self {
         Self {
-            vtbl: &PRINT_DIALOG_CALLBACK_VTBL,
+            object_vtbl: &OBJECT_WITH_SITE_VTBL,
+            callback_vtbl: &PRINT_DIALOG_CALLBACK_VTBL,
             copies,
             suppress_copy_reset: std::sync::atomic::AtomicBool::new(false),
             user_edited_copies: std::sync::atomic::AtomicBool::new(false),
+            site: std::cell::Cell::new(std::ptr::null_mut()),
         }
     }
 
@@ -408,6 +409,14 @@ const IID_IPRINTDIALOGCALLBACK: Guid = Guid {
 };
 
 #[cfg(target_os = "windows")]
+const IID_IOBJECTWITHSITE: Guid = Guid {
+    data1: 0xFC48_01A3,
+    data2: 0x2BA9,
+    data3: 0x11CF,
+    data4: [0xA2, 0x29, 0x00, 0xAA, 0x00, 0x3D, 0x73, 0x52],
+};
+
+#[cfg(target_os = "windows")]
 const S_OK: i32 = 0;
 #[cfg(target_os = "windows")]
 const S_FALSE: i32 = 1;
@@ -437,8 +446,41 @@ struct PrintDialogCallbackVtbl {
 }
 
 #[cfg(target_os = "windows")]
-unsafe extern "system" fn print_dialog_callback_query_interface(
-    this: *mut std::ffi::c_void,
+#[repr(C)]
+struct ObjectWithSiteVtbl {
+    query_interface: unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *const Guid,
+        *mut *mut std::ffi::c_void,
+    ) -> i32,
+    add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    set_site: unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> i32,
+    get_site: unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *const Guid,
+        *mut *mut std::ffi::c_void,
+    ) -> i32,
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn print_dialog_callback_object(
+    callback_interface: *mut std::ffi::c_void,
+) -> *mut PrintDialogCallback {
+    (callback_interface as *mut u8).sub(std::mem::size_of::<*const ObjectWithSiteVtbl>())
+        as *mut PrintDialogCallback
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn print_dialog_callback_interface(
+    object: *mut PrintDialogCallback,
+) -> *mut std::ffi::c_void {
+    (&mut (*object).callback_vtbl as *mut *const PrintDialogCallbackVtbl) as *mut std::ffi::c_void
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn print_dialog_callback_query_object(
+    object: *mut PrintDialogCallback,
     riid: *const Guid,
     ppv: *mut *mut std::ffi::c_void,
 ) -> i32 {
@@ -446,13 +488,34 @@ unsafe extern "system" fn print_dialog_callback_query_interface(
         return E_NOINTERFACE;
     }
     let requested = std::ptr::read_unaligned(riid);
-    if requested == IID_IUNKNOWN || requested == IID_IPRINTDIALOGCALLBACK {
-        *ppv = this;
+    if requested == IID_IUNKNOWN || requested == IID_IOBJECTWITHSITE {
+        *ppv = object as *mut std::ffi::c_void;
+        S_OK
+    } else if requested == IID_IPRINTDIALOGCALLBACK {
+        *ppv = print_dialog_callback_interface(object);
         S_OK
     } else {
         *ppv = std::ptr::null_mut();
         E_NOINTERFACE
     }
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_callback_query_interface(
+    this: *mut std::ffi::c_void,
+    riid: *const Guid,
+    ppv: *mut *mut std::ffi::c_void,
+) -> i32 {
+    print_dialog_callback_query_object(print_dialog_callback_object(this), riid, ppv)
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_object_query_interface(
+    this: *mut std::ffi::c_void,
+    riid: *const Guid,
+    ppv: *mut *mut std::ffi::c_void,
+) -> i32 {
+    print_dialog_callback_query_object(this as *mut PrintDialogCallback, riid, ppv)
 }
 
 #[cfg(target_os = "windows")]
@@ -466,6 +529,34 @@ unsafe extern "system" fn print_dialog_callback_release(_this: *mut std::ffi::c_
 }
 
 #[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_object_set_site(
+    this: *mut std::ffi::c_void,
+    site: *mut std::ffi::c_void,
+) -> i32 {
+    (*(this as *mut PrintDialogCallback)).site.set(site);
+    S_OK
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn print_dialog_object_get_site(
+    this: *mut std::ffi::c_void,
+    _riid: *const Guid,
+    ppv: *mut *mut std::ffi::c_void,
+) -> i32 {
+    if ppv.is_null() {
+        return E_NOINTERFACE;
+    }
+    let site = (*(this as *mut PrintDialogCallback)).site.get();
+    if site.is_null() {
+        *ppv = std::ptr::null_mut();
+        E_NOINTERFACE
+    } else {
+        *ppv = site;
+        S_OK
+    }
+}
+
+#[cfg(target_os = "windows")]
 unsafe extern "system" fn print_dialog_callback_init_done(_this: *mut std::ffi::c_void) -> i32 {
     S_FALSE
 }
@@ -474,8 +565,8 @@ unsafe extern "system" fn print_dialog_callback_init_done(_this: *mut std::ffi::
 unsafe extern "system" fn print_dialog_callback_selection_change(
     _this: *mut std::ffi::c_void,
 ) -> i32 {
-    // Let the dialog switch printers, but keep the application's Copies/Collate/Print Range
-    // values instead of resetting them to the newly selected driver's defaults.
+    // Keep the application's Copies/Collate/Print Range values instead of resetting them to
+    // the newly selected driver's defaults.
     S_OK
 }
 
@@ -495,12 +586,11 @@ unsafe extern "system" fn print_dialog_callback_handle_message(
     const WM_COMMAND: u32 = 0x0111;
     const EN_CHANGE: u32 = 0x0300;
     const IDC_COPIES_EDIT: i32 = 0x0482; // edt3 in the COMMDLG print template
-    if msg == WM_COMMAND {
+    if msg == WM_COMMAND && !this.is_null() && !h_dlg.is_null() {
         let id = (w_param & 0xFFFF) as i32;
         let notification = ((w_param >> 16) & 0xFFFF) as u32;
-        if id == IDC_COPIES_EDIT && notification == EN_CHANGE && !this.is_null() && !h_dlg.is_null()
-        {
-            let callback = &*(this as *const PrintDialogCallback);
+        if id == IDC_COPIES_EDIT && notification == EN_CHANGE {
+            let callback = &*print_dialog_callback_object(this);
             if callback.copies > 1
                 && !callback
                     .suppress_copy_reset
@@ -538,6 +628,15 @@ static PRINT_DIALOG_CALLBACK_VTBL: PrintDialogCallbackVtbl = PrintDialogCallback
     init_done: print_dialog_callback_init_done,
     selection_change: print_dialog_callback_selection_change,
     handle_message: print_dialog_callback_handle_message,
+};
+
+#[cfg(target_os = "windows")]
+static OBJECT_WITH_SITE_VTBL: ObjectWithSiteVtbl = ObjectWithSiteVtbl {
+    query_interface: print_dialog_object_query_interface,
+    add_ref: print_dialog_callback_add_ref,
+    release: print_dialog_callback_release,
+    set_site: print_dialog_object_set_site,
+    get_site: print_dialog_object_get_site,
 };
 
 #[cfg(target_os = "windows")]
@@ -3549,15 +3648,22 @@ mod tests {
         assert_eq!(callback.copies, 3);
         assert!(!callback.copies_were_user_edited());
         let unknown = callback.as_unknown();
-        let vtbl = unsafe { &*callback.vtbl };
+        let object_vtbl = unsafe { &*callback.object_vtbl };
+        let callback_vtbl = unsafe { &*callback.callback_vtbl };
         let mut out = std::ptr::null_mut();
-        let hr = unsafe { (vtbl.query_interface)(unknown, &IID_IPRINTDIALOGCALLBACK, &mut out) };
+        let hr =
+            unsafe { (object_vtbl.query_interface)(unknown, &IID_IPRINTDIALOGCALLBACK, &mut out) };
         assert_eq!(hr, S_OK);
-        assert_eq!(out, unknown);
-        assert_eq!(unsafe { (vtbl.selection_change)(unknown) }, S_OK);
-        assert_eq!(unsafe { (vtbl.init_done)(unknown) }, S_FALSE);
-        assert_eq!(unsafe { (vtbl.add_ref)(unknown) }, 1);
-        assert_eq!(unsafe { (vtbl.release)(unknown) }, 1);
+        assert!(!out.is_null());
+        assert_ne!(out, unknown);
+        assert_eq!(unsafe { (callback_vtbl.selection_change)(out) }, S_OK);
+        assert_eq!(unsafe { (callback_vtbl.init_done)(out) }, S_FALSE);
+        assert_eq!(unsafe { (object_vtbl.add_ref)(unknown) }, 1);
+        assert_eq!(unsafe { (object_vtbl.release)(unknown) }, 1);
+        let mut site = std::ptr::null_mut();
+        let hr = unsafe { (object_vtbl.query_interface)(unknown, &IID_IOBJECTWITHSITE, &mut site) };
+        assert_eq!(hr, S_OK);
+        assert_eq!(site, unknown);
 
         let unknown_iid = Guid {
             data1: 0x1234_5678,
@@ -3566,7 +3672,7 @@ mod tests {
             data4: [1, 2, 3, 4, 5, 6, 7, 8],
         };
         let mut rejected = std::ptr::null_mut();
-        let hr = unsafe { (vtbl.query_interface)(unknown, &unknown_iid, &mut rejected) };
+        let hr = unsafe { (object_vtbl.query_interface)(unknown, &unknown_iid, &mut rejected) };
         assert_eq!(hr, E_NOINTERFACE);
         assert!(rejected.is_null());
     }

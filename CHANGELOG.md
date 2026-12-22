@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.58.5] — Restore Print and harden the print callback (2026-12-23)
+
+- Fixed the unresponsive Print button introduced by the `PrintDlgEx` callback path. The callback
+  object now also implements `IObjectWithSite` and returns `IPrintDialogServices` through
+  `SetSite`, matching the documented `PrintDlgEx` callback requirements.
+- Added a fallback to `PrintDlgW` when `PrintDlgExW` fails. Both paths now surface a real
+  Windows dialog error instead of silently doing nothing; cancel remains silent.
+- Kept the driver preset/Printer Copies preservation logic in the fallback path through the
+  pre-spool `DM_COPIES` + `ResetDCW` safety net.
+- Expanded the callback test for the `IObjectWithSite` lookup. 762 tests pass; fmt/clippy clean.
+
 ## [1.58.4] — Keep app copies across printer presets (2026-12-23)
 
 - The Print property sheet now uses `PD_EXCLUSIONFLAGS` with

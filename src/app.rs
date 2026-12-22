@@ -9631,23 +9631,59 @@ impl OxidePublisherApp {
             pd_ex.lpCallback = callback.as_unknown();
             pd_ex.nStartPage = 0xFFFF_FFFF_u32; // START_PAGE_GENERAL
             let hr = unsafe { PrintDlgExW(&mut pd_ex) };
-            let result_action = if hr == 0 { pd_ex.dwResultAction } else { 0 };
-            let copies_were_user_edited = callback.copies_were_user_edited();
+            let mut result_action = if hr == 0 { pd_ex.dwResultAction } else { 0 };
+            let mut copies_were_user_edited = callback.copies_were_user_edited();
 
-            // PrintDlgEx uses the handles supplied in PRINTDLGEXW; transfer the final values
-            // back to the PRINTDLG used for cleanup and the spool job.
-            pd.hDevMode = pd_ex.hDevMode;
-            pd.hDevNames = pd_ex.hDevNames;
-            pd.hDC = pd_ex.hDC;
-            pd.Flags = pd_ex.Flags;
-            if pd_ex.nPageRanges > 0 {
-                pd.nFromPage = page_ranges[0].nFromPage.min(u16::MAX as u32) as u16;
-                pd.nToPage = page_ranges[0].nToPage.min(u16::MAX as u32) as u16;
-            } else {
+            if hr != 0 {
+                // PrintDlgEx is unavailable on some configurations. Fall back to the older
+                // PrintDlg dialog so Print never becomes a silent no-op, then let the
+                // copy-count safety net below apply the app value.
+                let max_page_u16 = grid.total_sheets.max(1).min(u16::MAX as usize) as u16;
+                pd.Flags = 0x00000100 /* PD_RETURNDC */
+                    | 0x00040000 /* PD_USEDEVMODECOPIESANDCOLLATE */
+                    | 0x00000004 /* PD_NOSELECTION */
+                    | 0x00080000 /* PD_DISABLEPRINTTOFILE */;
+                pd.nMinPage = 1;
+                pd.nMaxPage = max_page_u16;
                 pd.nFromPage = 1;
-                pd.nToPage = max_page_u32.min(u16::MAX as u32) as u16;
+                pd.nToPage = max_page_u16;
+                pd.nCopies = job_copies as u16;
+                if unsafe { PrintDlgW(&mut pd) } == 0 {
+                    let error = unsafe { CommDlgExtendedError() };
+                    unsafe {
+                        if !pd.hDevMode.is_null() {
+                            GlobalFree(pd.hDevMode);
+                        }
+                        if !pd.hDevNames.is_null() {
+                            GlobalFree(pd.hDevNames);
+                        }
+                    }
+                    if error != 0 {
+                        self.notify(format!(
+                            "Print Error: Windows print dialog failed (0x{:04X})",
+                            error
+                        ));
+                    }
+                    return;
+                }
+                result_action = 1;
+                copies_were_user_edited = false;
+            } else {
+                // PrintDlgEx uses the handles supplied in PRINTDLGEXW; transfer the final values
+                // back to the PRINTDLG used for cleanup and the spool job.
+                pd.hDevMode = pd_ex.hDevMode;
+                pd.hDevNames = pd_ex.hDevNames;
+                pd.hDC = pd_ex.hDC;
+                pd.Flags = pd_ex.Flags;
+                if pd_ex.nPageRanges > 0 {
+                    pd.nFromPage = page_ranges[0].nFromPage.min(u16::MAX as u32) as u16;
+                    pd.nToPage = page_ranges[0].nToPage.min(u16::MAX as u32) as u16;
+                } else {
+                    pd.nFromPage = 1;
+                    pd.nToPage = max_page_u32.min(u16::MAX as u32) as u16;
+                }
+                pd.nCopies = pd_ex.nCopies.min(u16::MAX as u32) as u16;
             }
-            pd.nCopies = pd_ex.nCopies.min(u16::MAX as u32) as u16;
 
             if result_action != 1 {
                 // PD_RESULT_PRINT is 1. Cancel/Apply must not start a print job.
