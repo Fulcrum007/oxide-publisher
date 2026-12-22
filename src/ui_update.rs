@@ -4387,7 +4387,7 @@ impl OxidePublisherApp {
                                                             }
                                                             if ui.button("Full circle").clicked() {
                                                                 path.mode = crate::model::TextPathMode::Circle;
-                                                                path.start_angle_deg = -90.0_f32;
+                                                                path.start_angle_deg = 90.0_f32;
                                                                 path.sweep_angle_deg = 360.0_f32;
                                                             }
                                                         });
@@ -4411,7 +4411,7 @@ impl OxidePublisherApp {
                                                                     path.sweep_angle_deg = 180.0_f32;
                                                                 }
                                                                 crate::model::TextPathMode::Circle => {
-                                                                    path.start_angle_deg = -90.0_f32;
+                                                                    path.start_angle_deg = 90.0_f32;
                                                                     path.sweep_angle_deg = 360.0_f32;
                                                                 }
                                                             }

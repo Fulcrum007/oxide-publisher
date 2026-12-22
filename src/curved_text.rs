@@ -277,4 +277,29 @@ mod tests {
         let last = layout.glyphs.last().unwrap().angle_rad;
         assert!(last < first, "negative sweep must reverse glyph rotation");
     }
+
+    #[test]
+    fn full_circle_short_text_is_centered_at_the_top() {
+        let style = test_style();
+        if font_for_style(&style).is_none() {
+            return;
+        }
+        let path = TextPathSettings {
+            mode: crate::model::TextPathMode::Circle,
+            start_angle_deg: 90.0_f32,
+            sweep_angle_deg: 360.0_f32,
+            ..TextPathSettings::default()
+        };
+        let layout = layout_text_path("LOGO", &style, &path, 200.0, 200.0).expect("layout");
+        let average_y = layout
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.baseline.1)
+            .sum::<f32>()
+            / layout.glyphs.len() as f32;
+        assert!(
+            average_y < -layout.radius * 0.7_f32,
+            "centered short full-circle text should sit at the top, not the bottom: {average_y}"
+        );
+    }
 }

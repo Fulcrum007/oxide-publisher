@@ -5,8 +5,9 @@
 - Added **Insert → Curved Text (Arc)** and **Inspector → Curved Text** for any text frame.
   Text frames can now render single-line text on an arc or full circle.
 - Added path controls for Start angle, Sweep angle, Baseline offset, Tracking, Start/Center/End
-  alignment, and Fit text to path. Negative sweeps support bottom arcs and reverse reading
-  direction.
+  alignment, and Fit text to path, plus Top arc, Bottom arc, and Full circle presets. Negative
+  sweeps support bottom arcs and reverse reading direction; short full-circle text is centered
+  at the top.
 - Added shared ab_glyph-based path layout with glyph rotation at the path tangent. Glyph
   positions are consistent across canvas, Windows print, Print Preview, raster PDF, and the
   vector PDF path (base-14 substitutions apply as with other vector text).
@@ -17,7 +18,7 @@
   underline/strikethrough are not applied to curved glyphs. Curved text is single-line and
   ascenders may extend outside the frame box.
 - Updated README, About, Help, changelog, and added layout, serialization, raster, and vector
-  PDF regression tests. 758 tests pass; fmt/clippy clean.
+  PDF regression tests. 759 tests pass; fmt/clippy clean.
 
 ## [1.56.0] — Back-side duplex registration compensation (2026-12-22)
 
