@@ -10,6 +10,7 @@ pub mod curved_text;
 pub mod docx_import;
 pub mod find_replace;
 pub mod icons;
+pub mod image_edit;
 pub mod import_formats;
 pub mod imposition;
 pub mod jobs;

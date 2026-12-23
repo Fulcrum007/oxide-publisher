@@ -1099,11 +1099,12 @@ impl OxidePublisherApp {
                     ElementPayload::PictureFrame {
                         image_path,
                         color_mode,
+                        adjustments,
                         ..
                     } => {
                         let mut drew_img = false;
                         if let Some(path) = image_path {
-                            let key = (path.clone(), *color_mode);
+                            let key = image_cache_key(path, *color_mode, adjustments);
                             if let Some(tex) = self.image_texture_cache.get(&key) {
                                 let tint =
                                     egui::Color32::from_rgba_unmultiplied(255, 255, 255, 130);
@@ -1178,10 +1179,11 @@ impl OxidePublisherApp {
                 if let ElementPayload::PictureFrame {
                     image_path: Some(ref p),
                     color_mode,
+                    adjustments,
                     ..
                 } = e.payload
                 {
-                    let cache_key = (p.clone(), color_mode);
+                    let cache_key = image_cache_key(p, color_mode, &adjustments);
                     let already_failed = self
                         .failed_image_loads
                         .lock()
@@ -1189,7 +1191,14 @@ impl OxidePublisherApp {
                         .unwrap_or(false);
                     if !self.image_texture_cache.contains_key(&cache_key) && !already_failed {
                         if let Ok(mut pending) = self.pending_image_loads.lock() {
-                            if !pending.contains(&cache_key) {
+                            // While a slider is dragged, only keep one decode per source asset in
+                            // flight. The next frame will request the current adjustment key after
+                            // this worker finishes, avoiding a flood of older adjustment variants.
+                            let same_asset_pending =
+                                pending.iter().any(|(pending_path, pending_mode, _)| {
+                                    pending_path == p && *pending_mode == color_mode
+                                });
+                            if !pending.contains(&cache_key) && !same_asset_pending {
                                 pending.insert(cache_key.clone());
                                 let tx = self.image_loader_tx.clone();
                                 let ctx_clone = ui.ctx().clone();
@@ -1201,9 +1210,16 @@ impl OxidePublisherApp {
                                 std::thread::Builder::new()
                                     .name("oxide-img-decode".into())
                                     .spawn(move || {
-                                        let key_tuple = (path_str.clone(), mode);
+                                        let key_tuple =
+                                            image_cache_key(&path_str, mode, &adjustments);
                                         if let Some((w, h, mut rgba)) = load_image_bytes(&path_str)
                                         {
+                                            crate::image_edit::apply_image_adjustments_to_pixels(
+                                                &mut rgba,
+                                                w,
+                                                h,
+                                                &adjustments,
+                                            );
                                             apply_color_mode_to_pixels(&mut rgba, mode);
                                             let (dw, dh, drgba) =
                                                 downsample_rgba_if_needed(w, h, rgba, 1280);
@@ -3433,6 +3449,7 @@ impl OxidePublisherApp {
                     shadow,
                     crop,
                     color_mode,
+                    adjustments,
                     flip_h,
                     flip_v,
                     ..
@@ -3465,7 +3482,7 @@ impl OxidePublisherApp {
                     }
                     let mut rendered_image = false;
                     if let Some(path) = image_path {
-                        let cache_key = (path.clone(), *color_mode);
+                        let cache_key = image_cache_key(path, *color_mode, adjustments);
                         if let Some(tex) = self.image_texture_cache.get(&cache_key) {
                             let tex_sz = tex.size();
                             let _orig_w = (tex_sz[0] as f32).max(1.0);
@@ -3693,7 +3710,7 @@ impl OxidePublisherApp {
                         paint_styled_polygon(&painter, pts, fill_c, stroke_obj, dash_pat);
 
                         let is_pending = if let Some(ref p) = image_path {
-                            let key = (p.clone(), *color_mode);
+                            let key = image_cache_key(p, *color_mode, adjustments);
                             self.pending_image_loads
                                 .lock()
                                 .map(|lock| lock.contains(&key))
@@ -5593,6 +5610,8 @@ impl OxidePublisherApp {
                         flip_h: false,
                         flip_v: false,
                         lock_aspect_ratio: true,
+
+                        adjustments: Default::default(),
                     },
                     _ => crate::app::default_shape_payload(ShapeKind::Rectangle {
                         corner_radius: 0.0_f32,
@@ -10497,6 +10516,7 @@ struct PictureImageContent {
     decorative: bool,
     crop: ImageCrop,
     color_mode: ImageColorMode,
+    adjustments: ImageAdjustments,
     flip_h: bool,
     flip_v: bool,
 }
@@ -10511,6 +10531,7 @@ fn picture_image_content(elem: &LayoutElement) -> Option<PictureImageContent> {
         decorative,
         crop,
         color_mode,
+        adjustments,
         flip_h,
         flip_v,
         ..
@@ -10527,6 +10548,7 @@ fn picture_image_content(elem: &LayoutElement) -> Option<PictureImageContent> {
         decorative: *decorative,
         crop: *crop,
         color_mode: *color_mode,
+        adjustments: *adjustments,
         flip_h: *flip_h,
         flip_v: *flip_v,
     })
@@ -10542,6 +10564,7 @@ fn write_picture_image_content(elem: &mut LayoutElement, content: PictureImageCo
         decorative,
         crop,
         color_mode,
+        adjustments,
         flip_h,
         flip_v,
         ..
@@ -10557,6 +10580,7 @@ fn write_picture_image_content(elem: &mut LayoutElement, content: PictureImageCo
     *decorative = content.decorative;
     *crop = content.crop;
     *color_mode = content.color_mode;
+    *adjustments = content.adjustments;
     *flip_h = content.flip_h;
     *flip_v = content.flip_v;
     true
@@ -23383,6 +23407,8 @@ mod tests {
             flip_h,
             flip_v,
             lock_aspect_ratio: id == 1,
+
+            adjustments: Default::default(),
         };
         frame
     }
@@ -23746,6 +23772,8 @@ mod tests {
             flip_h: false,
             flip_v: false,
             lock_aspect_ratio: true,
+
+            adjustments: Default::default(),
         };
         frame
     }

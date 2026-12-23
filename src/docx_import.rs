@@ -3076,6 +3076,8 @@ fn make_picture_element(
             flip_h: spec.flip_h,
             flip_v: spec.flip_v,
             lock_aspect_ratio: true,
+
+            adjustments: Default::default(),
         },
     }
 }

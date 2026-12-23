@@ -348,6 +348,7 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             shadow,
             crop,
             color_mode,
+            adjustments,
             flip_h,
             flip_v,
             lock_aspect_ratio,
@@ -368,6 +369,7 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             crop.top.to_bits().hash(h);
             crop.bottom.to_bits().hash(h);
             std::mem::discriminant(color_mode).hash(h);
+            adjustments.fingerprint().hash(h);
             flip_h.hash(h);
             flip_v.hash(h);
             lock_aspect_ratio.hash(h);
@@ -1263,7 +1265,7 @@ impl AlignTargetMode {
 }
 
 pub struct DecodedImageResult {
-    pub cache_key: (String, ImageColorMode),
+    pub cache_key: ImageCacheKey,
     pub width: usize,
     pub height: usize,
     pub rgba: Vec<u8>,
@@ -1651,16 +1653,15 @@ pub struct OxidePublisherApp {
     pub element_aspect_locked: bool,
 
     #[allow(dead_code)]
-    pub(crate) image_texture_cache:
-        std::collections::HashMap<(String, ImageColorMode), egui::TextureHandle>,
+    pub(crate) image_texture_cache: std::collections::HashMap<ImageCacheKey, egui::TextureHandle>,
     #[allow(dead_code)]
     pub(crate) custom_image_input_path: String,
     pub(crate) image_loader_tx: std::sync::mpsc::Sender<DecodedImageResult>,
     pub(crate) image_loader_rx: std::sync::mpsc::Receiver<DecodedImageResult>,
     pub(crate) pending_image_loads:
-        std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, ImageColorMode)>>>,
+        std::sync::Arc<std::sync::Mutex<std::collections::HashSet<ImageCacheKey>>>,
     pub(crate) failed_image_loads:
-        std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, ImageColorMode)>>>,
+        std::sync::Arc<std::sync::Mutex<std::collections::HashSet<ImageCacheKey>>>,
     pub(crate) active_snap_lines_x: Vec<f32>,
     pub(crate) active_snap_lines_y: Vec<f32>,
 }
@@ -4751,6 +4752,7 @@ impl OxidePublisherApp {
                     ElementPayload::PictureFrame {
                         image_path,
                         color_mode,
+                        adjustments,
                         crop,
                         flip_h,
                         flip_v,
@@ -4763,6 +4765,7 @@ impl OxidePublisherApp {
                                 copied_bmp = copy_displayed_image_to_windows_clipboard(
                                     p,
                                     *color_mode,
+                                    adjustments,
                                     crop,
                                     *flip_h,
                                     *flip_v,
@@ -6310,17 +6313,18 @@ impl OxidePublisherApp {
 
     pub fn optimize_memory(&mut self) {
         // 1. Collect all image keys currently referenced across all pages & master page
-        let mut referenced_keys: std::collections::HashSet<(String, ImageColorMode)> =
+        let mut referenced_keys: std::collections::HashSet<ImageCacheKey> =
             std::collections::HashSet::new();
         for page in &self.doc.pages {
             for elem in page.elements.values() {
                 if let ElementPayload::PictureFrame {
                     image_path: Some(ref p),
                     color_mode,
+                    adjustments,
                     ..
                 } = elem.payload
                 {
-                    referenced_keys.insert((p.clone(), color_mode));
+                    referenced_keys.insert(image_cache_key(p, color_mode, &adjustments));
                 }
             }
         }
@@ -6328,10 +6332,11 @@ impl OxidePublisherApp {
             if let ElementPayload::PictureFrame {
                 image_path: Some(ref p),
                 color_mode,
+                adjustments,
                 ..
             } = elem.payload
             {
-                referenced_keys.insert((p.clone(), color_mode));
+                referenced_keys.insert(image_cache_key(p, color_mode, &adjustments));
             }
         }
         for (ti, tab) in self.tabs.iter().enumerate() {
@@ -6343,10 +6348,11 @@ impl OxidePublisherApp {
                     if let ElementPayload::PictureFrame {
                         image_path: Some(ref p),
                         color_mode,
+                        adjustments,
                         ..
                     } = elem.payload
                     {
-                        referenced_keys.insert((p.clone(), color_mode));
+                        referenced_keys.insert(image_cache_key(p, color_mode, &adjustments));
                     }
                 }
             }
@@ -6354,10 +6360,11 @@ impl OxidePublisherApp {
                 if let ElementPayload::PictureFrame {
                     image_path: Some(ref p),
                     color_mode,
+                    adjustments,
                     ..
                 } = elem.payload
                 {
-                    referenced_keys.insert((p.clone(), color_mode));
+                    referenced_keys.insert(image_cache_key(p, color_mode, &adjustments));
                 }
             }
         }
@@ -6368,10 +6375,11 @@ impl OxidePublisherApp {
                         if let ElementPayload::PictureFrame {
                             image_path: Some(ref p),
                             color_mode,
+                            adjustments,
                             ..
                         } = elem.payload
                         {
-                            referenced_keys.insert((p.clone(), color_mode));
+                            referenced_keys.insert(image_cache_key(p, color_mode, &adjustments));
                         }
                     }
                 }
@@ -6379,10 +6387,11 @@ impl OxidePublisherApp {
                     if let ElementPayload::PictureFrame {
                         image_path: Some(ref p),
                         color_mode,
+                        adjustments,
                         ..
                     } = elem.payload
                     {
-                        referenced_keys.insert((p.clone(), color_mode));
+                        referenced_keys.insert(image_cache_key(p, color_mode, &adjustments));
                     }
                 }
             };
@@ -6408,20 +6417,22 @@ impl OxidePublisherApp {
             if let ElementPayload::PictureFrame {
                 image_path: Some(ref p),
                 color_mode,
+                adjustments,
                 ..
             } = elem.payload
             {
-                referenced_keys.insert((p.clone(), color_mode));
+                referenced_keys.insert(image_cache_key(p, color_mode, &adjustments));
             }
         }
         for elem in &self.clipboard_multi {
             if let ElementPayload::PictureFrame {
                 image_path: Some(ref p),
                 color_mode,
+                adjustments,
                 ..
             } = elem.payload
             {
-                referenced_keys.insert((p.clone(), color_mode));
+                referenced_keys.insert(image_cache_key(p, color_mode, &adjustments));
             }
         }
 
@@ -7355,6 +7366,7 @@ impl OxidePublisherApp {
             image_path: Some(source_path),
             crop,
             color_mode,
+            adjustments,
             flip_h,
             flip_v,
             ..
@@ -7366,6 +7378,7 @@ impl OxidePublisherApp {
         let Some((image_w, image_h, source_rgba)) = crate::win32_media::displayed_image_rgba(
             source_path,
             *color_mode,
+            adjustments,
             crop,
             *flip_h,
             *flip_v,
@@ -7434,6 +7447,7 @@ impl OxidePublisherApp {
                     effective_dpi,
                     crop,
                     color_mode,
+                    adjustments,
                     flip_h,
                     flip_v,
                     corner_radius,
@@ -7452,6 +7466,7 @@ impl OxidePublisherApp {
                     );
                     *crop = ImageCrop::default();
                     *color_mode = ImageColorMode::Original;
+                    *adjustments = ImageAdjustments::default();
                     *flip_h = false;
                     *flip_v = false;
                     *corner_radius = 0.0_f32;
@@ -8230,6 +8245,8 @@ impl OxidePublisherApp {
                     flip_h: false,
                     flip_v: false,
                     lock_aspect_ratio: true,
+
+                    adjustments: Default::default(),
                 },
             };
             document_page.elements.insert(elem_id, elem);
@@ -10673,6 +10690,8 @@ impl OxidePublisherApp {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
+
+                adjustments: Default::default(),
             },
         };
         let page = if self.doc.editing_master_page {
@@ -11424,6 +11443,8 @@ impl OxidePublisherApp {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
+
+                adjustments: Default::default(),
             },
         };
         let has_existing = {
@@ -11570,6 +11591,8 @@ impl OxidePublisherApp {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
+
+                adjustments: Default::default(),
             },
         };
 
@@ -11921,20 +11944,22 @@ impl OxidePublisherApp {
     }
 
     pub fn get_or_load_image_texture(
-        cache: &mut std::collections::HashMap<(String, ImageColorMode), egui::TextureHandle>,
+        cache: &mut std::collections::HashMap<ImageCacheKey, egui::TextureHandle>,
         ctx: &egui::Context,
         path: &str,
         mode: ImageColorMode,
+        adjustments: &ImageAdjustments,
     ) -> Option<egui::TextureHandle> {
-        let cache_key = (path.to_string(), mode);
+        let cache_key = image_cache_key(path, mode, adjustments);
         if let Some(tex) = cache.get(&cache_key) {
             return Some(tex.clone());
         }
         if let Some((w, h, mut rgba)) = load_image_bytes(path) {
+            crate::image_edit::apply_image_adjustments_to_pixels(&mut rgba, w, h, adjustments);
             apply_color_mode_to_pixels(&mut rgba, mode);
             let (dw, dh, drgba) = downsample_rgba_if_needed(w, h, rgba, 1280);
             let color_img = egui::ColorImage::from_rgba_unmultiplied([dw, dh], &drgba);
-            let tex_name = format!("{}::{:?}", path, mode);
+            let tex_name = format!("{}::{:?}::{:016x}", path, mode, adjustments.fingerprint());
             let tex = ctx.load_texture(&tex_name, color_img, egui::TextureOptions::LINEAR);
             cache.insert(cache_key, tex.clone());
             return Some(tex);
@@ -16965,6 +16990,20 @@ mod app_tests {
             "toggling decorative must change the content hash"
         );
         assert_ne!(with_decorative, base);
+
+        if let ElementPayload::PictureFrame { adjustments, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).unwrap().payload
+        {
+            *adjustments = ImageAdjustments {
+                brightness: 15.0_f32,
+                ..ImageAdjustments::default()
+            };
+        }
+        let with_adjustments = content_fingerprint(&doc, &ps);
+        assert_ne!(
+            with_adjustments, with_decorative,
+            "image adjustments must change the content hash"
+        );
     }
 
     #[test]
@@ -18680,6 +18719,8 @@ mod app_tests {
                     flip_h: false,
                     flip_v: false,
                     lock_aspect_ratio: true,
+
+                    adjustments: Default::default(),
                 },
             },
         );

@@ -1353,7 +1353,10 @@ impl OxidePublisherApp {
             }
             let color_img =
                 egui::ColorImage::from_rgba_unmultiplied([res.width, res.height], &res.rgba);
-            let tex_id = format!("{}::{:?}", res.cache_key.0, res.cache_key.1);
+            let tex_id = format!(
+                "{}::{:?}::{:016x}",
+                res.cache_key.0, res.cache_key.1, res.cache_key.2
+            );
             let tex = ctx.load_texture(&tex_id, color_img, egui::TextureOptions::LINEAR);
             self.image_texture_cache.insert(res.cache_key, tex);
             loaded_any_async_image = true;
@@ -2471,6 +2474,8 @@ impl OxidePublisherApp {
                                 flip_h: false,
                                 flip_v: false,
                                 lock_aspect_ratio: true,
+
+                                adjustments: Default::default(),
                             },
                         };
                         let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
@@ -3348,6 +3353,7 @@ impl OxidePublisherApp {
                             ElementPayload::PictureFrame {
                                 crop,
                                 color_mode,
+                                adjustments,
                                 flip_h,
                                 flip_v,
                                 stroke,
@@ -3391,6 +3397,19 @@ impl OxidePublisherApp {
                                         ui.selectable_value(color_mode, ImageColorMode::BlackAndWhite, "B & W");
                                         ui.selectable_value(color_mode, ImageColorMode::WashoutWatermark, "Washout (Watermark)");
                                     });
+                                ui.menu_button(format!("{}  Adjust {}", icons::FADERS, icons::CHEVRON_DOWN), |ui| {
+                                    if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Reset Adjustments", None).clicked() {
+                                        *adjustments = ImageAdjustments::default();
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    for preset in crate::image_edit::ImagePreset::ALL {
+                                        if ui_kit::menu_item(ui, icons::FADERS, preset.label(), None).clicked() {
+                                            *adjustments = preset.adjustments();
+                                            ui.close_menu();
+                                        }
+                                    }
+                                });
 
                                 ui_kit::toolbar_separator(ui);
                                 if ui_kit::icon_button(ui, &pal, icons::FLIP_H, "Flip Image Horizontally (H)", *flip_h) { *flip_h = !*flip_h; }
@@ -3831,6 +3850,8 @@ impl OxidePublisherApp {
                                 flip_h: false,
                                 flip_v: false,
                                 lock_aspect_ratio: true,
+
+                                adjustments: Default::default(),
                             },
                         };
                         let page = if self.doc.editing_master_page {
@@ -5036,6 +5057,7 @@ impl OxidePublisherApp {
                                                 shadow,
                                                 crop,
                                                 color_mode,
+                                                adjustments,
                                                 flip_h,
                                                 flip_v,
                                                 lock_aspect_ratio,
@@ -5092,7 +5114,7 @@ impl OxidePublisherApp {
                                                     }
                                                 });
 
-                                                let _ = ui_kit::section(ui, &pal, icons::PALETTE, "Recolor & Adjustments", false, |ui| {
+                                                let _ = ui_kit::section(ui, &pal, icons::PALETTE, "Recolor & Flip", false, |ui| {
                                                     ui.horizontal(|ui| {
                                                         ui.label("Color Mode:");
                                                         egui::ComboBox::from_id_source("side_img_mode_cb")
@@ -5112,6 +5134,33 @@ impl OxidePublisherApp {
                                                             *flip_v = !*flip_v;
                                                         }
                                                     });
+                                                });
+
+                                                let _ = ui_kit::section(ui, &pal, icons::FADERS, "Image Adjustments", true, |ui| {
+                                                    if ui.button("Reset").clicked() {
+                                                        *adjustments = ImageAdjustments::default();
+                                                    }
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.label(ui_kit::text_caption("Presets:"));
+                                                        for preset in crate::image_edit::ImagePreset::ALL {
+                                                            if ui.button(preset.label()).clicked() {
+                                                                *adjustments = preset.adjustments();
+                                                            }
+                                                        }
+                                                    });
+                                                    ui.columns(2, |cols| {
+                                                        cols[0].add(egui::Slider::new(&mut adjustments.brightness, -100.0_f32..=100.0_f32).text("Brightness"));
+                                                        cols[1].add(egui::Slider::new(&mut adjustments.contrast, -100.0_f32..=100.0_f32).text("Contrast"));
+                                                        cols[0].add(egui::Slider::new(&mut adjustments.exposure, -3.0_f32..=3.0_f32).text("Exposure").suffix(" EV"));
+                                                        cols[1].add(egui::Slider::new(&mut adjustments.saturation, 0.0_f32..=200.0_f32).text("Saturation").suffix("%"));
+                                                        cols[0].add(egui::Slider::new(&mut adjustments.temperature, -100.0_f32..=100.0_f32).text("Temperature"));
+                                                        cols[1].add(egui::Slider::new(&mut adjustments.tint, -100.0_f32..=100.0_f32).text("Tint"));
+                                                        cols[0].add(egui::Slider::new(&mut adjustments.highlights, -100.0_f32..=100.0_f32).text("Highlights"));
+                                                        cols[1].add(egui::Slider::new(&mut adjustments.shadows, -100.0_f32..=100.0_f32).text("Shadows"));
+                                                        cols[0].add(egui::Slider::new(&mut adjustments.sharpen, 0.0_f32..=100.0_f32).text("Sharpen").suffix("%"));
+                                                        cols[1].add(egui::Slider::new(&mut adjustments.vignette, 0.0_f32..=100.0_f32).text("Vignette").suffix("%"));
+                                                    });
+                                                    ui.label(ui_kit::text_caption("Non-destructive. Applied live on the canvas and in print, PDF, and copied images."));
                                                 });
 
                                                 // Match canvas crop-bracket semantics: changing a trim
@@ -10832,7 +10881,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.58.6  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.59.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10870,6 +10919,7 @@ impl OxidePublisherApp {
                         ui.add_space(4.0_f32);
                         ui.label("A free, open-source desktop publishing workspace for print-ready flyers, brochures, newsletters, cards, labels, and multi-page publications.");
                         ui.label("Pictures can be clipped to any closed shape from the canvas context menu.");
+                        ui.label("Pictures support non-destructive tone/color adjustments and presets from the Adjust menu and Image inspector.");
                         ui.label("Curved arc and circle text supports inline editing and the Text inspector.");
                         ui.label("The Print Setup window is height-bounded and can be moved across the full app screen, both vertically and horizontally.");
                         ui.label("The native Print dialog keeps the application's print-copy count when switching printers or applying printer presets.");
@@ -11151,7 +11201,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.58.6\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.59.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11291,6 +11341,7 @@ impl OxidePublisherApp {
                                         ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
+                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Exposure, Temperature, Tint, Highlights, Shadows, Sharpen, and Vignette, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate, crop aspect presets, blur, or histogram auto-enhance.");
                                     }
                                     4 => {
                                         ui.heading(egui::RichText::new("Guides, Layers & Assets").font(semibold_font(16.0_f32)).color(pal.accent));

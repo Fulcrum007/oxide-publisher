@@ -1800,7 +1800,7 @@ impl NativePageRasterizer {
         item_idx: usize,
         scale: f32,
         g: *mut std::ffi::c_void,
-        img_cache: &mut HashMap<(String, ImageColorMode), (usize, usize, Vec<u8>)>,
+        img_cache: &mut HashMap<ImageCacheKey, (usize, usize, Vec<u8>)>,
     ) {
         unsafe {
             if g.is_null() {
@@ -2850,6 +2850,7 @@ impl NativePageRasterizer {
                         shadow,
                         crop,
                         color_mode,
+                        adjustments,
                         flip_h,
                         flip_v,
                         ..
@@ -2959,13 +2960,19 @@ impl NativePageRasterizer {
                         if let Some(ref path) = image_path {
                             // Cache the source pixels once per (path, colour mode). This
                             // avoids cloning/converting a large image for every N-up tile.
-                            let cache_key = (path.clone(), *color_mode);
+                            let cache_key = image_cache_key(path, *color_mode, adjustments);
                             if !img_cache.contains_key(&cache_key) {
                                 if let Some((w, h, mut pixels)) = load_image_bytes(path) {
                                     if w > 0
                                         && h > 0
                                         && pixels.len() >= w.saturating_mul(h).saturating_mul(4)
                                     {
+                                        crate::image_edit::apply_image_adjustments_to_pixels(
+                                            &mut pixels,
+                                            w,
+                                            h,
+                                            adjustments,
+                                        );
                                         apply_color_mode_to_pixels(&mut pixels, *color_mode);
                                         img_cache.insert(cache_key.clone(), (w, h, pixels));
                                     }
@@ -3344,8 +3351,7 @@ impl NativePageRasterizer {
                 page_saved = true;
                 GdipTranslateWorldTransform(g, bleed * scale, bleed * scale, 0);
             }
-            let mut img_cache: HashMap<(String, ImageColorMode), (usize, usize, Vec<u8>)> =
-                HashMap::new();
+            let mut img_cache: HashMap<ImageCacheKey, (usize, usize, Vec<u8>)> = HashMap::new();
             Self::render_elements_to_graphics(doc, &elems, page_idx, scale, g, &mut img_cache);
             if page_saved {
                 GdipRestoreGraphics(g, page_state);
@@ -3512,8 +3518,7 @@ impl NativePageRasterizer {
             } else {
                 Vec::new()
             };
-            let mut img_cache: HashMap<(String, ImageColorMode), (usize, usize, Vec<u8>)> =
-                HashMap::new();
+            let mut img_cache: HashMap<ImageCacheKey, (usize, usize, Vec<u8>)> = HashMap::new();
 
             for row in 0..rows {
                 for col in 0..cols {
@@ -4411,6 +4416,7 @@ fn resolve_page_selection(
 struct VectorImageKey {
     path: String,
     color_mode: ImageColorMode,
+    adjustments_fingerprint: u64,
     crop_bits: [u32; 4],
     flip_h: bool,
     flip_v: bool,
@@ -4478,6 +4484,7 @@ fn encode_rgb_jpeg(
 fn load_cropped_rgb_image(
     path: &str,
     color_mode: ImageColorMode,
+    adjustments: &ImageAdjustments,
     crop: &ImageCrop,
     flip_h: bool,
     flip_v: bool,
@@ -4486,6 +4493,7 @@ fn load_cropped_rgb_image(
     if orig_w == 0 || orig_h == 0 || rgba.len() < orig_w.saturating_mul(orig_h).saturating_mul(4) {
         return None;
     }
+    crate::image_edit::apply_image_adjustments_to_pixels(&mut rgba, orig_w, orig_h, adjustments);
     apply_color_mode_to_pixels(&mut rgba, color_mode);
 
     let left_px = (crop.left.clamp(0.0, 0.9) * orig_w as f32).round() as usize;
@@ -4551,6 +4559,7 @@ fn collect_vector_images<'a, I>(
         if let ElementPayload::PictureFrame {
             image_path: Some(ref path),
             color_mode,
+            adjustments,
             ref crop,
             flip_h,
             flip_v,
@@ -4560,6 +4569,7 @@ fn collect_vector_images<'a, I>(
             let key = VectorImageKey {
                 path: path.clone(),
                 color_mode,
+                adjustments_fingerprint: adjustments.fingerprint(),
                 crop_bits: [
                     crop.left.to_bits(),
                     crop.right.to_bits(),
@@ -4574,7 +4584,7 @@ fn collect_vector_images<'a, I>(
                 continue;
             }
             if let Some((w, h, rgb_bytes)) =
-                load_cropped_rgb_image(path, color_mode, crop, flip_h, flip_v)
+                load_cropped_rgb_image(path, color_mode, &adjustments, crop, flip_h, flip_v)
             {
                 let obj_id = *next_obj_id;
                 *next_obj_id += 1;

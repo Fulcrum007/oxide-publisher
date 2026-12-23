@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.59.0] — Non-destructive image adjustments (2026-12-23)
+
+- Added **Image Adjustments** in the Image inspector and a top-bar **Adjust** menu with
+  Brightness, Contrast, Saturation, Exposure, Temperature, Tint, Highlights, Shadows, Sharpen,
+  and Vignette controls.
+- Added reusable looks: **Warm, Cool, Vivid, Fade, High Contrast, Portrait**, plus Reset.
+- The shared image pipeline applies adjustments before color mode for the canvas, Print Preview,
+  Windows printing, raster PDF, vector PDF, displayed-image clipboard copy, and Clip Image to
+  Shape. Clip-to-shape bakes the adjusted result and clears the adjustment stack.
+- Adjustments are stored on the picture frame, leaving source files untouched. Image cache keys
+  (canvas, print, vector PDF, and GC) include an adjustment fingerprint; while sliders are
+  dragged at most one decode per source asset is kept in flight.
+- Image swapping now carries the adjustment stack with the other image content.
+- Document repair/validation clamps and validates adjustment ranges; filters remain offline and
+  deterministic. 767 tests pass; fmt/clippy clean.
+
 ## [1.58.6] — Prefer the modern Print property sheet (2026-12-23)
 
 - When `PrintDlgExW` fails with the callback object, the print flow now retries

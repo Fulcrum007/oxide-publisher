@@ -897,11 +897,13 @@ pub fn copy_image_to_windows_clipboard(path: &str) -> bool {
 pub(crate) fn displayed_image_rgba(
     path: &str,
     color_mode: ImageColorMode,
+    adjustments: &ImageAdjustments,
     crop: &ImageCrop,
     flip_h: bool,
     flip_v: bool,
 ) -> Option<(usize, usize, Vec<u8>)> {
     let (w, h, mut rgba) = load_image_bytes(path)?;
+    crate::image_edit::apply_image_adjustments_to_pixels(&mut rgba, w, h, adjustments);
     apply_color_mode_to_pixels(&mut rgba, color_mode);
     crop_and_flip_rgba(w, h, &rgba, crop, flip_h, flip_v)
 }
@@ -943,11 +945,14 @@ fn crop_and_flip_rgba(
 pub fn copy_displayed_image_to_windows_clipboard(
     path: &str,
     color_mode: ImageColorMode,
+    adjustments: &ImageAdjustments,
     crop: &ImageCrop,
     flip_h: bool,
     flip_v: bool,
 ) -> bool {
-    let Some((w, h, rgba)) = displayed_image_rgba(path, color_mode, crop, flip_h, flip_v) else {
+    let Some((w, h, rgba)) =
+        displayed_image_rgba(path, color_mode, adjustments, crop, flip_h, flip_v)
+    else {
         return false;
     };
     copy_rgba_to_windows_clipboard(w, h, &rgba)
@@ -4138,6 +4143,7 @@ mod tests {
         let (w, h, rgba) = displayed_image_rgba(
             &path.to_string_lossy(),
             ImageColorMode::Original,
+            &ImageAdjustments::default(),
             &crop,
             true,
             false,
@@ -4154,6 +4160,7 @@ mod tests {
         let (_, _, flipped) = displayed_image_rgba(
             &path.to_string_lossy(),
             ImageColorMode::Original,
+            &ImageAdjustments::default(),
             &crop,
             true,
             true,
@@ -4169,6 +4176,7 @@ mod tests {
         let (_, _, gray) = displayed_image_rgba(
             &path.to_string_lossy(),
             ImageColorMode::Grayscale,
+            &ImageAdjustments::default(),
             &ImageCrop::default(),
             false,
             false,
@@ -4176,6 +4184,21 @@ mod tests {
         .expect("grayscale RGBA");
         // Red (255, 0, 0) -> (255*77) >> 8 = 76.
         assert_eq!(&gray[0..4], &[76, 76, 76, 255]);
+
+        let (_, _, adjusted) = displayed_image_rgba(
+            &path.to_string_lossy(),
+            ImageColorMode::Original,
+            &ImageAdjustments {
+                saturation: 0.0_f32,
+                ..ImageAdjustments::default()
+            },
+            &ImageCrop::default(),
+            false,
+            false,
+        )
+        .expect("adjusted RGBA");
+        // Desaturated red (0.2126 * 255 = 54.213 -> 54).
+        assert_eq!(&adjusted[0..4], &[54, 54, 54, 255]);
         let _ = std::fs::remove_file(&path);
     }
 

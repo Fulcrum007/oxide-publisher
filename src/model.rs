@@ -1473,6 +1473,128 @@ impl ImageColorMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct ImageAdjustments {
+    /// -100..=100; 0 leaves brightness unchanged.
+    pub brightness: f32,
+    /// -100..=100; 0 leaves contrast unchanged.
+    pub contrast: f32,
+    /// 0..=200; 100 is neutral.
+    pub saturation: f32,
+    /// -3..=3 EV.
+    pub exposure: f32,
+    /// -100..=100; positive warms the image.
+    pub temperature: f32,
+    /// -100..=100; positive adds magenta/green shift.
+    pub tint: f32,
+    /// -100..=100; positive lifts highlights.
+    pub highlights: f32,
+    /// -100..=100; positive lifts shadows.
+    pub shadows: f32,
+    /// 0..=100 unsharp-mask amount.
+    pub sharpen: f32,
+    /// 0..=100 vignette strength.
+    pub vignette: f32,
+}
+
+impl Default for ImageAdjustments {
+    fn default() -> Self {
+        Self {
+            brightness: 0.0_f32,
+            contrast: 0.0_f32,
+            saturation: 100.0_f32,
+            exposure: 0.0_f32,
+            temperature: 0.0_f32,
+            tint: 0.0_f32,
+            highlights: 0.0_f32,
+            shadows: 0.0_f32,
+            sharpen: 0.0_f32,
+            vignette: 0.0_f32,
+        }
+    }
+}
+
+impl ImageAdjustments {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn is_finite(&self) -> bool {
+        self.brightness.is_finite()
+            && self.contrast.is_finite()
+            && self.saturation.is_finite()
+            && self.exposure.is_finite()
+            && self.temperature.is_finite()
+            && self.tint.is_finite()
+            && self.highlights.is_finite()
+            && self.shadows.is_finite()
+            && self.sharpen.is_finite()
+            && self.vignette.is_finite()
+    }
+
+    pub fn is_in_range(&self) -> bool {
+        self.is_finite()
+            && (-100.0..=100.0).contains(&self.brightness)
+            && (-100.0..=100.0).contains(&self.contrast)
+            && (0.0..=200.0).contains(&self.saturation)
+            && (-3.0..=3.0).contains(&self.exposure)
+            && (-100.0..=100.0).contains(&self.temperature)
+            && (-100.0..=100.0).contains(&self.tint)
+            && (-100.0..=100.0).contains(&self.highlights)
+            && (-100.0..=100.0).contains(&self.shadows)
+            && (0.0..=100.0).contains(&self.sharpen)
+            && (0.0..=100.0).contains(&self.vignette)
+    }
+
+    pub fn clamp(&mut self) {
+        let clamp_or = |value: f32, min: f32, max: f32, neutral: f32| {
+            if value.is_finite() {
+                value.clamp(min, max)
+            } else {
+                neutral
+            }
+        };
+        self.brightness = clamp_or(self.brightness, -100.0, 100.0, 0.0);
+        self.contrast = clamp_or(self.contrast, -100.0, 100.0, 0.0);
+        self.saturation = clamp_or(self.saturation, 0.0, 200.0, 100.0);
+        self.exposure = clamp_or(self.exposure, -3.0, 3.0, 0.0);
+        self.temperature = clamp_or(self.temperature, -100.0, 100.0, 0.0);
+        self.tint = clamp_or(self.tint, -100.0, 100.0, 0.0);
+        self.highlights = clamp_or(self.highlights, -100.0, 100.0, 0.0);
+        self.shadows = clamp_or(self.shadows, -100.0, 100.0, 0.0);
+        self.sharpen = clamp_or(self.sharpen, 0.0, 100.0, 0.0);
+        self.vignette = clamp_or(self.vignette, 0.0, 100.0, 0.0);
+    }
+
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.brightness.to_bits().hash(&mut hasher);
+        self.contrast.to_bits().hash(&mut hasher);
+        self.saturation.to_bits().hash(&mut hasher);
+        self.exposure.to_bits().hash(&mut hasher);
+        self.temperature.to_bits().hash(&mut hasher);
+        self.tint.to_bits().hash(&mut hasher);
+        self.highlights.to_bits().hash(&mut hasher);
+        self.shadows.to_bits().hash(&mut hasher);
+        self.sharpen.to_bits().hash(&mut hasher);
+        self.vignette.to_bits().hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// Cache identity for a processed picture: source path, color mode, and adjustment fingerprint.
+pub type ImageCacheKey = (String, ImageColorMode, u64);
+
+pub fn image_cache_key(
+    path: &str,
+    color_mode: ImageColorMode,
+    adjustments: &ImageAdjustments,
+) -> ImageCacheKey {
+    (path.to_string(), color_mode, adjustments.fingerprint())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ImageCrop {
     pub left: f32,
     pub right: f32,
@@ -1687,6 +1809,8 @@ pub enum ElementPayload {
         crop: ImageCrop,
         #[serde(default)]
         color_mode: ImageColorMode,
+        #[serde(default, skip_serializing_if = "ImageAdjustments::is_default")]
+        adjustments: ImageAdjustments,
         #[serde(default)]
         flip_h: bool,
         #[serde(default)]
@@ -6137,6 +6261,7 @@ fn check_element_finite(
             corner_radius,
             shadow,
             crop,
+            adjustments,
             ..
         } => {
             check_fill_finite(fill, context)?;
@@ -6147,6 +6272,12 @@ fn check_element_finite(
             require_finite(crop.right, context, "crop.right")?;
             require_finite(crop.top, context, "crop.top")?;
             require_finite(crop.bottom, context, "crop.bottom")?;
+            if !adjustments.is_finite() {
+                return Err(format!(
+                    "{}: image adjustments contain non-finite values.",
+                    context
+                ));
+            }
         }
     }
     Ok(())
@@ -7004,6 +7135,7 @@ fn clamp_element(elem: &mut LayoutElement) {
             corner_radius,
             shadow,
             crop,
+            adjustments,
             ..
         } => {
             if *effective_dpi == 0 {
@@ -7024,6 +7156,7 @@ fn clamp_element(elem: &mut LayoutElement) {
             if crop.top + crop.bottom > 0.95_f32 {
                 crop.bottom = clamp_num(0.95_f32 - crop.top, 0.0, crop.bottom);
             }
+            adjustments.clamp();
         }
     }
     // Content-driven row sizing is derived state: an auto-mode table always stores the heights
@@ -7166,7 +7299,9 @@ fn validate_element_payload(elem: &LayoutElement, context: &str) -> Result<(), S
                 context,
             )?;
         }
-        ElementPayload::PictureFrame { crop, .. } => {
+        ElementPayload::PictureFrame {
+            crop, adjustments, ..
+        } => {
             let valid_crop = |v: f32| v.is_finite() && (0.0..=0.9001_f32).contains(&v);
             if !valid_crop(crop.left)
                 || !valid_crop(crop.right)
@@ -7181,6 +7316,12 @@ fn validate_element_payload(elem: &LayoutElement, context: &str) -> Result<(), S
             if crop.left + crop.right > 0.9501_f32 || crop.top + crop.bottom > 0.9501_f32 {
                 return Err(format!(
                     "{}: image crop removes more than 95% of the image.",
+                    context
+                ));
+            }
+            if !adjustments.is_in_range() {
+                return Err(format!(
+                    "{}: image adjustments are outside their supported ranges.",
                     context
                 ));
             }
@@ -8866,6 +9007,8 @@ impl PublisherDocument {
                     flip_h: false,
                     flip_v: false,
                     lock_aspect_ratio: true,
+
+                    adjustments: Default::default(),
                 },
             };
 
@@ -9176,6 +9319,8 @@ mod tests {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
+
+                adjustments: Default::default(),
             },
         }
     }

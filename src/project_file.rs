@@ -352,6 +352,8 @@ mod tests {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
+
+                adjustments: Default::default(),
             },
         }
     }
