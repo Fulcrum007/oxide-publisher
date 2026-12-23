@@ -3076,9 +3076,9 @@ fn make_picture_element(
             flip_h: spec.flip_h,
             flip_v: spec.flip_v,
             lock_aspect_ratio: true,
-
             adjustments: Default::default(),
         },
+        smart_connector: None,
     }
 }
 
@@ -3701,6 +3701,7 @@ impl<'a> Importer<'a> {
                 VerticalAlign::Top,
                 0.0,
             ),
+            smart_connector: None,
         };
         self.add_element(placement.page_idx, element);
         self.flow.y += after.max(0.0);
@@ -3767,6 +3768,7 @@ impl<'a> Importer<'a> {
                 VerticalAlign::Top,
                 first_line_indent_pt,
             ),
+            smart_connector: None,
         };
         self.add_element(placement.page_idx, element);
         *first_item = false;
@@ -4929,6 +4931,7 @@ impl<'a> Importer<'a> {
                     merged_cells: merges,
                     cell_formats: formats,
                 },
+                smart_connector: None,
             };
             self.add_element(placement.page_idx, element);
             return;
@@ -5001,6 +5004,7 @@ impl<'a> Importer<'a> {
                     merged_cells: data.merged_cells,
                     cell_formats: data.cell_formats,
                 },
+                smart_connector: None,
             };
             self.add_element(placement.page_idx, element);
             fragments_placed += 1;
@@ -5191,6 +5195,7 @@ impl<'a> Importer<'a> {
                         VerticalAlign::Top,
                         frame.first_line_indent_pt,
                     ),
+                    smart_connector: None,
                 };
                 self.doc.master_page.elements.insert(id, element);
                 self.doc.show_master_items = true;

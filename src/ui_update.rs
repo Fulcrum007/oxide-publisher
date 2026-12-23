@@ -1290,6 +1290,10 @@ impl OxidePublisherApp {
     /// real panel/canvas stack headlessly.
     pub(crate) fn update_ui(&mut self, ctx: &egui::Context) {
         self.open_pending_initial_project();
+        if self.doc.refresh_smart_connectors() {
+            self.invalidate_dirty_cache();
+            self.print_preview_tex = None;
+        }
         let pal = self.palette();
         // True when any dialog / confirmation prompt is open. This single flag gates every
         // global shortcut, disables all background panels and drives the modal backdrop.
@@ -2426,6 +2430,7 @@ impl OxidePublisherApp {
                                                 first_line_indent_pt: 0.0,
                                                 text_path: None,
                                             },
+                                            smart_connector: None,
                                         };
                                         let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
                                         page.elements.insert(new_id, elem);
@@ -2474,9 +2479,9 @@ impl OxidePublisherApp {
                                 flip_h: false,
                                 flip_v: false,
                                 lock_aspect_ratio: true,
-
                                 adjustments: Default::default(),
                             },
+                            smart_connector: None,
                         };
                         let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
                         page.elements.insert(new_id, elem);
@@ -2975,6 +2980,8 @@ impl OxidePublisherApp {
         let mut topbar_clear_editing_text = false;
         let mut topbar_undo: Option<InspectorEditUndo> = None;
         let track_topbar_edit = !modal_open && edit_input_this_frame;
+        let topbar_connect_available = self.can_create_smart_connector();
+        let topbar_selected_attached = self.selected_has_smart_connector();
 
         egui::TopBottomPanel::top("top_tier2_context_strip").show(ctx, |ui| {
             if modal_open {
@@ -3018,6 +3025,18 @@ impl OxidePublisherApp {
                         let elem_before = if track_topbar_edit { Some(elem.clone()) } else { None };
                         ui.label(ui_kit::text_accent(&pal, truncate_for_toolbar(&elem.name, 24)))
                             .on_hover_text(&elem.name);
+                        if topbar_selected_attached {
+                            ui_kit::badge(ui, &pal, "Smart Connector - attached", BadgeTone::Accent);
+                            if ui_kit::icon_button(
+                                ui,
+                                &pal,
+                                icons::LINK,
+                                "Detach Smart Connector (keep the current route)",
+                                false,
+                            ) {
+                                triggered_action = Some(DtpAction::DetachSmartConnector);
+                            }
+                        }
                         let has_any_grp = self.doc.element_groups.contains_key(&id) || self.selected_ids.iter().any(|eid| self.doc.element_groups.contains_key(eid));
                         let all_one_grp = self.selected_ids.len() > 1 && self.doc.element_groups.get(&id).map(|&g| self.selected_ids.iter().all(|eid| self.doc.element_groups.get(eid) == Some(&g))).unwrap_or(false);
                         if self.selected_ids.len() > 1 || has_any_grp {
@@ -3041,6 +3060,17 @@ impl OxidePublisherApp {
                                 && ui_kit::icon_button(ui, &pal, icons::GROUP, "Group selected objects (Ctrl+G)", false)
                             {
                                 triggered_action = Some(DtpAction::GroupSelected);
+                            }
+                            if topbar_connect_available
+                                && ui_kit::icon_button(
+                                    ui,
+                                    &pal,
+                                    icons::LINK,
+                                    "Connect the two selected objects with a routed Smart Connector",
+                                    false,
+                                )
+                            {
+                                triggered_action = Some(DtpAction::ConnectSmartConnector);
                             }
                             if has_any_grp
                                 && ui_kit::icon_button(ui, &pal, icons::UNGROUP, "Ungroup objects (Ctrl+Shift+G)", false)
@@ -3677,6 +3707,12 @@ impl OxidePublisherApp {
             Some(DtpAction::SendToBack) => self.send_to_back(),
             Some(DtpAction::GroupSelected) => self.group_selected(),
             Some(DtpAction::UngroupSelected) => self.ungroup_selected(),
+            Some(DtpAction::ConnectSmartConnector) => {
+                self.connect_selected_with_smart_connector();
+            }
+            Some(DtpAction::DetachSmartConnector) => {
+                self.detach_selected_smart_connector();
+            }
             Some(DtpAction::ClipImageToShape) => self.clip_selected_image_to_shape(),
             Some(DtpAction::Duplicate) => self.duplicate_selected(),
             Some(DtpAction::Delete) => self.delete_selected(),
@@ -3850,9 +3886,9 @@ impl OxidePublisherApp {
                                 flip_h: false,
                                 flip_v: false,
                                 lock_aspect_ratio: true,
-
                                 adjustments: Default::default(),
                             },
+                            smart_connector: None,
                         };
                         let page = if self.doc.editing_master_page {
                             &mut self.doc.master_page
@@ -10881,7 +10917,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.59.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.60.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10920,6 +10956,7 @@ impl OxidePublisherApp {
                         ui.label("A free, open-source desktop publishing workspace for print-ready flyers, brochures, newsletters, cards, labels, and multi-page publications.");
                         ui.label("Pictures can be clipped to any closed shape from the canvas context menu.");
                         ui.label("Pictures support non-destructive tone/color adjustments and presets from the Adjust menu and Image inspector.");
+                        ui.label("Select two objects to attach a live routed Smart Connector; detach it from the top bar or context menu to move it freely.");
                         ui.label("Curved arc and circle text supports inline editing and the Text inspector.");
                         ui.label("The Print Setup window is height-bounded and can be moved across the full app screen, both vertically and horizontally.");
                         ui.label("The native Print dialog keeps the application's print-copy count when switching printers or applying printer presets.");
@@ -11201,7 +11238,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.59.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.60.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11328,6 +11365,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Vector Shapes, Lines & Tables").font(semibold_font(12.5_f32)));
                                         ui.label("• 20+ native vector shapes (Rectangles, Rounded Rects, Ellipses, Triangles, Stars 4/5/6, Callouts, Hearts, Clouds, Ribbon Banners, Cylinders, Arrows, Dimension Lines, Orthogonal Connectors).");
+                                        ui.label("• Smart Connectors (v1.60.0): select exactly two unlocked objects and click the top-bar link icon or right-click → Connect with Smart Connector. The connector attaches to facing sides, re-routes orthogonally as targets move, resize, or rotate, and is selected with a Smart Connector - attached badge. Use Detach Smart Connector to keep the current route and move it freely. Copy/duplicate/page operations remap attachment IDs or detach orphaned connectors. Square bends only; arrowhead styles and hover glue-point picking are not included yet.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");
@@ -12369,6 +12407,7 @@ mod ui_helper_tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         }
     }
 
@@ -12449,6 +12488,7 @@ mod ui_helper_tests {
                 merged_cells: Vec::new(),
                 cell_formats: Vec::new(),
             },
+            smart_connector: None,
         };
         doc.pages[0].elements.insert(2, table);
         let stats = document_statistics(&doc);

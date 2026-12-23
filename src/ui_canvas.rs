@@ -2727,18 +2727,30 @@ impl OxidePublisherApp {
                             );
                         }
                         ShapeKind::OrthogonalConnector => {
-                            let p0 = rot_pt(r_screen.left_top());
-                            let p2 = rot_pt(r_screen.right_bottom());
-                            let mid_x = r_screen.center().x;
-                            let p1a = rot_pt(egui::pos2(mid_x, r_screen.top()));
-                            let p1b = rot_pt(egui::pos2(mid_x, r_screen.bottom()));
-                            paint_styled_polyline(
-                                &painter,
-                                &[p0, p1a, p1b, p2],
-                                false,
-                                stroke_obj,
-                                dash_pat,
-                            );
+                            if let Some(route) =
+                                crate::connectors::smart_connector_route(&self.doc, elem)
+                            {
+                                let points: Vec<egui::Pos2> = route
+                                    .into_iter()
+                                    .map(|point| self.viewport.doc_to_screen(point))
+                                    .collect();
+                                paint_styled_polyline(
+                                    &painter, &points, false, stroke_obj, dash_pat,
+                                );
+                            } else {
+                                let p0 = rot_pt(r_screen.left_top());
+                                let p2 = rot_pt(r_screen.right_bottom());
+                                let mid_x = r_screen.center().x;
+                                let p1a = rot_pt(egui::pos2(mid_x, r_screen.top()));
+                                let p1b = rot_pt(egui::pos2(mid_x, r_screen.bottom()));
+                                paint_styled_polyline(
+                                    &painter,
+                                    &[p0, p1a, p1b, p2],
+                                    false,
+                                    stroke_obj,
+                                    dash_pat,
+                                );
+                            }
                         }
                     }
                 }
@@ -5610,7 +5622,6 @@ impl OxidePublisherApp {
                         flip_h: false,
                         flip_v: false,
                         lock_aspect_ratio: true,
-
                         adjustments: Default::default(),
                     },
                     _ => crate::app::default_shape_payload(ShapeKind::Rectangle {
@@ -5633,6 +5644,7 @@ impl OxidePublisherApp {
                     layer_id: self.doc.active_layer_id,
                     text_wrap: Default::default(),
                     payload,
+                    smart_connector: None,
                 };
 
                 let page = if self.doc.editing_master_page {
@@ -7043,6 +7055,8 @@ impl OxidePublisherApp {
         // Right Click Context Menu Interaction (Active ONLY in Pointer tool mode so Eyedropper can use right-click for outlines)
         let mut ctx_action: Option<DtpAction> = None;
         let mut swap_requested = false;
+        let mut connect_requested = false;
+        let mut detach_connector_requested = false;
         if self.active_tool == ToolKind::Pointer {
             if response.secondary_clicked() && !in_ruler_zone && !facing_hover {
                 if let Some(pos) = response.hover_pos() {
@@ -7062,6 +7076,8 @@ impl OxidePublisherApp {
             if !facing_hover {
                 let swap_available = self.swap_image_pair().is_some();
                 let clip_image_available = self.clip_image_to_shape_candidate().is_some();
+                let connect_available = self.can_create_smart_connector();
+                let detach_connector_available = self.selected_has_smart_connector();
                 response.context_menu(|ui| {
                     ui.set_min_width(200.0_f32);
                     if let Some(id) = self.selected_id {
@@ -7108,6 +7124,26 @@ impl OxidePublisherApp {
                             && ui_kit::menu_item(ui, icons::FLIP_H, "Swap Images", None).clicked()
                         {
                             swap_requested = true;
+                            ui.close_menu();
+                        }
+                        if connect_available
+                            && ui_kit::menu_item(ui, icons::LINK, "Connect with Smart Connector", None)
+                                .on_hover_text(
+                                    "Attach a routed connector between the two selected objects",
+                                )
+                                .clicked()
+                        {
+                            connect_requested = true;
+                            ui.close_menu();
+                        }
+                        if detach_connector_available
+                            && ui_kit::menu_item(ui, icons::LINK, "Detach Smart Connector", None)
+                                .on_hover_text(
+                                    "Keep the current route as a free-standing connector",
+                                )
+                                .clicked()
+                        {
+                            detach_connector_requested = true;
                             ui.close_menu();
                         }
                         if ui_kit::menu_item(ui, icons::TRASH, "Delete", Some("Del")).clicked() {
@@ -7555,6 +7591,12 @@ impl OxidePublisherApp {
             }
             if swap_requested {
                 self.swap_selected_image_contents();
+            }
+            if connect_requested {
+                self.connect_selected_with_smart_connector();
+            }
+            if detach_connector_requested {
+                self.detach_selected_smart_connector();
             }
         } // End if self.active_tool == ToolKind::Pointer
 
@@ -14762,6 +14804,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         let elements: BTreeMap<ElementId, LayoutElement> = BTreeMap::from([(1, frame)]);
         doc.pages[0].elements = elements.clone();
@@ -14869,6 +14912,7 @@ mod tests {
                 merged_cells: Vec::new(),
                 cell_formats: Vec::new(),
             },
+            smart_connector: None,
         };
         let table = make_table(0.0);
         assert_eq!(
@@ -14933,6 +14977,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         assert!(table_cell_at_doc_pt(&text, egui::pos2(5.0, 5.0)).is_none());
     }
@@ -14972,6 +15017,7 @@ mod tests {
                 stroke: StrokeStyle::default(),
                 shadow: ShadowEffect::default(),
             },
+            smart_connector: None,
         }
     }
 
@@ -15375,6 +15421,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         // Center maps to the frame-local center regardless of rotation.
         let center = element_local_point(&elem, elem.rect().center());
@@ -16122,6 +16169,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         }
     }
 
@@ -23407,7 +23455,6 @@ mod tests {
             flip_h,
             flip_v,
             lock_aspect_ratio: id == 1,
-
             adjustments: Default::default(),
         };
         frame
@@ -23772,7 +23819,6 @@ mod tests {
             flip_h: false,
             flip_v: false,
             lock_aspect_ratio: true,
-
             adjustments: Default::default(),
         };
         frame

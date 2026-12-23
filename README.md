@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.59.0**
+# **Oxide Studio Publisher 1.60.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -85,7 +85,8 @@ SignPath Foundation signing is being applied for; until it is configured, releas
 
 ### **1\. Canvas, Layout & Workspace**
 
-* **Drawing & Framing Tools:** Vector shapes, lines, arrows, dimension lines, connectors, picture frames, multi-column text frames, tables, and rich fills, strokes, and shadows.  
+* **Drawing & Framing Tools:** Vector shapes, lines, arrows, dimension lines, connectors, picture frames, multi-column text frames, tables, and rich fills, strokes, and shadows.
+* **Smart Connectors (v1.60.0):** Select exactly two unlocked objects and click the top-bar link icon or choose **Connect with Smart Connector** from the context menu. The connector routes orthogonally from facing sides and stays attached when either target moves, resizes, or rotates. Select an attached connector to see the **Smart Connector - attached** badge; use **Detach Smart Connector** (top-bar or context menu) to keep its current route as a free-standing orthogonal connector. Routing is shared by the canvas, Windows print rasterizer, vector PDF, and shadow passes; copy/duplicate/page operations remap target IDs or detach orphaned connectors.
 * **Neutral Shape Defaults:** New area shapes use fill `#F2F4F7` and border `#374151` at 1.25 pt; lines, arrows, and connectors use no fill and the same stroke. Empty picture frames use fill `#F7F8FA` and border `#9CA3AF`; selection accents remain UI-only.  
 * **Measurement Units:** Switch between inches (in), millimeters (mm), centimeters (cm), and points (pt) from the status bar, Page Setup, or the ruler-corner button; sheet imposition has its own unit selector.  
 * **Precision Guides & Workspace:** Dual rulers, draggable guides, column/row guides, baseline grid, zoom/pan, magnetic snapping, master pages, multi-page documents, page thumbnails (rename and drag-to-reorder), 4 layout layers, alignment/distribution, grouping, rotation, picture cropping/flipping, and a multi-tab workspace.  
@@ -349,6 +350,7 @@ The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip arch
 * **History & Libraries:** History exposes up to 40 per-tab session snapshots without action names or persistent named versions (multi-step jumps replay normal undo/redo). Snippets and templates are local-only with no sharing, cloud sync, categories, or thumbnails; snippets store raw local image paths.  
 * **Background Removal & SVG:** Background removal runs asynchronously on CPU and checks cancellation between stages (active inference cannot be interrupted; canceling after output deletes the generated file). Failed runtime init is cached; HEIC/HEIF need Windows codecs, while camera RAW uses the bundled FlashRaw decoder with a WIC fallback; EXIF orientation applies only on the image-crate path (JPEG/TIFF/WebP), not WIC/GDI+. SVG blocks external/relative \<image href\> (data URIs only), upscales small SVGs up to 4×, and loads system fonts for \<text\>.
 * **Image Adjustment Limits (v1.59.0):** Adjustments cover tone and color only: no straighten/90° rotate, resize, blur, histogram-based auto enhancement, or crop aspect-ratio presets. Sharpen is a 3×3 unsharp mask and temperature/tint use a simple RGB balance model; output is not ICC/CMYK color-managed. The preview runs the same adjustments on a downsampled image, so extreme sharpen/vignette may differ slightly from full-resolution print output. Source files are never modified; adjustments are serialized per picture frame.
+* **Smart Connector Limits (v1.60.0):** Attachments use explicit target IDs and orthogonal routing with square bends; rounded bends, arrowhead styles, and hover glue-point picking are not included yet. An attached connector follows its targets and ignores direct drag/resize/rotate transforms until detached. Deleting a target detaches the connector on the next refresh; undo restores the binding.
 
 ### **Printing, PDF, Preflight, Data Merge, Performance & Distribution**
 

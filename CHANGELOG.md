@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.60.0] — Smart connectors with live attachment routing (2026-12-23)
+
+- Added **Smart Connectors**: select exactly two unlocked objects, then use the top-bar link
+  button or **Connect with Smart Connector** in the context menu.
+- Connectors attach to facing sides, reroute automatically when target objects move, resize, or
+  rotate, and refresh their stored bounding boxes for selection and saving.
+- Added **Detach Smart Connector** in the context menu and top-bar selection badge to turn an
+  attached connector into a free-standing orthogonal connector.
+- Smart connector geometry is rendered from the live route on canvas, Windows raster printing,
+  and vector PDF, and shadows honor the routed path. Copy/paste, duplication, page duplication,
+  snippets, and page re-keying remap attachments or detach orphaned connectors.
+- New target references are serialized on the element and included in content hashing. 770
+  tests pass; fmt/clippy clean.
+
 ## [1.59.0] — Non-destructive image adjustments (2026-12-23)
 
 - Added **Image Adjustments** in the Image inspector and a top-bar **Adjust** menu with

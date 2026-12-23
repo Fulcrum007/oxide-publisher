@@ -240,6 +240,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         }
     }
 
@@ -319,6 +320,7 @@ mod tests {
                 stroke: StrokeStyle::default(),
                 shadow: ShadowEffect::default(),
             },
+            smart_connector: None,
         };
         page.elements.insert(1, after.clone());
         page.elements.insert(2, shape);

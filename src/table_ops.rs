@@ -3614,6 +3614,7 @@ mod tests {
                 merged_cells: Vec::new(),
                 cell_formats: Vec::new(),
             },
+            smart_connector: None,
         }
     }
 

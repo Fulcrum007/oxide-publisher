@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod asset_manager;
+pub mod connectors;
 pub mod curved_text;
 pub mod docx_import;
 pub mod find_replace;

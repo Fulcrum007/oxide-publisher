@@ -212,6 +212,15 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
     elem.locked.hash(h);
     elem.visible.hash(h);
     elem.layer_id.hash(h);
+    if let Some(binding) = elem.smart_connector {
+        1u8.hash(h);
+        binding.start.element_id.hash(h);
+        std::mem::discriminant(&binding.start.port).hash(h);
+        binding.end.element_id.hash(h);
+        std::mem::discriminant(&binding.end.port).hash(h);
+    } else {
+        0u8.hash(h);
+    }
     match &elem.payload {
         ElementPayload::TextFrame {
             text,
@@ -1199,6 +1208,8 @@ pub enum DtpAction {
     SendToBack,
     GroupSelected,
     UngroupSelected,
+    ConnectSmartConnector,
+    DetachSmartConnector,
     ClipImageToShape,
     Duplicate,
     Delete,
@@ -3062,6 +3073,12 @@ impl OxidePublisherApp {
             );
         }
 
+        let mut rebuilt_elements: Vec<LayoutElement> = rebuilt.into_values().collect();
+        crate::connectors::remap_smart_connector_bindings(&mut rebuilt_elements, &remap);
+        let rebuilt: BTreeMap<ElementId, LayoutElement> = rebuilt_elements
+            .into_iter()
+            .map(|elem| (elem.id, elem))
+            .collect();
         if editing_master {
             self.doc.master_page.elements = rebuilt;
         } else if let Some(page) = self.doc.pages.get_mut(self.doc.active_page_idx) {
@@ -4565,6 +4582,20 @@ impl OxidePublisherApp {
 
         self.snapshot_for_undo();
         let new_ids: Vec<ElementId> = (0..found.len()).map(|_| self.allocate_next_id()).collect();
+        let old_to_new: std::collections::HashMap<ElementId, ElementId> = src_id_list
+            .iter()
+            .copied()
+            .zip(new_ids.iter().copied())
+            .collect();
+        let mut prepared = Vec::with_capacity(found.len());
+        for ((_, mut dup), new_id) in found.into_iter().zip(new_ids.iter().copied()) {
+            dup.id = new_id;
+            dup.name = format!("{} (Copy)", dup.name);
+            dup.x += 18.0_f32;
+            dup.y += 18.0_f32;
+            prepared.push(dup);
+        }
+        crate::connectors::remap_smart_connector_bindings(&mut prepared, &old_to_new);
         let mut created_ids: Vec<ElementId> = Vec::with_capacity(new_ids.len());
         {
             let page = if self.doc.editing_master_page {
@@ -4572,11 +4603,8 @@ impl OxidePublisherApp {
             } else {
                 &mut self.doc.pages[self.doc.active_page_idx]
             };
-            for ((_, mut dup), new_id) in found.into_iter().zip(new_ids) {
-                dup.id = new_id;
-                dup.name = format!("{} (Copy)", dup.name);
-                dup.x += 18.0_f32;
-                dup.y += 18.0_f32;
+            for dup in prepared {
+                let new_id = dup.id;
                 page.elements.insert(new_id, dup);
                 created_ids.push(new_id);
             }
@@ -4946,6 +4974,7 @@ impl OxidePublisherApp {
                     elem.name = format!("{} (Pasted)", elem.name);
                     elem.x += 16.0_f32;
                     elem.y += 16.0_f32;
+                    elem.smart_connector = None;
                     let page = if self.doc.editing_master_page {
                         &mut self.doc.master_page
                     } else {
@@ -4975,18 +5004,29 @@ impl OxidePublisherApp {
                     for _ in 1..elems.len() {
                         new_ids.push(self.allocate_next_id());
                     }
+                    let old_ids: Vec<ElementId> = elems.iter().map(|elem| elem.id).collect();
+                    let old_to_new: std::collections::HashMap<ElementId, ElementId> = old_ids
+                        .iter()
+                        .copied()
+                        .zip(new_ids.iter().copied())
+                        .collect();
+                    let mut prepared = Vec::with_capacity(elems.len());
+                    for (mut elem, nid) in elems.into_iter().zip(new_ids.iter().copied()) {
+                        elem.id = nid;
+                        elem.name = format!("{} (Pasted)", elem.name);
+                        elem.x += 16.0_f32;
+                        elem.y += 16.0_f32;
+                        prepared.push(elem);
+                    }
+                    crate::connectors::remap_smart_connector_bindings(&mut prepared, &old_to_new);
                     {
                         let page = if self.doc.editing_master_page {
                             &mut self.doc.master_page
                         } else {
                             &mut self.doc.pages[self.doc.active_page_idx]
                         };
-                        for (mut elem, nid) in elems.into_iter().zip(new_ids.iter().copied()) {
-                            elem.id = nid;
-                            elem.name = format!("{} (Pasted)", elem.name);
-                            elem.x += 16.0_f32;
-                            elem.y += 16.0_f32;
-                            page.elements.insert(nid, elem);
+                        for elem in prepared {
+                            page.elements.insert(elem.id, elem);
                         }
                     }
                     if let Some(gid) = new_gid {
@@ -5073,6 +5113,7 @@ impl OxidePublisherApp {
                             merged_cells: Vec::new(),
                             cell_formats: Vec::new(),
                         },
+                        smart_connector: None,
                     };
                     let page = if self.doc.editing_master_page {
                         &mut self.doc.master_page
@@ -5126,6 +5167,7 @@ impl OxidePublisherApp {
                         first_line_indent_pt: 0.0,
                         text_path: None,
                     },
+                    smart_connector: None,
                 };
                 let page = if self.doc.editing_master_page {
                     &mut self.doc.master_page
@@ -5495,6 +5537,7 @@ impl OxidePublisherApp {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5550,6 +5593,7 @@ impl OxidePublisherApp {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5608,6 +5652,7 @@ impl OxidePublisherApp {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5671,6 +5716,7 @@ impl OxidePublisherApp {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5733,6 +5779,7 @@ impl OxidePublisherApp {
                 first_line_indent_pt: 0.0,
                 text_path: Some(crate::model::TextPathSettings::default()),
             },
+            smart_connector: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5791,6 +5838,7 @@ impl OxidePublisherApp {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5878,9 +5926,12 @@ impl OxidePublisherApp {
             let mut new_elements = std::collections::BTreeMap::new();
             let mut group_remap: std::collections::HashMap<u64, u64> =
                 std::collections::HashMap::new();
+            let mut element_remap: std::collections::HashMap<ElementId, ElementId> =
+                std::collections::HashMap::new();
             for (old_id, mut elem) in dup.elements {
                 let new_id = self.allocate_next_id();
                 elem.id = new_id;
+                element_remap.insert(old_id, new_id);
                 if let Some(&old_gid) = self.doc.element_groups.get(&old_id) {
                     let new_gid = *group_remap
                         .entry(old_gid)
@@ -5889,7 +5940,9 @@ impl OxidePublisherApp {
                 }
                 new_elements.insert(new_id, elem);
             }
-            dup.elements = new_elements;
+            let mut elements: Vec<LayoutElement> = new_elements.into_values().collect();
+            crate::connectors::remap_smart_connector_bindings(&mut elements, &element_remap);
+            dup.elements = elements.into_iter().map(|elem| (elem.id, elem)).collect();
             self.doc.pages.insert(insert_pos, dup);
             insert_pos += 1;
         }
@@ -5949,9 +6002,12 @@ impl OxidePublisherApp {
             let mut new_elements = std::collections::BTreeMap::new();
             let mut group_remap: std::collections::HashMap<u64, u64> =
                 std::collections::HashMap::new();
+            let mut element_remap: std::collections::HashMap<ElementId, ElementId> =
+                std::collections::HashMap::new();
             for (old_id, mut elem) in dup.elements {
                 let new_id = self.allocate_next_id();
                 elem.id = new_id;
+                element_remap.insert(old_id, new_id);
                 if let Some(&old_gid) = self.doc.element_groups.get(&old_id) {
                     let new_gid = *group_remap
                         .entry(old_gid)
@@ -5960,7 +6016,9 @@ impl OxidePublisherApp {
                 }
                 new_elements.insert(new_id, elem);
             }
-            dup.elements = new_elements;
+            let mut elements: Vec<LayoutElement> = new_elements.into_values().collect();
+            crate::connectors::remap_smart_connector_bindings(&mut elements, &element_remap);
+            dup.elements = elements.into_iter().map(|elem| (elem.id, elem)).collect();
             let insert_pos = p_idx + 1;
             self.doc.pages.insert(insert_pos, dup);
             self.doc.normalize_sections();
@@ -8245,9 +8303,9 @@ impl OxidePublisherApp {
                     flip_h: false,
                     flip_v: false,
                     lock_aspect_ratio: true,
-
                     adjustments: Default::default(),
                 },
+                smart_connector: None,
             };
             document_page.elements.insert(elem_id, elem);
             doc.pages.push(document_page);
@@ -10322,6 +10380,7 @@ impl OxidePublisherApp {
                                             stroke: cut_stroke,
                                             shadow: ShadowEffect::default(),
                                         },
+                                        smart_connector: None,
                                     },
                                 );
                             };
@@ -10690,9 +10749,9 @@ impl OxidePublisherApp {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
-
                 adjustments: Default::default(),
             },
+            smart_connector: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -11443,9 +11502,9 @@ impl OxidePublisherApp {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
-
                 adjustments: Default::default(),
             },
+            smart_connector: None,
         };
         let has_existing = {
             let page = if self.doc.editing_master_page {
@@ -11554,6 +11613,7 @@ impl OxidePublisherApp {
                     color: [0, 0, 0, 65],
                 },
             },
+            smart_connector: None,
         };
 
         let photo_elem = LayoutElement {
@@ -11591,9 +11651,9 @@ impl OxidePublisherApp {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
-
                 adjustments: Default::default(),
             },
+            smart_connector: None,
         };
 
         let cap_elem = LayoutElement {
@@ -11634,6 +11694,7 @@ impl OxidePublisherApp {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
 
         {
@@ -12774,6 +12835,7 @@ impl OxidePublisherApp {
                 merged_cells: Vec::new(),
                 cell_formats: Vec::new(),
             },
+            smart_connector: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -12811,6 +12873,7 @@ impl OxidePublisherApp {
             layer_id: self.doc.active_layer_id,
             text_wrap: Default::default(),
             payload: default_shape_payload(kind),
+            smart_connector: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -12821,6 +12884,132 @@ impl OxidePublisherApp {
         self.select_single(Some(new_id));
         self.active_tool = ToolKind::Pointer;
         self.notify(format!("Inserted {}", name));
+    }
+
+    /// True when exactly two unlocked, non-connector objects are selected on the current page.
+    pub fn can_create_smart_connector(&self) -> bool {
+        if self.selected_ids.len() != 2 {
+            return false;
+        }
+        let Some(elements) = self.current_page_map() else {
+            return false;
+        };
+        self.selected_ids.iter().all(|id| {
+            elements
+                .get(id)
+                .map(|elem| {
+                    !elem.locked
+                        && elem.smart_connector.is_none()
+                        && !matches!(
+                            elem.payload,
+                            ElementPayload::Shape {
+                                kind: ShapeKind::OrthogonalConnector,
+                                ..
+                            }
+                        )
+                })
+                .unwrap_or(false)
+        })
+    }
+
+    pub fn selected_has_smart_connector(&self) -> bool {
+        let Some(id) = self.selected_id else {
+            return false;
+        };
+        self.current_page_map()
+            .and_then(|elements| elements.get(&id))
+            .map(|elem| elem.smart_connector.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Create a smart connector between the two selected objects. The connector's route is
+    /// derived from the target boxes and updates live when either object moves.
+    pub fn connect_selected_with_smart_connector(&mut self) -> bool {
+        if !self.can_create_smart_connector() {
+            self.notify("Select exactly two unlocked objects to connect");
+            return false;
+        }
+        let mut ids = self.selected_ids.iter().copied();
+        let Some(start_id) = ids.next() else {
+            return false;
+        };
+        let Some(end_id) = ids.next() else {
+            return false;
+        };
+        let Some(binding) = crate::connectors::binding_between(start_id, end_id) else {
+            return false;
+        };
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let elem = LayoutElement {
+            id: new_id,
+            name: format!("Smart Connector #{}", new_id),
+            x: 0.0_f32,
+            y: 0.0_f32,
+            width: 1.0_f32,
+            height: 1.0_f32,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            smart_connector: Some(binding),
+            text_wrap: Default::default(),
+            payload: ElementPayload::Shape {
+                kind: ShapeKind::OrthogonalConnector,
+                fill: FillStyle::None,
+                stroke: StrokeStyle {
+                    color: DEFAULT_SHAPE_STROKE,
+                    width: DEFAULT_SHAPE_STROKE_WIDTH,
+                    ..StrokeStyle::default()
+                },
+                shadow: ShadowEffect::default(),
+            },
+        };
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        page.elements.insert(new_id, elem);
+        self.doc.refresh_smart_connectors();
+        self.select_single(Some(new_id));
+        self.active_tool = ToolKind::Pointer;
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Created Smart Connector (routed and attached)");
+        true
+    }
+
+    /// Convert the selected attached connector into a free-standing orthogonal connector.
+    pub fn detach_selected_smart_connector(&mut self) -> bool {
+        let Some(id) = self.selected_id else {
+            return false;
+        };
+        let attached = self
+            .current_page_map()
+            .and_then(|elements| elements.get(&id))
+            .map(|elem| elem.smart_connector.is_some())
+            .unwrap_or(false);
+        if !attached {
+            return false;
+        }
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        if let Some(elem) = page.elements.get_mut(&id) {
+            elem.smart_connector = None;
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Detached Smart Connector");
+        true
     }
 
     pub fn rotate_selected_90(&mut self, clockwise: bool) {
@@ -15167,7 +15356,7 @@ impl OxidePublisherApp {
             .map(|_| self.allocate_next_id())
             .collect();
         let old_ids: Vec<ElementId> = snippet.elements.iter().map(|e| e.id).collect();
-        let id_map: BTreeMap<ElementId, ElementId> = old_ids
+        let id_map: std::collections::HashMap<ElementId, ElementId> = old_ids
             .iter()
             .copied()
             .zip(new_ids.iter().copied())
@@ -15179,6 +15368,7 @@ impl OxidePublisherApp {
         for elem in &mut prepared {
             self.doc.sanitize_text_style_references_in_element(elem);
         }
+        crate::connectors::remap_smart_connector_bindings(&mut prepared, &id_map);
         {
             let page = if self.doc.editing_master_page {
                 &mut self.doc.master_page
@@ -17249,6 +17439,7 @@ mod app_tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         }
     }
 
@@ -17290,6 +17481,7 @@ mod app_tests {
                 merged_cells: Vec::new(),
                 cell_formats: Vec::new(),
             },
+            smart_connector: None,
         }
     }
 
@@ -18241,6 +18433,7 @@ mod app_tests {
                 stroke: StrokeStyle::default(),
                 shadow: ShadowEffect::default(),
             },
+            smart_connector: None,
         };
         doc.pages[0].elements.insert(2, shape);
         doc.master_page
@@ -18719,9 +18912,9 @@ mod app_tests {
                     flip_h: false,
                     flip_v: false,
                     lock_aspect_ratio: true,
-
                     adjustments: Default::default(),
                 },
+                smart_connector: None,
             },
         );
         doc.pages[0].elements.insert(
@@ -18745,6 +18938,7 @@ mod app_tests {
                     stroke: StrokeStyle::default(),
                     shadow: ShadowEffect::default(),
                 },
+                smart_connector: None,
             },
         );
         doc.next_element_id = 3;

@@ -1133,9 +1133,9 @@ mod tests {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
-
                 adjustments: Default::default(),
             },
+            smart_connector: None,
         }
     }
 
@@ -1174,6 +1174,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         }
     }
 
@@ -1214,6 +1215,7 @@ mod tests {
                     },
                 }],
             },
+            smart_connector: None,
         }
     }
 

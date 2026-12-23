@@ -55,6 +55,7 @@ fn text_elem(
             first_line_indent_pt: 0.0,
             text_path: None,
         },
+        smart_connector: None,
     }
 }
 
@@ -88,6 +89,7 @@ fn rect_elem(
             stroke,
             shadow: ShadowEffect::default(),
         },
+        smart_connector: None,
     }
 }
 
@@ -284,6 +286,7 @@ pub fn sample_print_test_document() -> PublisherDocument {
             merged_cells: Vec::new(),
             cell_formats: Vec::new(),
         },
+        smart_connector: None,
     };
     // Keep the declared geometry consistent with the column/row tracks.
     table.width = page_dim.x - 96.0;

@@ -2204,19 +2204,44 @@ impl NativePageRasterizer {
                                             (stroke.width * scale).max(1.0_f32),
                                         ) {
                                             if matches!(kind, ShapeKind::OrthogonalConnector) {
-                                                let mid_x = sx + ew * 0.5_f32;
-                                                Self::gdip_render_poly(
-                                                    g,
-                                                    None,
-                                                    Some(spen),
-                                                    &[
-                                                        (sx, sy),
-                                                        (mid_x, sy),
-                                                        (mid_x, sy + eh),
-                                                        (sx + ew, sy + eh),
-                                                    ],
-                                                    false,
-                                                );
+                                                if let Some(route) =
+                                                    crate::connectors::smart_connector_route(
+                                                        doc, elem,
+                                                    )
+                                                {
+                                                    let pts: Vec<(f32, f32)> = route
+                                                        .into_iter()
+                                                        .map(|point| {
+                                                            (
+                                                                point.x * scale
+                                                                    + shadow.offset_x * scale,
+                                                                point.y * scale
+                                                                    + shadow.offset_y * scale,
+                                                            )
+                                                        })
+                                                        .collect();
+                                                    Self::gdip_render_poly(
+                                                        g,
+                                                        None,
+                                                        Some(spen),
+                                                        &pts,
+                                                        false,
+                                                    );
+                                                } else {
+                                                    let mid_x = sx + ew * 0.5_f32;
+                                                    Self::gdip_render_poly(
+                                                        g,
+                                                        None,
+                                                        Some(spen),
+                                                        &[
+                                                            (sx, sy),
+                                                            (mid_x, sy),
+                                                            (mid_x, sy + eh),
+                                                            (sx + ew, sy + eh),
+                                                        ],
+                                                        false,
+                                                    );
+                                                }
                                             } else if matches!(kind, ShapeKind::DimensionLine) {
                                                 let mid_y = sy + eh * 0.5_f32;
                                                 Self::gdip_render_poly(
@@ -2653,10 +2678,24 @@ impl NativePageRasterizer {
                                 Self::gdip_draw_arrowhead(g, stroke_argb, p1, p0, 10.0_f32 * scale);
                             }
                             ShapeKind::OrthogonalConnector => {
-                                let mid_x = ex + ew * 0.5_f32;
-                                let pts =
-                                    [(ex, ey), (mid_x, ey), (mid_x, ey + eh), (ex + ew, ey + eh)];
-                                Self::gdip_render_poly(g, None, pen, &pts, false);
+                                if let Some(route) =
+                                    crate::connectors::smart_connector_route(doc, elem)
+                                {
+                                    let pts: Vec<(f32, f32)> = route
+                                        .into_iter()
+                                        .map(|point| (point.x * scale, point.y * scale))
+                                        .collect();
+                                    Self::gdip_render_poly(g, None, pen, &pts, false);
+                                } else {
+                                    let mid_x = ex + ew * 0.5_f32;
+                                    let pts = [
+                                        (ex, ey),
+                                        (mid_x, ey),
+                                        (mid_x, ey + eh),
+                                        (ex + ew, ey + eh),
+                                    ];
+                                    Self::gdip_render_poly(g, None, pen, &pts, false);
+                                }
                             }
                         }
 
@@ -5838,13 +5877,38 @@ impl NativePdfExport {
                         | ShapeKind::DoubleArrow
                         | ShapeKind::DimensionLine
                         | ShapeKind::OrthogonalConnector => {
-                            stream_ops.push_str(&format!(
-                                "{:.2} {:.2} m {:.2} {:.2} l S\n",
-                                elem.x,
-                                pdf_y,
-                                elem.x + elem.width,
-                                pdf_y + elem.height
-                            ));
+                            if matches!(kind, ShapeKind::OrthogonalConnector) {
+                                if let Some(route) =
+                                    crate::connectors::smart_connector_route(doc, elem)
+                                {
+                                    for (index, point) in route.iter().enumerate() {
+                                        let op = if index == 0 { "m" } else { "l" };
+                                        stream_ops.push_str(&format!(
+                                            "{:.2} {:.2} {} ",
+                                            point.x,
+                                            page_dim.y - point.y,
+                                            op
+                                        ));
+                                    }
+                                    stream_ops.push_str("S\n");
+                                } else {
+                                    stream_ops.push_str(&format!(
+                                        "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                        elem.x,
+                                        pdf_y,
+                                        elem.x + elem.width,
+                                        pdf_y + elem.height
+                                    ));
+                                }
+                            } else {
+                                stream_ops.push_str(&format!(
+                                    "{:.2} {:.2} m {:.2} {:.2} l S\n",
+                                    elem.x,
+                                    pdf_y,
+                                    elem.x + elem.width,
+                                    pdf_y + elem.height
+                                ));
+                            }
                         }
                     }
                     if !pdf_dash.is_empty() {
@@ -7044,6 +7108,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         doc.master_page.elements.insert(elem.id, elem);
         doc
@@ -7347,6 +7412,7 @@ mod tests {
                 merged_cells,
                 cell_formats,
             },
+            smart_connector: None,
         };
         doc.pages[0].elements.insert(elem.id, elem);
         doc
@@ -7649,6 +7715,7 @@ mod tests {
                     first_line_indent_pt: 0.0,
                     text_path: None,
                 },
+                smart_connector: None,
             };
             doc.pages[i].elements.insert(elem.id, elem);
         }
@@ -7700,6 +7767,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         }
     }
 

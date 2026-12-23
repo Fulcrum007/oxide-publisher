@@ -660,6 +660,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         }
     }
 
@@ -699,6 +700,7 @@ mod tests {
                 merged_cells: Vec::new(),
                 cell_formats: Vec::new(),
             },
+            smart_connector: None,
         }
     }
 

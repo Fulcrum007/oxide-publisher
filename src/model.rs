@@ -1593,6 +1593,32 @@ pub fn image_cache_key(
     (path.to_string(), color_mode, adjustments.fingerprint())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SmartConnectorPort {
+    #[default]
+    Auto,
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SmartConnectorEndpoint {
+    #[serde(default)]
+    pub element_id: ElementId,
+    #[serde(default)]
+    pub port: SmartConnectorPort,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SmartConnectorBinding {
+    #[serde(default)]
+    pub start: SmartConnectorEndpoint,
+    #[serde(default)]
+    pub end: SmartConnectorEndpoint,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImageCrop {
@@ -2107,6 +2133,11 @@ pub struct LayoutElement {
     pub visible: bool,
     #[serde(default = "default_element_layer_id")]
     pub layer_id: u8,
+    /// Optional attachment metadata for a smart connector drawn with an
+    /// [`ShapeKind::OrthogonalConnector`] shape. Geometry is derived from the two target
+    /// elements; the stored shape rect is the routed bounding box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_connector: Option<SmartConnectorBinding>,
     /// Text-wrap behaviour when another text frame flows on the same page as this element.
     /// Settings live on the obstacle; `None` (the default) means this element is not an obstacle.
     #[serde(default)]
@@ -7960,6 +7991,7 @@ impl PublisherDocument {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
 
         let card_shape = LayoutElement {
@@ -7999,6 +8031,7 @@ impl PublisherDocument {
                     color: [0, 0, 0, 45],
                 },
             },
+            smart_connector: None,
         };
 
         let body_text = LayoutElement {
@@ -8037,6 +8070,7 @@ impl PublisherDocument {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
 
         let spec_table = LayoutElement {
@@ -8084,6 +8118,7 @@ impl PublisherDocument {
                 merged_cells: Vec::new(),
                 cell_formats: Vec::new(),
             },
+            smart_connector: None,
         };
 
         let dim_line = LayoutElement {
@@ -8111,6 +8146,7 @@ impl PublisherDocument {
                 },
                 shadow: ShadowEffect::default(),
             },
+            smart_connector: None,
         };
 
         first_page.elements.insert(title_elem.id, title_elem);
@@ -8157,6 +8193,7 @@ impl PublisherDocument {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
         master.elements.insert(master_footer.id, master_footer);
 
@@ -8274,6 +8311,7 @@ impl PublisherDocument {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
 
         let promo_badge = LayoutElement {
@@ -8309,6 +8347,7 @@ impl PublisherDocument {
                     color: [0, 0, 0, 60],
                 },
             },
+            smart_connector: None,
         };
 
         // Center Fold Score Line
@@ -8343,6 +8382,7 @@ impl PublisherDocument {
                     color: [0, 0, 0, 0],
                 },
             },
+            smart_connector: None,
         };
 
         // BOTTOM HALF: Standard 0° orientation
@@ -8383,6 +8423,7 @@ impl PublisherDocument {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
 
         let bottom_table = LayoutElement {
@@ -8435,6 +8476,7 @@ impl PublisherDocument {
                 merged_cells: Vec::new(),
                 cell_formats: Vec::new(),
             },
+            smart_connector: None,
         };
 
         first_page.elements.insert(top_banner.id, top_banner);
@@ -8542,6 +8584,7 @@ impl PublisherDocument {
                 },
                 shadow: ShadowEffect::default(),
             },
+            smart_connector: None,
         };
 
         let card_name = LayoutElement {
@@ -8580,6 +8623,7 @@ impl PublisherDocument {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
 
         let card_title = LayoutElement {
@@ -8617,6 +8661,7 @@ impl PublisherDocument {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         };
 
         first_page.elements.insert(bg_card.id, bg_card);
@@ -8717,6 +8762,7 @@ impl PublisherDocument {
                         color: [0, 0, 0, 50],
                     },
                 },
+                smart_connector: None,
             };
 
             let header_bg = LayoutElement {
@@ -8746,6 +8792,7 @@ impl PublisherDocument {
                     },
                     shadow: ShadowEffect::default(),
                 },
+                smart_connector: None,
             };
 
             let header_text = LayoutElement {
@@ -8785,6 +8832,7 @@ impl PublisherDocument {
                     first_line_indent_pt: 0.0,
                     text_path: None,
                 },
+                smart_connector: None,
             };
 
             let year_text = LayoutElement {
@@ -8824,6 +8872,7 @@ impl PublisherDocument {
                     first_line_indent_pt: 0.0,
                     text_path: None,
                 },
+                smart_connector: None,
             };
 
             let serial_tag = LayoutElement {
@@ -8853,6 +8902,7 @@ impl PublisherDocument {
                     },
                     shadow: ShadowEffect::default(),
                 },
+                smart_connector: None,
             };
 
             let serial_tag_text = LayoutElement {
@@ -8892,6 +8942,7 @@ impl PublisherDocument {
                     first_line_indent_pt: 0.0,
                     text_path: None,
                 },
+                smart_connector: None,
             };
 
             let serial_num_box = LayoutElement {
@@ -8931,6 +8982,7 @@ impl PublisherDocument {
                     first_line_indent_pt: 0.0,
                     text_path: None,
                 },
+                smart_connector: None,
             };
 
             let van_text = LayoutElement {
@@ -8970,6 +9022,7 @@ impl PublisherDocument {
                     first_line_indent_pt: 0.0,
                     text_path: None,
                 },
+                smart_connector: None,
             };
 
             let logo_pic = LayoutElement {
@@ -9007,9 +9060,9 @@ impl PublisherDocument {
                     flip_h: false,
                     flip_v: false,
                     lock_aspect_ratio: true,
-
                     adjustments: Default::default(),
                 },
+                smart_connector: None,
             };
 
             let footer_text = LayoutElement {
@@ -9049,6 +9102,7 @@ impl PublisherDocument {
                     first_line_indent_pt: 0.0,
                     text_path: None,
                 },
+                smart_connector: None,
             };
 
             page.elements.insert(border_decal.id, border_decal);
@@ -9206,6 +9260,7 @@ mod tests {
                 first_line_indent_pt: 0.0,
                 text_path: None,
             },
+            smart_connector: None,
         }
     }
 
@@ -9239,6 +9294,7 @@ mod tests {
                 },
                 shadow: ShadowEffect::default(),
             },
+            smart_connector: None,
         }
     }
 
@@ -9279,6 +9335,7 @@ mod tests {
                 merged_cells: Vec::new(),
                 cell_formats: Vec::new(),
             },
+            smart_connector: None,
         }
     }
 
@@ -9319,9 +9376,9 @@ mod tests {
                 flip_h: false,
                 flip_v: false,
                 lock_aspect_ratio: true,
-
                 adjustments: Default::default(),
             },
+            smart_connector: None,
         }
     }
 
