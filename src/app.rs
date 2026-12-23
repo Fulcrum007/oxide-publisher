@@ -1524,6 +1524,8 @@ pub struct OxidePublisherApp {
     pub show_path_node_dialog: bool,
     pub path_node_edit_id: Option<ElementId>,
     pub path_node_buffer: VectorPath,
+    pub show_export_studio: bool,
+    pub export_studio_grayscale: bool,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2485,6 +2487,8 @@ impl OxidePublisherApp {
             show_path_node_dialog: false,
             path_node_edit_id: None,
             path_node_buffer: VectorPath::default(),
+            show_export_studio: false,
+            export_studio_grayscale: false,
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -9197,19 +9201,21 @@ impl OxidePublisherApp {
                     Some(a.to_string())
                 }
             });
-        let tagged = self.print_setup_settings.pdf_tagged;
+        let grayscale = self.export_studio_grayscale;
+        let tagged = self.print_setup_settings.pdf_tagged && !grayscale;
         PdfExportOptions {
             jpeg_quality: self.print_setup_settings.pdf_jpeg_quality.jpeg_quality(),
             // Tagged PDF is only produced by the vector builder; forcing vector
             // here makes a tagged request never fall back to an untagged raster
             // file even if the persisted settings are inconsistent.
-            vector: self.print_setup_settings.pdf_vector || tagged,
+            vector: (self.print_setup_settings.pdf_vector || tagged) && !grayscale,
             tagged,
             tagged_language: Some(self.print_setup_settings.pdf_language.clone()),
             page_indices,
             metadata_title: Some(title),
             metadata_author: author,
             metadata_creator: Some("Oxide Studio Publisher".to_string()),
+            grayscale,
         }
     }
 

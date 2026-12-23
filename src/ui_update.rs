@@ -290,6 +290,7 @@ struct DialogFlags {
     style_gallery: bool,
     chart: bool,
     path_nodes: bool,
+    export_studio: bool,
     spellcheck: bool,
     update: bool,
 }
@@ -317,6 +318,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.style_gallery
         || flags.chart
         || flags.path_nodes
+        || flags.export_studio
         || flags.spellcheck
         || flags.update
 }
@@ -809,6 +811,7 @@ impl OxidePublisherApp {
             style_gallery: self.show_style_gallery,
             chart: self.show_chart_dialog,
             path_nodes: self.show_path_node_dialog,
+            export_studio: self.show_export_studio,
             spellcheck: self.show_spellcheck_dialog,
             update: self.update_dialog_open,
         }
@@ -848,6 +851,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_path_node_dialog {
             self.show_path_node_dialog = false;
+            true
+        } else if self.show_export_studio {
+            self.show_export_studio = false;
             true
         } else if self.show_spellcheck_dialog {
             // Keep the issue list for reopening; the dialog rescans on open.
@@ -2207,6 +2213,15 @@ impl OxidePublisherApp {
                         ui.close_menu();
                     }
                     ui.separator();
+                    if ui_kit::menu_item(ui, icons::PDF, "Export Studio...", None)
+                        .on_hover_text(
+                            "Choose a screen, office print, press, grayscale, or flattened archival profile",
+                        )
+                        .clicked()
+                    {
+                        self.show_export_studio = true;
+                        ui.close_menu();
+                    }
                     let export_label = match self.print_setup_settings.layout_mode {
                         PrintLayoutMode::OnePagePerSheet => "Export PDF (Single Page)",
                         PrintLayoutMode::Booklet => "Export Booklet PDF",
@@ -10998,7 +11013,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.64.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.65.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11041,6 +11056,7 @@ impl OxidePublisherApp {
                         ui.label("Insert → Chart creates native grouped bar, stacked bar, and line charts with an editable data grid.");
                         ui.label("Text Effects provides one-click typography looks in the text inspector, with editable outline and shadow controls.");
                         ui.label("Convert shapes to editable paths and use Shape Operations (Unite, Intersect, Subtract) for vector geometry.");
+                        ui.label("Export Studio provides Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles.");
                         ui.label("View → Style Gallery applies curated shape, text, and image looks to the selected objects.");
                         ui.label("Curved arc and circle text supports inline editing and the Text inspector.");
                         ui.label("The Print Setup window is height-bounded and can be moved across the full app screen, both vertically and horizontally.");
@@ -11323,7 +11339,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.64.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.65.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11455,6 +11471,7 @@ impl OxidePublisherApp {
                                         ui.label("• Charts (v1.62.0): use Insert → Chart... for Bar, Stacked Bar, or Line charts. Enter a title and edit categories, series names, and numeric values in the data grid. Charts are grouped native shapes/text and therefore print and export as vectors. Select a chart and use Edit Chart... to rebuild it at its current group bounds. Pie charts are not included; chart definitions are not copied with duplicated chart groups.");
                                         ui.label("• Text Effects (v1.63.0): the text inspector includes Ink, Display, Editorial Blue, Gold Leaf, Neon, Chalk, and Soft Shadow presets. They set color, bold, outline, and shadow; Text Outline and Text Drop Shadow remain editable for fine tuning. Curved text uses the same style fields.");
                                         ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Select two closed shapes/paths for Shape Operations → Unite, Intersect, or Subtract. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
+                                        ui.label("• Export Studio (v1.65.0): File → Export Studio... offers Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles. Cards set DPI, vector/raster mode, JPEG quality, crop marks, grayscale, and tagging. Grayscale exports flatten to raster and equalize RGB channels. True CMYK, ICC embedding/selection, PDF/X, and certified PDF/A are not included; the dialog says so.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");

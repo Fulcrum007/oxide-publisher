@@ -3861,6 +3861,9 @@ pub struct PdfExportOptions {
     pub metadata_title: Option<String>,
     pub metadata_author: Option<String>,
     pub metadata_creator: Option<String>,
+    /// Flatten the export and convert raster pages to grayscale. Vector output is disabled when
+    /// this is requested.
+    pub grayscale: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -4587,6 +4590,18 @@ fn encode_rgb_jpeg(
         return Err("JPEG encoder produced no data".to_string());
     }
     Ok(jpeg_bytes)
+}
+
+fn rgb_to_grayscale_rgb(rgb: &mut [u8]) {
+    for pixel in rgb.as_chunks_mut::<3>().0 {
+        let luma = (0.2126_f32 * pixel[0] as f32
+            + 0.7152_f32 * pixel[1] as f32
+            + 0.0722_f32 * pixel[2] as f32)
+            .round() as u8;
+        pixel[0] = luma;
+        pixel[1] = luma;
+        pixel[2] = luma;
+    }
 }
 
 /// Decodes, applies the colour mode, crops and flips an image into the
@@ -6907,7 +6922,7 @@ pub fn build_pdf_stream_with_options(
 
     #[cfg(target_os = "windows")]
     {
-        if opts.vector {
+        if opts.vector && !opts.grayscale {
             return NativePdfExport::build_vector_pdf_stream_selected(
                 doc,
                 include_crop_marks,
@@ -6930,13 +6945,16 @@ pub fn build_pdf_stream_with_options(
             if is_cancelled(cancel) {
                 return Err(cancelled_error());
             }
-            let (w, h, rgb) = NativePageRasterizer::render_page_layout_to_rgb_with_bleed(doc, p_idx, dpi, include_crop_marks)
+            let (w, h, mut rgb) = NativePageRasterizer::render_page_layout_to_rgb_with_bleed(doc, p_idx, dpi, include_crop_marks)
                 .ok_or_else(|| format!(
                     "Failed to rasterize page {} of {} at {:.0} DPI. Reduce page size or DPI and retry.",
                     p_idx + 1,
                     doc.pages.len(),
                     dpi
                 ))?;
+            if opts.grayscale {
+                rgb_to_grayscale_rgb(&mut rgb);
+            }
             let jpeg_bytes = encode_rgb_jpeg(&rgb, w, h, quality)
                 .map_err(|e| format!("Page {}: {}", p_idx + 1, e))?;
             raster_pages.push(RasterPagePdfData {
@@ -7009,7 +7027,7 @@ pub fn build_nup_pdf_stream_with_options(
 
     #[cfg(target_os = "windows")]
     {
-        if opts.vector {
+        if opts.vector && !opts.grayscale {
             return NativePdfExport::build_vector_nup_pdf_stream_inner(
                 doc,
                 settings,
@@ -7033,13 +7051,16 @@ pub fn build_nup_pdf_stream_with_options(
             if is_cancelled(cancel) {
                 return Err(cancelled_error());
             }
-            let (w, h, rgb) = NativePageRasterizer::render_sheet_layout_to_rgb(doc, settings, s_idx, dpi, false)
+            let (w, h, mut rgb) = NativePageRasterizer::render_sheet_layout_to_rgb(doc, settings, s_idx, dpi, false)
                 .ok_or_else(|| format!(
                     "Failed to rasterize sheet {} of {} at {:.0} DPI. Reduce DPI, page size, or layout complexity and retry.",
                     s_idx + 1,
                     grid.total_sheets,
                     dpi
                 ))?;
+            if opts.grayscale {
+                rgb_to_grayscale_rgb(&mut rgb);
+            }
             let jpeg_bytes = encode_rgb_jpeg(&rgb, w, h, quality)
                 .map_err(|e| format!("Sheet {}: {}", s_idx + 1, e))?;
             raster_sheets.push(RasterPagePdfData {
@@ -11391,5 +11412,15 @@ mod tests {
                 "raster pages must stay untagged, found {marker}"
             );
         }
+    }
+
+    #[test]
+    fn grayscale_conversion_keeps_equal_channels_and_luminance() {
+        let mut rgb = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+        rgb_to_grayscale_rgb(&mut rgb);
+        assert_eq!(&rgb[0..3], &[54, 54, 54]);
+        assert_eq!(&rgb[3..6], &[182, 182, 182]);
+        assert_eq!(&rgb[6..9], &[18, 18, 18]);
+        assert_eq!(&rgb[9..12], &[255, 255, 255]);
     }
 }

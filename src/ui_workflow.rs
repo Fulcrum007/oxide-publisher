@@ -734,6 +734,10 @@ impl OxidePublisherApp {
         if self.show_path_node_dialog {
             render_path_node_dialog(self, ctx, pal);
         }
+        // 6e) Export Studio profiles (v1.65).
+        if self.show_export_studio {
+            render_export_studio_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2589,6 +2593,215 @@ fn render_path_node_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal
         app.show_path_node_dialog = false;
     } else {
         app.path_node_buffer = buffer;
+    }
+}
+
+/// Export Studio presets for the common delivery targets. The profiles intentionally map onto
+/// the existing vector/raster PDF builders; grayscale is applied by the raster builder.
+fn render_export_studio_dialog(
+    app: &mut OxidePublisherApp,
+    ctx: &egui::Context,
+    pal: StudioPalette,
+) {
+    use crate::model::PdfJpegQuality;
+
+    let mut open = app.show_export_studio;
+    let mut selected: Option<usize> = None;
+    let mut export_clicked = false;
+    let mut print_setup_clicked = false;
+    let mut close_clicked = false;
+
+    type ExportProfile = (
+        &'static str,
+        &'static str,
+        f32,
+        bool,
+        PdfJpegQuality,
+        bool,
+        bool,
+        bool,
+    );
+    let profiles: [ExportProfile; 6] = [
+        (
+            "Screen RGB",
+            "Fast vector PDF for review",
+            150.0_f32,
+            true,
+            PdfJpegQuality::Auto,
+            false,
+            false,
+            false,
+        ),
+        (
+            "Office Print",
+            "Flattened 300 DPI raster",
+            300.0_f32,
+            false,
+            PdfJpegQuality::High,
+            false,
+            false,
+            false,
+        ),
+        (
+            "Press Ready",
+            "Vector 300 DPI with crop marks",
+            300.0_f32,
+            true,
+            PdfJpegQuality::Maximum,
+            true,
+            false,
+            false,
+        ),
+        (
+            "Grayscale Proof",
+            "Flattened grayscale raster",
+            300.0_f32,
+            false,
+            PdfJpegQuality::High,
+            false,
+            true,
+            false,
+        ),
+        (
+            "Flattened Archival",
+            "Opaque 300 DPI raster, max JPEG",
+            300.0_f32,
+            false,
+            PdfJpegQuality::Maximum,
+            false,
+            false,
+            false,
+        ),
+        (
+            "Tagged Accessible",
+            "Vector PDF with structure tags",
+            300.0_f32,
+            true,
+            PdfJpegQuality::High,
+            false,
+            false,
+            true,
+        ),
+    ];
+
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_export_studio",
+        icons::PDF,
+        "Export Studio",
+        640.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Choose a delivery profile, then export. Profiles set DPI, vector/raster PDF mode, JPEG quality, crop marks, grayscale, and tagging.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            for (index, profile) in profiles.iter().enumerate() {
+                let (name, detail, dpi, vector, quality, marks, grayscale, tagged) = profile;
+                let mode = if *vector { "vector" } else { "raster" };
+                let card = format!(
+                    "{}  -  {} DPI {}  -  {}\n{}",
+                    name,
+                    dpi.round(),
+                    mode,
+                    quality.label(),
+                    detail
+                );
+                if ui
+                    .add_sized(
+                        [580.0_f32, 46.0_f32],
+                        egui::Button::new(egui::RichText::new(card).size(12.0_f32)),
+                    )
+                    .on_hover_text(format!(
+                        "{}: {}{}{}{}",
+                        name,
+                        detail,
+                        if *marks { " + crop marks" } else { "" },
+                        if *grayscale { " + grayscale" } else { "" },
+                        if *tagged { " + tagged PDF" } else { "" }
+                    ))
+                    .clicked()
+                {
+                    selected = Some(index);
+                }
+                ui.add_space(3.0_f32);
+            }
+            ui.add_space(SPACE_1);
+            ui.label(
+                ui_kit::text_caption(
+                    "Current build supports sRGB/RGB and flattened grayscale profiles. True CMYK conversion and certified PDF/A or ICC profile embedding are not included in this release.",
+                ),
+            );
+            ui.separator();
+            ui.label(ui_kit::text_muted(
+                &pal,
+                format!(
+                    "Current output: {:.0} DPI, {}, {}, crop marks {}, grayscale {}.",
+                    app.print_setup_settings.print_dpi.round(),
+                    if app.print_setup_settings.pdf_vector {
+                        "vector"
+                    } else {
+                        "raster"
+                    },
+                    app.print_setup_settings.pdf_jpeg_quality.label(),
+                    if app.export_crop_marks || app.print_setup_settings.draw_crop_marks {
+                        "on"
+                    } else {
+                        "off"
+                    },
+                    if app.export_studio_grayscale {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                ),
+            ));
+            ui.add_space(SPACE_1);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled_ui(!app.job_active(), |ui| {
+                        ui_kit::primary_button(ui, &pal, Some(icons::PDF), "Export PDF")
+                    })
+                    .inner
+                    .clicked()
+                {
+                    export_clicked = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, Some(icons::PRINT), "Print Setup...")
+                    .clicked()
+                {
+                    print_setup_clicked = true;
+                }
+                if ui_kit::ghost_button(ui, &pal, None, "Close").clicked() {
+                    close_clicked = true;
+                }
+            });
+        },
+    );
+    app.show_export_studio = open;
+    if let Some(index) = selected {
+        let (name, _, dpi, vector, quality, marks, grayscale, tagged) = profiles[index];
+        app.print_setup_settings.print_dpi = dpi;
+        app.print_setup_settings.pdf_vector = vector;
+        app.print_setup_settings.pdf_jpeg_quality = quality;
+        app.print_setup_settings.draw_crop_marks = marks;
+        app.export_crop_marks = marks;
+        app.export_studio_grayscale = grayscale;
+        app.print_setup_settings.pdf_tagged = tagged;
+        app.notify(format!("Export Studio profile: {}", name));
+    }
+    if export_clicked {
+        app.show_export_studio = false;
+        app.export_pdf_to_file(true);
+    } else if print_setup_clicked {
+        app.show_export_studio = false;
+        app.open_print_setup_dialog();
+    } else if close_clicked || !open {
+        app.show_export_studio = false;
     }
 }
 

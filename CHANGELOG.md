@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.65.0] — Export Studio profiles (2026-12-23)
+
+- Added **File → Export Studio...** with Screen RGB, Office Print, Press Ready, Grayscale
+  Proof, Flattened Archival, and Tagged Accessible profiles. Each card sets DPI, vector/raster
+  PDF mode, JPEG quality, crop marks, grayscale, and tagging.
+- Added flattened raster **grayscale PDF export** and made vector output fall back to raster
+  when grayscale is requested. Grayscale conversion is covered by a unit test.
+- Added Export Studio dialog state and dialog gating. 779 tests pass; fmt/clippy clean.
+- Note: this release does not include true CMYK conversion, ICC profile selection/embedding, or
+  certified PDF/A output; the dialog states this limitation explicitly.
+
 ## [1.64.0] — Editable vector paths and boolean operations (2026-12-23)
 
 - Added **Convert Shape to Path**, **Edit Path Nodes...**, and a **Shape Operations** submenu with

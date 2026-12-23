@@ -331,6 +331,7 @@ fn build_options(
         metadata_title: title.map(str::to_string),
         metadata_author: author.map(str::to_string),
         metadata_creator: Some("Oxide Studio Publisher / oxide-diag".to_string()),
+        grayscale: false,
     }
 }
 
