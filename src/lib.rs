@@ -22,6 +22,7 @@ pub mod multi_edit;
 pub mod pdf_export;
 pub mod print_diag;
 pub mod project_file;
+pub mod publication;
 pub mod rich_text;
 pub mod sample_page;
 pub mod shape_clip;

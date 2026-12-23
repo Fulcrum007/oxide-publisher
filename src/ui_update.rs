@@ -2380,6 +2380,15 @@ impl OxidePublisherApp {
                         self.open_new_chart_dialog();
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(ui, icons::TABLE, "Table of Contents", None)
+                        .on_hover_text(
+                            "Generate an editable contents table from Heading 1..6 paragraph styles",
+                        )
+                        .clicked()
+                    {
+                        self.insert_table_of_contents();
+                        ui.close_menu();
+                    }
                     if self.selected_chart_group().is_some()
                         && ui_kit::menu_item(ui, icons::TABLE, "Edit Selected Chart...", None)
                             .clicked()
@@ -11013,7 +11022,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.65.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.66.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11339,7 +11348,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.65.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.66.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11472,6 +11481,7 @@ impl OxidePublisherApp {
                                         ui.label("• Text Effects (v1.63.0): the text inspector includes Ink, Display, Editorial Blue, Gold Leaf, Neon, Chalk, and Soft Shadow presets. They set color, bold, outline, and shadow; Text Outline and Text Drop Shadow remain editable for fine tuning. Curved text uses the same style fields.");
                                         ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Select two closed shapes/paths for Shape Operations → Unite, Intersect, or Subtract. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
                                         ui.label("• Export Studio (v1.65.0): File → Export Studio... offers Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles. Cards set DPI, vector/raster mode, JPEG quality, crop marks, grayscale, and tagging. Grayscale exports flatten to raster and equalize RGB channels. True CMYK, ICC embedding/selection, PDF/X, and certified PDF/A are not included; the dialog says so.");
+                                        ui.label("• Table of Contents (v1.66.0): Insert → Table of Contents scans text frames linked to Heading 1..6 paragraph styles and inserts an editable two-column table with page numbers. Entries follow page/visual order, indent by heading level, and truncate to fit the page. The table is static; regenerate after content changes. Index, cross-references, footnotes/endnotes, anchors, hyperlinks, and PDF bookmarks are not included yet.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");

@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.66.0] — Generated Table of Contents (2026-12-23)
+
+- Added **Insert → Table of Contents**, which scans document text frames linked to Heading 1..6
+  paragraph styles and inserts an editable two-column contents table with resolved page numbers
+  (honoring sections and page-number formats).
+- Headings are collected in page/visual order, indented by heading level, and truncated to fit
+  the current page. The generated contents is a normal table, so it can be restyled and edited.
+- Added a reusable `publication` module for heading discovery. 780 tests pass; fmt/clippy clean.
+- This is the first long-document phase: the contents table is static until regenerated. Index,
+  cross-references, footnotes/endnotes, anchors, hyperlinks, and PDF bookmarks are still pending.
+
 ## [1.65.0] — Export Studio profiles (2026-12-23)
 
 - Added **File → Export Studio...** with Screen RGB, Office Print, Press Ready, Grayscale

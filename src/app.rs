@@ -13547,6 +13547,97 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Build an editable two-column contents table from text frames linked to Heading 1..6
+    /// paragraph styles. Page numbers use the document's page-numbering sections/format.
+    pub fn insert_table_of_contents(&mut self) -> bool {
+        if self.doc.editing_master_page {
+            self.notify("Insert Table of Contents from a document page, not the master page");
+            return false;
+        }
+        let mut entries = publication::heading_entries(&self.doc);
+        if entries.is_empty() {
+            self.notify(
+                "No headings found. Apply a Heading 1..6 paragraph style to the text you want listed.",
+            );
+            return false;
+        }
+        let page_dim = self.doc.format.dimensions_pt();
+        let left = self.doc.margins.inside_left.max(0.0_f32);
+        let right = self.doc.margins.outside_right.max(0.0_f32);
+        let top = self.doc.margins.top.max(0.0_f32);
+        let bottom = self.doc.margins.bottom.max(0.0_f32);
+        let width = (page_dim.x - left - right).max(300.0_f32);
+        let row_height = 22.0_f32;
+        let available_height = (page_dim.y - top - bottom).max(120.0_f32);
+        let max_entries = ((available_height / row_height).floor() as usize)
+            .saturating_sub(1)
+            .max(1);
+        let truncated = entries.len() > max_entries;
+        entries.truncate(max_entries);
+        let rows = entries.len() + 1;
+        let mut cells: Vec<Vec<String>> = Vec::with_capacity(rows);
+        cells.push(vec!["Contents".to_string(), "Page".to_string()]);
+        for entry in &entries {
+            let indent = "  ".repeat(entry.level.saturating_sub(1));
+            cells.push(vec![
+                format!("{}{}", indent, entry.title),
+                entry.page_label.clone(),
+            ]);
+        }
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let elem = LayoutElement {
+            id: new_id,
+            name: "Table of Contents".to_string(),
+            x: left,
+            y: top,
+            width,
+            height: rows as f32 * row_height,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: self.doc.active_layer_id,
+            smart_connector: None,
+            vector_path: None,
+            text_wrap: Default::default(),
+            payload: ElementPayload::Table {
+                rows,
+                cols: 2,
+                cells,
+                col_widths: vec![width * 0.82_f32, width * 0.18_f32],
+                row_heights: vec![row_height; rows],
+                auto_row_heights: false,
+                header_rows: 1,
+                cell_padding_pt: 3.0_f32,
+                border_color: [190, 203, 220, 255],
+                border_width: 0.75_f32,
+                header_fill: Some([232, 239, 249, 255]),
+                alt_row_fill: Some([248, 250, 253, 255]),
+                merged_cells: Vec::new(),
+                cell_formats: Vec::new(),
+            },
+        };
+        {
+            let page = &mut self.doc.pages[self.doc.active_page_idx];
+            page.elements.insert(new_id, elem);
+        }
+        self.select_single(Some(new_id));
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(if truncated {
+            format!(
+                "Inserted Table of Contents ({} entries; truncated to fit the page)",
+                rows - 1
+            )
+        } else {
+            format!("Inserted Table of Contents ({} entries)", rows - 1)
+        });
+        true
+    }
+
     pub fn rotate_selected_90(&mut self, clockwise: bool) {
         let ids = self.active_selected_unlocked_ids();
         if ids.is_empty() {
