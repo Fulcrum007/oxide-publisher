@@ -3397,6 +3397,9 @@ pub struct PublisherDocument {
     /// User-named anchors mapped to the element they target.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub anchors: BTreeMap<String, ElementId>,
+    /// Endnote text keyed by the numeric marker used in `{#endnote:N}` tokens.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub endnotes: BTreeMap<u64, String>,
 }
 
 impl Default for PublisherDocument {
@@ -3472,6 +3475,7 @@ impl PublisherDocument {
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
+            endnotes: BTreeMap::new(),
         }
     }
 }
@@ -7821,6 +7825,14 @@ impl PublisherDocument {
             if replacement.is_none() {
                 replacement = reference_label.as_deref();
             }
+            let endnote_label = token
+                .strip_prefix("endnote:")
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+                .filter(|id| self.endnotes.contains_key(id))
+                .map(|id| format!("[{}]", id));
+            if replacement.is_none() {
+                replacement = endnote_label.as_deref();
+            }
             match replacement {
                 Some(value) => {
                     out.push_str(value);
@@ -8428,6 +8440,7 @@ impl PublisherDocument {
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
+            endnotes: BTreeMap::new(),
         }
     }
 
@@ -8721,6 +8734,7 @@ impl PublisherDocument {
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
+            endnotes: BTreeMap::new(),
         }
     }
 
@@ -8905,6 +8919,7 @@ impl PublisherDocument {
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
+            endnotes: BTreeMap::new(),
         }
     }
 
@@ -9384,6 +9399,7 @@ impl PublisherDocument {
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
+            endnotes: BTreeMap::new(),
         }
     }
 }
@@ -10227,6 +10243,9 @@ mod tests {
             doc.format_text_for_page("{#refpage:anchor:Missing}", 0),
             "{#refpage:anchor:Missing}"
         );
+        doc.endnotes.insert(1, "First note".to_string());
+        assert_eq!(doc.format_text_for_page("Body{#endnote:1}", 0), "Body[1]");
+        assert_eq!(doc.format_text_for_page("{#endnote:2}", 0), "{#endnote:2}");
     }
 
     #[test]

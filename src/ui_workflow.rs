@@ -750,6 +750,10 @@ impl OxidePublisherApp {
         if self.show_anchor_dialog {
             render_anchor_dialog(self, ctx, pal);
         }
+        // 6i) Endnotes (v1.77).
+        if self.show_endnote_dialog {
+            render_endnote_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2879,6 +2883,132 @@ fn render_index_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
         app.show_index_dialog = false;
     } else {
         app.index_terms_buffer = terms;
+    }
+}
+
+fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let mut open = app.show_endnote_dialog;
+    let mut notes = app.doc.endnotes.clone();
+    let mut draft = app.endnote_draft_buffer.clone();
+    let mut delete: Option<u64> = None;
+    let mut insert_marker: Option<u64> = None;
+    let mut insert_list = false;
+    let mut cancel = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_endnote_dialog",
+        icons::TABLE,
+        "Endnotes",
+        650.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Markers use {#endnote:N} and resolve to [N] in the text flow. Endnote text is stored in the document; the generated Endnotes list is an editable text frame.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            egui::ScrollArea::vertical()
+                .max_height(260.0_f32)
+                .show(ui, |ui| {
+                    if notes.is_empty() {
+                        ui.label(ui_kit::text_caption("No endnotes yet."));
+                    }
+                    for (id, text) in notes.iter_mut() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Note {}", id));
+                            if ui_kit::secondary_button(ui, &pal, None, "Insert Marker").clicked() {
+                                insert_marker = Some(*id);
+                            }
+                            if ui_kit::secondary_button(ui, &pal, Some(icons::TRASH), "Delete")
+                                .clicked()
+                            {
+                                delete = Some(*id);
+                            }
+                        });
+                        ui.add(
+                            egui::TextEdit::multiline(text)
+                                .desired_rows(2)
+                                .desired_width(590.0_f32),
+                        );
+                        ui.add_space(SPACE_1);
+                    }
+                });
+            ui.separator();
+            ui.label("New endnote");
+            ui.add(
+                egui::TextEdit::multiline(&mut draft)
+                    .desired_rows(2)
+                    .desired_width(590.0_f32)
+                    .hint_text("Endnote text"),
+            );
+            ui.horizontal(|ui| {
+                if !draft.trim().is_empty()
+                    && ui_kit::primary_button(ui, &pal, Some(icons::PLUS), "Add & Insert Marker")
+                        .clicked()
+                {
+                    let id = notes
+                        .keys()
+                        .copied()
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1)
+                        .max(1);
+                    notes.insert(id, draft.trim().to_string());
+                    draft.clear();
+                    insert_marker = Some(id);
+                }
+                if ui_kit::secondary_button(ui, &pal, Some(icons::TABLE), "Insert Endnotes List")
+                    .clicked()
+                {
+                    insert_list = true;
+                }
+            });
+            ui.label(ui_kit::text_caption(
+                "Insert Marker appends to the selected text frame or creates a new text frame. Insert Endnotes List places a static editable text frame on the active page.",
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::secondary_button(ui, &pal, None, "Close").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_endnote_dialog = open;
+    app.endnote_draft_buffer = draft;
+    if notes != app.doc.endnotes {
+        if !app.endnote_snapshot_taken {
+            app.snapshot_for_undo();
+            app.endnote_snapshot_taken = true;
+        }
+        app.doc.endnotes = notes;
+        app.invalidate_dirty_cache();
+        app.preflight_dirty = true;
+        app.print_preview_tex = None;
+    }
+    if let Some(id) = delete {
+        if app.doc.endnotes.remove(&id).is_some() {
+            if !app.endnote_snapshot_taken {
+                app.snapshot_for_undo();
+                app.endnote_snapshot_taken = true;
+            }
+            app.invalidate_dirty_cache();
+            app.preflight_dirty = true;
+            app.print_preview_tex = None;
+        }
+    }
+    if let Some(id) = insert_marker {
+        app.insert_endnote_marker(id);
+    }
+    if insert_list {
+        app.insert_endnotes_list();
+    }
+    if cancel || !open {
+        app.show_endnote_dialog = false;
+        app.endnote_snapshot_taken = false;
     }
 }
 

@@ -529,6 +529,11 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
         name.hash(&mut h);
         element_id.hash(&mut h);
     }
+    doc.endnotes.len().hash(&mut h);
+    for (id, text) in &doc.endnotes {
+        id.hash(&mut h);
+        text.hash(&mut h);
+    }
     let ps_json = serde_json::to_string(print_setup).unwrap_or_default();
     ps_json.hash(&mut h);
     h.finish()
@@ -1551,6 +1556,9 @@ pub struct OxidePublisherApp {
     pub show_xref_dialog: bool,
     pub show_anchor_dialog: bool,
     pub anchor_name_buffer: String,
+    pub show_endnote_dialog: bool,
+    pub endnote_draft_buffer: String,
+    pub endnote_snapshot_taken: bool,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2520,6 +2528,9 @@ impl OxidePublisherApp {
             show_xref_dialog: false,
             show_anchor_dialog: false,
             anchor_name_buffer: String::new(),
+            show_endnote_dialog: false,
+            endnote_draft_buffer: String::new(),
+            endnote_snapshot_taken: false,
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -13906,6 +13917,60 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Insert a live endnote marker (resolves to `[N]`) at the selected text frame.
+    pub fn insert_endnote_marker(&mut self, id: u64) -> bool {
+        if !self.doc.endnotes.contains_key(&id) {
+            self.notify("Endnote not found");
+            return false;
+        }
+        self.insert_live_label(format!("{{#endnote:{}}}", id), "Inserted endnote marker")
+    }
+
+    /// Insert a static, editable Endnotes text frame on the active page.
+    pub fn insert_endnotes_list(&mut self) -> bool {
+        if self.doc.endnotes.is_empty() {
+            self.notify("No endnotes to list");
+            return false;
+        }
+        let mut body = String::from("Endnotes\n");
+        for (id, text) in &self.doc.endnotes {
+            body.push_str(&format!("{}. {}\n", id, text.trim()));
+        }
+        let page_dim = self.doc.format.dimensions_pt();
+        self.insert_body_text();
+        let Some(frame_id) = self.selected_id else {
+            return false;
+        };
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&frame_id) else {
+            return false;
+        };
+        elem.name = "Endnotes".to_string();
+        elem.x = 60.0_f32;
+        elem.y = 80.0_f32;
+        elem.width = (page_dim.x - 120.0_f32).max(220.0_f32);
+        elem.height = (page_dim.y - 160.0_f32).max(140.0_f32);
+        let ElementPayload::TextFrame { text, .. } = &mut elem.payload else {
+            return false;
+        };
+        *text = body;
+        self.editing_text_id = None;
+        self.just_started_text_edit = false;
+        self.text_edit_selection = None;
+        self.text_edit_frame_id = None;
+        self.text_edit_caret = None;
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Inserted static Endnotes list (editable text frame)");
+        true
+    }
+
     /// Create or retarget a user-named anchor at the selected element on the active page.
     pub fn create_or_update_anchor_from_selection(&mut self, name: &str) -> bool {
         let name = name.trim();
@@ -13970,7 +14035,7 @@ impl OxidePublisherApp {
         } else {
             format!("See {} (page {})", target_title.trim(), token)
         };
-        self.insert_cross_reference_label(label)
+        self.insert_live_label(label, "Inserted live page cross-reference")
     }
 
     /// Insert a live cross-reference targeting a user-named anchor.
@@ -13985,10 +14050,10 @@ impl OxidePublisherApp {
         } else {
             format!("See {} (page {})", target_title.trim(), token)
         };
-        self.insert_cross_reference_label(label)
+        self.insert_live_label(label, "Inserted live page cross-reference")
     }
 
-    fn insert_cross_reference_label(&mut self, label: String) -> bool {
+    fn insert_live_label(&mut self, label: String, notice: &str) -> bool {
         let selected_text = self.selected_id.and_then(|id| {
             self.current_page_map().and_then(|page| {
                 page.get(&id).and_then(|elem| {
@@ -14061,7 +14126,7 @@ impl OxidePublisherApp {
         self.invalidate_dirty_cache();
         self.preflight_dirty = true;
         self.print_preview_tex = None;
-        self.notify("Inserted live page cross-reference");
+        self.notify(notice);
         true
     }
 

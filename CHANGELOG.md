@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.77.0] — Endnotes (2026-12-24)
+
+- Added **Insert → Endnotes...** with in-document endnote text storage, editable endnote list,
+  insertion of live markers (`{#endnote:N}` resolving to `[N]`), and generation of a static
+  editable Endnotes text frame on the active page.
+- Endnotes are serialized (`endnotes`) and included in the content fingerprint. Marker insertion
+  follows the same selected-text-frame/new-text-frame flow as cross-references.
+- Added token-resolution coverage for endnotes. 793 tests pass; fmt/clippy clean.
+- Page-bottom footnotes, automatic numbering/reflow, and clickable note links are not included.
+
 ## [1.76.0] — Named anchors (2026-12-24)
 
 - Added **Insert → Anchors...** to create/retarget or remove user-named anchors on a selected
