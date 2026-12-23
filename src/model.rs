@@ -1641,6 +1641,15 @@ pub struct ChartSpec {
     pub series: Vec<ChartSeries>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DocumentSymbol {
+    pub id: u64,
+    pub name: String,
+    /// Relative template elements. Element IDs are zero; instances receive fresh IDs.
+    pub elements: Vec<LayoutElement>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PathNode {
     /// Normalized 0..=1 coordinates inside the element's bounding box.
@@ -3379,6 +3388,12 @@ pub struct PublisherDocument {
     /// Native grouped charts keyed by their element-group ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chart_groups: BTreeMap<u64, ChartSpec>,
+    /// Linked symbol definitions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub symbols: BTreeMap<u64, DocumentSymbol>,
+    /// Element-group ID -> symbol definition ID for linked symbol instances.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub symbol_groups: BTreeMap<u64, u64>,
 }
 
 impl Default for PublisherDocument {
@@ -3451,6 +3466,8 @@ impl PublisherDocument {
             text_styles: Vec::new(),
             character_styles: Vec::new(),
             chart_groups: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            symbol_groups: BTreeMap::new(),
         }
     }
 }
@@ -8367,6 +8384,8 @@ impl PublisherDocument {
             text_styles: Vec::new(),
             character_styles: Vec::new(),
             chart_groups: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            symbol_groups: BTreeMap::new(),
         }
     }
 
@@ -8657,6 +8676,8 @@ impl PublisherDocument {
             text_styles: Vec::new(),
             character_styles: Vec::new(),
             chart_groups: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            symbol_groups: BTreeMap::new(),
         }
     }
 
@@ -8838,6 +8859,8 @@ impl PublisherDocument {
             text_styles: Vec::new(),
             character_styles: Vec::new(),
             chart_groups: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            symbol_groups: BTreeMap::new(),
         }
     }
 
@@ -9314,6 +9337,8 @@ impl PublisherDocument {
             text_styles: Vec::new(),
             character_styles: Vec::new(),
             chart_groups: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+            symbol_groups: BTreeMap::new(),
         }
     }
 }

@@ -510,6 +510,20 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
             }
         }
     }
+    doc.symbols.len().hash(&mut h);
+    for (symbol_id, symbol) in &doc.symbols {
+        symbol_id.hash(&mut h);
+        symbol.name.hash(&mut h);
+        symbol.elements.len().hash(&mut h);
+        for elem in &symbol.elements {
+            hash_element_content(&mut h, elem);
+        }
+    }
+    doc.symbol_groups.len().hash(&mut h);
+    for (group_id, symbol_id) in &doc.symbol_groups {
+        group_id.hash(&mut h);
+        symbol_id.hash(&mut h);
+    }
     let ps_json = serde_json::to_string(print_setup).unwrap_or_default();
     ps_json.hash(&mut h);
     h.finish()
@@ -13553,6 +13567,331 @@ impl OxidePublisherApp {
 
     /// Build an editable two-column contents table from text frames linked to Heading 1..6
     /// paragraph styles. Page numbers use the document's page-numbering sections/format.
+    /// (group id, symbol id) for the primary selected element when it is a symbol instance.
+    pub fn selected_symbol_instance(&self) -> Option<(u64, u64)> {
+        let mut ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        for id in ids {
+            if let Some(group_id) = self.doc.element_groups.get(&id).copied() {
+                if let Some(symbol_id) = self.doc.symbol_groups.get(&group_id).copied() {
+                    return Some((group_id, symbol_id));
+                }
+            }
+        }
+        None
+    }
+
+    /// Turn the selected elements (or the primary group) into a linked symbol definition.
+    pub fn create_symbol_from_selection(&mut self) -> bool {
+        let selected = self.active_selected_unlocked_ids();
+        if selected.is_empty() {
+            self.notify("Select one or more objects to create a Symbol");
+            return false;
+        }
+        let Some(page) = self.current_page_map() else {
+            return false;
+        };
+        let group_ids: std::collections::HashSet<u64> = selected
+            .iter()
+            .filter_map(|id| self.doc.element_groups.get(id).copied())
+            .collect();
+        let group_id = if group_ids.is_empty() {
+            self.next_group_id()
+        } else if group_ids.len() == 1 {
+            *group_ids.iter().next().expect("one group id")
+        } else {
+            self.notify("Select elements from one group at a time to create a Symbol");
+            return false;
+        };
+        if self.doc.symbol_groups.contains_key(&group_id) {
+            self.notify("That group is already a Symbol; use Update Symbol from Selection");
+            return false;
+        }
+        let member_ids: Vec<ElementId> = if group_ids.is_empty() {
+            selected.clone()
+        } else {
+            page.iter()
+                .filter(|(id, _)| self.doc.element_groups.get(id).copied() == Some(group_id))
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        if member_ids.is_empty() {
+            return false;
+        }
+        let member_elements: Vec<LayoutElement> = member_ids
+            .iter()
+            .filter_map(|id| page.get(id).cloned())
+            .collect();
+        let template = symbols::capture_template(&member_elements);
+        if template.is_empty() {
+            self.notify("The selection could not be captured as a Symbol");
+            return false;
+        }
+        let base_name = member_elements
+            .first()
+            .map(|elem| elem.name.trim())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Symbol");
+        let name = format!("Symbol: {}", base_name);
+        self.snapshot_for_undo();
+        if group_ids.is_empty() {
+            for id in &selected {
+                self.doc.element_groups.insert(*id, group_id);
+            }
+        }
+        let symbol_id = self
+            .doc
+            .symbols
+            .keys()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        self.doc.symbols.insert(
+            symbol_id,
+            DocumentSymbol {
+                id: symbol_id,
+                name: name.clone(),
+                elements: template,
+            },
+        );
+        self.doc.symbol_groups.insert(group_id, symbol_id);
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!(
+            "Created {} ({} element(s))",
+            name,
+            member_elements.len()
+        ));
+        true
+    }
+
+    /// Insert a linked instance of a symbol at the center of the active page.
+    pub fn insert_symbol_instance(&mut self, symbol_id: u64) -> bool {
+        let Some(symbol) = self.doc.symbols.get(&symbol_id).cloned() else {
+            self.notify("Symbol not found");
+            return false;
+        };
+        if symbol.elements.is_empty() {
+            self.notify("Symbol has no elements");
+            return false;
+        }
+        let (width, height) = symbols::template_bounds(&symbol.elements);
+        let page_dim = self.doc.format.dimensions_pt();
+        let instance_count = self
+            .doc
+            .symbol_groups
+            .values()
+            .filter(|id| **id == symbol_id)
+            .count();
+        let offset = (instance_count % 5) as f32 * 18.0_f32;
+        let origin = symbols::centered_origin(
+            egui::pos2(page_dim.x * 0.5_f32 + offset, page_dim.y * 0.5_f32 + offset),
+            width,
+            height,
+        );
+        self.snapshot_for_undo();
+        let ids: Vec<ElementId> = (0..symbol.elements.len())
+            .map(|_| self.allocate_next_id())
+            .collect();
+        let elements = symbols::instantiate_symbol(
+            &symbol.elements,
+            origin,
+            width,
+            height,
+            &ids,
+            self.doc.active_layer_id,
+        );
+        if elements.is_empty() {
+            self.notify("Could not instantiate the Symbol");
+            return false;
+        }
+        let group_id = self.next_group_id();
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            for elem in &elements {
+                page.elements.insert(elem.id, elem.clone());
+            }
+        }
+        for elem in &elements {
+            self.doc.element_groups.insert(elem.id, group_id);
+        }
+        self.doc.symbol_groups.insert(group_id, symbol_id);
+        self.select_single(elements.first().map(|elem| elem.id));
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!("Inserted {} instance", symbol.name));
+        true
+    }
+
+    /// Replace other instances of the selected symbol with the selected group's current layout.
+    pub fn update_selected_symbol(&mut self) -> bool {
+        let Some((source_group_id, symbol_id)) = self.selected_symbol_instance() else {
+            self.notify("Select a Symbol instance first");
+            return false;
+        };
+        let Some(page) = self.current_page_map() else {
+            return false;
+        };
+        let source_elements: Vec<LayoutElement> = page
+            .iter()
+            .filter(|(id, _)| self.doc.element_groups.get(id).copied() == Some(source_group_id))
+            .map(|(_, elem)| elem.clone())
+            .collect();
+        let template = symbols::capture_template(&source_elements);
+        if template.is_empty() {
+            self.notify("The selected Symbol has no elements to capture");
+            return false;
+        }
+        let instance_groups: Vec<u64> = self
+            .doc
+            .symbol_groups
+            .iter()
+            .filter(|(_, sid)| **sid == symbol_id)
+            .map(|(gid, _)| *gid)
+            .filter(|gid| *gid != source_group_id)
+            .collect();
+        self.snapshot_for_undo();
+        if let Some(symbol) = self.doc.symbols.get_mut(&symbol_id) {
+            symbol.elements = template.clone();
+        }
+        let mut updated = 0usize;
+        for group_id in instance_groups {
+            let mut location = None;
+            for (page_index, candidate) in self.doc.pages.iter().enumerate() {
+                if candidate
+                    .elements
+                    .values()
+                    .any(|elem| self.doc.element_groups.get(&elem.id).copied() == Some(group_id))
+                {
+                    location = Some((false, page_index));
+                    break;
+                }
+            }
+            if location.is_none()
+                && self
+                    .doc
+                    .master_page
+                    .elements
+                    .values()
+                    .any(|elem| self.doc.element_groups.get(&elem.id).copied() == Some(group_id))
+            {
+                location = Some((true, 0));
+            }
+            let Some((is_master, page_index)) = location else {
+                continue;
+            };
+            let (old_ids, origin, target_width, target_height, layer_id) = {
+                let page = if is_master {
+                    &self.doc.master_page
+                } else {
+                    &self.doc.pages[page_index]
+                };
+                let elements: Vec<&LayoutElement> = page
+                    .elements
+                    .iter()
+                    .filter(|(id, _)| self.doc.element_groups.get(id).copied() == Some(group_id))
+                    .map(|(_, elem)| elem)
+                    .collect();
+                let Some(first) = elements.first() else {
+                    continue;
+                };
+                let min_x = elements
+                    .iter()
+                    .map(|elem| elem.x)
+                    .fold(f32::INFINITY, f32::min);
+                let min_y = elements
+                    .iter()
+                    .map(|elem| elem.y)
+                    .fold(f32::INFINITY, f32::min);
+                let max_x = elements
+                    .iter()
+                    .map(|elem| elem.x + elem.width)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let max_y = elements
+                    .iter()
+                    .map(|elem| elem.y + elem.height)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                (
+                    elements.iter().map(|elem| elem.id).collect::<Vec<_>>(),
+                    egui::pos2(min_x, min_y),
+                    (max_x - min_x).max(1.0_f32),
+                    (max_y - min_y).max(1.0_f32),
+                    first.layer_id,
+                )
+            };
+            let ids: Vec<ElementId> = (0..template.len())
+                .map(|_| self.allocate_next_id())
+                .collect();
+            let elements = symbols::instantiate_symbol(
+                &template,
+                origin,
+                target_width,
+                target_height,
+                &ids,
+                layer_id,
+            );
+            for id in &old_ids {
+                self.doc.element_groups.remove(id);
+            }
+            {
+                let page = if is_master {
+                    &mut self.doc.master_page
+                } else {
+                    &mut self.doc.pages[page_index]
+                };
+                for id in &old_ids {
+                    page.elements.remove(id);
+                }
+                for elem in &elements {
+                    page.elements.insert(elem.id, elem.clone());
+                }
+            }
+            for elem in &elements {
+                self.doc.element_groups.insert(elem.id, group_id);
+            }
+            updated += 1;
+        }
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!(
+            "Updated Symbol template ({} other instance(s) refreshed)",
+            updated
+        ));
+        true
+    }
+
+    /// Detach the selected group from its symbol definition.
+    pub fn detach_selected_symbol(&mut self) -> bool {
+        let Some((group_id, _)) = self.selected_symbol_instance() else {
+            self.notify("Select a Symbol instance first");
+            return false;
+        };
+        self.snapshot_for_undo();
+        self.doc.symbol_groups.remove(&group_id);
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Detached Symbol (elements remain as a normal group)");
+        true
+    }
+
     pub fn insert_table_of_contents(&mut self) -> bool {
         if self.doc.editing_master_page {
             self.notify("Insert Table of Contents from a document page, not the master page");

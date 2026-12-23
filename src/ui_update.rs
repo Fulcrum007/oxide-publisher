@@ -2404,6 +2404,65 @@ impl OxidePublisherApp {
                         self.show_index_dialog = true;
                         ui.close_menu();
                     }
+                    let symbol_items: Vec<(u64, String)> = self
+                        .doc
+                        .symbols
+                        .iter()
+                        .map(|(id, symbol)| (*id, symbol.name.clone()))
+                        .collect();
+                    let selected_symbol = self.selected_symbol_instance().map(|(_, id)| id);
+                    ui.menu_button(
+                        format!("{}  Symbols {}", icons::GROUP, icons::CHEVRON_DOWN),
+                        |ui| {
+                            if ui_kit::menu_item(
+                                ui,
+                                icons::GROUP,
+                                "Create Symbol from Selection",
+                                None,
+                            )
+                            .on_hover_text(
+                                "Capture the selected group as a linked reusable Symbol",
+                            )
+                            .clicked()
+                            {
+                                self.create_symbol_from_selection();
+                                ui.close_menu();
+                            }
+                            if selected_symbol.is_some() {
+                                if ui_kit::menu_item(
+                                    ui,
+                                    icons::GROUP,
+                                    "Update Symbol from Selection",
+                                    None,
+                                )
+                                .on_hover_text(
+                                    "Use this instance's current layout as the Symbol template and refresh the other instances",
+                                )
+                                .clicked()
+                                {
+                                    self.update_selected_symbol();
+                                    ui.close_menu();
+                                }
+                                if ui_kit::menu_item(ui, icons::UNGROUP, "Detach Symbol", None)
+                                    .clicked()
+                                {
+                                    self.detach_selected_symbol();
+                                    ui.close_menu();
+                                }
+                            }
+                            if symbol_items.is_empty() {
+                                ui.label(ui_kit::text_caption("No symbols yet"));
+                            } else {
+                                ui.separator();
+                                for (id, name) in &symbol_items {
+                                    if ui_kit::menu_item(ui, icons::GROUP, name, None).clicked() {
+                                        self.insert_symbol_instance(*id);
+                                        ui.close_menu();
+                                    }
+                                }
+                            }
+                        },
+                    );
                     if self.selected_chart_group().is_some()
                         && ui_kit::menu_item(ui, icons::TABLE, "Edit Selected Chart...", None)
                             .clicked()
@@ -11039,7 +11098,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.70.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.71.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11365,7 +11424,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.70.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.71.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11503,6 +11562,7 @@ impl OxidePublisherApp {
                                         ui.label("• PDF Bookmarks (v1.68.0): single-page raster and vector PDF exports emit a PDF Outlines tree from Heading 1..6 text frames. Bookmarks target exported page objects and indent by heading level. N-up/booklet exports and nested outline hierarchy are not included yet; internal anchors/hyperlinks are still pending.");
                                         ui.label("• Nested PDF Bookmarks (v1.69.0): single-page PDF bookmarks now form a parent/child outline from Heading 1..6 levels, with First/Last/Count and Prev/Next links. N-up/booklet bookmarks remain pending, as do internal anchors and hyperlinks.");
                                         ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
+                                        ui.label("• Linked Symbols (v1.71.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, or detach. Symbols are templates rendered as ordinary native elements; copy/paste of an instance does not carry its symbol association, and chart/connector semantics inside templates are not preserved.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");

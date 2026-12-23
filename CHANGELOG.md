@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.71.0] — Linked symbols (2026-12-23)
+
+- Added **Insert → Symbols → Create Symbol from Selection, Insert Instance, Update Symbol from
+  Selection, and Detach Symbol**.
+- A symbol stores a relative template of a group/selection. Inserting creates fresh grouped
+  elements; updating captures the selected instance's current layout and rescales other
+  instances to their existing bounding boxes.
+- Symbol definitions and group associations are serialized (`symbols`, `symbol_groups`) and
+  included in the content fingerprint. Symbol templates are rendered as ordinary native objects.
+- Added symbol capture/scaling tests. 787 tests pass; fmt/clippy clean.
+
 ## [1.70.0] — Photo grain and blur adjustments (2026-12-23)
 
 - Added non-destructive **Blur** and **Grain** sliders to Image Adjustments (0..100%).
