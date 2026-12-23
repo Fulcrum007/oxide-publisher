@@ -223,56 +223,7 @@ impl GalleryPreset {
                 let ElementPayload::TextFrame { style, .. } = &mut elem.payload else {
                     return false;
                 };
-                match self {
-                    Self::TextInk => {
-                        style.color = [24, 32, 48, 255];
-                        style.bold = false;
-                        style.italic = false;
-                        style.outline_width = 0.0_f32;
-                        style.shadow.enabled = false;
-                    }
-                    Self::TextDisplay => {
-                        style.color = [22, 28, 42, 255];
-                        style.bold = true;
-                        style.outline_width = 0.0_f32;
-                        style.shadow = soft_shadow([0, 0, 0, 55], 1.5_f32, 2.5_f32, 4.0_f32);
-                    }
-                    Self::TextEditorialBlue => {
-                        style.color = [30, 82, 160, 255];
-                        style.bold = true;
-                        style.outline_width = 0.0_f32;
-                        style.shadow.enabled = false;
-                    }
-                    Self::TextGoldLeaf => {
-                        style.color = [140, 98, 22, 255];
-                        style.bold = true;
-                        style.outline_width = 0.8_f32;
-                        style.outline_color = [255, 244, 205, 255];
-                        style.shadow = soft_shadow([0, 0, 0, 50], 1.5_f32, 2.0_f32, 3.0_f32);
-                    }
-                    Self::TextNeon => {
-                        style.color = [238, 92, 212, 255];
-                        style.bold = true;
-                        style.outline_width = 1.5_f32;
-                        style.outline_color = [255, 255, 255, 255];
-                        style.shadow = soft_shadow([255, 60, 220, 90], 0.0_f32, 0.0_f32, 8.0_f32);
-                    }
-                    Self::TextChalk => {
-                        style.color = [248, 248, 242, 255];
-                        style.bold = false;
-                        style.outline_width = 0.5_f32;
-                        style.outline_color = [30, 30, 30, 255];
-                        style.shadow.enabled = false;
-                    }
-                    Self::TextSoftShadow => {
-                        style.color = [30, 36, 48, 255];
-                        style.bold = false;
-                        style.outline_width = 0.0_f32;
-                        style.shadow = soft_shadow([0, 0, 0, 70], 2.0_f32, 3.0_f32, 5.0_f32);
-                    }
-                    _ => return false,
-                }
-                true
+                apply_text_preset(self, style)
             }
             GalleryCategory::Images => {
                 let ElementPayload::PictureFrame { adjustments, .. } = &mut elem.payload else {
@@ -348,6 +299,61 @@ impl GalleryPreset {
         };
         Some((fill, stroke, shadow))
     }
+}
+
+/// Apply one of the gallery's text looks to an existing text style. Returns false for non-text
+/// presets.
+pub fn apply_text_preset(preset: GalleryPreset, style: &mut crate::model::TextStyle) -> bool {
+    match preset {
+        GalleryPreset::TextInk => {
+            style.color = [24, 32, 48, 255];
+            style.bold = false;
+            style.italic = false;
+            style.outline_width = 0.0_f32;
+            style.shadow.enabled = false;
+        }
+        GalleryPreset::TextDisplay => {
+            style.color = [22, 28, 42, 255];
+            style.bold = true;
+            style.outline_width = 0.0_f32;
+            style.shadow = soft_shadow([0, 0, 0, 55], 1.5_f32, 2.5_f32, 4.0_f32);
+        }
+        GalleryPreset::TextEditorialBlue => {
+            style.color = [30, 82, 160, 255];
+            style.bold = true;
+            style.outline_width = 0.0_f32;
+            style.shadow.enabled = false;
+        }
+        GalleryPreset::TextGoldLeaf => {
+            style.color = [140, 98, 22, 255];
+            style.bold = true;
+            style.outline_width = 0.8_f32;
+            style.outline_color = [255, 244, 205, 255];
+            style.shadow = soft_shadow([0, 0, 0, 50], 1.5_f32, 2.0_f32, 3.0_f32);
+        }
+        GalleryPreset::TextNeon => {
+            style.color = [238, 92, 212, 255];
+            style.bold = true;
+            style.outline_width = 1.5_f32;
+            style.outline_color = [255, 255, 255, 255];
+            style.shadow = soft_shadow([255, 60, 220, 90], 0.0_f32, 0.0_f32, 8.0_f32);
+        }
+        GalleryPreset::TextChalk => {
+            style.color = [248, 248, 242, 255];
+            style.bold = false;
+            style.outline_width = 0.5_f32;
+            style.outline_color = [30, 30, 30, 255];
+            style.shadow.enabled = false;
+        }
+        GalleryPreset::TextSoftShadow => {
+            style.color = [30, 36, 48, 255];
+            style.bold = false;
+            style.outline_width = 0.0_f32;
+            style.shadow = soft_shadow([0, 0, 0, 70], 2.0_f32, 3.0_f32, 5.0_f32);
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn stroke(color: [u8; 4], width: f32) -> StrokeStyle {

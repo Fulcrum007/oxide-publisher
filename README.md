@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.62.0**
+# **Oxide Studio Publisher 1.63.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -137,7 +137,8 @@ SignPath Foundation signing is being applied for; until it is configured, releas
   * **Insert → Curved Text (Arc)** creates a logo/badge text object. Select any text frame and enable **Arc / circular text** in **Inspector → Curved Text** to convert it.
   * Set **Start**, **Sweep**, **Baseline offset**, **Tracking**, **Align**, and **Fit text to path**. The path center is the frame center and its radius is half of the smaller frame dimension; negative sweep reverses reading direction for bottom arcs.
   * Glyphs are rotated to the path tangent and rendered on the canvas, Windows print, Print Preview, raster PDF, and the vector PDF path. The frame's base font (family/size/bold/italic), fill, outline, drop shadow, and `{#page}`/`{#serial}`/CSV token expansion apply. Inline character-style runs are not used by the curved layout.
-  * Curved text is a single line. Clicking inside starts the normal inline editor, but while editing the canvas temporarily shows a **flat editing preview**; finishing returns to the curved layout. Underline/strikethrough are not applied to curved glyphs, and ascenders may extend outside the frame box. Fit-to-path shrinks the font when needed.
+* Curved text is a single line. Clicking inside starts the normal inline editor, but while editing the canvas temporarily shows a **flat editing preview**; finishing returns to the curved layout. Underline/strikethrough are not applied to curved glyphs, and ascenders may extend outside the frame box. Fit-to-path shrinks the font when needed.
+* **Text Effects (v1.63.0):** The text inspector includes a **Text Effects** section with one-click Ink, Display, Editorial Blue, Gold Leaf, Neon, Chalk, and Soft Shadow looks. They set color, bold, outline, and shadow; the existing Text Outline and Text Drop Shadow controls stay available for fine tuning.
 * **First-Line & Hanging Indentation (v1.10):**  
   * Set signed point values in **Inspector → Text & Typography → First-line indent**. Positive values indent each paragraph's first line; negative values create a hanging indent (clamped to the frame/column edge in column 0). Continuation lines align to the normal left edge. Non-zero indents route through the rich layout engine; zero keeps the legacy path.  
   * While inline editing, Tab inserts a literal tab character (\\t) at the caret (tables keep Tab-to-next-cell; Ctrl+Tab switches document tabs).  

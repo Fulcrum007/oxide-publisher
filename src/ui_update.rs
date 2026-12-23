@@ -4736,6 +4736,28 @@ impl OxidePublisherApp {
                                                         clear_editing_text_id = true;
                                                         ui.ctx().request_repaint();
                                                     }
+                                                    let _ = ui_kit::section(ui, &pal, icons::FADERS, "Text Effects", true, |ui| {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            for preset in crate::style_gallery::GalleryPreset::ALL
+                                                                .iter()
+                                                                .copied()
+                                                                .filter(|preset| {
+                                                                    preset.category()
+                                                                        == crate::style_gallery::GalleryCategory::Text
+                                                                })
+                                                            {
+                                                                if ui.button(preset.name()).clicked() {
+                                                                    crate::style_gallery::apply_text_preset(
+                                                                        preset, style,
+                                                                    );
+                                                                    ui.ctx().request_repaint();
+                                                                }
+                                                            }
+                                                        });
+                                                        ui.label(ui_kit::text_caption(
+                                                            "One-click text looks. Outline width/color and Text Drop Shadow below remain editable.",
+                                                        ));
+                                                    });
                                                     ui.separator();
                                                     ui.horizontal(|ui| {
                                                         ui.label(ui_kit::text_label("Outline:"));
@@ -10964,7 +10986,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.62.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.63.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11005,6 +11027,7 @@ impl OxidePublisherApp {
                         ui.label("Pictures support non-destructive tone/color adjustments and presets from the Adjust menu and Image inspector.");
                         ui.label("Select two objects to attach a live routed Smart Connector; detach it from the top bar or context menu to move it freely.");
                         ui.label("Insert → Chart creates native grouped bar, stacked bar, and line charts with an editable data grid.");
+                        ui.label("Text Effects provides one-click typography looks in the text inspector, with editable outline and shadow controls.");
                         ui.label("View → Style Gallery applies curated shape, text, and image looks to the selected objects.");
                         ui.label("Curved arc and circle text supports inline editing and the Text inspector.");
                         ui.label("The Print Setup window is height-bounded and can be moved across the full app screen, both vertically and horizontally.");
@@ -11287,7 +11310,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.62.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.63.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11417,6 +11440,7 @@ impl OxidePublisherApp {
                                         ui.label("• Smart Connectors (v1.60.0): select exactly two unlocked objects and click the top-bar link icon or right-click → Connect with Smart Connector. The connector attaches to facing sides, re-routes orthogonally as targets move, resize, or rotate, and is selected with a Smart Connector - attached badge. Use Detach Smart Connector to keep the current route and move it freely. Copy/duplicate/page operations remap attachment IDs or detach orphaned connectors. Square bends only; arrowhead styles and hover glue-point picking are not included yet.");
                                         ui.label("• Style Gallery (v1.61.0): open View → Style Gallery... and choose the Shapes, Text, or Images tab. Cards are searchable and apply to every matching unlocked selected object in one undo step. Shape looks set fill/stroke/shadow, text looks set color/outline/shadow (not font family/size), and image looks apply non-destructive adjustments. The window stays open for comparing looks; built-in presets only for now.");
                                         ui.label("• Charts (v1.62.0): use Insert → Chart... for Bar, Stacked Bar, or Line charts. Enter a title and edit categories, series names, and numeric values in the data grid. Charts are grouped native shapes/text and therefore print and export as vectors. Select a chart and use Edit Chart... to rebuild it at its current group bounds. Pie charts are not included; chart definitions are not copied with duplicated chart groups.");
+                                        ui.label("• Text Effects (v1.63.0): the text inspector includes Ink, Display, Editorial Blue, Gold Leaf, Neon, Chalk, and Soft Shadow presets. They set color, bold, outline, and shadow; Text Outline and Text Drop Shadow remain editable for fine tuning. Curved text uses the same style fields.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");

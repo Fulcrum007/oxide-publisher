@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.63.0] — Text Effects inspector (2026-12-23)
+
+- Added a **Text Effects** section to the text inspector with one-click Ink, Display, Editorial
+  Blue, Gold Leaf, Neon, Chalk, and Soft Shadow looks.
+- Text looks remain editable through the existing Text Outline and Text Drop Shadow controls;
+  curved text and ordinary text share the same style fields.
+- 775 tests pass; fmt/clippy clean.
+
 ## [1.62.0] — Native grouped charts (2026-12-23)
 
 - Added **Insert → Chart...** for bar, stacked bar, and line charts, with a title and a
