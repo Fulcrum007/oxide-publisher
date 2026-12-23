@@ -7057,6 +7057,7 @@ impl OxidePublisherApp {
         let mut swap_requested = false;
         let mut connect_requested = false;
         let mut detach_connector_requested = false;
+        let mut edit_chart_requested = false;
         if self.active_tool == ToolKind::Pointer {
             if response.secondary_clicked() && !in_ruler_zone && !facing_hover {
                 if let Some(pos) = response.hover_pos() {
@@ -7078,6 +7079,7 @@ impl OxidePublisherApp {
                 let clip_image_available = self.clip_image_to_shape_candidate().is_some();
                 let connect_available = self.can_create_smart_connector();
                 let detach_connector_available = self.selected_has_smart_connector();
+                let edit_chart_available = self.selected_chart_group().is_some();
                 response.context_menu(|ui| {
                     ui.set_min_width(200.0_f32);
                     if let Some(id) = self.selected_id {
@@ -7144,6 +7146,14 @@ impl OxidePublisherApp {
                                 .clicked()
                         {
                             detach_connector_requested = true;
+                            ui.close_menu();
+                        }
+                        if edit_chart_available
+                            && ui_kit::menu_item(ui, icons::TABLE, "Edit Chart...", None)
+                                .on_hover_text("Edit the chart data for this grouped chart")
+                                .clicked()
+                        {
+                            edit_chart_requested = true;
                             ui.close_menu();
                         }
                         if ui_kit::menu_item(ui, icons::TRASH, "Delete", Some("Del")).clicked() {
@@ -7597,6 +7607,9 @@ impl OxidePublisherApp {
             }
             if detach_connector_requested {
                 self.detach_selected_smart_connector();
+            }
+            if edit_chart_requested {
+                self.open_edit_chart_dialog();
             }
         } // End if self.active_tool == ToolKind::Pointer
 

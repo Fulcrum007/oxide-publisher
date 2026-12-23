@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.62.0] — Native grouped charts (2026-12-23)
+
+- Added **Insert → Chart...** for bar, stacked bar, and line charts, with a title and a
+  multi-series data grid (categories, series names, negative-capable numeric values).
+- Charts are built from grouped native shapes and text frames, so they move, scale, group,
+  print, and export through the existing vector PDF pipeline without a second renderer.
+- Click a chart and use **Edit Chart...** from the context menu or **Insert → Edit Selected
+  Chart...** to rebuild it in place at its current group bounds.
+- Chart definitions are serialized in `chart_groups` and included in the content fingerprint.
+  775 tests pass; fmt/clippy clean.
+
 ## [1.61.0] — Style Gallery (2026-12-23)
 
 - Added **View → Style Gallery...** with searchable shape, text, and image presets.

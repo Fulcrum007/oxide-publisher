@@ -726,6 +726,10 @@ impl OxidePublisherApp {
         if self.show_style_gallery {
             render_style_gallery_dialog(self, ctx, pal);
         }
+        // 6c) Native chart editor (v1.62).
+        if self.show_chart_dialog {
+            render_chart_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2277,6 +2281,162 @@ fn render_style_gallery_dialog(
     app.style_gallery_search = search;
     if let Some(preset) = chosen {
         app.apply_gallery_preset_to_selected(preset);
+    }
+}
+
+/// Native grouped chart editor. Charts are built from ordinary grouped shapes/text so they print
+/// and export through the existing vector pipeline; the data buffer is normalized before use.
+fn render_chart_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    use crate::model::{ChartKind, ChartSeries};
+
+    let editing = app.chart_dialog_editing_group.is_some();
+    let mut spec = app.chart_dialog_spec.clone();
+    charts::normalize_chart_spec(&mut spec);
+    let mut open = app.show_chart_dialog;
+    let mut apply = false;
+    let mut cancel = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_chart_dialog",
+        icons::TABLE,
+        if editing {
+            "Edit Chart"
+        } else {
+            "Insert Chart"
+        },
+        760.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Charts are grouped native shapes and text. They print and export as vectors and can be moved, scaled, or styled like any other group.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Type:");
+                egui::ComboBox::from_id_source("chart_kind_combo")
+                    .selected_text(spec.kind.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut spec.kind, ChartKind::Bar, "Bar");
+                        ui.selectable_value(&mut spec.kind, ChartKind::StackedBar, "Stacked Bar");
+                        ui.selectable_value(&mut spec.kind, ChartKind::Line, "Line");
+                    });
+                ui.label("Title:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut spec.title)
+                        .hint_text("Chart title")
+                        .desired_width(250.0_f32),
+                );
+            });
+            ui.add_space(SPACE_1);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Add Series").clicked() {
+                    let name = format!("Series {}", spec.series.len() + 1);
+                    spec.series.push(ChartSeries {
+                        name,
+                        values: vec![0.0_f32; spec.categories.len()],
+                    });
+                }
+                if ui.button("Remove Series").clicked() && spec.series.len() > 1 {
+                    spec.series.pop();
+                }
+                if ui.button("Add Category").clicked() {
+                    spec.categories
+                        .push(format!("Category {}", spec.categories.len() + 1));
+                    for series in &mut spec.series {
+                        series.values.push(0.0_f32);
+                    }
+                }
+                if ui.button("Remove Category").clicked() && spec.categories.len() > 1 {
+                    spec.categories.pop();
+                    for series in &mut spec.series {
+                        series.values.pop();
+                    }
+                }
+                ui.label(ui_kit::text_caption(format!(
+                    "{} categories - {} series",
+                    spec.categories.len(),
+                    spec.series.len()
+                )));
+            });
+            ui.separator();
+            egui::ScrollArea::both()
+                .max_height(300.0_f32)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("chart_editor_grid")
+                        .striped(true)
+                        .min_col_width(86.0_f32)
+                        .show(ui, |ui| {
+                            ui.label(ui_kit::text_accent(&pal, "Category"));
+                            for (index, series) in spec.series.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(ui_kit::text_caption(format!("S{}", index + 1)));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut series.name)
+                                            .hint_text("Series name")
+                                            .desired_width(95.0_f32),
+                                    );
+                                });
+                            }
+                            ui.end_row();
+                            for row in 0..spec.categories.len() {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut spec.categories[row])
+                                        .desired_width(120.0_f32),
+                                );
+                                for series in &mut spec.series {
+                                    let value = series
+                                        .values
+                                        .get_mut(row)
+                                        .expect("chart values are normalized");
+                                    ui.add(
+                                        egui::DragValue::new(value)
+                                            .speed(0.5_f32)
+                                            .clamp_range(-1.0e12_f32..=1.0e12_f32),
+                                    );
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.add_space(SPACE_1);
+            ui.label(ui_kit::text_caption(
+                "Values may be negative. Pie charts are not included in this release.",
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::primary_button(
+                    ui,
+                    &pal,
+                    Some(icons::TABLE),
+                    if editing {
+                        "Update Chart"
+                    } else {
+                        "Insert Chart"
+                    },
+                )
+                .clicked()
+                {
+                    apply = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_chart_dialog = open;
+    if apply {
+        app.chart_dialog_spec = spec;
+        app.apply_chart_dialog();
+    } else if cancel || !open {
+        app.show_chart_dialog = false;
+    } else {
+        app.chart_dialog_spec = spec;
     }
 }
 

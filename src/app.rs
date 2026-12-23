@@ -485,6 +485,20 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
     for style in &doc.character_styles {
         hash_document_character_style_content(&mut h, style);
     }
+    doc.chart_groups.len().hash(&mut h);
+    for (group_id, chart) in &doc.chart_groups {
+        group_id.hash(&mut h);
+        std::mem::discriminant(&chart.kind).hash(&mut h);
+        chart.title.hash(&mut h);
+        chart.categories.hash(&mut h);
+        chart.series.len().hash(&mut h);
+        for series in &chart.series {
+            series.name.hash(&mut h);
+            for value in &series.values {
+                value.to_bits().hash(&mut h);
+            }
+        }
+    }
     let ps_json = serde_json::to_string(print_setup).unwrap_or_default();
     ps_json.hash(&mut h);
     h.finish()
@@ -1493,6 +1507,9 @@ pub struct OxidePublisherApp {
     pub show_style_gallery: bool,
     pub style_gallery_category: style_gallery::GalleryCategory,
     pub style_gallery_search: String,
+    pub show_chart_dialog: bool,
+    pub chart_dialog_editing_group: Option<u64>,
+    pub chart_dialog_spec: ChartSpec,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2448,6 +2465,9 @@ impl OxidePublisherApp {
             show_style_gallery: false,
             style_gallery_category: style_gallery::GalleryCategory::Shapes,
             style_gallery_search: String::new(),
+            show_chart_dialog: false,
+            chart_dialog_editing_group: None,
+            chart_dialog_spec: charts::default_chart_spec(),
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -13082,6 +13102,165 @@ impl OxidePublisherApp {
             ));
         }
         count
+    }
+
+    /// Find the chart group represented by the current selection, if any.
+    pub fn selected_chart_group(&self) -> Option<u64> {
+        let mut ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids.into_iter().find_map(|id| {
+            self.doc
+                .element_groups
+                .get(&id)
+                .copied()
+                .filter(|gid| self.doc.chart_groups.contains_key(gid))
+        })
+    }
+
+    fn chart_group_bounds(&self, group_id: u64) -> Option<egui::Rect> {
+        let page = self.current_page_map()?;
+        let mut bounds: Option<egui::Rect> = None;
+        for (id, elem) in page {
+            if self.doc.element_groups.get(id).copied() == Some(group_id) {
+                let rect = elem.rect();
+                bounds = Some(match bounds {
+                    Some(existing) => existing.union(rect),
+                    None => rect,
+                });
+            }
+        }
+        bounds
+    }
+
+    pub fn open_new_chart_dialog(&mut self) {
+        self.chart_dialog_editing_group = None;
+        self.chart_dialog_spec = charts::default_chart_spec();
+        self.show_chart_dialog = true;
+    }
+
+    pub fn open_edit_chart_dialog(&mut self) -> bool {
+        let Some(group_id) = self.selected_chart_group() else {
+            self.notify("Select a chart to edit it");
+            return false;
+        };
+        let Some(spec) = self.doc.chart_groups.get(&group_id).cloned() else {
+            self.notify("Selected group is not a chart");
+            return false;
+        };
+        self.chart_dialog_editing_group = Some(group_id);
+        self.chart_dialog_spec = spec;
+        self.show_chart_dialog = true;
+        true
+    }
+
+    /// Insert a new chart group or rebuild the chart group being edited.
+    pub fn apply_chart_dialog(&mut self) -> bool {
+        let mut spec = self.chart_dialog_spec.clone();
+        charts::normalize_chart_spec(&mut spec);
+        let editing_group = self.chart_dialog_editing_group;
+        let (origin, width, height, group_id) = if let Some(group_id) = editing_group {
+            let Some(bounds) = self.chart_group_bounds(group_id) else {
+                self.notify("The selected chart has no visible group members");
+                return false;
+            };
+            (
+                bounds.min,
+                bounds.width().max(240.0_f32),
+                bounds.height().max(180.0_f32),
+                group_id,
+            )
+        } else {
+            let mut group_id = self.next_group_id();
+            while self.doc.chart_groups.contains_key(&group_id) {
+                group_id = group_id.saturating_add(1).max(1);
+            }
+            let page_dim = self.doc.format.dimensions_pt();
+            let width = 420.0_f32.min((page_dim.x - 40.0_f32).max(240.0_f32));
+            let height = 280.0_f32.min((page_dim.y - 40.0_f32).max(180.0_f32));
+            (
+                egui::pos2(
+                    (page_dim.x - width) * 0.5_f32,
+                    (page_dim.y - height) * 0.5_f32,
+                ),
+                width,
+                height,
+                group_id,
+            )
+        };
+
+        let old_group_ids: Vec<ElementId> = if editing_group.is_some() {
+            self.current_page_map()
+                .map(|page| {
+                    page.iter()
+                        .filter(|(id, _)| {
+                            self.doc.element_groups.get(id).copied() == Some(group_id)
+                        })
+                        .map(|(id, _)| *id)
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        self.snapshot_for_undo();
+        let first_id = self.allocate_next_id();
+        let (elements, next_id) = charts::build_chart_elements(
+            &spec,
+            origin,
+            width,
+            height,
+            first_id,
+            group_id,
+            self.doc.active_layer_id,
+        );
+        self.doc.next_element_id = next_id.max(self.doc.next_element_id);
+        let new_ids: Vec<ElementId> = elements.iter().map(|elem| elem.id).collect();
+        for id in &old_group_ids {
+            self.doc.element_groups.remove(id);
+        }
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            for id in old_group_ids {
+                page.elements.remove(&id);
+            }
+            for elem in elements {
+                page.elements.insert(elem.id, elem);
+            }
+        }
+        for id in new_ids {
+            self.doc.element_groups.insert(id, group_id);
+        }
+        self.doc.chart_groups.insert(group_id, spec);
+        self.show_chart_dialog = false;
+        self.chart_dialog_editing_group = None;
+        if let Some(first_id) = self
+            .doc
+            .element_groups
+            .iter()
+            .find(|(_, gid)| **gid == group_id)
+            .map(|(id, _)| *id)
+        {
+            self.select_single(Some(first_id));
+        }
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(if editing_group.is_some() {
+            "Updated Chart"
+        } else {
+            "Inserted Chart"
+        });
+        true
     }
 
     pub fn rotate_selected_90(&mut self, clockwise: bool) {

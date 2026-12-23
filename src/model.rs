@@ -1594,6 +1594,40 @@ pub fn image_cache_key(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ChartKind {
+    #[default]
+    Bar,
+    StackedBar,
+    Line,
+}
+
+impl ChartKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bar => "Bar",
+            Self::StackedBar => "Stacked Bar",
+            Self::Line => "Line",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ChartSeries {
+    pub name: String,
+    pub values: Vec<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ChartSpec {
+    pub kind: ChartKind,
+    pub title: String,
+    pub categories: Vec<String>,
+    pub series: Vec<ChartSeries>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SmartConnectorPort {
     #[default]
     Auto,
@@ -3310,6 +3344,9 @@ pub struct PublisherDocument {
     /// Named character styles (v1.6) referenced by `TextFrame.runs`. Legacy files load with none.
     #[serde(default)]
     pub character_styles: Vec<DocumentCharacterStyle>,
+    /// Native grouped charts keyed by their element-group ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chart_groups: BTreeMap<u64, ChartSpec>,
 }
 
 impl Default for PublisherDocument {
@@ -3381,6 +3418,7 @@ impl PublisherDocument {
             author: None,
             text_styles: Vec::new(),
             character_styles: Vec::new(),
+            chart_groups: BTreeMap::new(),
         }
     }
 }
@@ -8268,6 +8306,7 @@ impl PublisherDocument {
             author: Some("Dan Borja".to_string()),
             text_styles: Vec::new(),
             character_styles: Vec::new(),
+            chart_groups: BTreeMap::new(),
         }
     }
 
@@ -8547,6 +8586,7 @@ impl PublisherDocument {
             author: Some("Dan Borja".to_string()),
             text_styles: Vec::new(),
             character_styles: Vec::new(),
+            chart_groups: BTreeMap::new(),
         }
     }
 
@@ -8721,6 +8761,7 @@ impl PublisherDocument {
             author: Some("Dan Borja".to_string()),
             text_styles: Vec::new(),
             character_styles: Vec::new(),
+            chart_groups: BTreeMap::new(),
         }
     }
 
@@ -9176,6 +9217,7 @@ impl PublisherDocument {
             author: Some("Dan Borja".to_string()),
             text_styles: Vec::new(),
             character_styles: Vec::new(),
+            chart_groups: BTreeMap::new(),
         }
     }
 }
