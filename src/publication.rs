@@ -11,6 +11,12 @@ pub struct HeadingEntry {
     pub page_label: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexEntry {
+    pub term: String,
+    pub pages: String,
+}
+
 fn heading_level(style_name: &str) -> Option<usize> {
     let lower = style_name.trim().to_lowercase();
     if !lower.starts_with("heading") {
@@ -87,6 +93,91 @@ pub fn heading_entries(doc: &PublisherDocument) -> Vec<HeadingEntry> {
     entries
 }
 
+fn contains_word_case_insensitive(haystack: &str, term: &str) -> bool {
+    let haystack = haystack.to_lowercase();
+    let term = term.to_lowercase();
+    if term.is_empty() {
+        return false;
+    }
+    haystack.match_indices(&term).any(|(index, _)| {
+        let before = haystack[..index].chars().next_back();
+        let after = haystack[index + term.len()..].chars().next();
+        !before.map(|ch| ch.is_alphanumeric()).unwrap_or(false)
+            && !after.map(|ch| ch.is_alphanumeric()).unwrap_or(false)
+    })
+}
+
+/// Parse comma/semicolon/newline-separated index terms, deduplicating case-insensitively.
+pub fn parse_index_terms(input: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut terms = Vec::new();
+    for raw in input.split(|ch: char| ch == ',' || ch == ';' || ch.is_ascii_whitespace()) {
+        let term = raw.trim();
+        if term.is_empty() {
+            continue;
+        }
+        let key = term.to_lowercase();
+        if seen.insert(key) {
+            terms.push(term.to_string());
+            if terms.len() >= 1000 {
+                break;
+            }
+        }
+    }
+    terms
+}
+
+fn element_search_text(
+    doc: &PublisherDocument,
+    elem: &crate::model::LayoutElement,
+    page_index: usize,
+) -> String {
+    match &elem.payload {
+        ElementPayload::TextFrame { text, .. } => doc.format_text_for_page(text, page_index),
+        ElementPayload::Table { cells, .. } => cells
+            .iter()
+            .flat_map(|row| row.iter())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Find pages containing each index term (case-insensitive, whole-word matching) across text
+/// frames and table cells. Page labels use the document's page-numbering formats.
+pub fn index_entries(doc: &PublisherDocument, terms: &[String]) -> Vec<IndexEntry> {
+    let mut entries = Vec::new();
+    for term in terms {
+        let term = term.trim();
+        if term.is_empty() {
+            continue;
+        }
+        let mut pages = std::collections::BTreeSet::new();
+        for (page_index, page) in doc.pages.iter().enumerate() {
+            for elem in page.elements.values() {
+                if contains_word_case_insensitive(&element_search_text(doc, elem, page_index), term)
+                {
+                    pages.insert(page_index);
+                    break;
+                }
+            }
+        }
+        if !pages.is_empty() {
+            entries.push(IndexEntry {
+                term: term.to_string(),
+                pages: pages
+                    .into_iter()
+                    .map(|index| doc.resolve_page_number(index))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            });
+        }
+    }
+    entries.sort_by_key(|entry| entry.term.to_lowercase());
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +251,46 @@ mod tests {
         assert_eq!(entries[1].title, "Later");
         assert_eq!(entries[0].level, 2);
         assert_eq!(entries[0].page_label, doc.resolve_page_number(0));
+    }
+
+    #[test]
+    fn index_entries_match_whole_words_on_resolved_pages() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages
+            .push(crate::model::DocumentPage::new(2, "Page 2".to_string()));
+        let mut first = heading_frame(1, 0, 50.0_f32, "The artist is here");
+        first.payload = ElementPayload::TextFrame {
+            text: "The artist is here".to_string(),
+            style: TextStyle::default(),
+            columns: 1,
+            column_gutter_pt: 0.0_f32,
+            padding_pt: [0.0_f32; 4],
+            vertical_align: Default::default(),
+            is_overset: false,
+            paragraph_style_id: None,
+            runs: Vec::new(),
+            hyphenate: false,
+            flow_prev: None,
+            flow_next: None,
+            artistic: false,
+            auto_size: TextAutoSize::Fixed,
+            first_line_indent_pt: 0.0_f32,
+            text_path: None,
+        };
+        doc.pages[0].elements.insert(1, first);
+        let second = heading_frame(2, 0, 50.0_f32, "Art in the second page");
+        doc.pages[1].elements.insert(2, second);
+        let entries = index_entries(&doc, &["art".to_string(), "artist".to_string()]);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].term, "art");
+        assert_eq!(entries[0].pages, doc.resolve_page_number(1));
+        assert_eq!(entries[1].term, "artist");
+        assert_eq!(entries[1].pages, doc.resolve_page_number(0));
+    }
+
+    #[test]
+    fn index_terms_are_deduplicated_case_insensitively() {
+        let terms = parse_index_terms("Alpha, beta; alpha\nGamma");
+        assert_eq!(terms, vec!["Alpha", "beta", "Gamma"]);
     }
 }

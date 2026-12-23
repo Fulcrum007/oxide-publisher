@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.67.0] — Generated Index (2026-12-23)
+
+- Added **Insert → Index...** with a term list dialog. Oxide searches text frames and table cells
+  for whole-word, case-insensitive matches and inserts an editable two-column Term/Pages table
+  with resolved page labels.
+- Repeated occurrences on one page are listed once; unmatched terms are omitted. Matching pages
+  follow document order, while terms are sorted alphabetically. The table truncates to fit the
+  current page.
+- Added a reusable index parser/search in the `publication` module. 782 tests pass; fmt/clippy
+  clean.
+- This is a generated index, not a marked-index system: there are still no index markers,
+  cross-references, footnotes/endnotes, anchors, hyperlinks, or PDF bookmarks.
+
 ## [1.66.0] — Generated Table of Contents (2026-12-23)
 
 - Added **Insert → Table of Contents**, which scans document text frames linked to Heading 1..6

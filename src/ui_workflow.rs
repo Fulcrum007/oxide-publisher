@@ -738,6 +738,10 @@ impl OxidePublisherApp {
         if self.show_export_studio {
             render_export_studio_dialog(self, ctx, pal);
         }
+        // 6f) Generated index terms dialog (v1.67).
+        if self.show_index_dialog {
+            render_index_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2802,6 +2806,63 @@ fn render_export_studio_dialog(
         app.open_print_setup_dialog();
     } else if close_clicked || !open {
         app.show_export_studio = false;
+    }
+}
+
+/// Simple generated index: the user supplies terms, and Oxide searches body text and table cells
+/// for whole-word matches, then inserts an editable term/page table at the page top margin.
+fn render_index_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let mut open = app.show_index_dialog;
+    let mut terms = app.index_terms_buffer.clone();
+    let mut build = false;
+    let mut cancel = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_index_dialog",
+        icons::TABLE,
+        "Build Index",
+        620.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Enter index terms separated by commas, semicolons, or new lines. Matching is case-insensitive and whole-word across text frames and table cells.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            ui.add(
+                egui::TextEdit::multiline(&mut terms)
+                    .desired_rows(10)
+                    .desired_width(560.0_f32)
+                    .hint_text("Term, Another term\nThird term"),
+            );
+            ui.add_space(SPACE_1);
+            ui.label(ui_kit::text_caption(
+                "The generated index is an editable table inserted at the current page's top margin. Remove unmatched terms or regenerate after text changes.",
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::primary_button(ui, &pal, Some(icons::TABLE), "Build Index").clicked() {
+                    build = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_index_dialog = open;
+    if build {
+        app.index_terms_buffer = terms.clone();
+        if app.insert_index_from_terms(&terms) {
+            app.show_index_dialog = false;
+        }
+    } else if cancel || !open {
+        app.show_index_dialog = false;
+    } else {
+        app.index_terms_buffer = terms;
     }
 }
 
