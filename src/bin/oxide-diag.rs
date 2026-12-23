@@ -332,6 +332,7 @@ fn build_options(
         metadata_author: author.map(str::to_string),
         metadata_creator: Some("Oxide Studio Publisher / oxide-diag".to_string()),
         grayscale: false,
+        srgb_output_intent: false,
     }
 }
 

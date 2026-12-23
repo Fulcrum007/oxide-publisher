@@ -1540,6 +1540,7 @@ pub struct OxidePublisherApp {
     pub path_node_buffer: VectorPath,
     pub show_export_studio: bool,
     pub export_studio_grayscale: bool,
+    pub export_studio_srgb_intent: bool,
     pub show_index_dialog: bool,
     pub index_terms_buffer: String,
     pub snippet_name_buffer: String,
@@ -2505,6 +2506,7 @@ impl OxidePublisherApp {
             path_node_buffer: VectorPath::default(),
             show_export_studio: false,
             export_studio_grayscale: false,
+            export_studio_srgb_intent: false,
             show_index_dialog: false,
             index_terms_buffer: String::new(),
             snippet_name_buffer: String::new(),
@@ -9234,6 +9236,7 @@ impl OxidePublisherApp {
             metadata_author: author,
             metadata_creator: Some("Oxide Studio Publisher".to_string()),
             grayscale,
+            srgb_output_intent: self.export_studio_srgb_intent,
         }
     }
 

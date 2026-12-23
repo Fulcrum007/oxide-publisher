@@ -3864,6 +3864,8 @@ pub struct PdfExportOptions {
     /// Flatten the export and convert raster pages to grayscale. Vector output is disabled when
     /// this is requested.
     pub grayscale: bool,
+    /// Embed the system sRGB ICC profile and an sRGB PDF OutputIntent.
+    pub srgb_output_intent: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3874,6 +3876,7 @@ struct PdfMetadata {
     tagged: bool,
     language: Option<String>,
     bookmarks: Vec<PdfBookmark>,
+    output_intent_icc: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug)]
@@ -4012,6 +4015,55 @@ fn append_pdf_bookmarks(
     }
 }
 
+fn load_srgb_icc_profile() -> Option<Vec<u8>> {
+    let candidates: Vec<&str> = if cfg!(target_os = "windows") {
+        vec![
+            r"C:\Windows\System32\spool\drivers\color\sRGB Color Space Profile.icm",
+            r"C:\Windows\System32\spool\drivers\color\sRGB2014.icc",
+            r"C:\Windows\System32\spool\drivers\color\sRGB.icc",
+        ]
+    } else {
+        vec![
+            "/usr/share/color/icc/colord/sRGB.icc",
+            "/usr/share/color/icc/sRGB.icc",
+            "/usr/local/share/color/icc/sRGB.icc",
+        ]
+    };
+    candidates
+        .iter()
+        .find_map(|path| std::fs::read(path).ok())
+        .filter(|profile| !profile.is_empty())
+}
+
+fn append_pdf_output_intent(
+    out: &mut Vec<u8>,
+    obj_offsets: &mut Vec<usize>,
+    intent_id: usize,
+    profile_id: usize,
+    profile: &[u8],
+) {
+    append_pdf_object(
+        out,
+        obj_offsets,
+        intent_id,
+        &format!(
+            "<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) /DestOutputProfile {} 0 R >>",
+            profile_id
+        ),
+    );
+    obj_offsets.push(out.len());
+    out.extend_from_slice(
+        format!(
+            "{} 0 obj\n<< /N 3 /Alternate /DeviceRGB /Length {} >>\nstream\n",
+            profile_id,
+            profile.len()
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(profile);
+    out.extend_from_slice(b"\nendstream\nendobj\n");
+}
+
 impl PdfMetadata {
     fn from_options(opts: &PdfExportOptions) -> Self {
         Self {
@@ -4021,6 +4073,11 @@ impl PdfMetadata {
             tagged: opts.tagged,
             language: opts.tagged_language.clone(),
             bookmarks: Vec::new(),
+            output_intent_icc: if opts.srgb_output_intent {
+                load_srgb_icc_profile()
+            } else {
+                None
+            },
         }
     }
 
@@ -5049,19 +5106,37 @@ impl NativePdfExport {
         out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
         let mut obj_offsets = Vec::new();
         let num_pages = pages_data.len();
+        let next_free = 3 + 3 * num_pages;
+        let outline_count = if metadata.bookmarks.is_empty() {
+            0
+        } else {
+            metadata.bookmarks.len() + 1
+        };
         let bookmark_root_id = if metadata.bookmarks.is_empty() {
             None
         } else {
-            Some(3 + 3 * num_pages)
+            Some(next_free)
         };
+        let output_intent_id = metadata
+            .output_intent_icc
+            .as_ref()
+            .map(|_| next_free + outline_count);
+        let profile_id = output_intent_id.map(|id| id + 1);
 
         // 1: Catalog
         obj_offsets.push(out.len());
-        if let Some(root_id) = bookmark_root_id {
+        if bookmark_root_id.is_some() || output_intent_id.is_some() {
+            let mut extra = String::new();
+            if let Some(root_id) = bookmark_root_id {
+                extra.push_str(&format!(" /Outlines {} 0 R", root_id));
+            }
+            if let Some(intent_id) = output_intent_id {
+                extra.push_str(&format!(" /OutputIntents [{} 0 R]", intent_id));
+            }
             out.extend_from_slice(
                 format!(
-                    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines {} 0 R >>\nendobj\n",
-                    root_id
+                    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R{} >>\nendobj\n",
+                    extra
                 )
                 .as_bytes(),
             );
@@ -5125,6 +5200,13 @@ impl NativePdfExport {
 
         if let Some(root_id) = bookmark_root_id {
             append_pdf_bookmarks(&mut out, &mut obj_offsets, root_id, &metadata.bookmarks);
+        }
+        if let (Some(intent_id), Some(profile_id), Some(profile)) = (
+            output_intent_id,
+            profile_id,
+            metadata.output_intent_icc.as_deref(),
+        ) {
+            append_pdf_output_intent(&mut out, &mut obj_offsets, intent_id, profile_id, profile);
         }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
@@ -5369,32 +5451,45 @@ impl NativePdfExport {
         } else {
             None
         };
+        let next_free = structure_plan
+            .as_ref()
+            .map(TaggedStructurePlan::next_object_id)
+            .unwrap_or(next_obj_id);
+        let outline_count = if metadata.bookmarks.is_empty() {
+            0
+        } else {
+            metadata.bookmarks.len() + 1
+        };
         let bookmark_root_id = if metadata.bookmarks.is_empty() {
             None
         } else {
-            Some(
-                structure_plan
-                    .as_ref()
-                    .map(TaggedStructurePlan::next_object_id)
-                    .unwrap_or(next_obj_id),
-            )
+            Some(next_free)
         };
+        let output_intent_id = metadata
+            .output_intent_icc
+            .as_ref()
+            .map(|_| next_free + outline_count);
+        let profile_id = output_intent_id.map(|id| id + 1);
 
         // 1: Catalog
         obj_offsets.push(out.len());
         let outline_entry = bookmark_root_id
             .map(|id| format!(" /Outlines {} 0 R", id))
             .unwrap_or_default();
+        let output_intent_entry = output_intent_id
+            .map(|id| format!(" /OutputIntents [{} 0 R]", id))
+            .unwrap_or_default();
+        let extra_catalog_entries = format!("{}{}", outline_entry, output_intent_entry);
         let catalog_body = match &structure_plan {
             Some(plan) => format!(
                 "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /Lang {} /ViewerPreferences << /DisplayDocTitle true >> /StructTreeRoot {} 0 R{} >>",
                 PdfMetadata::pdf_string(metadata.effective_language()),
                 plan.struct_tree_root_id,
-                outline_entry
+                extra_catalog_entries
             ),
             None => format!(
                 "<< /Type /Catalog /Pages 2 0 R{} >>",
-                outline_entry
+                extra_catalog_entries
             ),
         };
         out.extend_from_slice(format!("1 0 obj\n{}\nendobj\n", catalog_body).as_bytes());
@@ -5485,6 +5580,13 @@ impl NativePdfExport {
 
         if let Some(root_id) = bookmark_root_id {
             append_pdf_bookmarks(&mut out, &mut obj_offsets, root_id, &metadata.bookmarks);
+        }
+        if let (Some(intent_id), Some(profile_id), Some(profile)) = (
+            output_intent_id,
+            profile_id,
+            metadata.output_intent_icc.as_deref(),
+        ) {
+            append_pdf_output_intent(&mut out, &mut obj_offsets, intent_id, profile_id, profile);
         }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
@@ -11694,5 +11796,58 @@ mod tests {
         assert!(text.contains("/Title (Child B) /Parent 2 0 R"));
         assert!(text.contains("/First 3 0 R /Last 3 0 R /Count 1"));
         assert_eq!(offsets.len(), 4);
+    }
+
+    #[test]
+    fn output_intent_embeds_rgb_profile_in_raster_pdf() {
+        let pages = vec![RasterPagePdfData {
+            width_px: 2,
+            height_px: 2,
+            jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+        }];
+        let metadata = PdfMetadata {
+            output_intent_icc: Some(vec![1, 2, 3, 4]),
+            ..Default::default()
+        };
+        let pdf = NativePdfExport::make_multi_image_pdf_with_info(
+            &pages,
+            PdfPageBoxes::full(612.0, 792.0),
+            &metadata,
+        )
+        .expect("output intent PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/OutputIntents [6 0 R]"));
+        assert!(text.contains("/Type /OutputIntent"));
+        assert!(text.contains("/N 3 /Alternate /DeviceRGB"));
+        assert!(text.contains("/DestOutputProfile 7 0 R"));
+    }
+
+    #[test]
+    fn output_intent_embeds_rgb_profile_in_vector_pdf() {
+        let doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        let page_dim = doc.format.dimensions_pt();
+        let boxes = PdfPageBoxes::full(page_dim.x, page_dim.y);
+        let metadata = PdfMetadata {
+            output_intent_icc: Some(vec![1, 2, 3, 4]),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = NativePdfExport::build_vector_pdf_stream_selected(
+            &doc,
+            false,
+            boxes,
+            &[0],
+            &metadata,
+            &cancel,
+            &mut noop,
+        )
+        .expect("vector output intent PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/OutputIntents [5 0 R]"));
+        assert!(text.contains("/Type /OutputIntent"));
+        assert!(text.contains("/DestOutputProfile 6 0 R"));
     }
 }

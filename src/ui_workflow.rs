@@ -2737,8 +2737,15 @@ fn render_export_studio_dialog(
             ui.add_space(SPACE_1);
             ui.label(
                 ui_kit::text_caption(
-                    "Current build supports sRGB/RGB and flattened grayscale profiles. True CMYK conversion and certified PDF/A or ICC profile embedding are not included in this release.",
+                    "Current build supports RGB/sRGB and flattened grayscale profiles. True CMYK conversion and certified PDF/A are not included; the optional sRGB OutputIntent declares RGB content without converting it.",
                 ),
+            );
+            ui.checkbox(
+                &mut app.export_studio_srgb_intent,
+                "Embed sRGB ICC OutputIntent (from the system color profile)",
+            )
+            .on_hover_text(
+                "Declares RGB content as sRGB in the PDF; does not convert CMYK or soft-proof other profiles.",
             );
             ui.separator();
             ui.label(ui_kit::text_muted(
@@ -2796,6 +2803,7 @@ fn render_export_studio_dialog(
         app.export_crop_marks = marks;
         app.export_studio_grayscale = grayscale;
         app.print_setup_settings.pdf_tagged = tagged;
+        app.export_studio_srgb_intent = matches!(name, "Press Ready" | "Flattened Archival");
         app.notify(format!("Export Studio profile: {}", name));
     }
     if export_clicked {

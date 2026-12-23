@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.72.0] — sRGB PDF output intent (2026-12-23)
+
+- Added an optional **Embed sRGB ICC OutputIntent** control in Export Studio. Press Ready and
+  Flattened Archival enable it; other profiles leave it off.
+- Single-page raster and vector PDF exports can now embed the system sRGB ICC profile as a PDF
+  OutputIntent (`/GTS_PDFA1`), declaring RGB content as sRGB without converting it.
+- Added raster/vector output-intent tests using a synthetic ICC payload. 789 tests pass;
+  fmt/clippy clean.
+- This is RGB/sRGB color declaration only: no CMYK conversion, no soft-proof engine, and no PDF/A
+  certification.
+
 ## [1.71.0] — Linked symbols (2026-12-23)
 
 - Added **Insert → Symbols → Create Symbol from Selection, Insert Instance, Update Symbol from

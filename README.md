@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.71.0**
+# **Oxide Studio Publisher 1.72.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -145,6 +145,7 @@ SignPath Foundation signing is being applied for; until it is configured, releas
 * **Generated Index (v1.67.0):** Use **Insert → Index...**, enter terms separated by commas/semicolons/new lines, and build an editable Term/Pages table. Matching is case-insensitive and whole-word across text frames and table cells; occurrences on the same page are listed once, and terms are alphabetized.
 * **PDF Bookmarks (v1.68.0, nested in v1.69.0):** Single-page PDF exports create a nested PDF Outlines tree from text frames linked to Heading 1..6 paragraph styles. Higher headings become parent nodes with child bookmarks; each bookmark opens the corresponding exported page. Both raster and vector single-page exports are supported, including tagged vector PDFs.
 * **Linked Symbols (v1.71.0):** Open **Insert → Symbols**. Choose **Create Symbol from Selection** to capture a group or selection as a reusable template; **Insert Instance** creates a new grouped copy; **Update Symbol from Selection** captures the selected instance's layout and rescales the other instances to their existing bounding boxes; **Detach Symbol** leaves the elements as a normal group. Symbols are stored in the project and render like ordinary native objects.
+* **sRGB PDF OutputIntent (v1.72.0):** Export Studio includes **Embed sRGB ICC OutputIntent**. Press Ready and Flattened Archival enable it automatically. Single-page raster and vector PDFs embed the system sRGB profile and an `/OutputIntents` declaration so viewers know RGB content is sRGB; no pixel conversion is applied.
 * **First-Line & Hanging Indentation (v1.10):**  
   * Set signed point values in **Inspector → Text & Typography → First-line indent**. Positive values indent each paragraph's first line; negative values create a hanging indent (clamped to the frame/column edge in column 0). Continuation lines align to the normal left edge. Non-zero indents route through the rich layout engine; zero keeps the legacy path.  
   * While inline editing, Tab inserts a literal tab character (\\t) at the caret (tables keep Tab-to-next-cell; Ctrl+Tab switches document tabs).  
@@ -368,6 +369,7 @@ The GitHub Actions workflow (.github/workflows/release.yml) builds the .zip arch
 * **Index Limits (v1.67.0):** Index terms are supplied manually; there are no inline index markers, subentries, see/see-also references, or automatic phrase/linguistic matching. Search covers text frames and table cells, not image text or master-page text. The generated index is static and must be rebuilt after content edits.
 * **PDF Bookmark Limits (v1.68.0, nested v1.69.0):** Bookmarks are generated only for single-page PDF exports, not N-up/booklet sheets. Only Heading 1..6 paragraph styles become bookmarks. Internal anchors, hyperlinks, and viewer-side bookmark editing are not included.
 * **Symbol Limits (v1.71.0):** Symbol definitions are templates, not live rendering instances. Copy/paste or page duplication of an instance does not copy its symbol association; chart groups and smart-connector attachments inside a symbol template are not preserved as linked semantics. Updating a symbol refreshes other instances but leaves the selected source group unchanged. Symbols cannot yet be renamed or edited as a dedicated symbol editor.
+* **Color Management Limits (v1.72.0):** OutputIntent is sRGB-only and requires a system ICC profile; it declares RGB content without converting or soft-proofing. There is no CMYK conversion, profile selection, gamut warning, or certified PDF/A output. N-up/booklet exports do not currently emit the sRGB OutputIntent.
 
 ### **Printing, PDF, Preflight, Data Merge, Performance & Distribution**
 
