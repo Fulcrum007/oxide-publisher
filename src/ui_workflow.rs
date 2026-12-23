@@ -742,6 +742,10 @@ impl OxidePublisherApp {
         if self.show_index_dialog {
             render_index_dialog(self, ctx, pal);
         }
+        // 6g) Live heading cross-reference picker (v1.73).
+        if self.show_xref_dialog {
+            render_xref_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2871,6 +2875,68 @@ fn render_index_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
         app.show_index_dialog = false;
     } else {
         app.index_terms_buffer = terms;
+    }
+}
+
+fn render_xref_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let headings = publication::heading_entries(&app.doc);
+    let mut open = app.show_xref_dialog;
+    let mut chosen: Option<(ElementId, String)> = None;
+    let mut cancel = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_xref_dialog",
+        icons::LINK,
+        "Insert Cross-Reference",
+        600.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Pick a Heading 1..6 target. The reference is a live page-number token: if the target page changes, the text updates.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            if headings.is_empty() {
+                ui.label(ui_kit::text_caption(
+                    "No heading frames found. Apply a Heading 1..6 paragraph style to a text frame first.",
+                ));
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(320.0_f32)
+                    .show(ui, |ui| {
+                        for heading in &headings {
+                            let label = format!(
+                                "H{}  {}  —  page {}",
+                                heading.level, heading.title, heading.page_label
+                            );
+                            if ui.selectable_label(false, label).clicked() {
+                                chosen = Some((heading.element_id, heading.title.clone()));
+                            }
+                        }
+                    });
+            }
+            ui.add_space(SPACE_1);
+            ui.label(ui_kit::text_caption(
+                "Appends to the selected text frame, or creates a new text frame when no text frame is selected.",
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_xref_dialog = open;
+    if let Some((target_id, title)) = chosen {
+        if app.insert_cross_reference(target_id, &title) {
+            app.show_xref_dialog = false;
+        }
+    } else if cancel || !open {
+        app.show_xref_dialog = false;
     }
 }
 

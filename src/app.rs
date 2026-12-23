@@ -1543,6 +1543,7 @@ pub struct OxidePublisherApp {
     pub export_studio_srgb_intent: bool,
     pub show_index_dialog: bool,
     pub index_terms_buffer: String,
+    pub show_xref_dialog: bool,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2509,6 +2510,7 @@ impl OxidePublisherApp {
             export_studio_srgb_intent: false,
             show_index_dialog: false,
             index_terms_buffer: String::new(),
+            show_xref_dialog: false,
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -13892,6 +13894,91 @@ impl OxidePublisherApp {
         self.preflight_dirty = true;
         self.print_preview_tex = None;
         self.notify("Detached Symbol (elements remain as a normal group)");
+        true
+    }
+
+    /// Insert a live page-number cross-reference to a heading/element.
+    /// Appends to the selected text frame, or creates a new text frame when none is selected.
+    pub fn insert_cross_reference(&mut self, target_id: ElementId, target_title: &str) -> bool {
+        let token = format!("{{#refpage:{}}}", target_id);
+        let label = if target_title.trim().is_empty() {
+            format!("page {}", token)
+        } else {
+            format!("See {} (page {})", target_title.trim(), token)
+        };
+        let selected_text = self.selected_id.and_then(|id| {
+            self.current_page_map().and_then(|page| {
+                page.get(&id).and_then(|elem| {
+                    matches!(elem.payload, ElementPayload::TextFrame { .. }).then_some(id)
+                })
+            })
+        });
+        if let Some(frame_id) = selected_text {
+            let is_continuation = {
+                let page = if self.doc.editing_master_page {
+                    &self.doc.master_page
+                } else {
+                    &self.doc.pages[self.doc.active_page_idx]
+                };
+                matches!(
+                    page.elements.get(&frame_id).map(|elem| &elem.payload),
+                    Some(ElementPayload::TextFrame {
+                        flow_prev: Some(_),
+                        ..
+                    })
+                )
+            };
+            if is_continuation {
+                self.notify(
+                    "Select the first frame of a threaded story to insert a cross-reference",
+                );
+                return false;
+            }
+            self.snapshot_for_undo();
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            let Some(elem) = page.elements.get_mut(&frame_id) else {
+                return false;
+            };
+            let ElementPayload::TextFrame { text, .. } = &mut elem.payload else {
+                return false;
+            };
+            if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                text.push(' ');
+            }
+            text.push_str(&label);
+        } else {
+            self.insert_body_text();
+            let Some(frame_id) = self.selected_id else {
+                return false;
+            };
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            let Some(ElementPayload::TextFrame { text, .. }) = page
+                .elements
+                .get_mut(&frame_id)
+                .map(|elem| &mut elem.payload)
+            else {
+                return false;
+            };
+            *text = label;
+            self.editing_text_id = None;
+            self.just_started_text_edit = false;
+            self.text_edit_selection = None;
+            self.text_edit_frame_id = None;
+            self.text_edit_caret = None;
+        }
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Inserted live page cross-reference");
         true
     }
 

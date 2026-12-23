@@ -7716,6 +7716,18 @@ impl PublisherDocument {
         settings.format.format(self.page_number_value(page_idx))
     }
 
+    /// Page label for an element on any normal page, used by `{#refpage:<id>}`.
+    pub fn element_page_reference(&self, element_id: ElementId) -> Option<String> {
+        self.pages
+            .iter()
+            .enumerate()
+            .find_map(|(page_index, page)| {
+                page.elements
+                    .contains_key(&element_id)
+                    .then(|| self.resolve_page_number(page_index))
+            })
+    }
+
     /// Expand `{#page}`, `{#p}`, `{#serial}`, `{#total}` and CSV column tokens in a single pass
     /// over the *original* text.
     ///
@@ -7779,6 +7791,14 @@ impl PublisherDocument {
                     "total" => Some(total_str.as_str()),
                     _ => None,
                 };
+            }
+            // 3) Cross-reference page token: `{#refpage:<element-id>}`.
+            let reference_label = token
+                .strip_prefix("refpage:")
+                .and_then(|raw| raw.trim().parse::<ElementId>().ok())
+                .and_then(|id| self.element_page_reference(id));
+            if replacement.is_none() {
+                replacement = reference_label.as_deref();
             }
             match replacement {
                 Some(value) => {
@@ -10152,6 +10172,27 @@ mod tests {
             "{#unknown} 1"
         );
         assert_eq!(doc.format_text_for_page("tail {#pag", 0), "tail {#pag");
+    }
+
+    #[test]
+    fn format_text_resolves_cross_reference_page_tokens() {
+        let mut doc = doc_with_pages(3);
+        doc.page_numbering.format = PageNumberFormat::Decimal;
+        doc.pages[1]
+            .elements
+            .insert(42, text_element(42, "Target heading", 120.0_f32, 60.0_f32));
+        assert_eq!(
+            doc.format_text_for_page("See heading on page {#refpage:42}", 0),
+            "See heading on page 2"
+        );
+        assert_eq!(
+            doc.format_text_for_page("{#refpage:999}", 0),
+            "{#refpage:999}"
+        );
+        assert_eq!(
+            doc.format_text_for_page("{#refpage:not-a-number}", 0),
+            "{#refpage:not-a-number}"
+        );
     }
 
     #[test]

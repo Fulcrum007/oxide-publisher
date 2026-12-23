@@ -292,6 +292,7 @@ struct DialogFlags {
     path_nodes: bool,
     export_studio: bool,
     index: bool,
+    xref: bool,
     spellcheck: bool,
     update: bool,
 }
@@ -321,6 +322,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.path_nodes
         || flags.export_studio
         || flags.index
+        || flags.xref
         || flags.spellcheck
         || flags.update
 }
@@ -815,6 +817,7 @@ impl OxidePublisherApp {
             path_nodes: self.show_path_node_dialog,
             export_studio: self.show_export_studio,
             index: self.show_index_dialog,
+            xref: self.show_xref_dialog,
             spellcheck: self.show_spellcheck_dialog,
             update: self.update_dialog_open,
         }
@@ -860,6 +863,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_index_dialog {
             self.show_index_dialog = false;
+            true
+        } else if self.show_xref_dialog {
+            self.show_xref_dialog = false;
             true
         } else if self.show_spellcheck_dialog {
             // Keep the issue list for reopening; the dialog rescans on open.
@@ -2402,6 +2408,15 @@ impl OxidePublisherApp {
                         .clicked()
                     {
                         self.show_index_dialog = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::LINK, "Cross-Reference...", None)
+                        .on_hover_text(
+                            "Insert a live page reference to a heading (Heading 1..6)",
+                        )
+                        .clicked()
+                    {
+                        self.show_xref_dialog = true;
                         ui.close_menu();
                     }
                     let symbol_items: Vec<(u64, String)> = self
@@ -11098,7 +11113,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.72.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.73.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11424,7 +11439,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.72.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.73.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11557,12 +11572,13 @@ impl OxidePublisherApp {
                                         ui.label("• Text Effects (v1.63.0): the text inspector includes Ink, Display, Editorial Blue, Gold Leaf, Neon, Chalk, and Soft Shadow presets. They set color, bold, outline, and shadow; Text Outline and Text Drop Shadow remain editable for fine tuning. Curved text uses the same style fields.");
                                         ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Select two closed shapes/paths for Shape Operations → Unite, Intersect, or Subtract. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
                                         ui.label("• Export Studio (v1.65.0): File → Export Studio... offers Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles. Cards set DPI, vector/raster mode, JPEG quality, crop marks, grayscale, and tagging. Grayscale exports flatten to raster and equalize RGB channels. True CMYK, ICC embedding/selection, PDF/X, and certified PDF/A are not included; the dialog says so.");
-                                        ui.label("• Table of Contents (v1.66.0): Insert → Table of Contents scans text frames linked to Heading 1..6 paragraph styles and inserts an editable two-column table with page numbers. Entries follow page/visual order, indent by heading level, and truncate to fit the page. The table is static; regenerate after content changes. Index, cross-references, footnotes/endnotes, anchors, hyperlinks, and PDF bookmarks are not included yet.");
-                                        ui.label("• Generated Index (v1.67.0): Insert → Index... accepts comma/semicolon/newline-separated terms and builds an editable Term/Pages table. Matching is case-insensitive, whole-word, and covers text frames and table cells; each page appears once per term and terms are alphabetized. It is a generated index, not inline index markers; no subentries, cross-references, footnotes/endnotes, anchors, hyperlinks, or PDF bookmarks yet.");
+                                        ui.label("• Table of Contents (v1.66.0): Insert → Table of Contents scans text frames linked to Heading 1..6 paragraph styles and inserts an editable two-column table with page numbers. Entries follow page/visual order, indent by heading level, and truncate to fit the page. The table is static; regenerate after content changes. Index, live cross-references, and single-page PDF bookmarks are included; footnotes/endnotes, named anchors, and clickable hyperlinks are not.");
+                                        ui.label("• Generated Index (v1.67.0): Insert → Index... accepts comma/semicolon/newline-separated terms and builds an editable Term/Pages table. Matching is case-insensitive, whole-word, and covers text frames and table cells; each page appears once per term and terms are alphabetized. It is a generated index, not inline index markers; no subentries, footnotes/endnotes, anchors, or clickable hyperlinks yet.");
                                         ui.label("• PDF Bookmarks (v1.68.0): single-page raster and vector PDF exports emit a PDF Outlines tree from Heading 1..6 text frames. Bookmarks target exported page objects and indent by heading level. N-up/booklet exports and nested outline hierarchy are not included yet; internal anchors/hyperlinks are still pending.");
                                         ui.label("• Nested PDF Bookmarks (v1.69.0): single-page PDF bookmarks now form a parent/child outline from Heading 1..6 levels, with First/Last/Count and Prev/Next links. N-up/booklet bookmarks remain pending, as do internal anchors and hyperlinks.");
                                         ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
                                         ui.label("• Linked Symbols (v1.71.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, or detach. Symbols are templates rendered as ordinary native elements; copy/paste of an instance does not carry its symbol association, and chart/connector semantics inside templates are not preserved.");
+                                        ui.label("• Live Cross-References (v1.73.0): Insert → Cross-Reference... lists Heading 1..6 targets and inserts a live {#refpage:<id>} page-number token. It appends to the selected text frame or creates a new text frame; page labels update when the target moves. No named anchors, title/section fields, or clickable hyperlinks yet.");
                                         ui.label("• sRGB OutputIntent (v1.72.0): Export Studio can embed the system sRGB ICC profile and declare an sRGB PDF OutputIntent for single-page raster and vector PDFs. It declares RGB content without converting pixels. Press Ready and Flattened Archival enable it; no CMYK conversion, soft proofing, or PDF/A certification is included.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");

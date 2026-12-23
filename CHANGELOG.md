@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.73.0] — Live page cross-references (2026-12-24)
+
+- Added **Insert → Cross-Reference...**, listing Heading 1..6 targets with their current page
+  labels.
+- Cross-references use live tokens (`{#refpage:<element-id>}`) resolved through the document
+  page-numbering rules, so page labels update when the target moves.
+- Inserting appends to the selected text frame, or creates a new text frame when none is
+  selected. The first frame of a threaded story is required.
+- Added token-resolution tests. 790 tests pass; fmt/clippy clean.
+
 ## [1.72.0] — sRGB PDF output intent (2026-12-23)
 
 - Added an optional **Embed sRGB ICC OutputIntent** control in Export Studio. Press Ready and
