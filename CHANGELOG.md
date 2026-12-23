@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.68.0] — PDF bookmarks from headings (2026-12-23)
+
+- Single-page PDF exports now emit a PDF **Outlines** tree from **Heading 1..6** text frames.
+  Bookmarks target the exported page object, and heading levels are reflected with indentation.
+- Works for both the raster PDF builder and the experimental vector PDF builder, including tagged
+  vector exports. Page selection/order maps bookmarks to the exported page objects.
+- N-up/booklet exports do not emit bookmarks yet. Added a raster/vector bookmark test; 783 tests
+  pass, fmt/clippy clean.
+
 ## [1.67.0] — Generated Index (2026-12-23)
 
 - Added **Insert → Index...** with a term list dialog. Oxide searches text frames and table cells

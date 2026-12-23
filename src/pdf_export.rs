@@ -3873,6 +3873,76 @@ struct PdfMetadata {
     creator: Option<String>,
     tagged: bool,
     language: Option<String>,
+    bookmarks: Vec<PdfBookmark>,
+}
+
+#[derive(Clone, Debug)]
+struct PdfBookmark {
+    title: String,
+    level: usize,
+    /// Zero-based index into the exported PDF pages (not the document page index).
+    page_index: usize,
+}
+
+fn pdf_bookmarks_for_pages(doc: &PublisherDocument, selection: &[usize]) -> Vec<PdfBookmark> {
+    crate::publication::heading_entries(doc)
+        .into_iter()
+        .filter_map(|entry| {
+            selection
+                .iter()
+                .position(|&page_index| page_index == entry.page_index)
+                .map(|output_index| PdfBookmark {
+                    title: entry.title,
+                    level: entry.level,
+                    page_index: output_index,
+                })
+        })
+        .collect()
+}
+
+fn append_pdf_bookmarks(
+    out: &mut Vec<u8>,
+    obj_offsets: &mut Vec<usize>,
+    root_id: usize,
+    bookmarks: &[PdfBookmark],
+) {
+    if bookmarks.is_empty() {
+        return;
+    }
+    let first_id = root_id + 1;
+    let last_id = root_id + bookmarks.len();
+    append_pdf_object(
+        out,
+        obj_offsets,
+        root_id,
+        &format!(
+            "<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {} >>",
+            first_id,
+            last_id,
+            bookmarks.len()
+        ),
+    );
+    for (index, bookmark) in bookmarks.iter().enumerate() {
+        let object_id = first_id + index;
+        let mut body = format!(
+            "<< /Title {} /Parent {} 0 R /Dest [{} 0 R /Fit]",
+            PdfMetadata::pdf_string(&format!(
+                "{}{}",
+                "  ".repeat(bookmark.level.saturating_sub(1)),
+                bookmark.title
+            )),
+            root_id,
+            3 + bookmark.page_index
+        );
+        if index > 0 {
+            body.push_str(&format!(" /Prev {} 0 R", object_id - 1));
+        }
+        if index + 1 < bookmarks.len() {
+            body.push_str(&format!(" /Next {} 0 R", object_id + 1));
+        }
+        body.push_str(" >>");
+        append_pdf_object(out, obj_offsets, object_id, &body);
+    }
 }
 
 impl PdfMetadata {
@@ -3883,6 +3953,7 @@ impl PdfMetadata {
             creator: opts.metadata_creator.clone(),
             tagged: opts.tagged,
             language: opts.tagged_language.clone(),
+            bookmarks: Vec::new(),
         }
     }
 
@@ -4911,10 +4982,25 @@ impl NativePdfExport {
         out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
         let mut obj_offsets = Vec::new();
         let num_pages = pages_data.len();
+        let bookmark_root_id = if metadata.bookmarks.is_empty() {
+            None
+        } else {
+            Some(3 + 3 * num_pages)
+        };
 
         // 1: Catalog
         obj_offsets.push(out.len());
-        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        if let Some(root_id) = bookmark_root_id {
+            out.extend_from_slice(
+                format!(
+                    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines {} 0 R >>\nendobj\n",
+                    root_id
+                )
+                .as_bytes(),
+            );
+        } else {
+            out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        }
 
         // 2: Pages tree
         let mut kids_refs = String::new();
@@ -4970,6 +5056,9 @@ impl NativePdfExport {
             );
         }
 
+        if let Some(root_id) = bookmark_root_id {
+            append_pdf_bookmarks(&mut out, &mut obj_offsets, root_id, &metadata.bookmarks);
+        }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
 
@@ -5213,16 +5302,33 @@ impl NativePdfExport {
         } else {
             None
         };
+        let bookmark_root_id = if metadata.bookmarks.is_empty() {
+            None
+        } else {
+            Some(
+                structure_plan
+                    .as_ref()
+                    .map(TaggedStructurePlan::next_object_id)
+                    .unwrap_or(next_obj_id),
+            )
+        };
 
         // 1: Catalog
         obj_offsets.push(out.len());
+        let outline_entry = bookmark_root_id
+            .map(|id| format!(" /Outlines {} 0 R", id))
+            .unwrap_or_default();
         let catalog_body = match &structure_plan {
             Some(plan) => format!(
-                "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /Lang {} /ViewerPreferences << /DisplayDocTitle true >> /StructTreeRoot {} 0 R >>",
+                "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /Lang {} /ViewerPreferences << /DisplayDocTitle true >> /StructTreeRoot {} 0 R{} >>",
                 PdfMetadata::pdf_string(metadata.effective_language()),
-                plan.struct_tree_root_id
+                plan.struct_tree_root_id,
+                outline_entry
             ),
-            None => "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            None => format!(
+                "<< /Type /Catalog /Pages 2 0 R{} >>",
+                outline_entry
+            ),
         };
         out.extend_from_slice(format!("1 0 obj\n{}\nendobj\n", catalog_body).as_bytes());
 
@@ -5310,6 +5416,9 @@ impl NativePdfExport {
             );
         }
 
+        if let Some(root_id) = bookmark_root_id {
+            append_pdf_bookmarks(&mut out, &mut obj_offsets, root_id, &metadata.bookmarks);
+        }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
     fn render_page_elements_to_pdf(
@@ -6918,7 +7027,8 @@ pub fn build_pdf_stream_with_options(
     let bleed = bleed_for_crop_marks(doc, include_crop_marks);
     let boxes = PdfPageBoxes::with_bleed(page_dim.x, page_dim.y, bleed);
     boxes.validate()?;
-    let metadata = PdfMetadata::from_options(opts);
+    let mut metadata = PdfMetadata::from_options(opts);
+    metadata.bookmarks = pdf_bookmarks_for_pages(doc, &selection);
 
     #[cfg(target_os = "windows")]
     {
@@ -11422,5 +11532,71 @@ mod tests {
         assert_eq!(&rgb[3..6], &[182, 182, 182]);
         assert_eq!(&rgb[6..9], &[18, 18, 18]);
         assert_eq!(&rgb[9..12], &[255, 255, 255]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn heading_pdf_bookmarks_are_emitted_for_raster_and_vector() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.text_styles.push(crate::model::DocumentTextStyle {
+            id: 1,
+            name: "Heading 1".to_string(),
+            ..Default::default()
+        });
+        let elem = LayoutElement {
+            id: 1,
+            name: "Chapter".to_string(),
+            x: 40.0_f32,
+            y: 50.0_f32,
+            width: 400.0_f32,
+            height: 40.0_f32,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            smart_connector: None,
+            vector_path: None,
+            text_wrap: Default::default(),
+            payload: ElementPayload::TextFrame {
+                text: "Chapter One".to_string(),
+                style: TextStyle::default(),
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [0.0_f32; 4],
+                vertical_align: Default::default(),
+                is_overset: false,
+                paragraph_style_id: Some(1),
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+                artistic: false,
+                auto_size: crate::model::TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0_f32,
+                text_path: None,
+            },
+        };
+        doc.pages[0].elements.insert(1, elem);
+        for vector in [false, true] {
+            let opts = PdfExportOptions {
+                vector,
+                page_indices: Some(vec![0]),
+                metadata_title: Some("Bookmark Test".to_string()),
+                ..Default::default()
+            };
+            let cancel = AtomicBool::new(false);
+            let mut noop = |_: usize, _: usize, _: &str| {};
+            let pdf =
+                build_pdf_stream_with_options(&doc, false, 150.0_f32, &opts, &cancel, &mut noop)
+                    .expect("bookmarked PDF");
+            assert_valid_pdf(&pdf);
+            let text = String::from_utf8_lossy(&pdf);
+            assert!(text.contains("/Type /Outlines"), "missing outlines: {text}");
+            assert!(
+                text.contains("/Title (Chapter One)"),
+                "missing heading bookmark: {text}"
+            );
+        }
     }
 }

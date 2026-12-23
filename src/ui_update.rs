@@ -11037,7 +11037,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.67.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.68.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11363,7 +11363,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.67.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.68.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11498,6 +11498,7 @@ impl OxidePublisherApp {
                                         ui.label("• Export Studio (v1.65.0): File → Export Studio... offers Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles. Cards set DPI, vector/raster mode, JPEG quality, crop marks, grayscale, and tagging. Grayscale exports flatten to raster and equalize RGB channels. True CMYK, ICC embedding/selection, PDF/X, and certified PDF/A are not included; the dialog says so.");
                                         ui.label("• Table of Contents (v1.66.0): Insert → Table of Contents scans text frames linked to Heading 1..6 paragraph styles and inserts an editable two-column table with page numbers. Entries follow page/visual order, indent by heading level, and truncate to fit the page. The table is static; regenerate after content changes. Index, cross-references, footnotes/endnotes, anchors, hyperlinks, and PDF bookmarks are not included yet.");
                                         ui.label("• Generated Index (v1.67.0): Insert → Index... accepts comma/semicolon/newline-separated terms and builds an editable Term/Pages table. Matching is case-insensitive, whole-word, and covers text frames and table cells; each page appears once per term and terms are alphabetized. It is a generated index, not inline index markers; no subentries, cross-references, footnotes/endnotes, anchors, hyperlinks, or PDF bookmarks yet.");
+                                        ui.label("• PDF Bookmarks (v1.68.0): single-page raster and vector PDF exports emit a PDF Outlines tree from Heading 1..6 text frames. Bookmarks target exported page objects and indent by heading level. N-up/booklet exports and nested outline hierarchy are not included yet; internal anchors/hyperlinks are still pending.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");
