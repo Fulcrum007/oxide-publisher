@@ -3909,36 +3909,103 @@ fn append_pdf_bookmarks(
     if bookmarks.is_empty() {
         return;
     }
+    struct BookmarkNode {
+        parent: Option<usize>,
+        children: Vec<usize>,
+        page_index: usize,
+        title: String,
+    }
+
+    let mut nodes: Vec<BookmarkNode> = Vec::new();
+    let mut roots: Vec<usize> = Vec::new();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for bookmark in bookmarks {
+        let level = bookmark.level.max(1);
+        while stack
+            .last()
+            .map(|(ancestor_level, _)| *ancestor_level >= level)
+            .unwrap_or(false)
+        {
+            stack.pop();
+        }
+        let parent = stack.last().map(|(_, index)| *index);
+        let index = nodes.len();
+        nodes.push(BookmarkNode {
+            parent,
+            children: Vec::new(),
+            page_index: bookmark.page_index,
+            title: bookmark.title.clone(),
+        });
+        if let Some(parent) = parent {
+            nodes[parent].children.push(index);
+        } else {
+            roots.push(index);
+        }
+        stack.push((level, index));
+    }
+    if roots.is_empty() {
+        return;
+    }
+    fn descendant_count(nodes: &[BookmarkNode], index: usize) -> usize {
+        nodes[index]
+            .children
+            .iter()
+            .map(|&child| 1 + descendant_count(nodes, child))
+            .sum()
+    }
     let first_id = root_id + 1;
-    let last_id = root_id + bookmarks.len();
+    let first_root_id = first_id + roots[0];
+    let last_root_id = first_id + *roots.last().expect("roots are non-empty");
     append_pdf_object(
         out,
         obj_offsets,
         root_id,
         &format!(
             "<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {} >>",
-            first_id,
-            last_id,
-            bookmarks.len()
+            first_root_id,
+            last_root_id,
+            nodes.len()
         ),
     );
-    for (index, bookmark) in bookmarks.iter().enumerate() {
+    for (index, node) in nodes.iter().enumerate() {
         let object_id = first_id + index;
+        let parent_id = node
+            .parent
+            .map(|parent| first_id + parent)
+            .unwrap_or(root_id);
+        let siblings: &[usize] = node
+            .parent
+            .map(|parent| nodes[parent].children.as_slice())
+            .unwrap_or(roots.as_slice());
+        let sibling_position = siblings
+            .iter()
+            .position(|&sibling| sibling == index)
+            .unwrap_or(0);
         let mut body = format!(
             "<< /Title {} /Parent {} 0 R /Dest [{} 0 R /Fit]",
-            PdfMetadata::pdf_string(&format!(
-                "{}{}",
-                "  ".repeat(bookmark.level.saturating_sub(1)),
-                bookmark.title
-            )),
-            root_id,
-            3 + bookmark.page_index
+            PdfMetadata::pdf_string(&node.title),
+            parent_id,
+            3 + node.page_index
         );
-        if index > 0 {
-            body.push_str(&format!(" /Prev {} 0 R", object_id - 1));
+        if sibling_position > 0 {
+            body.push_str(&format!(
+                " /Prev {} 0 R",
+                first_id + siblings[sibling_position - 1]
+            ));
         }
-        if index + 1 < bookmarks.len() {
-            body.push_str(&format!(" /Next {} 0 R", object_id + 1));
+        if sibling_position + 1 < siblings.len() {
+            body.push_str(&format!(
+                " /Next {} 0 R",
+                first_id + siblings[sibling_position + 1]
+            ));
+        }
+        if !node.children.is_empty() {
+            body.push_str(&format!(
+                " /First {} 0 R /Last {} 0 R /Count {}",
+                first_id + node.children[0],
+                first_id + *node.children.last().expect("children are non-empty"),
+                descendant_count(&nodes, index)
+            ));
         }
         body.push_str(" >>");
         append_pdf_object(out, obj_offsets, object_id, &body);
@@ -11598,5 +11665,34 @@ mod tests {
                 "missing heading bookmark: {text}"
             );
         }
+    }
+
+    #[test]
+    fn bookmark_levels_build_nested_outline_objects() {
+        let mut out = Vec::new();
+        let mut offsets = Vec::new();
+        let bookmarks = vec![
+            PdfBookmark {
+                title: "Parent A".to_string(),
+                level: 1,
+                page_index: 0,
+            },
+            PdfBookmark {
+                title: "Child B".to_string(),
+                level: 2,
+                page_index: 0,
+            },
+            PdfBookmark {
+                title: "Parent C".to_string(),
+                level: 1,
+                page_index: 0,
+            },
+        ];
+        append_pdf_bookmarks(&mut out, &mut offsets, 1, &bookmarks);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("/Type /Outlines /First 2 0 R /Last 4 0 R /Count 3"));
+        assert!(text.contains("/Title (Child B) /Parent 2 0 R"));
+        assert!(text.contains("/First 3 0 R /Last 3 0 R /Count 1"));
+        assert_eq!(offsets.len(), 4);
     }
 }

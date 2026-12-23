@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.69.0] — Nested PDF bookmark outlines (2026-12-23)
+
+- PDF bookmarks now build a nested outline tree from Heading 1..6 levels instead of a flat list.
+  Chapter/parent entries carry child First/Last/Count links, and siblings carry Prev/Next links.
+- Added a nested-outline unit test. 784 tests pass; fmt/clippy clean.
+- N-up/booklet exports still do not emit bookmarks; PDF outline generation remains single-page.
+
 ## [1.68.0] — PDF bookmarks from headings (2026-12-23)
 
 - Single-page PDF exports now emit a PDF **Outlines** tree from **Heading 1..6** text frames.
