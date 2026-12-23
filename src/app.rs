@@ -1490,6 +1490,9 @@ pub struct OxidePublisherApp {
     pub find_focus_requested: bool,
     // v1.5 productivity: Snippets & custom templates library dialog/state.
     pub show_library_dialog: bool,
+    pub show_style_gallery: bool,
+    pub style_gallery_category: style_gallery::GalleryCategory,
+    pub style_gallery_search: String,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2442,6 +2445,9 @@ impl OxidePublisherApp {
             find_status: String::new(),
             find_focus_requested: false,
             show_library_dialog: false,
+            show_style_gallery: false,
+            style_gallery_category: style_gallery::GalleryCategory::Shapes,
+            style_gallery_search: String::new(),
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -13010,6 +13016,72 @@ impl OxidePublisherApp {
         self.print_preview_tex = None;
         self.notify("Detached Smart Connector");
         true
+    }
+
+    /// Apply a curated Style Gallery preset to every matching selected object.
+    pub fn apply_gallery_preset_to_selected(
+        &mut self,
+        preset: style_gallery::GalleryPreset,
+    ) -> usize {
+        let ids = self.active_selected_unlocked_ids();
+        if ids.is_empty() {
+            self.notify("Select one or more objects for the Style Gallery");
+            return 0;
+        }
+        let has_match = self
+            .current_page_map()
+            .map(|page| {
+                ids.iter().any(|id| {
+                    page.get(id)
+                        .map(|elem| match preset.category() {
+                            style_gallery::GalleryCategory::Shapes => matches!(
+                                elem.payload,
+                                ElementPayload::Shape { .. } | ElementPayload::PictureFrame { .. }
+                            ),
+                            style_gallery::GalleryCategory::Text => {
+                                matches!(elem.payload, ElementPayload::TextFrame { .. })
+                            }
+                            style_gallery::GalleryCategory::Images => {
+                                matches!(elem.payload, ElementPayload::PictureFrame { .. })
+                            }
+                        })
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if !has_match {
+            self.notify(format!(
+                "Style Gallery '{}' needs a matching selected object",
+                preset.name()
+            ));
+            return 0;
+        }
+        self.snapshot_for_undo();
+        let mut count = 0usize;
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        for id in ids {
+            if let Some(elem) = page.elements.get_mut(&id) {
+                if preset.apply_to_element(elem) {
+                    count += 1;
+                }
+            }
+        }
+        if count > 0 {
+            self.clear_transient_modes();
+            self.invalidate_dirty_cache();
+            self.preflight_dirty = true;
+            self.print_preview_tex = None;
+            self.notify(format!(
+                "Applied '{}' Gallery style to {} object(s)",
+                preset.name(),
+                count
+            ));
+        }
+        count
     }
 
     pub fn rotate_selected_90(&mut self, clockwise: bool) {

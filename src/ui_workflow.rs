@@ -722,6 +722,10 @@ impl OxidePublisherApp {
         if self.show_library_dialog {
             render_library_dialog(self, ctx, pal);
         }
+        // 6b) Curated style gallery (v1.61).
+        if self.show_style_gallery {
+            render_style_gallery_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2153,6 +2157,129 @@ fn render_find_replace_dialog(
 /// save/insert/delete/open actions mutate it. IDs: window `oxide_library_dialog`, inputs
 /// `oxide_snippet_name_input` / `oxide_template_name_input`, list scrolls
 /// `oxide_library_snippets_scroll` / `oxide_library_templates_scroll`.
+/// Curated shape, text, and image looks. The gallery is a modal-style workflow window: clicking a
+/// card applies that preset to every matching unlocked selected object and leaves the window open
+/// so a second look can be tried immediately.
+fn render_style_gallery_dialog(
+    app: &mut OxidePublisherApp,
+    ctx: &egui::Context,
+    pal: StudioPalette,
+) {
+    use crate::style_gallery::{GalleryCategory, GalleryPreset};
+
+    let mut open = app.show_style_gallery;
+    let mut category = app.style_gallery_category;
+    let mut search = app.style_gallery_search.clone();
+    let selected_count = app
+        .selected_ids
+        .len()
+        .max(if app.selected_id.is_some() { 1 } else { 0 });
+    let mut chosen: Option<GalleryPreset> = None;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_style_gallery",
+        icons::SWATCHES,
+        "Style Gallery",
+        700.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    if selected_count == 0 {
+                        "Select one or more objects, then choose a look below.".to_string()
+                    } else {
+                        format!(
+                            "{} selected object(s). Choosing a card applies it to every matching object.",
+                            selected_count
+                        )
+                    },
+                ),
+            );
+            ui.add_space(SPACE_1);
+            ui.horizontal_wrapped(|ui| {
+                for candidate in GalleryCategory::ALL {
+                    if ui
+                        .selectable_label(category == *candidate, candidate.label())
+                        .clicked()
+                    {
+                        category = *candidate;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Search:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut search)
+                        .hint_text("Search styles...")
+                        .desired_width(240.0_f32),
+                );
+                if !search.is_empty()
+                    && ui_kit::ghost_button(ui, &pal, Some(icons::CLOSE), "Clear").clicked()
+                {
+                    search.clear();
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(390.0_f32)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for &preset in GalleryPreset::ALL.iter().filter(|preset| {
+                            preset.category() == category && preset.matches_search(&search)
+                        }) {
+                            let [r, g, b, a] = preset.swatch();
+                            let fill = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+                            let luminance = (0.2126_f32 * r as f32
+                                + 0.7152_f32 * g as f32
+                                + 0.0722_f32 * b as f32)
+                                / 255.0_f32;
+                            let ink = if luminance > 0.58_f32 {
+                                egui::Color32::from_rgb(20, 26, 36)
+                            } else {
+                                egui::Color32::from_rgb(250, 250, 248)
+                            };
+                            let label = format!("{}\n{}", preset.name(), preset.description());
+                            let response = ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(label).color(ink).size(12.0_f32),
+                                    )
+                                    .fill(fill)
+                                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                                    .rounding(8.0_f32)
+                                    .min_size(egui::vec2(190.0_f32, 72.0_f32)),
+                                )
+                                .on_hover_text(format!(
+                                    "{}: {}",
+                                    preset.name(),
+                                    preset.description()
+                                ));
+                            if response.clicked() {
+                                chosen = Some(preset);
+                            }
+                            ui.add_space(4.0_f32);
+                        }
+                    });
+                });
+            ui.add_space(SPACE_1);
+            ui.label(
+                ui_kit::text_caption(
+                    "Shape looks affect fill, stroke, and shadow. Text looks affect color, outline, and shadow. Image looks are non-destructive adjustments.",
+                ),
+            );
+        },
+    );
+    app.show_style_gallery = open;
+    app.style_gallery_category = category;
+    app.style_gallery_search = search;
+    if let Some(preset) = chosen {
+        app.apply_gallery_preset_to_selected(preset);
+    }
+}
+
 fn render_library_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
     // Re-list each frame so saves/deletes show up immediately on the next frame.
     let snippets = library::list_snippets();

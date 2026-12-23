@@ -25,6 +25,7 @@ pub mod rich_text;
 pub mod sample_page;
 pub mod shape_clip;
 pub mod spellcheck;
+pub mod style_gallery;
 pub mod table_csv;
 pub mod table_ops;
 pub mod text_layout;

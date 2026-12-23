@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.61.0] — Style Gallery (2026-12-23)
+
+- Added **View → Style Gallery...** with searchable shape, text, and image presets.
+- Shape looks style fill, stroke, and shadow; text looks style color, outline, and shadow;
+  image looks apply the non-destructive adjustment presets.
+- Presets apply to every matching unlocked selected object in one undoable step, leaving the
+  gallery open for trying another look.
+- Added a quick gallery menu entry and modal-style workflow rendering. 773 tests pass;
+  fmt/clippy clean.
+
 ## [1.60.0] — Smart connectors with live attachment routing (2026-12-23)
 
 - Added **Smart Connectors**: select exactly two unlocked objects, then use the top-bar link

@@ -287,6 +287,7 @@ struct DialogFlags {
     spread_preview: bool,
     find_replace: bool,
     library: bool,
+    style_gallery: bool,
     spellcheck: bool,
     update: bool,
 }
@@ -311,6 +312,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.spread_preview
         || flags.find_replace
         || flags.library
+        || flags.style_gallery
         || flags.spellcheck
         || flags.update
 }
@@ -800,6 +802,7 @@ impl OxidePublisherApp {
             spread_preview: self.show_spread_preview,
             find_replace: self.show_find_replace_dialog,
             library: self.show_library_dialog,
+            style_gallery: self.show_style_gallery,
             spellcheck: self.show_spellcheck_dialog,
             update: self.update_dialog_open,
         }
@@ -830,6 +833,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_library_dialog {
             self.show_library_dialog = false;
+            true
+        } else if self.show_style_gallery {
+            self.show_style_gallery = false;
             true
         } else if self.show_spellcheck_dialog {
             // Keep the issue list for reopening; the dialog rescans on open.
@@ -2555,6 +2561,20 @@ impl OxidePublisherApp {
                         .clicked()
                     {
                         self.show_snap_manager = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(
+                        ui,
+                        icons::SWATCHES,
+                        "Style Gallery...",
+                        None,
+                    )
+                    .on_hover_text(
+                        "Apply curated shape, text, and image looks to the selected objects",
+                    )
+                    .clicked()
+                    {
+                        self.show_style_gallery = true;
                         ui.close_menu();
                     }
                     ui.checkbox(&mut self.show_formatting_marks, "Show Formatting Marks (¶)")
@@ -10917,7 +10937,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.60.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.61.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -10957,6 +10977,7 @@ impl OxidePublisherApp {
                         ui.label("Pictures can be clipped to any closed shape from the canvas context menu.");
                         ui.label("Pictures support non-destructive tone/color adjustments and presets from the Adjust menu and Image inspector.");
                         ui.label("Select two objects to attach a live routed Smart Connector; detach it from the top bar or context menu to move it freely.");
+                        ui.label("View → Style Gallery applies curated shape, text, and image looks to the selected objects.");
                         ui.label("Curved arc and circle text supports inline editing and the Text inspector.");
                         ui.label("The Print Setup window is height-bounded and can be moved across the full app screen, both vertically and horizontally.");
                         ui.label("The native Print dialog keeps the application's print-copy count when switching printers or applying printer presets.");
@@ -11238,7 +11259,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.60.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.61.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11366,6 +11387,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("Vector Shapes, Lines & Tables").font(semibold_font(12.5_f32)));
                                         ui.label("• 20+ native vector shapes (Rectangles, Rounded Rects, Ellipses, Triangles, Stars 4/5/6, Callouts, Hearts, Clouds, Ribbon Banners, Cylinders, Arrows, Dimension Lines, Orthogonal Connectors).");
                                         ui.label("• Smart Connectors (v1.60.0): select exactly two unlocked objects and click the top-bar link icon or right-click → Connect with Smart Connector. The connector attaches to facing sides, re-routes orthogonally as targets move, resize, or rotate, and is selected with a Smart Connector - attached badge. Use Detach Smart Connector to keep the current route and move it freely. Copy/duplicate/page operations remap attachment IDs or detach orphaned connectors. Square bends only; arrowhead styles and hover glue-point picking are not included yet.");
+                                        ui.label("• Style Gallery (v1.61.0): open View → Style Gallery... and choose the Shapes, Text, or Images tab. Cards are searchable and apply to every matching unlocked selected object in one undo step. Shape looks set fill/stroke/shadow, text looks set color/outline/shadow (not font family/size), and image looks apply non-destructive adjustments. The window stays open for comparing looks; built-in presets only for now.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");
