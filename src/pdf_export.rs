@@ -3903,6 +3903,66 @@ fn pdf_bookmarks_for_pages(doc: &PublisherDocument, selection: &[usize]) -> Vec<
         .collect()
 }
 
+fn pdf_bookmarks_for_nup_sheets(
+    doc: &PublisherDocument,
+    settings: &PrintSetupSettings,
+    grid: &CalculatedTiledGrid,
+    target_sheets: &[usize],
+) -> Vec<PdfBookmark> {
+    let total_pages = doc.pages.len();
+    if total_pages == 0 || target_sheets.is_empty() {
+        return Vec::new();
+    }
+    let cols = grid.cols.max(1);
+    let rows = grid.rows.max(1);
+    let tiles_per_sheet = grid.tiles_per_sheet.max(1);
+    let start_slot =
+        (settings.start_row.clamp(1, rows) - 1) * cols + (settings.start_col.clamp(1, cols) - 1);
+    let sides = if settings.layout_mode == PrintLayoutMode::Booklet {
+        crate::imposition::booklet_sides(total_pages)
+    } else {
+        Vec::new()
+    };
+    let mut page_to_sheet: HashMap<usize, usize> = HashMap::new();
+    for (output_index, &sheet) in target_sheets.iter().enumerate() {
+        for row in 0..rows {
+            for col in 0..cols {
+                let Some(plan) = nup_slot_plan(
+                    doc,
+                    settings,
+                    grid,
+                    &sides,
+                    sheet,
+                    row,
+                    col,
+                    cols,
+                    tiles_per_sheet,
+                    start_slot,
+                ) else {
+                    continue;
+                };
+                if let Some(page) = plan.page {
+                    if page < total_pages {
+                        page_to_sheet.entry(page).or_insert(output_index);
+                    }
+                }
+            }
+        }
+    }
+    crate::publication::heading_entries(doc)
+        .into_iter()
+        .filter_map(|entry| {
+            page_to_sheet
+                .get(&entry.page_index)
+                .map(|&output_index| PdfBookmark {
+                    title: entry.title,
+                    level: entry.level,
+                    page_index: output_index,
+                })
+        })
+        .collect()
+}
+
 fn append_pdf_bookmarks(
     out: &mut Vec<u8>,
     obj_offsets: &mut Vec<usize>,
@@ -6834,10 +6894,6 @@ impl NativePdfExport {
         out.extend_from_slice(&[b'%', 0xE2, 0xE3, 0xCF, 0xD3, b'\n']);
         let mut obj_offsets = Vec::new();
 
-        // 1: Catalog
-        obj_offsets.push(out.len());
-        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-
         let mut next_obj_id = 3 + sheet_count;
 
         // Master is always included. Only images from selected pages (plus
@@ -6865,6 +6921,40 @@ impl NativePdfExport {
             sheet_content_obj_ids.push(next_obj_id);
             next_obj_id += 1;
         }
+
+        let outline_count = if metadata.bookmarks.is_empty() {
+            0
+        } else {
+            metadata.bookmarks.len() + 1
+        };
+        let bookmark_root_id = if metadata.bookmarks.is_empty() {
+            None
+        } else {
+            Some(next_obj_id)
+        };
+        let output_intent_id = metadata
+            .output_intent_icc
+            .as_ref()
+            .map(|_| next_obj_id + outline_count);
+        let profile_id = output_intent_id.map(|id| id + 1);
+
+        // 1: Catalog (bookmark/output-intent object IDs are known after image
+        // and sheet-content allocation).
+        obj_offsets.push(out.len());
+        let mut extra_catalog = String::new();
+        if let Some(root_id) = bookmark_root_id {
+            extra_catalog.push_str(&format!(" /Outlines {} 0 R", root_id));
+        }
+        if let Some(intent_id) = output_intent_id {
+            extra_catalog.push_str(&format!(" /OutputIntents [{} 0 R]", intent_id));
+        }
+        out.extend_from_slice(
+            format!(
+                "1 0 obj\n<< /Type /Catalog /Pages 2 0 R{} >>\nendobj\n",
+                extra_catalog
+            )
+            .as_bytes(),
+        );
 
         // 2: Pages tree
         let mut kids_refs = String::new();
@@ -7132,6 +7222,16 @@ impl NativePdfExport {
         }
         progress(sheet_total, sheet_total, "Finalizing PDF");
 
+        if let Some(root_id) = bookmark_root_id {
+            append_pdf_bookmarks(&mut out, &mut obj_offsets, root_id, &metadata.bookmarks);
+        }
+        if let (Some(intent_id), Some(profile_id), Some(profile)) = (
+            output_intent_id,
+            profile_id,
+            metadata.output_intent_icc.as_deref(),
+        ) {
+            append_pdf_output_intent(&mut out, &mut obj_offsets, intent_id, profile_id, profile);
+        }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
 
@@ -7302,7 +7402,8 @@ pub fn build_nup_pdf_stream_with_options(
     }
     let boxes = PdfPageBoxes::full(grid.sheet_dim.x, grid.sheet_dim.y);
     boxes.validate()?;
-    let metadata = PdfMetadata::from_options(opts);
+    let mut metadata = PdfMetadata::from_options(opts);
+    metadata.bookmarks = pdf_bookmarks_for_nup_sheets(doc, settings, &grid, &target_sheets);
 
     #[cfg(target_os = "windows")]
     {
@@ -8072,6 +8173,87 @@ mod tests {
         let grid = settings.calculate_grid(&doc);
         let selected = selected_nup_page_indices(&doc, &settings, &grid, &[0]);
         assert_eq!(selected, vec![2], "copies mode only needs the source page");
+    }
+
+    #[test]
+    fn nup_bookmarks_map_heading_pages_to_exported_sheet_pages() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::Custom {
+            width_pt: 100.0_f32,
+            height_pt: 100.0_f32,
+        });
+        for id in 2..=4_u64 {
+            doc.pages
+                .push(DocumentPage::new(id, format!("Page {}", id)));
+        }
+        doc.text_styles.push(DocumentTextStyle {
+            id: 1,
+            name: "Heading 1".to_string(),
+            ..Default::default()
+        });
+        let heading = LayoutElement {
+            id: 1,
+            name: "Chapter".to_string(),
+            x: 10.0_f32,
+            y: 10.0_f32,
+            width: 80.0_f32,
+            height: 20.0_f32,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            smart_connector: None,
+            vector_path: None,
+            text_wrap: Default::default(),
+            payload: ElementPayload::TextFrame {
+                text: "Chapter Two".to_string(),
+                style: TextStyle::default(),
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [0.0_f32; 4],
+                vertical_align: Default::default(),
+                is_overset: false,
+                paragraph_style_id: Some(1),
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0_f32,
+                text_path: None,
+            },
+        };
+        doc.pages[1].elements.insert(1, heading);
+        let settings = PrintSetupSettings {
+            target_paper: PageFormat::A4Portrait,
+            auto_calculate_grid: true,
+            layout_mode: PrintLayoutMode::MultiplePagesPerSheet,
+            start_row: 1,
+            start_col: 1,
+            tile_gap_h: 0.0_f32,
+            tile_gap_v: 0.0_f32,
+            print_dpi: 72.0_f32,
+            ..PrintSetupSettings::default()
+        };
+        let grid = settings.calculate_grid(&doc);
+        let bookmarks = pdf_bookmarks_for_nup_sheets(&doc, &settings, &grid, &[0]);
+        assert_eq!(bookmarks.len(), 1);
+        assert_eq!(bookmarks[0].title, "Chapter Two");
+        assert_eq!(bookmarks[0].page_index, 0);
+
+        let opts = PdfExportOptions {
+            vector: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_nup_pdf_stream_with_options(&doc, &settings, &opts, &cancel, &mut noop)
+            .expect("bookmarked vector N-up PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Outlines"));
+        assert!(text.contains("/Title (Chapter Two)"));
     }
 
     // ---------------------------------------------------------------------

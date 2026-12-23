@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.74.0] — N-up/booklet PDF bookmarks (2026-12-24)
+
+- PDF bookmarks now also emit for N-up and booklet exports, in both raster and vector builders.
+  Heading pages map to the exported sheet page object; repeated copies map to the first matching
+  sheet.
+- The vector N-up catalog now resolves bookmark and OutputIntent object IDs after image/sheet
+  allocation, so N-up exports can also carry the sRGB OutputIntent.
+- Added N-up bookmark mapping/vector PDF tests. 791 tests pass; fmt/clippy clean.
+- Internal anchors/hyperlinks and footnotes/endnotes remain pending.
+
 ## [1.73.0] — Live page cross-references (2026-12-24)
 
 - Added **Insert → Cross-Reference...**, listing Heading 1..6 targets with their current page
