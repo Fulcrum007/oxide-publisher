@@ -9630,7 +9630,17 @@ impl OxidePublisherApp {
             pd_ex.nCopies = job_copies as u32;
             pd_ex.lpCallback = callback.as_unknown();
             pd_ex.nStartPage = 0xFFFF_FFFF_u32; // START_PAGE_GENERAL
-            let hr = unsafe { PrintDlgExW(&mut pd_ex) };
+            let mut hr = unsafe { PrintDlgExW(&mut pd_ex) };
+            if hr != 0 {
+                // Prefer the modern Print property sheet even if a configuration rejects
+                // the callback object. Retry PrintDlgEx without the callback before
+                // considering the legacy PrintDlgW fallback.
+                pd_ex.lpCallback = std::ptr::null_mut();
+                pd_ex.dwResultAction = 0;
+                pd_ex.nPageRanges = 1;
+                pd_ex.lpPageRanges = page_ranges.as_mut_ptr();
+                hr = unsafe { PrintDlgExW(&mut pd_ex) };
+            }
             let mut result_action = if hr == 0 { pd_ex.dwResultAction } else { 0 };
             let mut copies_were_user_edited = callback.copies_were_user_edited();
 

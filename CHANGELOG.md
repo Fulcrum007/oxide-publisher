@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.58.6] — Prefer the modern Print property sheet (2026-12-23)
+
+- When `PrintDlgExW` fails with the callback object, the print flow now retries
+  `PrintDlgExW` **without** the callback first, keeping the modern themed Print property sheet.
+  The legacy `PrintDlgW` dialog is now only the final fallback if both themed attempts fail.
+- The app still applies the pre-spool copies safety net in the fallback path.
+- Updated README/About/Help wording for the modern-dialog preference. 762 tests pass;
+  fmt/clippy clean.
+
 ## [1.58.5] — Restore Print and harden the print callback (2026-12-23)
 
 - Fixed the unresponsive Print button introduced by the `PrintDlgEx` callback path. The callback
