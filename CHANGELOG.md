@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.75.0] — Auto Tone and Auto White Balance (2026-12-24)
+
+- Image Adjustments now includes **Auto Tone** (histogram percentile exposure/contrast suggestion)
+  and **Auto White Balance** (gray-world temperature/tint suggestion) buttons.
+- Both analyze the source image pixels and only update their relevant sliders; existing manual
+  saturation, effects, and other adjustments are preserved.
+- Added auto-tone/white-balance unit tests. 793 tests pass; fmt/clippy clean.
+- These are simple histogram/gray-world helpers, not trained scene analysis or RAW development.
+
 ## [1.74.0] — N-up/booklet PDF bookmarks (2026-12-24)
 
 - PDF bookmarks now also emit for N-up and booklet exports, in both raster and vector builders.

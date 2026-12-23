@@ -5367,10 +5367,57 @@ impl OxidePublisherApp {
                                                 });
 
                                                 let _ = ui_kit::section(ui, &pal, icons::FADERS, "Image Adjustments", true, |ui| {
+                                                    let mut auto_tone = false;
+                                                    let mut auto_white_balance = false;
+                                                    ui.horizontal_wrapped(|ui| {
                                                     if ui.button("Reset").clicked() {
                                                         *adjustments = ImageAdjustments::default();
                                                     }
-                                                    ui.horizontal_wrapped(|ui| {
+                                                        if ui
+                                                            .button("Auto Tone")
+                                                            .on_hover_text(
+                                                                "Histogram-based exposure and contrast suggestion from the source image",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            auto_tone = true;
+                                                        }
+                                                        if ui
+                                                            .button("Auto White Balance")
+                                                            .on_hover_text(
+                                                                "Gray-world temperature/tint suggestion from the source image",
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            auto_white_balance = true;
+                                                        }
+                                                    });
+                                                    if auto_tone || auto_white_balance {
+                                                        if let Some(path) = image_path {
+                                                            if let Some((w, h, rgba)) =
+                                                                crate::win32_media::load_image_bytes(path)
+                                                            {
+                                                                if auto_tone {
+                                                                    let (exposure, contrast) =
+                                                                        crate::image_edit::auto_tone_parameters(
+                                                                            &rgba, w, h,
+                                                                        );
+                                                                    adjustments.exposure = exposure;
+                                                                    adjustments.contrast = contrast;
+                                                                }
+                                                                if auto_white_balance {
+                                                                    let (temperature, tint) =
+                                                                        crate::image_edit::auto_white_balance_parameters(
+                                                                            &rgba, w, h,
+                                                                        );
+                                                                    adjustments.temperature =
+                                                                        temperature;
+                                                                    adjustments.tint = tint;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                ui.horizontal_wrapped(|ui| {
                                                         ui.label(ui_kit::text_caption("Presets:"));
                                                         for preset in crate::image_edit::ImagePreset::ALL {
                                                             if ui.button(preset.label()).clicked() {
@@ -11113,7 +11160,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.74.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.75.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11439,7 +11486,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.74.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.75.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11577,6 +11624,7 @@ impl OxidePublisherApp {
                                         ui.label("• PDF Bookmarks (v1.68.0): raster and vector PDF exports emit a PDF Outlines tree from Heading 1..6 text frames. Bookmarks target exported page or sheet objects. Internal anchors/hyperlinks are still pending.");
                                         ui.label("• Nested PDF Bookmarks (v1.69.0): PDF bookmarks form a parent/child outline from Heading 1..6 levels, with First/Last/Count and Prev/Next links. Internal anchors and hyperlinks remain pending.");
                                         ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
+                                        ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
                                         ui.label("• Linked Symbols (v1.71.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, or detach. Symbols are templates rendered as ordinary native elements; copy/paste of an instance does not carry its symbol association, and chart/connector semantics inside templates are not preserved.");
                                         ui.label("• Live Cross-References (v1.73.0): Insert → Cross-Reference... lists Heading 1..6 targets and inserts a live {#refpage:<id>} page-number token. It appends to the selected text frame or creates a new text frame; page labels update when the target moves. No named anchors, title/section fields, or clickable hyperlinks yet.");
                                         ui.label("• N-up PDF Bookmarks (v1.74.0): N-up and booklet PDF exports now emit Heading 1..6 bookmarks targeting their sheet page objects. Repeated copies map to the first matching sheet; sRGB OutputIntent also applies to N-up/booklet exports.");
@@ -11594,7 +11642,7 @@ impl OxidePublisherApp {
                                         ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
-                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Exposure, Temperature, Tint, Highlights, Shadows, Sharpen, and Vignette, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate, crop aspect presets, blur, or histogram auto-enhance.");
+                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Exposure, Temperature, Tint, Highlights, Shadows, Sharpen, Blur, Grain, and Vignette, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; each preserves the other manual sliders. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate or crop aspect presets; auto tools are simple estimates, not scene analysis or RAW development.");
                                     }
                                     4 => {
                                         ui.heading(egui::RichText::new("Guides, Layers & Assets").font(semibold_font(16.0_f32)).color(pal.accent));

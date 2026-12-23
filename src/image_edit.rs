@@ -185,6 +185,113 @@ pub fn apply_image_adjustments_to_pixels(
     }
 }
 
+/// Histogram-based exposure/contrast suggestion for the Auto Tone button.
+/// Returns `(exposure_ev, contrast_percent)`.
+pub fn auto_tone_parameters(rgba: &[u8], width: usize, height: usize) -> (f32, f32) {
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return (0.0, 0.0);
+    };
+    if pixel_count == 0 || rgba.len() < pixel_count.saturating_mul(4) {
+        return (0.0, 0.0);
+    }
+    let mut histogram = [0u32; 256];
+    let mut total = 0u32;
+    let mut luma_sum = 0.0_f32;
+    for index in 0..pixel_count {
+        let offset = index * 4;
+        if rgba[offset + 3] <= 8 {
+            continue;
+        }
+        let r = rgba[offset] as f32;
+        let g = rgba[offset + 1] as f32;
+        let b = rgba[offset + 2] as f32;
+        let luma = (0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b).clamp(0.0_f32, 255.0_f32);
+        histogram[luma.round() as usize] = histogram[luma.round() as usize].wrapping_add(1);
+        luma_sum += luma;
+        total += 1;
+    }
+    if total == 0 {
+        return (0.0, 0.0);
+    }
+    let low_target = ((total as f32 * 0.005_f32).round() as u32).max(1);
+    let high_target = total.saturating_sub(low_target).max(1);
+    let mut cumulative = 0u32;
+    let mut low = 0usize;
+    for (index, count) in histogram.iter().enumerate() {
+        cumulative += *count;
+        if cumulative >= low_target {
+            low = index;
+            break;
+        }
+    }
+    cumulative = 0;
+    let mut high = 255usize;
+    for (index, count) in histogram.iter().enumerate().rev() {
+        cumulative += *count;
+        if cumulative >= high_target {
+            high = index;
+            break;
+        }
+    }
+    let mean = luma_sum / total as f32;
+    let exposure = if mean > 1.0_f32 {
+        (127.0_f32 / mean).log2()
+    } else {
+        2.0_f32
+    }
+    .clamp(-2.0_f32, 2.0_f32);
+    let contrast = if high > low + 8 {
+        (((255.0_f32 / (high - low) as f32) - 1.0_f32) * 100.0_f32).clamp(-40.0_f32, 80.0_f32)
+    } else {
+        0.0_f32
+    };
+    (exposure, contrast)
+}
+
+/// Gray-world white-balance suggestion for the Auto White Balance button.
+/// Returns `(temperature, tint)` in the slider's -100..100 space.
+pub fn auto_white_balance_parameters(rgba: &[u8], width: usize, height: usize) -> (f32, f32) {
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return (0.0, 0.0);
+    };
+    if pixel_count == 0 || rgba.len() < pixel_count.saturating_mul(4) {
+        return (0.0, 0.0);
+    }
+    let mut sum_r = 0.0_f32;
+    let mut sum_g = 0.0_f32;
+    let mut sum_b = 0.0_f32;
+    let mut samples = 0u32;
+    for index in 0..pixel_count {
+        let offset = index * 4;
+        if rgba[offset + 3] <= 8 {
+            continue;
+        }
+        let r = rgba[offset] as f32 / 255.0_f32;
+        let g = rgba[offset + 1] as f32 / 255.0_f32;
+        let b = rgba[offset + 2] as f32 / 255.0_f32;
+        let luma = 0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b;
+        if luma < 0.05_f32 || luma > 0.95_f32 {
+            continue;
+        }
+        sum_r += r;
+        sum_g += g;
+        sum_b += b;
+        samples += 1;
+    }
+    if samples == 0 {
+        return (0.0, 0.0);
+    }
+    let mean_r = sum_r / samples as f32;
+    let mean_g = sum_g / samples as f32;
+    let mean_b = sum_b / samples as f32;
+    let rb_sum = (mean_r + mean_b).max(1.0e-5_f32);
+    let temperature = (((mean_b - mean_r) / rb_sum) * 150.0_f32).clamp(-80.0_f32, 80.0_f32);
+    let average_rb = (mean_r + mean_b) * 0.5_f32;
+    let tint = (((average_rb - mean_g) / (average_rb + mean_g).max(1.0e-5_f32)) * 150.0_f32)
+        .clamp(-80.0_f32, 80.0_f32);
+    (temperature, tint)
+}
+
 fn box_blur_rgb(rgba: &mut [u8], width: usize, height: usize, radius: usize) {
     if radius == 0 || width < 3 || height < 3 {
         return;
@@ -433,5 +540,30 @@ mod tests {
         for pixel in pixels.as_chunks::<4>().0 {
             assert_eq!(pixel[3], 255);
         }
+    }
+
+    #[test]
+    fn auto_tone_suggests_lift_for_dark_image() {
+        let pixels = vec![12u8; 16 * 16 * 4];
+        let (exposure, contrast) = auto_tone_parameters(&pixels, 16, 16);
+        assert!(exposure > 0.0_f32, "dark image should be brightened");
+        assert!(exposure <= 2.0_f32);
+        assert_eq!(contrast, 0.0_f32, "uniform image has no usable range");
+    }
+
+    #[test]
+    fn auto_white_balance_cools_warm_image() {
+        let mut pixels = vec![0u8; 8 * 8 * 4];
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[0] = 200;
+            pixel[1] = 120;
+            pixel[2] = 60;
+            pixel[3] = 255;
+        }
+        let (temperature, tint) = auto_white_balance_parameters(&pixels, 8, 8);
+        assert!(temperature < 0.0_f32, "warm image should be cooled");
+        assert!(tint.is_finite());
+        assert!(temperature.abs() <= 80.0_f32);
+        assert!(tint.abs() <= 80.0_f32);
     }
 }
