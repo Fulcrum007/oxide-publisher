@@ -221,6 +221,17 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
     } else {
         0u8.hash(h);
     }
+    if let Some(path) = &elem.vector_path {
+        1u8.hash(h);
+        path.closed.hash(h);
+        path.nodes.len().hash(h);
+        for node in &path.nodes {
+            node.x.to_bits().hash(h);
+            node.y.to_bits().hash(h);
+        }
+    } else {
+        0u8.hash(h);
+    }
     match &elem.payload {
         ElementPayload::TextFrame {
             text,
@@ -1510,6 +1521,9 @@ pub struct OxidePublisherApp {
     pub show_chart_dialog: bool,
     pub chart_dialog_editing_group: Option<u64>,
     pub chart_dialog_spec: ChartSpec,
+    pub show_path_node_dialog: bool,
+    pub path_node_edit_id: Option<ElementId>,
+    pub path_node_buffer: VectorPath,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2468,6 +2482,9 @@ impl OxidePublisherApp {
             show_chart_dialog: false,
             chart_dialog_editing_group: None,
             chart_dialog_spec: charts::default_chart_spec(),
+            show_path_node_dialog: false,
+            path_node_edit_id: None,
+            path_node_buffer: VectorPath::default(),
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -5140,6 +5157,8 @@ impl OxidePublisherApp {
                             cell_formats: Vec::new(),
                         },
                         smart_connector: None,
+
+                        vector_path: None,
                     };
                     let page = if self.doc.editing_master_page {
                         &mut self.doc.master_page
@@ -5194,6 +5213,8 @@ impl OxidePublisherApp {
                         text_path: None,
                     },
                     smart_connector: None,
+
+                    vector_path: None,
                 };
                 let page = if self.doc.editing_master_page {
                     &mut self.doc.master_page
@@ -5564,6 +5585,8 @@ impl OxidePublisherApp {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5620,6 +5643,8 @@ impl OxidePublisherApp {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5679,6 +5704,8 @@ impl OxidePublisherApp {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5743,6 +5770,8 @@ impl OxidePublisherApp {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5806,6 +5835,8 @@ impl OxidePublisherApp {
                 text_path: Some(crate::model::TextPathSettings::default()),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -5865,6 +5896,8 @@ impl OxidePublisherApp {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -8332,6 +8365,8 @@ impl OxidePublisherApp {
                     adjustments: Default::default(),
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
             document_page.elements.insert(elem_id, elem);
             doc.pages.push(document_page);
@@ -10407,6 +10442,8 @@ impl OxidePublisherApp {
                                             shadow: ShadowEffect::default(),
                                         },
                                         smart_connector: None,
+
+                                        vector_path: None,
                                     },
                                 );
                             };
@@ -10778,6 +10815,8 @@ impl OxidePublisherApp {
                 adjustments: Default::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -11531,6 +11570,8 @@ impl OxidePublisherApp {
                 adjustments: Default::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let has_existing = {
             let page = if self.doc.editing_master_page {
@@ -11640,6 +11681,8 @@ impl OxidePublisherApp {
                 },
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let photo_elem = LayoutElement {
@@ -11680,6 +11723,8 @@ impl OxidePublisherApp {
                 adjustments: Default::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let cap_elem = LayoutElement {
@@ -11721,6 +11766,8 @@ impl OxidePublisherApp {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         {
@@ -12862,6 +12909,8 @@ impl OxidePublisherApp {
                 cell_formats: Vec::new(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -12900,6 +12949,8 @@ impl OxidePublisherApp {
             text_wrap: Default::default(),
             payload: default_shape_payload(kind),
             smart_connector: None,
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -12991,6 +13042,8 @@ impl OxidePublisherApp {
                 },
                 shadow: ShadowEffect::default(),
             },
+
+            vector_path: None,
         };
         let page = if self.doc.editing_master_page {
             &mut self.doc.master_page
@@ -13260,6 +13313,231 @@ impl OxidePublisherApp {
         } else {
             "Inserted Chart"
         });
+        true
+    }
+
+    pub fn selected_has_vector_path(&self) -> bool {
+        let mut ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        if let Some(id) = self.selected_id {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        self.current_page_map()
+            .map(|page| {
+                ids.iter().any(|id| {
+                    page.get(id)
+                        .map(|elem| elem.vector_path.is_some())
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn can_convert_selected_shape_to_path(&self) -> bool {
+        let Some(id) = self.selected_id.or_else(|| {
+            (self.selected_ids.len() == 1)
+                .then(|| self.selected_ids.iter().next().copied())
+                .flatten()
+        }) else {
+            return false;
+        };
+        self.current_page_map()
+            .and_then(|page| page.get(&id))
+            .map(|elem| {
+                !elem.locked
+                    && elem.vector_path.is_none()
+                    && elem.smart_connector.is_none()
+                    && matches!(
+                        &elem.payload,
+                        ElementPayload::Shape { kind, .. }
+                            if vector_path::shape_local_polygon(*kind).is_some()
+                    )
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn convert_selected_shape_to_path(&mut self) -> bool {
+        if !self.can_convert_selected_shape_to_path() {
+            self.notify("Select one supported unlocked shape to convert to a path");
+            return false;
+        }
+        let Some(id) = self
+            .selected_id
+            .or_else(|| self.selected_ids.iter().next().copied())
+        else {
+            return false;
+        };
+        self.snapshot_for_undo();
+        let changed = {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            page.elements
+                .get_mut(&id)
+                .map(vector_path::convert_shape_to_path)
+                .unwrap_or(false)
+        };
+        if !changed {
+            self.notify("This shape cannot be converted to a path");
+            return false;
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Converted shape to editable path");
+        true
+    }
+
+    fn selected_boolean_pair(&self) -> Option<(ElementId, ElementId)> {
+        if self.selected_ids.len() != 2 {
+            return None;
+        }
+        let mut ids = self.selected_ids.iter().copied();
+        let a = ids.next()?;
+        let b = ids.next()?;
+        let page = self.current_page_map()?;
+        let left = page.get(&a)?;
+        let right = page.get(&b)?;
+        if left.locked || right.locked {
+            return None;
+        }
+        if vector_path::element_page_polygon(left).is_none()
+            || vector_path::element_page_polygon(right).is_none()
+        {
+            return None;
+        }
+        Some((a, b))
+    }
+
+    pub fn can_boolean_selected_paths(&self) -> bool {
+        self.selected_boolean_pair().is_some()
+    }
+
+    pub fn boolean_selected_paths(&mut self, op: vector_path::PathBooleanOp) -> bool {
+        let Some((left_id, right_id)) = self.selected_boolean_pair() else {
+            self.notify("Select exactly two closed shapes/paths for Shape Operations");
+            return false;
+        };
+        let (left, right) = {
+            let Some(page) = self.current_page_map() else {
+                return false;
+            };
+            let Some(left) = page.get(&left_id).cloned() else {
+                return false;
+            };
+            let Some(right) = page.get(&right_id).cloned() else {
+                return false;
+            };
+            (left, right)
+        };
+        let Some(result) = vector_path::boolean_elements(&left, &right, op) else {
+            self.notify("Shape Operations did not produce a usable polygon");
+            return false;
+        };
+        self.snapshot_for_undo();
+        let new_id = self.allocate_next_id();
+        let mut result_elem = left;
+        result_elem.id = new_id;
+        result_elem.name = format!("{} Path #{}", op.label(), new_id);
+        result_elem.x = result.bounds.min.x;
+        result_elem.y = result.bounds.min.y;
+        result_elem.width = result.bounds.width().max(1.0_f32);
+        result_elem.height = result.bounds.height().max(1.0_f32);
+        result_elem.rotation_deg = 0.0_f32;
+        result_elem.visible = true;
+        result_elem.smart_connector = None;
+        result_elem.vector_path = Some(VectorPath {
+            nodes: result.nodes,
+            closed: true,
+        });
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            page.elements.remove(&left_id);
+            page.elements.remove(&right_id);
+            page.elements.insert(new_id, result_elem);
+        }
+        self.doc.element_groups.remove(&left_id);
+        self.doc.element_groups.remove(&right_id);
+        self.select_single(Some(new_id));
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        if result.simplified {
+            self.notify(format!(
+                "{} Path: result simplified to the largest contour",
+                op.label()
+            ));
+        } else {
+            self.notify(format!("{} Path", op.label()));
+        }
+        true
+    }
+
+    pub fn open_path_node_editor(&mut self, id: ElementId) -> bool {
+        let Some(path) = self
+            .current_page_map()
+            .and_then(|page| page.get(&id))
+            .and_then(|elem| elem.vector_path.clone())
+        else {
+            self.notify("Select a path shape to edit its nodes");
+            return false;
+        };
+        self.path_node_edit_id = Some(id);
+        self.path_node_buffer = path;
+        self.show_path_node_dialog = true;
+        true
+    }
+
+    pub fn apply_path_node_editor(&mut self) -> bool {
+        let Some(id) = self.path_node_edit_id else {
+            return false;
+        };
+        let mut path = self.path_node_buffer.clone();
+        path.nodes.truncate(10_000);
+        for node in &mut path.nodes {
+            if !node.x.is_finite() {
+                node.x = 0.0_f32;
+            }
+            if !node.y.is_finite() {
+                node.y = 0.0_f32;
+            }
+            node.x = node.x.clamp(0.0_f32, 1.0_f32);
+            node.y = node.y.clamp(0.0_f32, 1.0_f32);
+        }
+        if path.closed && path.nodes.len() < 3 {
+            self.notify("A closed path needs at least three nodes");
+            return false;
+        }
+        if !path.closed && path.nodes.len() < 2 {
+            self.notify("An open path needs at least two nodes");
+            return false;
+        }
+        self.snapshot_for_undo();
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            let Some(elem) = page.elements.get_mut(&id) else {
+                return false;
+            };
+            elem.vector_path = Some(path);
+        }
+        self.show_path_node_dialog = false;
+        self.path_node_edit_id = None;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Updated Path Nodes");
         true
     }
 
@@ -17691,6 +17969,8 @@ mod app_tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 
@@ -17733,6 +18013,8 @@ mod app_tests {
                 cell_formats: Vec::new(),
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 
@@ -18685,6 +18967,8 @@ mod app_tests {
                 shadow: ShadowEffect::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         doc.pages[0].elements.insert(2, shape);
         doc.master_page
@@ -19166,6 +19450,8 @@ mod app_tests {
                     adjustments: Default::default(),
                 },
                 smart_connector: None,
+
+                vector_path: None,
             },
         );
         doc.pages[0].elements.insert(
@@ -19190,6 +19476,8 @@ mod app_tests {
                     shadow: ShadowEffect::default(),
                 },
                 smart_connector: None,
+
+                vector_path: None,
             },
         );
         doc.next_element_id = 3;

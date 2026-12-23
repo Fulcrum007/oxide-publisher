@@ -437,6 +437,8 @@ mod tests {
                 stroke: StrokeStyle::default(),
                 shadow: ShadowEffect::default(),
             },
+
+            vector_path: None,
         }
     }
 
@@ -473,6 +475,8 @@ mod tests {
                 first_line_indent_pt: 0.0_f32,
                 text_path: None,
             },
+
+            vector_path: None,
         }
     }
 

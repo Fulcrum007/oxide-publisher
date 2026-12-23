@@ -38,6 +38,7 @@ pub mod ui_update;
 pub mod ui_workflow;
 pub mod units;
 pub mod updater;
+pub mod vector_path;
 pub mod win32_media;
 
 pub use app::*;

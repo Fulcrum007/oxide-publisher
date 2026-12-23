@@ -730,6 +730,10 @@ impl OxidePublisherApp {
         if self.show_chart_dialog {
             render_chart_dialog(self, ctx, pal);
         }
+        // 6d) Vector path node editor (v1.64).
+        if self.show_path_node_dialog {
+            render_path_node_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2437,6 +2441,154 @@ fn render_chart_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
         app.show_chart_dialog = false;
     } else {
         app.chart_dialog_spec = spec;
+    }
+}
+
+/// Node-level editor for polygon paths. The buffer is committed atomically so Cancel leaves the
+/// document untouched; Insert splits the segment to the following node.
+fn render_path_node_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let mut open = app.show_path_node_dialog;
+    let mut buffer = app.path_node_buffer.clone();
+    let mut apply = false;
+    let mut cancel = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_path_node_dialog",
+        icons::CROP,
+        "Edit Path Nodes",
+        620.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Nodes use normalized 0..1 coordinates inside the path's bounding box. Insert splits the segment toward the next node.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut buffer.closed, "Closed path");
+                if ui.button("Add Node").clicked() {
+                    let index = buffer.nodes.len().saturating_sub(1);
+                    let next = if buffer.closed && !buffer.nodes.is_empty() {
+                        0
+                    } else {
+                        index
+                    };
+                    if let (Some(a), Some(b)) = (
+                        buffer.nodes.get(index).copied(),
+                        buffer.nodes.get(next).copied(),
+                    ) {
+                        buffer.nodes.push(crate::model::PathNode {
+                            x: (a.x + b.x) * 0.5_f32,
+                            y: (a.y + b.y) * 0.5_f32,
+                        });
+                    }
+                }
+                if ui.button("Remove Last").clicked()
+                    && buffer.nodes.len() > if buffer.closed { 3 } else { 2 }
+                {
+                    buffer.nodes.pop();
+                }
+                if ui.button("Reverse").clicked() {
+                    buffer.nodes.reverse();
+                }
+                ui.label(ui_kit::text_caption(format!(
+                    "{} nodes",
+                    buffer.nodes.len()
+                )));
+            });
+            ui.separator();
+            let mut insert_after: Option<usize> = None;
+            let mut remove_node: Option<usize> = None;
+            egui::ScrollArea::vertical()
+                .max_height(340.0_f32)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("path_nodes_grid")
+                        .striped(true)
+                        .min_col_width(64.0_f32)
+                        .show(ui, |ui| {
+                            ui.label(ui_kit::text_accent(&pal, "#"));
+                            ui.label(ui_kit::text_accent(&pal, "X"));
+                            ui.label(ui_kit::text_accent(&pal, "Y"));
+                            ui.label("");
+                            ui.end_row();
+                            for (index, node) in buffer.nodes.iter_mut().enumerate() {
+                                ui.label(format!("{}", index + 1));
+                                ui.add(
+                                    egui::DragValue::new(&mut node.x)
+                                        .speed(0.005_f32)
+                                        .clamp_range(0.0_f32..=1.0_f32),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut node.y)
+                                        .speed(0.005_f32)
+                                        .clamp_range(0.0_f32..=1.0_f32),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .small_button("+")
+                                        .on_hover_text("Insert node after")
+                                        .clicked()
+                                    {
+                                        insert_after = Some(index);
+                                    }
+                                    if ui.small_button("-").on_hover_text("Remove node").clicked() {
+                                        remove_node = Some(index);
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                });
+            if let Some(index) = insert_after {
+                if !buffer.nodes.is_empty() {
+                    let next = if index + 1 < buffer.nodes.len() {
+                        index + 1
+                    } else if buffer.closed {
+                        0
+                    } else {
+                        index
+                    };
+                    let a = buffer.nodes[index];
+                    let b = buffer.nodes[next];
+                    buffer.nodes.insert(
+                        index + 1,
+                        crate::model::PathNode {
+                            x: (a.x + b.x) * 0.5_f32,
+                            y: (a.y + b.y) * 0.5_f32,
+                        },
+                    );
+                }
+            }
+            if let Some(index) = remove_node {
+                let minimum = if buffer.closed { 3 } else { 2 };
+                if buffer.nodes.len() > minimum {
+                    buffer.nodes.remove(index);
+                }
+            }
+            ui.add_space(SPACE_1);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::primary_button(ui, &pal, None, "Apply Nodes").clicked() {
+                    apply = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_path_node_dialog = open;
+    if apply {
+        app.path_node_buffer = buffer;
+        app.apply_path_node_editor();
+    } else if cancel || !open {
+        app.show_path_node_dialog = false;
+    } else {
+        app.path_node_buffer = buffer;
     }
 }
 

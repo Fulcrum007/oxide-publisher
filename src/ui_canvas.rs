@@ -6,6 +6,7 @@ use crate::theme::tokens::*;
 use crate::ui_kit;
 use crate::*;
 use eframe::egui;
+use geo::{LineString, Polygon, TriangulateEarcut};
 use std::collections::BTreeMap;
 
 fn pending_inline_text_editor_focus_id(edit_id: ElementId) -> egui::Id {
@@ -19,6 +20,32 @@ fn mark_pending_inline_text_editor_focus(ctx: &egui::Context, edit_id: ElementId
     ctx.data_mut(|d| {
         d.insert_temp(pending_inline_text_editor_focus_id(edit_id), true);
     });
+}
+
+fn paint_polygon_fill(painter: &egui::Painter, points: &[egui::Pos2], fill: egui::Color32) {
+    if points.len() < 3 || fill.a() == 0 {
+        return;
+    }
+    let mut coords: Vec<(f64, f64)> = points
+        .iter()
+        .map(|point| (point.x as f64, point.y as f64))
+        .collect();
+    if coords.first() != coords.last() {
+        coords.push(coords[0]);
+    }
+    let polygon = Polygon::new(LineString::from(coords), vec![]);
+    for triangle in polygon.earcut_triangles() {
+        let values = triangle.to_array();
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(values[0].x as f32, values[0].y as f32),
+                egui::pos2(values[1].x as f32, values[1].y as f32),
+                egui::pos2(values[2].x as f32, values[2].y as f32),
+            ],
+            fill,
+            egui::Stroke::NONE,
+        ));
+    }
 }
 
 fn pending_inline_text_editor_focus(ctx: &egui::Context, edit_id: ElementId) -> bool {
@@ -1302,6 +1329,59 @@ impl OxidePublisherApp {
                     stroke,
                     shadow,
                 } => {
+                    if let Some(path) = &elem.vector_path {
+                        if path.nodes.len() >= 2 {
+                            let points: Vec<egui::Pos2> = path
+                                .nodes
+                                .iter()
+                                .map(|node| {
+                                    let local = egui::pos2(
+                                        r_screen.left()
+                                            + node.x.clamp(0.0_f32, 1.0_f32) * r_screen.width(),
+                                        r_screen.top()
+                                            + node.y.clamp(0.0_f32, 1.0_f32) * r_screen.height(),
+                                    );
+                                    rot_pt(local)
+                                })
+                                .collect();
+                            let fill_c = match fill {
+                                FillStyle::Solid(c) => apply_op(*c),
+                                FillStyle::LinearGradient { start_color, .. } => {
+                                    apply_op(*start_color)
+                                }
+                                FillStyle::None => egui::Color32::TRANSPARENT,
+                            };
+                            if shadow.enabled {
+                                let offset = egui::vec2(
+                                    shadow.offset_x * self.viewport.zoom,
+                                    shadow.offset_y * self.viewport.zoom,
+                                );
+                                let shadow_points: Vec<egui::Pos2> =
+                                    points.iter().map(|point| *point + offset).collect();
+                                paint_polygon_fill(
+                                    &painter,
+                                    &shadow_points,
+                                    apply_op(shadow.color),
+                                );
+                            }
+                            if path.closed {
+                                paint_polygon_fill(&painter, &points, fill_c);
+                            }
+                            if stroke.width > 0.0_f32 {
+                                let stroke_c = apply_op(stroke.color);
+                                let stroke_obj =
+                                    egui::Stroke::new(stroke.width * self.viewport.zoom, stroke_c);
+                                paint_styled_polyline(
+                                    &painter,
+                                    &points,
+                                    path.closed,
+                                    stroke_obj,
+                                    stroke.effective_dash_pattern(),
+                                );
+                            }
+                            continue;
+                        }
+                    }
                     let fill_c = match fill {
                         FillStyle::Solid(c) => apply_op(*c),
                         FillStyle::LinearGradient { start_color, .. } => apply_op(*start_color),
@@ -5645,6 +5725,8 @@ impl OxidePublisherApp {
                     text_wrap: Default::default(),
                     payload,
                     smart_connector: None,
+
+                    vector_path: None,
                 };
 
                 let page = if self.doc.editing_master_page {
@@ -6238,6 +6320,20 @@ impl OxidePublisherApp {
                                 self.clear_inline_editors();
                                 self.select_single(Some(id));
                                 self.active_deck = SidebarDeck::Properties;
+                                let is_path = {
+                                    let page = if self.doc.editing_master_page {
+                                        &self.doc.master_page
+                                    } else {
+                                        &self.doc.pages[self.doc.active_page_idx]
+                                    };
+                                    page.elements
+                                        .get(&id)
+                                        .map(|elem| elem.vector_path.is_some())
+                                        .unwrap_or(false)
+                                };
+                                if is_path {
+                                    self.open_path_node_editor(id);
+                                }
                                 let name = {
                                     let page = if self.doc.editing_master_page {
                                         &self.doc.master_page
@@ -7058,6 +7154,9 @@ impl OxidePublisherApp {
         let mut connect_requested = false;
         let mut detach_connector_requested = false;
         let mut edit_chart_requested = false;
+        let mut convert_path_requested = false;
+        let mut edit_path_nodes_requested = false;
+        let mut boolean_requested: Option<crate::vector_path::PathBooleanOp> = None;
         if self.active_tool == ToolKind::Pointer {
             if response.secondary_clicked() && !in_ruler_zone && !facing_hover {
                 if let Some(pos) = response.hover_pos() {
@@ -7080,6 +7179,9 @@ impl OxidePublisherApp {
                 let connect_available = self.can_create_smart_connector();
                 let detach_connector_available = self.selected_has_smart_connector();
                 let edit_chart_available = self.selected_chart_group().is_some();
+                let convert_path_available = self.can_convert_selected_shape_to_path();
+                let boolean_available = self.can_boolean_selected_paths();
+                let edit_path_available = self.selected_has_vector_path();
                 response.context_menu(|ui| {
                     ui.set_min_width(200.0_f32);
                     if let Some(id) = self.selected_id {
@@ -7155,6 +7257,44 @@ impl OxidePublisherApp {
                         {
                             edit_chart_requested = true;
                             ui.close_menu();
+                        }
+                        if edit_path_available
+                            && ui_kit::menu_item(ui, icons::CROP, "Edit Path Nodes...", None)
+                                .on_hover_text("Edit path node coordinates and insert/remove nodes")
+                                .clicked()
+                        {
+                            edit_path_nodes_requested = true;
+                            ui.close_menu();
+                        }
+                        if convert_path_available
+                            && ui_kit::menu_item(ui, icons::CROP, "Convert Shape to Path", None)
+                                .on_hover_text("Make this shape an editable polygon path")
+                                .clicked()
+                        {
+                            convert_path_requested = true;
+                            ui.close_menu();
+                        }
+                        if boolean_available {
+                            ui.menu_button(
+                                format!("{}  Shape Operations", icons::CROP),
+                                |ui| {
+                                    if ui_kit::menu_item(ui, icons::PLUS, "Unite", None).clicked() {
+                                        boolean_requested =
+                                            Some(crate::vector_path::PathBooleanOp::Union);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(ui, icons::PLUS, "Intersect", None).clicked() {
+                                        boolean_requested =
+                                            Some(crate::vector_path::PathBooleanOp::Intersect);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(ui, icons::MINUS, "Subtract", None).clicked() {
+                                        boolean_requested =
+                                            Some(crate::vector_path::PathBooleanOp::Subtract);
+                                        ui.close_menu();
+                                    }
+                                },
+                            );
                         }
                         if ui_kit::menu_item(ui, icons::TRASH, "Delete", Some("Del")).clicked() {
                             ctx_action = Some(DtpAction::Delete);
@@ -7610,6 +7750,17 @@ impl OxidePublisherApp {
             }
             if edit_chart_requested {
                 self.open_edit_chart_dialog();
+            }
+            if convert_path_requested {
+                self.convert_selected_shape_to_path();
+            }
+            if edit_path_nodes_requested {
+                if let Some(id) = self.selected_id {
+                    self.open_path_node_editor(id);
+                }
+            }
+            if let Some(op) = boolean_requested {
+                self.boolean_selected_paths(op);
             }
         } // End if self.active_tool == ToolKind::Pointer
 
@@ -14818,6 +14969,8 @@ mod tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let elements: BTreeMap<ElementId, LayoutElement> = BTreeMap::from([(1, frame)]);
         doc.pages[0].elements = elements.clone();
@@ -14926,6 +15079,8 @@ mod tests {
                 cell_formats: Vec::new(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         let table = make_table(0.0);
         assert_eq!(
@@ -14991,6 +15146,8 @@ mod tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         assert!(table_cell_at_doc_pt(&text, egui::pos2(5.0, 5.0)).is_none());
     }
@@ -15031,6 +15188,8 @@ mod tests {
                 shadow: ShadowEffect::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 
@@ -15435,6 +15594,8 @@ mod tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         // Center maps to the frame-local center regardless of rotation.
         let center = element_local_point(&elem, elem.rect().center());
@@ -16183,6 +16344,8 @@ mod tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 

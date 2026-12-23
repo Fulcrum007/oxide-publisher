@@ -355,6 +355,8 @@ mod tests {
                 adjustments: Default::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 

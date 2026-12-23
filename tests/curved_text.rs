@@ -23,6 +23,7 @@ fn curved_text_document(path: TextPathSettings, text: &str) -> PublisherDocument
             visible: true,
             layer_id: 1,
             smart_connector: None,
+            vector_path: None,
             text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: text.to_string(),

@@ -1136,6 +1136,8 @@ mod tests {
                 adjustments: Default::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 
@@ -1175,6 +1177,8 @@ mod tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 
@@ -1216,6 +1220,8 @@ mod tests {
                 }],
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 

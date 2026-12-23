@@ -1899,6 +1899,77 @@ impl NativePageRasterizer {
                         let with_op = |c: [u8; 4]| -> [u8; 4] {
                             [c[0], c[1], c[2], ((c[3] as f32) * op).round() as u8]
                         };
+                        if let Some(path) = &elem.vector_path {
+                            if path.nodes.len() >= 2 {
+                                let points: Vec<(f32, f32)> = path
+                                    .nodes
+                                    .iter()
+                                    .map(|node| {
+                                        (
+                                            ex + node.x.clamp(0.0_f32, 1.0_f32) * ew,
+                                            ey + node.y.clamp(0.0_f32, 1.0_f32) * eh,
+                                        )
+                                    })
+                                    .collect();
+                                if shadow.enabled {
+                                    if let Some(brush) = Self::create_solid_brush(Self::to_argb(
+                                        with_op(shadow.color),
+                                    )) {
+                                        let shadow_points: Vec<(f32, f32)> = points
+                                            .iter()
+                                            .map(|(x, y)| {
+                                                (
+                                                    x + shadow.offset_x * scale,
+                                                    y + shadow.offset_y * scale,
+                                                )
+                                            })
+                                            .collect();
+                                        Self::gdip_render_poly(
+                                            g,
+                                            Some(brush),
+                                            None,
+                                            &shadow_points,
+                                            path.closed,
+                                        );
+                                        GdipDeleteBrush(brush);
+                                    }
+                                }
+                                let brush = if path.closed {
+                                    match fill {
+                                        FillStyle::Solid(color) => {
+                                            Self::create_solid_brush(Self::to_argb(with_op(*color)))
+                                        }
+                                        FillStyle::LinearGradient { start_color, .. } => {
+                                            Self::create_solid_brush(Self::to_argb(with_op(
+                                                *start_color,
+                                            )))
+                                        }
+                                        FillStyle::None => None,
+                                    }
+                                } else {
+                                    None
+                                };
+                                let pen = if stroke.width > 0.0_f32 {
+                                    Self::create_pen(
+                                        Self::to_argb(with_op(stroke.color)),
+                                        (stroke.width * scale).max(1.0_f32),
+                                    )
+                                } else {
+                                    None
+                                };
+                                Self::gdip_render_poly(g, brush, pen, &points, path.closed);
+                                if let Some(brush) = brush {
+                                    GdipDeleteBrush(brush);
+                                }
+                                if let Some(pen) = pen {
+                                    GdipDeletePen(pen);
+                                }
+                                if rotation_saved {
+                                    GdipRestoreGraphics(g, elem_state);
+                                }
+                                continue;
+                            }
+                        }
                         if shadow.enabled {
                             if let Some(sb) =
                                 Self::create_solid_brush(Self::to_argb(with_op(shadow.color)))
@@ -5472,6 +5543,39 @@ impl NativePdfExport {
                         FillStyle::None => false,
                     };
 
+                    if let Some(path) = &elem.vector_path {
+                        if path.nodes.len() >= 2 {
+                            for (index, node) in path.nodes.iter().enumerate() {
+                                let op = if index == 0 { "m" } else { "l" };
+                                let px = elem.x + node.x.clamp(0.0_f32, 1.0_f32) * elem.width;
+                                let py = pdf_y
+                                    + elem.height * (1.0_f32 - node.y.clamp(0.0_f32, 1.0_f32));
+                                stream_ops.push_str(&format!("{:.2} {:.2} {} ", px, py, op));
+                            }
+                            if path.closed {
+                                stream_ops.push_str("h ");
+                            }
+                            let paint = if has_fill && stroke.width > 0.0_f32 {
+                                "B\n"
+                            } else if has_fill {
+                                "f\n"
+                            } else if stroke.width > 0.0_f32 {
+                                "S\n"
+                            } else {
+                                ""
+                            };
+                            stream_ops.push_str(paint);
+                            if !pdf_dash.is_empty() {
+                                stream_ops.push_str("[] 0 d\n");
+                            }
+                            tags.end_artifact(stream_ops);
+                            if is_rotated {
+                                stream_ops.push_str("Q\n");
+                            }
+                            continue;
+                        }
+                    }
+
                     match kind {
                         ShapeKind::Rectangle { corner_radius }
                         | ShapeKind::RoundedRect { corner_radius } => {
@@ -7109,6 +7213,8 @@ mod tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         doc.master_page.elements.insert(elem.id, elem);
         doc
@@ -7413,6 +7519,8 @@ mod tests {
                 cell_formats,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         doc.pages[0].elements.insert(elem.id, elem);
         doc
@@ -7716,6 +7824,8 @@ mod tests {
                     text_path: None,
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
             doc.pages[i].elements.insert(elem.id, elem);
         }
@@ -7768,6 +7878,8 @@ mod tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 

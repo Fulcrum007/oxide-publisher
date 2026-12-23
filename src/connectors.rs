@@ -326,6 +326,8 @@ mod tests {
                 stroke: StrokeStyle::default(),
                 shadow: ShadowEffect::default(),
             },
+
+            vector_path: None,
         }
     }
 
@@ -350,6 +352,8 @@ mod tests {
                 stroke: StrokeStyle::default(),
                 shadow: ShadowEffect::default(),
             },
+
+            vector_path: None,
         }
     }
 

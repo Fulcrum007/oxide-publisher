@@ -117,6 +117,8 @@ fn shape_element(
             stroke,
             shadow,
         },
+
+        vector_path: None,
     }
 }
 
@@ -175,6 +177,8 @@ fn text_element(
             first_line_indent_pt: 0.0_f32,
             text_path: None,
         },
+
+        vector_path: None,
     }
 }
 

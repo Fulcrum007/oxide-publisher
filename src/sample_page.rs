@@ -56,6 +56,8 @@ fn text_elem(
             text_path: None,
         },
         smart_connector: None,
+
+        vector_path: None,
     }
 }
 
@@ -90,6 +92,8 @@ fn rect_elem(
             shadow: ShadowEffect::default(),
         },
         smart_connector: None,
+
+        vector_path: None,
     }
 }
 
@@ -287,6 +291,8 @@ pub fn sample_print_test_document() -> PublisherDocument {
             cell_formats: Vec::new(),
         },
         smart_connector: None,
+
+        vector_path: None,
     };
     // Keep the declared geometry consistent with the column/row tracks.
     table.width = page_dim.x - 96.0;

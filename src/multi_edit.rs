@@ -241,6 +241,8 @@ mod tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 
@@ -321,6 +323,8 @@ mod tests {
                 shadow: ShadowEffect::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         page.elements.insert(1, after.clone());
         page.elements.insert(2, shape);

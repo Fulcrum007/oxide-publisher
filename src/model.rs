@@ -1627,6 +1627,20 @@ pub struct ChartSpec {
     pub series: Vec<ChartSeries>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PathNode {
+    /// Normalized 0..=1 coordinates inside the element's bounding box.
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct VectorPath {
+    pub nodes: Vec<PathNode>,
+    pub closed: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SmartConnectorPort {
     #[default]
@@ -2172,6 +2186,10 @@ pub struct LayoutElement {
     /// elements; the stored shape rect is the routed bounding box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smart_connector: Option<SmartConnectorBinding>,
+    /// Optional editable polygon path rendered in place of the host shape. Nodes use normalized
+    /// 0..=1 coordinates inside the element's bounding box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_path: Option<VectorPath>,
     /// Text-wrap behaviour when another text frame flows on the same page as this element.
     /// Settings live on the obstacle; `None` (the default) means this element is not an obstacle.
     #[serde(default)]
@@ -6261,6 +6279,12 @@ fn check_element_finite(
     require_finite(elem.height, context, "height")?;
     require_finite(elem.rotation_deg, context, "rotation_deg")?;
     require_finite(elem.opacity, context, "opacity")?;
+    if let Some(path) = &elem.vector_path {
+        for (index, node) in path.nodes.iter().enumerate() {
+            require_finite(node.x, context, &format!("vector_path.nodes[{}].x", index))?;
+            require_finite(node.y, context, &format!("vector_path.nodes[{}].y", index))?;
+        }
+    }
     if check_text_wrap {
         require_finite(elem.text_wrap.top_pt, context, "text_wrap.top_pt")?;
         require_finite(elem.text_wrap.bottom_pt, context, "text_wrap.bottom_pt")?;
@@ -7113,6 +7137,16 @@ fn clamp_element(elem: &mut LayoutElement) {
     elem.height = clamp_num(elem.height, 0.0, MAX_ELEMENT_DIM_PT);
     elem.rotation_deg = clamp_num(elem.rotation_deg, -MAX_ROTATION_DEG, MAX_ROTATION_DEG);
     elem.opacity = clamp_num(elem.opacity, 0.0, 1.0);
+    if let Some(path) = &mut elem.vector_path {
+        path.nodes.truncate(10_000);
+        for node in &mut path.nodes {
+            node.x = clamp_num(node.x, 0.0, 1.0);
+            node.y = clamp_num(node.y, 0.0, 1.0);
+        }
+        if path.nodes.len() < 2 {
+            elem.vector_path = None;
+        }
+    }
     elem.text_wrap = elem.text_wrap.sanitized();
     let elem_width = elem.width;
     let elem_height = elem.height;
@@ -8030,6 +8064,8 @@ impl PublisherDocument {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let card_shape = LayoutElement {
@@ -8070,6 +8106,8 @@ impl PublisherDocument {
                 },
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let body_text = LayoutElement {
@@ -8109,6 +8147,8 @@ impl PublisherDocument {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let spec_table = LayoutElement {
@@ -8157,6 +8197,8 @@ impl PublisherDocument {
                 cell_formats: Vec::new(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let dim_line = LayoutElement {
@@ -8185,6 +8227,8 @@ impl PublisherDocument {
                 shadow: ShadowEffect::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         first_page.elements.insert(title_elem.id, title_elem);
@@ -8232,6 +8276,8 @@ impl PublisherDocument {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
         master.elements.insert(master_footer.id, master_footer);
 
@@ -8351,6 +8397,8 @@ impl PublisherDocument {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let promo_badge = LayoutElement {
@@ -8387,6 +8435,8 @@ impl PublisherDocument {
                 },
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         // Center Fold Score Line
@@ -8422,6 +8472,8 @@ impl PublisherDocument {
                 },
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         // BOTTOM HALF: Standard 0° orientation
@@ -8463,6 +8515,8 @@ impl PublisherDocument {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let bottom_table = LayoutElement {
@@ -8516,6 +8570,8 @@ impl PublisherDocument {
                 cell_formats: Vec::new(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         first_page.elements.insert(top_banner.id, top_banner);
@@ -8625,6 +8681,8 @@ impl PublisherDocument {
                 shadow: ShadowEffect::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let card_name = LayoutElement {
@@ -8664,6 +8722,8 @@ impl PublisherDocument {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         let card_title = LayoutElement {
@@ -8702,6 +8762,8 @@ impl PublisherDocument {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         };
 
         first_page.elements.insert(bg_card.id, bg_card);
@@ -8804,6 +8866,8 @@ impl PublisherDocument {
                     },
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             let header_bg = LayoutElement {
@@ -8834,6 +8898,8 @@ impl PublisherDocument {
                     shadow: ShadowEffect::default(),
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             let header_text = LayoutElement {
@@ -8874,6 +8940,8 @@ impl PublisherDocument {
                     text_path: None,
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             let year_text = LayoutElement {
@@ -8914,6 +8982,8 @@ impl PublisherDocument {
                     text_path: None,
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             let serial_tag = LayoutElement {
@@ -8944,6 +9014,8 @@ impl PublisherDocument {
                     shadow: ShadowEffect::default(),
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             let serial_tag_text = LayoutElement {
@@ -8984,6 +9056,8 @@ impl PublisherDocument {
                     text_path: None,
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             let serial_num_box = LayoutElement {
@@ -9024,6 +9098,8 @@ impl PublisherDocument {
                     text_path: None,
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             let van_text = LayoutElement {
@@ -9064,6 +9140,8 @@ impl PublisherDocument {
                     text_path: None,
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             let logo_pic = LayoutElement {
@@ -9104,6 +9182,8 @@ impl PublisherDocument {
                     adjustments: Default::default(),
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             let footer_text = LayoutElement {
@@ -9144,6 +9224,8 @@ impl PublisherDocument {
                     text_path: None,
                 },
                 smart_connector: None,
+
+                vector_path: None,
             };
 
             page.elements.insert(border_decal.id, border_decal);
@@ -9303,6 +9385,8 @@ mod tests {
                 text_path: None,
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 
@@ -9337,6 +9421,8 @@ mod tests {
                 shadow: ShadowEffect::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 
@@ -9378,6 +9464,8 @@ mod tests {
                 cell_formats: Vec::new(),
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 
@@ -9421,6 +9509,8 @@ mod tests {
                 adjustments: Default::default(),
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 

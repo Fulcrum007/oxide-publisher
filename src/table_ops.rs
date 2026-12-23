@@ -3615,6 +3615,8 @@ mod tests {
                 cell_formats: Vec::new(),
             },
             smart_connector: None,
+
+            vector_path: None,
         }
     }
 

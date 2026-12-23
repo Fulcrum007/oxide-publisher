@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.64.0] — Editable vector paths and boolean operations (2026-12-23)
+
+- Added **Convert Shape to Path**, **Edit Path Nodes...**, and a **Shape Operations** submenu with
+  Unite, Intersect, and Subtract for supported closed shapes/paths.
+- Path nodes are edited in a dedicated grid editor (normalized coordinates, insert/remove,
+  reverse, closed flag); double-clicking a path opens the same editor.
+- Converted shapes keep fill, stroke, and shadow, and paths render on the canvas, Windows print
+  rasterizer, and vector PDF. Boolean results use the largest contour and report when
+  holes/multiple islands were simplified.
+- Duplicate path shapes use the existing group/image pipeline and the stored `vector_path` field;
+  path nodes are included in content hashing. 778 tests pass; fmt/clippy clean.
+
 ## [1.63.0] — Text Effects inspector (2026-12-23)
 
 - Added a **Text Effects** section to the text inspector with one-click Ink, Display, Editorial
