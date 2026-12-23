@@ -172,8 +172,108 @@ pub fn apply_image_adjustments_to_pixels(
         }
     }
 
+    if adjustments.blur > 0.0_f32 && width > 2 && height > 2 {
+        let radius = ((adjustments.blur / 100.0_f32) * (width.min(height) as f32 * 0.02_f32))
+            .round() as usize;
+        box_blur_rgb(rgba, width, height, radius.clamp(1, 64));
+    }
     if adjustments.sharpen > 0.0_f32 {
         sharpen_rgb(rgba, width, height, adjustments.sharpen / 100.0_f32);
+    }
+    if adjustments.grain > 0.0_f32 {
+        apply_grain_rgba(rgba, width, height, adjustments.grain / 100.0_f32);
+    }
+}
+
+fn box_blur_rgb(rgba: &mut [u8], width: usize, height: usize, radius: usize) {
+    if radius == 0 || width < 3 || height < 3 {
+        return;
+    }
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return;
+    };
+    if rgba.len() < pixel_count.saturating_mul(4) {
+        return;
+    }
+    let mut source = vec![0u8; pixel_count.saturating_mul(3)];
+    let mut temp = vec![0u8; pixel_count.saturating_mul(3)];
+    for index in 0..pixel_count {
+        source[index * 3] = rgba[index * 4];
+        source[index * 3 + 1] = rgba[index * 4 + 1];
+        source[index * 3 + 2] = rgba[index * 4 + 2];
+    }
+    // Horizontal sliding-window box blur.
+    for y in 0..height {
+        for channel in 0..3 {
+            let mut sum = 0u32;
+            let mut count = 0u32;
+            let initial_end = radius.min(width - 1);
+            for x in 0..=initial_end {
+                sum += source[(y * width + x) * 3 + channel] as u32;
+                count += 1;
+            }
+            for x in 0..width {
+                temp[(y * width + x) * 3 + channel] = (sum / count.max(1)) as u8;
+                if x >= radius {
+                    sum -= source[(y * width + x - radius) * 3 + channel] as u32;
+                    count -= 1;
+                }
+                let add_x = x + radius + 1;
+                if add_x < width {
+                    sum += source[(y * width + add_x) * 3 + channel] as u32;
+                    count += 1;
+                }
+            }
+        }
+    }
+    // Vertical sliding-window box blur from the horizontal result.
+    for x in 0..width {
+        for channel in 0..3 {
+            let mut sum = 0u32;
+            let mut count = 0u32;
+            let initial_end = radius.min(height - 1);
+            for y in 0..=initial_end {
+                sum += temp[(y * width + x) * 3 + channel] as u32;
+                count += 1;
+            }
+            for y in 0..height {
+                source[(y * width + x) * 3 + channel] = (sum / count.max(1)) as u8;
+                if y >= radius {
+                    sum -= temp[(y - radius) * width * 3 + x * 3 + channel] as u32;
+                    count -= 1;
+                }
+                let add_y = y + radius + 1;
+                if add_y < height {
+                    sum += temp[add_y * width * 3 + x * 3 + channel] as u32;
+                    count += 1;
+                }
+            }
+        }
+    }
+    for index in 0..pixel_count {
+        rgba[index * 4] = source[index * 3];
+        rgba[index * 4 + 1] = source[index * 3 + 1];
+        rgba[index * 4 + 2] = source[index * 3 + 2];
+    }
+}
+
+fn apply_grain_rgba(rgba: &mut [u8], width: usize, height: usize, strength: f32) {
+    let amount = strength.clamp(0.0_f32, 1.0_f32) * 32.0_f32;
+    for y in 0..height {
+        for x in 0..width {
+            let index = (y * width + x) * 4;
+            let mut hash = (x as u32).wrapping_mul(73_856_093)
+                ^ (y as u32).wrapping_mul(19_349_663)
+                ^ strength.to_bits();
+            hash ^= hash >> 13;
+            hash = hash.wrapping_mul(1_274_126_177);
+            hash ^= hash >> 16;
+            let noise = ((hash & 0xFF) as f32 / 255.0_f32 * 2.0_f32 - 1.0_f32) * amount;
+            for channel in 0..3 {
+                let value = (rgba[index + channel] as f32 + noise).clamp(0.0_f32, 255.0_f32);
+                rgba[index + channel] = value.round() as u8;
+            }
+        }
     }
 }
 
@@ -294,5 +394,44 @@ mod tests {
         assert_eq!(clamped.exposure, 3.0_f32);
         assert_eq!(clamped.sharpen, 100.0_f32);
         assert!(clamped.is_in_range());
+    }
+
+    #[test]
+    fn blur_spreads_a_high_contrast_pixel() {
+        let mut pixels = vec![0u8; 5 * 5 * 4];
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        let center = (2 * 5 + 2) * 4;
+        pixels[center] = 255;
+        pixels[center + 1] = 255;
+        pixels[center + 2] = 255;
+        let adjustments = ImageAdjustments {
+            blur: 100.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 5, 5, &adjustments);
+        assert!(pixels[center] < 255, "center should lose intensity");
+        let neighbor = (2 * 5 + 1) * 4;
+        assert!(pixels[neighbor] > 0, "neighbor should gain intensity");
+        assert_eq!(pixels[center + 3], 255, "alpha stays untouched");
+    }
+
+    #[test]
+    fn grain_changes_pixels_deterministically() {
+        let mut pixels = vec![128u8; 8 * 8 * 4];
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        let original = pixels.clone();
+        let adjustments = ImageAdjustments {
+            grain: 70.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 8, 8, &adjustments);
+        assert_ne!(pixels, original);
+        for pixel in pixels.as_chunks::<4>().0 {
+            assert_eq!(pixel[3], 255);
+        }
     }
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.70.0] — Photo grain and blur adjustments (2026-12-23)
+
+- Added non-destructive **Blur** and **Grain** sliders to Image Adjustments (0..100%).
+- Blur is a separable box blur whose radius scales with the image; Grain is deterministic
+  monochrome film-grain noise. Both run through the shared image pipeline and preserve alpha.
+- Added blur and grain unit tests. 786 tests pass; fmt/clippy clean.
+- This is a selected Affinity Photo-style live-filter step, not a full raster/photo suite.
+
 ## [1.69.0] — Nested PDF bookmark outlines (2026-12-23)
 
 - PDF bookmarks now build a nested outline tree from Heading 1..6 levels instead of a flat list.

@@ -5314,6 +5314,8 @@ impl OxidePublisherApp {
                                                         cols[0].add(egui::Slider::new(&mut adjustments.highlights, -100.0_f32..=100.0_f32).text("Highlights"));
                                                         cols[1].add(egui::Slider::new(&mut adjustments.shadows, -100.0_f32..=100.0_f32).text("Shadows"));
                                                         cols[0].add(egui::Slider::new(&mut adjustments.sharpen, 0.0_f32..=100.0_f32).text("Sharpen").suffix("%"));
+                                                        cols[1].add(egui::Slider::new(&mut adjustments.blur, 0.0_f32..=100.0_f32).text("Blur").suffix("%"));
+                                                        cols[0].add(egui::Slider::new(&mut adjustments.grain, 0.0_f32..=100.0_f32).text("Grain").suffix("%"));
                                                         cols[1].add(egui::Slider::new(&mut adjustments.vignette, 0.0_f32..=100.0_f32).text("Vignette").suffix("%"));
                                                     });
                                                     ui.label(ui_kit::text_caption("Non-destructive. Applied live on the canvas and in print, PDF, and copied images."));
@@ -11037,7 +11039,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.69.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.70.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11363,7 +11365,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.69.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.70.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11500,6 +11502,7 @@ impl OxidePublisherApp {
                                         ui.label("• Generated Index (v1.67.0): Insert → Index... accepts comma/semicolon/newline-separated terms and builds an editable Term/Pages table. Matching is case-insensitive, whole-word, and covers text frames and table cells; each page appears once per term and terms are alphabetized. It is a generated index, not inline index markers; no subentries, cross-references, footnotes/endnotes, anchors, hyperlinks, or PDF bookmarks yet.");
                                         ui.label("• PDF Bookmarks (v1.68.0): single-page raster and vector PDF exports emit a PDF Outlines tree from Heading 1..6 text frames. Bookmarks target exported page objects and indent by heading level. N-up/booklet exports and nested outline hierarchy are not included yet; internal anchors/hyperlinks are still pending.");
                                         ui.label("• Nested PDF Bookmarks (v1.69.0): single-page PDF bookmarks now form a parent/child outline from Heading 1..6 levels, with First/Last/Count and Prev/Next links. N-up/booklet bookmarks remain pending, as do internal anchors and hyperlinks.");
+                                        ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");

@@ -1492,6 +1492,10 @@ pub struct ImageAdjustments {
     pub shadows: f32,
     /// 0..=100 unsharp-mask amount.
     pub sharpen: f32,
+    /// 0..=100 box-blur strength.
+    pub blur: f32,
+    /// 0..=100 deterministic film-grain strength.
+    pub grain: f32,
     /// 0..=100 vignette strength.
     pub vignette: f32,
 }
@@ -1508,6 +1512,8 @@ impl Default for ImageAdjustments {
             highlights: 0.0_f32,
             shadows: 0.0_f32,
             sharpen: 0.0_f32,
+            blur: 0.0_f32,
+            grain: 0.0_f32,
             vignette: 0.0_f32,
         }
     }
@@ -1528,6 +1534,8 @@ impl ImageAdjustments {
             && self.highlights.is_finite()
             && self.shadows.is_finite()
             && self.sharpen.is_finite()
+            && self.blur.is_finite()
+            && self.grain.is_finite()
             && self.vignette.is_finite()
     }
 
@@ -1542,6 +1550,8 @@ impl ImageAdjustments {
             && (-100.0..=100.0).contains(&self.highlights)
             && (-100.0..=100.0).contains(&self.shadows)
             && (0.0..=100.0).contains(&self.sharpen)
+            && (0.0..=100.0).contains(&self.blur)
+            && (0.0..=100.0).contains(&self.grain)
             && (0.0..=100.0).contains(&self.vignette)
     }
 
@@ -1562,6 +1572,8 @@ impl ImageAdjustments {
         self.highlights = clamp_or(self.highlights, -100.0, 100.0, 0.0);
         self.shadows = clamp_or(self.shadows, -100.0, 100.0, 0.0);
         self.sharpen = clamp_or(self.sharpen, 0.0, 100.0, 0.0);
+        self.blur = clamp_or(self.blur, 0.0, 100.0, 0.0);
+        self.grain = clamp_or(self.grain, 0.0, 100.0, 0.0);
         self.vignette = clamp_or(self.vignette, 0.0, 100.0, 0.0);
     }
 
@@ -1577,6 +1589,8 @@ impl ImageAdjustments {
         self.highlights.to_bits().hash(&mut hasher);
         self.shadows.to_bits().hash(&mut hasher);
         self.sharpen.to_bits().hash(&mut hasher);
+        self.blur.to_bits().hash(&mut hasher);
+        self.grain.to_bits().hash(&mut hasher);
         self.vignette.to_bits().hash(&mut hasher);
         hasher.finish()
     }
