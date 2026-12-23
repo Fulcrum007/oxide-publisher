@@ -524,6 +524,11 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
         group_id.hash(&mut h);
         symbol_id.hash(&mut h);
     }
+    doc.anchors.len().hash(&mut h);
+    for (name, element_id) in &doc.anchors {
+        name.hash(&mut h);
+        element_id.hash(&mut h);
+    }
     let ps_json = serde_json::to_string(print_setup).unwrap_or_default();
     ps_json.hash(&mut h);
     h.finish()
@@ -1544,6 +1549,8 @@ pub struct OxidePublisherApp {
     pub show_index_dialog: bool,
     pub index_terms_buffer: String,
     pub show_xref_dialog: bool,
+    pub show_anchor_dialog: bool,
+    pub anchor_name_buffer: String,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2511,6 +2518,8 @@ impl OxidePublisherApp {
             show_index_dialog: false,
             index_terms_buffer: String::new(),
             show_xref_dialog: false,
+            show_anchor_dialog: false,
+            anchor_name_buffer: String::new(),
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -13897,6 +13906,61 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Create or retarget a user-named anchor at the selected element on the active page.
+    pub fn create_or_update_anchor_from_selection(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            self.notify("Anchor name cannot be empty");
+            return false;
+        }
+        if name.contains('{') || name.contains('}') {
+            self.notify("Anchor names cannot contain braces");
+            return false;
+        }
+        if name.chars().count() > 80 {
+            self.notify("Anchor names are limited to 80 characters");
+            return false;
+        }
+        let Some(element_id) = self.selected_id else {
+            self.notify("Select an object to anchor");
+            return false;
+        };
+        let Some(page) = self.current_page_map() else {
+            return false;
+        };
+        if !page.contains_key(&element_id) {
+            self.notify("The selected object is not on the active page");
+            return false;
+        }
+        let existed = self.doc.anchors.contains_key(name);
+        self.snapshot_for_undo();
+        self.doc.anchors.insert(name.to_string(), element_id);
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(if existed {
+            format!("Updated anchor \"{}\"", name)
+        } else {
+            format!("Created anchor \"{}\"", name)
+        });
+        true
+    }
+
+    /// Remove a named anchor; it does not remove the target element.
+    pub fn remove_anchor(&mut self, name: &str) -> bool {
+        if !self.doc.anchors.contains_key(name) {
+            return false;
+        }
+        self.snapshot_for_undo();
+        self.doc.anchors.remove(name);
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!("Removed anchor \"{}\"", name));
+        true
+    }
+
     /// Insert a live page-number cross-reference to a heading/element.
     /// Appends to the selected text frame, or creates a new text frame when none is selected.
     pub fn insert_cross_reference(&mut self, target_id: ElementId, target_title: &str) -> bool {
@@ -13906,6 +13970,25 @@ impl OxidePublisherApp {
         } else {
             format!("See {} (page {})", target_title.trim(), token)
         };
+        self.insert_cross_reference_label(label)
+    }
+
+    /// Insert a live cross-reference targeting a user-named anchor.
+    pub fn insert_cross_reference_anchor(&mut self, anchor: &str, target_title: &str) -> bool {
+        let anchor = anchor.trim();
+        if anchor.is_empty() {
+            return false;
+        }
+        let token = format!("{{#refpage:anchor:{}}}", anchor);
+        let label = if target_title.trim().is_empty() {
+            format!("page {}", token)
+        } else {
+            format!("See {} (page {})", target_title.trim(), token)
+        };
+        self.insert_cross_reference_label(label)
+    }
+
+    fn insert_cross_reference_label(&mut self, label: String) -> bool {
         let selected_text = self.selected_id.and_then(|id| {
             self.current_page_map().and_then(|page| {
                 page.get(&id).and_then(|elem| {

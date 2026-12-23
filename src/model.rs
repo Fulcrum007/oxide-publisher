@@ -3394,6 +3394,9 @@ pub struct PublisherDocument {
     /// Element-group ID -> symbol definition ID for linked symbol instances.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub symbol_groups: BTreeMap<u64, u64>,
+    /// User-named anchors mapped to the element they target.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub anchors: BTreeMap<String, ElementId>,
 }
 
 impl Default for PublisherDocument {
@@ -3468,6 +3471,7 @@ impl PublisherDocument {
             chart_groups: BTreeMap::new(),
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
+            anchors: BTreeMap::new(),
         }
     }
 }
@@ -7728,6 +7732,17 @@ impl PublisherDocument {
             })
     }
 
+    /// Resolve a user-named anchor to its target element.
+    pub fn element_id_for_anchor(&self, name: &str) -> Option<ElementId> {
+        self.anchors.get(name).copied()
+    }
+
+    /// Resolve a user-named anchor directly to its current page label.
+    pub fn anchor_page_reference(&self, name: &str) -> Option<String> {
+        self.element_id_for_anchor(name)
+            .and_then(|id| self.element_page_reference(id))
+    }
+
     /// Expand `{#page}`, `{#p}`, `{#serial}`, `{#total}` and CSV column tokens in a single pass
     /// over the *original* text.
     ///
@@ -7793,10 +7808,16 @@ impl PublisherDocument {
                 };
             }
             // 3) Cross-reference page token: `{#refpage:<element-id>}`.
-            let reference_label = token
-                .strip_prefix("refpage:")
-                .and_then(|raw| raw.trim().parse::<ElementId>().ok())
-                .and_then(|id| self.element_page_reference(id));
+            let reference_label = token.strip_prefix("refpage:").and_then(|raw| {
+                let raw = raw.trim();
+                if let Some(name) = raw.strip_prefix("anchor:") {
+                    self.anchor_page_reference(name.trim())
+                } else {
+                    raw.parse::<ElementId>()
+                        .ok()
+                        .and_then(|id| self.element_page_reference(id))
+                }
+            });
             if replacement.is_none() {
                 replacement = reference_label.as_deref();
             }
@@ -8406,6 +8427,7 @@ impl PublisherDocument {
             chart_groups: BTreeMap::new(),
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
+            anchors: BTreeMap::new(),
         }
     }
 
@@ -8698,6 +8720,7 @@ impl PublisherDocument {
             chart_groups: BTreeMap::new(),
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
+            anchors: BTreeMap::new(),
         }
     }
 
@@ -8881,6 +8904,7 @@ impl PublisherDocument {
             chart_groups: BTreeMap::new(),
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
+            anchors: BTreeMap::new(),
         }
     }
 
@@ -9359,6 +9383,7 @@ impl PublisherDocument {
             chart_groups: BTreeMap::new(),
             symbols: BTreeMap::new(),
             symbol_groups: BTreeMap::new(),
+            anchors: BTreeMap::new(),
         }
     }
 }
@@ -10181,6 +10206,7 @@ mod tests {
         doc.pages[1]
             .elements
             .insert(42, text_element(42, "Target heading", 120.0_f32, 60.0_f32));
+        doc.anchors.insert("Intro".to_string(), 42);
         assert_eq!(
             doc.format_text_for_page("See heading on page {#refpage:42}", 0),
             "See heading on page 2"
@@ -10192,6 +10218,14 @@ mod tests {
         assert_eq!(
             doc.format_text_for_page("{#refpage:not-a-number}", 0),
             "{#refpage:not-a-number}"
+        );
+        assert_eq!(
+            doc.format_text_for_page("Anchor: {#refpage:anchor:Intro}", 0),
+            "Anchor: 2"
+        );
+        assert_eq!(
+            doc.format_text_for_page("{#refpage:anchor:Missing}", 0),
+            "{#refpage:anchor:Missing}"
         );
     }
 

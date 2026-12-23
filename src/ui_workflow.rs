@@ -746,6 +746,10 @@ impl OxidePublisherApp {
         if self.show_xref_dialog {
             render_xref_dialog(self, ctx, pal);
         }
+        // 6h) Named anchors (v1.76).
+        if self.show_anchor_dialog {
+            render_anchor_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2878,10 +2882,104 @@ fn render_index_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
     }
 }
 
+fn render_anchor_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let mut open = app.show_anchor_dialog;
+    let mut name = app.anchor_name_buffer.clone();
+    let mut create = false;
+    let mut remove: Option<String> = None;
+    let mut cancel = false;
+    let anchors: Vec<(String, Option<String>)> = app
+        .doc
+        .anchors
+        .iter()
+        .map(|(anchor, id)| (anchor.clone(), app.doc.element_page_reference(*id)))
+        .collect();
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_anchor_dialog",
+        icons::LINK,
+        "Named Anchors",
+        540.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Select an object, name an anchor, and create or retarget it. Cross-References can then target this anchor by name.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .desired_width(400.0_f32)
+                    .hint_text("Anchor name"),
+            );
+            if ui_kit::primary_button(
+                ui,
+                &pal,
+                Some(icons::LINK),
+                "Create / Update from Selection",
+            )
+            .clicked()
+            {
+                create = true;
+            }
+            ui.add_space(SPACE_1);
+            if anchors.is_empty() {
+                ui.label(ui_kit::text_caption("No named anchors yet."));
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(260.0_f32)
+                    .show(ui, |ui| {
+                        for (anchor, page_label) in &anchors {
+                            ui.horizontal(|ui| {
+                                let page = page_label.as_deref().unwrap_or("missing target");
+                                ui.label(format!("{}  —  page {}", anchor, page));
+                                if ui_kit::secondary_button(ui, &pal, None, "Remove").clicked() {
+                                    remove = Some(anchor.clone());
+                                }
+                            });
+                        }
+                    });
+            }
+            ui.add_space(SPACE_1);
+            ui.label(ui_kit::text_caption(
+                "Anchors do not add visible marks. Cross-reference tokens resolve to the anchor target's current page label.",
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::secondary_button(ui, &pal, None, "Close").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_anchor_dialog = open;
+    app.anchor_name_buffer = name.clone();
+    if create {
+        if app.create_or_update_anchor_from_selection(&name) {
+            app.show_anchor_dialog = false;
+            app.anchor_name_buffer.clear();
+        }
+    } else if let Some(anchor) = remove {
+        app.remove_anchor(&anchor);
+    } else if cancel || !open {
+        app.show_anchor_dialog = false;
+    }
+}
+
 fn render_xref_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
     let headings = publication::heading_entries(&app.doc);
+    let anchors: Vec<(String, Option<String>)> = app
+        .doc
+        .anchors
+        .iter()
+        .map(|(anchor, id)| (anchor.clone(), app.doc.element_page_reference(*id)))
+        .collect();
     let mut open = app.show_xref_dialog;
     let mut chosen: Option<(ElementId, String)> = None;
+    let mut chosen_anchor: Option<String> = None;
     let mut cancel = false;
     let _ = ui_kit::dialog_window(
         ctx,
@@ -2895,13 +2993,13 @@ fn render_xref_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
             ui.label(
                 ui_kit::text_muted(
                     &pal,
-                    "Pick a Heading 1..6 target. The reference is a live page-number token: if the target page changes, the text updates.",
+                    "Pick a Heading 1..6 target or named anchor. The reference is a live page-number token: if the target page changes, the text updates.",
                 ),
             );
             ui.add_space(SPACE_1);
-            if headings.is_empty() {
+            if headings.is_empty() && anchors.is_empty() {
                 ui.label(ui_kit::text_caption(
-                    "No heading frames found. Apply a Heading 1..6 paragraph style to a text frame first.",
+                    "No heading frames or named anchors found. Apply a Heading 1..6 paragraph style or create an anchor first.",
                 ));
             } else {
                 egui::ScrollArea::vertical()
@@ -2914,6 +3012,17 @@ fn render_xref_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
                             );
                             if ui.selectable_label(false, label).clicked() {
                                 chosen = Some((heading.element_id, heading.title.clone()));
+                            }
+                        }
+                        if !anchors.is_empty() {
+                            ui.separator();
+                            ui.label(ui_kit::text_caption("Named Anchors"));
+                            for (anchor, page_label) in &anchors {
+                                let page = page_label.as_deref().unwrap_or("missing target");
+                                let label = format!("Anchor: {}  —  page {}", anchor, page);
+                                if ui.selectable_label(false, label).clicked() {
+                                    chosen_anchor = Some(anchor.clone());
+                                }
                             }
                         }
                     });
@@ -2933,6 +3042,10 @@ fn render_xref_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
     app.show_xref_dialog = open;
     if let Some((target_id, title)) = chosen {
         if app.insert_cross_reference(target_id, &title) {
+            app.show_xref_dialog = false;
+        }
+    } else if let Some(anchor) = chosen_anchor {
+        if app.insert_cross_reference_anchor(&anchor, &anchor) {
             app.show_xref_dialog = false;
         }
     } else if cancel || !open {

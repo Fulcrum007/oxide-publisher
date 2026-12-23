@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.76.0] — Named anchors (2026-12-24)
+
+- Added **Insert → Anchors...** to create/retarget or remove user-named anchors on a selected
+  object. Anchors are stored in the project (`anchors`) and included in the content fingerprint.
+- Cross-references can now target named anchors with `{#refpage:anchor:<name>}`; the picker lists
+  Heading 1..6 targets and anchors together. Removing an anchor leaves the target object intact.
+- Expanded cross-reference token tests for named anchors. 793 tests pass; fmt/clippy clean.
+- Anchors are not yet clickable hyperlinks or PDF named destinations.
+
 ## [1.75.0] — Auto Tone and Auto White Balance (2026-12-24)
 
 - Image Adjustments now includes **Auto Tone** (histogram percentile exposure/contrast suggestion)
