@@ -3581,6 +3581,10 @@ pub struct PublisherDocument {
     /// External URL hyperlinks keyed by the clickable element they cover.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hyperlinks: BTreeMap<ElementId, String>,
+    /// External URL hyperlinks for individual table cells, keyed by
+    /// `cell_hyperlink_key(element_id, row, col)`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cell_hyperlinks: BTreeMap<String, String>,
     /// Non-destructive color overlays for shape elements.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shape_overlays: BTreeMap<ElementId, ColorOverlay>,
@@ -3664,6 +3668,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
             luts: BTreeMap::new(),
         }
@@ -3671,6 +3676,11 @@ impl PublisherDocument {
 }
 
 impl PublisherDocument {
+    /// Stable key for a table cell's external hyperlink.
+    pub fn cell_hyperlink_key(element_id: ElementId, row: usize, col: usize) -> String {
+        format!("{}:{}:{}", element_id, row, col)
+    }
+
     /// Next free ID for a named text style (`max(ids) + 1`, at least 1).
     ///
     /// Returns `u64::MAX` if all IDs are exhausted; `upsert_text_style` detects that and returns
@@ -8646,6 +8656,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
             luts: BTreeMap::new(),
         }
@@ -8943,6 +8954,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
             luts: BTreeMap::new(),
         }
@@ -9131,6 +9143,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
             luts: BTreeMap::new(),
         }
@@ -9614,6 +9627,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
             luts: BTreeMap::new(),
         }

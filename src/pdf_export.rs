@@ -4141,6 +4141,26 @@ fn pdf_links_for_page(
                     let Some(text) = cells.get(cell.row).and_then(|row| row.get(cell.col)) else {
                         continue;
                     };
+                    let col_end = (cell.col + cell.col_span).min(*cols);
+                    let row_end = (cell.row + cell.row_span).min(*rows);
+                    let x0 = context.origin_x + elem.x + col_x[cell.col];
+                    let x1 = context.origin_x + elem.x + col_x[col_end];
+                    let y0 = context.origin_y + context.page_dim.y - (elem.y + row_y[row_end]);
+                    let y1 = context.origin_y + context.page_dim.y - (elem.y + row_y[cell.row]);
+                    let Some(rect) = make_rect(x0, y0, x1, y1) else {
+                        continue;
+                    };
+                    let key = PublisherDocument::cell_hyperlink_key(elem.id, cell.row, cell.col);
+                    if let Some(url) = doc.cell_hyperlinks.get(&key).map(|value| value.trim()) {
+                        if !url.is_empty() {
+                            links.push(PdfLinkAnnotation {
+                                page_index: output_page,
+                                target: PdfLinkTarget::Url(url.to_string()),
+                                rect,
+                            });
+                            continue;
+                        }
+                    }
                     let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
                         continue;
                     };
@@ -4149,19 +4169,11 @@ fn pdf_links_for_page(
                     else {
                         continue;
                     };
-                    let col_end = (cell.col + cell.col_span).min(*cols);
-                    let row_end = (cell.row + cell.row_span).min(*rows);
-                    let x0 = context.origin_x + elem.x + col_x[cell.col];
-                    let x1 = context.origin_x + elem.x + col_x[col_end];
-                    let y0 = context.origin_y + context.page_dim.y - (elem.y + row_y[row_end]);
-                    let y1 = context.origin_y + context.page_dim.y - (elem.y + row_y[cell.row]);
-                    if let Some(rect) = make_rect(x0, y0, x1, y1) {
-                        links.push(PdfLinkAnnotation {
-                            page_index: output_page,
-                            target: PdfLinkTarget::Page(target_page_index),
-                            rect,
-                        });
-                    }
+                    links.push(PdfLinkAnnotation {
+                        page_index: output_page,
+                        target: PdfLinkTarget::Page(target_page_index),
+                        rect,
+                    });
                 }
             }
             _ => {}
@@ -8589,6 +8601,28 @@ mod tests {
         assert!(text.contains("/Subtype /Link"));
         assert!(text.contains("/Annots"));
         assert!(text.contains("/Dest [4 0 R /Fit]"));
+    }
+
+    #[test]
+    fn table_cell_external_hyperlink_creates_uri_annotation() {
+        let mut doc = table_element_doc(
+            vec![vec!["Visit example".to_string()]],
+            vec![180.0],
+            vec![28.0],
+            5.0,
+            Vec::new(),
+            Vec::new(),
+        );
+        doc.cell_hyperlinks.insert(
+            PublisherDocument::cell_hyperlink_key(1, 0, 0),
+            "https://example.com/cell".to_string(),
+        );
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Link"));
+        assert!(text.contains("/S /URI"));
+        assert!(text.contains("/URI (https://example.com/cell)"));
     }
 
     #[test]

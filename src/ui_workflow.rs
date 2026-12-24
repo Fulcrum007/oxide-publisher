@@ -760,6 +760,9 @@ impl OxidePublisherApp {
         if self.show_hyperlink_dialog {
             render_hyperlink_dialog(self, ctx, pal);
         }
+        if self.show_cell_hyperlink_dialog {
+            render_cell_hyperlink_dialog(self, ctx, pal);
+        }
         if self.show_shape_overlay_dialog {
             render_shape_overlay_dialog(self, ctx, pal);
         }
@@ -3144,7 +3147,7 @@ fn render_hyperlink_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal
             ui.label(
                 ui_kit::text_muted(
                     &pal,
-                    "Single-page PDF exports make the whole selected element a clickable external URL. Cross-reference tokens still use the internal page links.",
+                    "Single-page, N-up, copies, and booklet PDF exports make the whole selected unrotated element a clickable external URL. Cross-reference tokens still use the internal page links.",
                 ),
             );
             ui.add_space(SPACE_1);
@@ -3185,6 +3188,84 @@ fn render_hyperlink_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal
         }
     } else if cancel || !open {
         app.show_hyperlink_dialog = false;
+    }
+}
+
+fn render_cell_hyperlink_dialog(
+    app: &mut OxidePublisherApp,
+    ctx: &egui::Context,
+    pal: StudioPalette,
+) {
+    let mut open = app.show_cell_hyperlink_dialog;
+    let mut url = app.cell_hyperlink_buffer.clone();
+    let mut apply = false;
+    let mut remove = false;
+    let mut cancel = false;
+    let address = app.selected_table_cell_address();
+    let has_link = app.selected_cell_hyperlink_url().is_some();
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_cell_hyperlink_dialog",
+        icons::LINK,
+        "Table Cell Hyperlink",
+        560.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            if let Some((_, row, col)) = address {
+                ui.label(format!(
+                    "Selected cell: row {}, column {}",
+                    row + 1,
+                    col + 1
+                ));
+            } else {
+                ui.label(ui_kit::text_caption(
+                    "Select exactly one table cell first; cell hyperlinks apply to the whole cell.",
+                ));
+            }
+            ui.add_space(SPACE_1);
+            ui.label(ui_kit::text_muted(
+                &pal,
+                "Single-page, N-up, copies, and booklet PDFs make the whole cell a clickable external URL. Cross-reference tokens still use internal page links when no cell URL is set.",
+            ));
+            ui.add_space(SPACE_1);
+            ui.add(
+                egui::TextEdit::singleline(&mut url)
+                    .desired_width(500.0_f32)
+                    .hint_text("https://example.com/cell"),
+            );
+            ui.add_space(SPACE_1);
+            ui.horizontal(|ui| {
+                if address.is_some()
+                    && ui_kit::primary_button(ui, &pal, Some(icons::LINK), "Apply Link").clicked()
+                {
+                    apply = true;
+                }
+                if has_link
+                    && ui_kit::secondary_button(ui, &pal, Some(icons::TRASH), "Remove Link")
+                        .clicked()
+                {
+                    remove = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_cell_hyperlink_dialog = open;
+    app.cell_hyperlink_buffer = url.clone();
+    if apply {
+        if app.apply_cell_hyperlink_from_selection(&url) {
+            app.show_cell_hyperlink_dialog = false;
+        }
+    } else if remove {
+        if app.remove_cell_hyperlink_from_selection() {
+            app.cell_hyperlink_buffer.clear();
+            app.show_cell_hyperlink_dialog = false;
+        }
+    } else if cancel || !open {
+        app.show_cell_hyperlink_dialog = false;
     }
 }
 

@@ -297,6 +297,7 @@ struct DialogFlags {
     endnote: bool,
     warp: bool,
     hyperlink: bool,
+    cell_hyperlink: bool,
     shape_overlay: bool,
     curve: bool,
     spellcheck: bool,
@@ -333,6 +334,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.endnote
         || flags.warp
         || flags.hyperlink
+        || flags.cell_hyperlink
         || flags.shape_overlay
         || flags.curve
         || flags.spellcheck
@@ -834,6 +836,7 @@ impl OxidePublisherApp {
             endnote: self.show_endnote_dialog,
             warp: self.show_warp_dialog,
             hyperlink: self.show_hyperlink_dialog,
+            cell_hyperlink: self.show_cell_hyperlink_dialog,
             shape_overlay: self.show_shape_overlay_dialog,
             curve: self.show_curve_dialog,
             spellcheck: self.show_spellcheck_dialog,
@@ -896,6 +899,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_hyperlink_dialog {
             self.show_hyperlink_dialog = false;
+            true
+        } else if self.show_cell_hyperlink_dialog {
+            self.show_cell_hyperlink_dialog = false;
             true
         } else if self.show_shape_overlay_dialog {
             self.show_shape_overlay_dialog = false;
@@ -2532,6 +2538,21 @@ impl OxidePublisherApp {
                     {
                         self.hyperlink_buffer = self.selected_hyperlink_url().unwrap_or_default();
                         self.show_hyperlink_dialog = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::LINK, "Table Cell Hyperlink...", None)
+                        .on_hover_text(
+                            "Attach or remove an external URL on exactly one selected table cell",
+                        )
+                        .clicked()
+                    {
+                        if self.selected_table_cell_address().is_some() {
+                            self.cell_hyperlink_buffer =
+                                self.selected_cell_hyperlink_url().unwrap_or_default();
+                            self.show_cell_hyperlink_dialog = true;
+                        } else {
+                            self.notify("Select exactly one table cell first");
+                        }
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::LINK, "Anchors...", None)
@@ -11391,7 +11412,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.98.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.99.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11717,7 +11738,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.98.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.99.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11872,8 +11893,9 @@ impl OxidePublisherApp {
                                         ui.label("• Linked Symbols (v1.71.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, or detach. Symbols are templates rendered as ordinary native elements; copy/paste of an instance does not carry its symbol association, and chart/connector semantics inside templates are not preserved.");
                                         ui.label("• Live Cross-References (v1.73.0): Insert → Cross-Reference... lists Heading 1..6 targets and named anchors, then inserts a live {#refpage:<id>} or {#refpage:anchor:<name>} page-number token. It appends to the selected text frame or creates a new text frame; page labels update when the target moves. Single-page and N-up/booklet PDF exports add clickable whole-frame links for text frames with cross-reference tokens. No title/section fields yet.");
                                         ui.label("• Clickable Cross-Reference PDF Links (v1.79.0): single-page, N-up, copies, and booklet raster/vector PDFs attach /Link annotations to page /Annots for visible text frames and table cells with cross-reference tokens. The whole frame or individual cell links to the first resolvable target page or sheet. Rotated tables and arbitrary URL hyperlinks are not linked yet.");
-                                        ui.label("• Clickable Table-Cell Cross-References (v1.85.0): table-cell tokens (including live TOC/Index page cells) now get their own /Link annotations using actual cell geometry and merged-cell spans. This works in single-page and N-up/booklet PDFs. Rotated tables and per-cell URL hyperlinks are still not supported.");
-                                        ui.label("• External Element Hyperlinks (v1.86.0): Insert → Hyperlink... attaches, replaces, or removes an external URL on the selected element. Single-page, N-up, copies, and booklet raster/vector PDFs make the whole unrotated element a clickable /URI link. Rotated external-link elements and per-cell URL editing are not supported yet.");
+                                        ui.label("• Clickable Table-Cell Cross-References (v1.85.0): table-cell tokens (including live TOC/Index page cells) now get their own /Link annotations using actual cell geometry and merged-cell spans. This works in single-page and N-up/booklet PDFs. Rotated tables are still not link-annotated; per-cell URL hyperlinks are handled by Table Cell Hyperlink.");
+                                        ui.label("• External Element Hyperlinks (v1.86.0): Insert → Hyperlink... attaches, replaces, or removes an external URL on the selected element. Single-page, N-up, copies, and booklet raster/vector PDFs make the whole unrotated element a clickable /URI link. Rotated external-link elements are still not link-annotated; per-cell URLs use Insert → Table Cell Hyperlink...");
+                                        ui.label("• Table-Cell External Hyperlinks (v1.99.0): Insert → Table Cell Hyperlink... attaches or removes an external URL on exactly one selected table cell. Cell URLs override cross-reference tokens in that cell and emit /URI annotations in single-page, N-up, copies, and booklet PDFs. Rotated tables remain unlinked.");
                                         ui.label("• Named Anchors (v1.76.0, PDF destinations v1.96.0): Insert → Anchors... creates/retargets or removes user-named anchors on the selected object. Anchors are logical cross-reference targets and export as PDF named destinations in single-page, N-up, copies, and booklet PDFs; they add no visible marks.");
                                         ui.label("• PDF Named Destinations (v1.96.0): named anchors export as sorted /Names → /Dests entries in raster and vector single-page and N-up/booklet PDFs, targeting the containing page or sheet. Empty anchor names and anchors whose element is not on a document page are skipped; duplicate names map to the first matching page.");
                                         ui.label("• Endnotes (v1.77.0): Insert → Endnotes... stores plain-text notes, inserts live {#endnote:N} markers that resolve to [N], and can insert a static editable Endnotes text frame on the active page. Page Footnotes scans the active page for markers and inserts a static page-bottom note frame. Markers are plain [N] (not superscripted), do not auto-renumber, and have no backlinks or clickable note navigation.");

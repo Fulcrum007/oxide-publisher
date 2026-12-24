@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.99.0] — Table-cell external hyperlinks (2026-12-24)
+
+- Added **Insert → Table Cell Hyperlink...** for exactly one selected table cell. Cell URLs
+  are stored in `cell_hyperlinks` by table/row/column key and override cross-reference
+  tokens in that cell for PDF link generation.
+- Raster and vector PDFs, N-up, copies, and booklet sheets now emit `/URI` annotations for
+  URL-bearing cells. Added app-level apply/remove tests and a vector PDF URI test.
+  820 tests pass; fmt/clippy clean.
+- Cell hyperlinks remain whole-cell and require one selected cell; rotated tables,
+  merged-cell URL targeting beyond the visible cell rect, and element-level multi-cell
+  URL editing are still limited.
+
 ## [1.98.0] — Image bevel/emboss (2026-12-24)
 
 - Image Adjustments now has a **Bevel** slider (0..100%) that adds a directional

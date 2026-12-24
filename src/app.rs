@@ -539,6 +539,10 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
         id.hash(&mut h);
         url.hash(&mut h);
     }
+    for (key, url) in &doc.cell_hyperlinks {
+        key.hash(&mut h);
+        url.hash(&mut h);
+    }
     doc.shape_overlays.len().hash(&mut h);
     for (id, overlay) in &doc.shape_overlays {
         id.hash(&mut h);
@@ -1583,6 +1587,8 @@ pub struct OxidePublisherApp {
     pub endnote_snapshot_taken: bool,
     pub show_hyperlink_dialog: bool,
     pub hyperlink_buffer: String,
+    pub show_cell_hyperlink_dialog: bool,
+    pub cell_hyperlink_buffer: String,
     pub show_shape_overlay_dialog: bool,
     pub shape_overlay_color: [u8; 4],
     pub shape_overlay_opacity: f32,
@@ -2567,6 +2573,8 @@ impl OxidePublisherApp {
             endnote_snapshot_taken: false,
             show_hyperlink_dialog: false,
             hyperlink_buffer: String::new(),
+            show_cell_hyperlink_dialog: false,
+            cell_hyperlink_buffer: String::new(),
             show_shape_overlay_dialog: false,
             shape_overlay_color: [0, 0, 0, 255],
             shape_overlay_opacity: 0.0_f32,
@@ -14488,6 +14496,75 @@ impl OxidePublisherApp {
         true
     }
 
+    /// The single selected table cell (table id, row, col), if exactly one cell is selected.
+    pub fn selected_table_cell_address(&self) -> Option<(ElementId, usize, usize)> {
+        let selection = self.table_cell_selection?;
+        let (row0, col0, row1, col1) = selection.normalized();
+        if row0 != row1 || col0 != col1 {
+            return None;
+        }
+        let elem = self.current_page_map()?.get(&selection.table_id)?;
+        let ElementPayload::Table { rows, cols, .. } = &elem.payload else {
+            return None;
+        };
+        if row0 >= *rows || col0 >= *cols {
+            return None;
+        }
+        Some((selection.table_id, row0, col0))
+    }
+
+    /// Current single selected table cell's external hyperlink URL, if any.
+    pub fn selected_cell_hyperlink_url(&self) -> Option<String> {
+        let (table_id, row, col) = self.selected_table_cell_address()?;
+        self.doc
+            .cell_hyperlinks
+            .get(&PublisherDocument::cell_hyperlink_key(table_id, row, col))
+            .cloned()
+    }
+
+    /// Attach an external URL hyperlink to the single selected table cell.
+    pub fn apply_cell_hyperlink_from_selection(&mut self, url: &str) -> bool {
+        let url = url.trim();
+        if url.is_empty() {
+            self.notify("Enter a URL first");
+            return false;
+        }
+        if url.chars().any(char::is_control) {
+            self.notify("Hyperlink URLs cannot contain control characters or line breaks");
+            return false;
+        }
+        let Some((table_id, row, col)) = self.selected_table_cell_address() else {
+            self.notify("Select exactly one table cell first");
+            return false;
+        };
+        let key = PublisherDocument::cell_hyperlink_key(table_id, row, col);
+        self.snapshot_for_undo();
+        self.doc.cell_hyperlinks.insert(key, url.to_string());
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Attached table-cell hyperlink");
+        true
+    }
+
+    /// Remove the single selected table cell's external URL hyperlink.
+    pub fn remove_cell_hyperlink_from_selection(&mut self) -> bool {
+        let Some((table_id, row, col)) = self.selected_table_cell_address() else {
+            return false;
+        };
+        let key = PublisherDocument::cell_hyperlink_key(table_id, row, col);
+        if !self.doc.cell_hyperlinks.contains_key(&key) {
+            return false;
+        }
+        self.snapshot_for_undo();
+        self.doc.cell_hyperlinks.remove(&key);
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Removed table-cell hyperlink");
+        true
+    }
+
     /// Insert a live endnote marker (resolves to `[N]`) at the selected text frame.
     pub fn insert_endnote_marker(&mut self, id: u64) -> bool {
         if !self.doc.endnotes.contains_key(&id) {
@@ -21216,6 +21293,33 @@ mod app_tests {
         assert_eq!(*rows, 3);
         assert_eq!(cells[1][0], "First Heading");
         assert_eq!(cells[2][0], "Second Heading");
+    }
+
+    #[test]
+    fn cell_hyperlink_applies_to_the_selected_table_cell() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, table_element_for_test(1, 2, 2, 20.0, 100.0));
+        app.doc = doc;
+        app.table_cell_selection = Some(TableCellSelection {
+            table_id: 1,
+            anchor_row: 0,
+            anchor_col: 0,
+            focus_row: 0,
+            focus_col: 0,
+        });
+        assert!(app.apply_cell_hyperlink_from_selection("https://example.com/cell"));
+        let key = PublisherDocument::cell_hyperlink_key(1, 0, 0);
+        assert_eq!(
+            app.doc.cell_hyperlinks.get(&key).map(String::as_str),
+            Some("https://example.com/cell")
+        );
+        assert!(app.remove_cell_hyperlink_from_selection());
+        assert!(app.doc.cell_hyperlinks.is_empty());
     }
 }
 
