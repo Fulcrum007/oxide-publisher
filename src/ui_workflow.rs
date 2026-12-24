@@ -2641,6 +2641,8 @@ fn render_export_studio_dialog(
     let mut export_clicked = false;
     let mut print_setup_clicked = false;
     let mut close_clicked = false;
+    let mut load_custom_icc = false;
+    let mut clear_custom_icc = false;
 
     type ExportProfile = (
         &'static str,
@@ -2764,7 +2766,7 @@ fn render_export_studio_dialog(
             ui.add_space(SPACE_1);
             ui.label(
                 ui_kit::text_caption(
-                    "Current build supports RGB/sRGB and flattened grayscale profiles. True CMYK conversion and certified PDF/A are not included; the optional sRGB OutputIntent declares RGB content without converting it.",
+                    "Current build supports RGB/sRGB, custom RGB OutputIntent profiles, and flattened grayscale profiles. True CMYK conversion and certified PDF/A are not included; the optional sRGB OutputIntent declares RGB content without converting it.",
                 ),
             );
             ui.checkbox(
@@ -2774,6 +2776,21 @@ fn render_export_studio_dialog(
             .on_hover_text(
                 "Declares RGB content as sRGB in the PDF; does not convert CMYK or soft-proof other profiles.",
             );
+            ui.horizontal(|ui| {
+                if ui.button("Load Custom RGB ICC...").clicked() {
+                    load_custom_icc = true;
+                }
+                if app.export_studio_custom_icc.is_some() && ui.button("Clear Custom ICC").clicked()
+                {
+                    clear_custom_icc = true;
+                }
+            });
+            if let Some(name) = &app.export_studio_custom_icc_name {
+                ui.label(format!(
+                    "Custom OutputIntent: {} (overrides the sRGB option; RGB profiles only)",
+                    name
+                ));
+            }
             ui.separator();
             ui.label(ui_kit::text_muted(
                 &pal,
@@ -2821,6 +2838,12 @@ fn render_export_studio_dialog(
         },
     );
     app.show_export_studio = open;
+    if load_custom_icc {
+        app.load_custom_icc_output_intent();
+    }
+    if clear_custom_icc {
+        app.clear_custom_icc_output_intent();
+    }
     if let Some(index) = selected {
         let (name, _, dpi, vector, quality, marks, grayscale, tagged) = profiles[index];
         app.print_setup_settings.print_dpi = dpi;

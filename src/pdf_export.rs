@@ -3876,6 +3876,8 @@ pub struct PdfExportOptions {
     pub grayscale: bool,
     /// Embed the system sRGB ICC profile and an sRGB PDF OutputIntent.
     pub srgb_output_intent: bool,
+    /// Optional custom RGB ICC profile bytes for the PDF OutputIntent. Overrides sRGB.
+    pub custom_output_intent_icc: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -4524,6 +4526,15 @@ fn load_srgb_icc_profile() -> Option<Vec<u8>> {
         .filter(|profile| !profile.is_empty())
 }
 
+/// Validate that `bytes` is an ICC profile whose data colour space is RGB.
+pub fn rgb_icc_profile_valid(bytes: &[u8]) -> bool {
+    if bytes.len() < 132 || &bytes[36..40] != b"acsp" || &bytes[16..20] != b"RGB " {
+        return false;
+    }
+    let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    declared == 0 || declared <= bytes.len()
+}
+
 fn append_pdf_output_intent(
     out: &mut Vec<u8>,
     obj_offsets: &mut Vec<usize>,
@@ -4593,11 +4604,13 @@ impl PdfMetadata {
             tagged: opts.tagged,
             language: opts.tagged_language.clone(),
             bookmarks: Vec::new(),
-            output_intent_icc: if opts.srgb_output_intent {
-                load_srgb_icc_profile()
-            } else {
-                None
-            },
+            output_intent_icc: opts.custom_output_intent_icc.clone().or_else(|| {
+                if opts.srgb_output_intent {
+                    load_srgb_icc_profile()
+                } else {
+                    None
+                }
+            }),
             links: Vec::new(),
             named_destinations: Vec::new(),
         }
@@ -12648,6 +12661,26 @@ mod tests {
         assert!(text.contains("/Title (Child B) /Parent 2 0 R"));
         assert!(text.contains("/First 3 0 R /Last 3 0 R /Count 1"));
         assert_eq!(offsets.len(), 4);
+    }
+
+    #[test]
+    fn custom_rgb_icc_validation_and_override_srgb() {
+        let mut profile = vec![0u8; 132];
+        profile[0..4].copy_from_slice(&(132u32).to_be_bytes());
+        profile[16..20].copy_from_slice(b"RGB ");
+        profile[36..40].copy_from_slice(b"acsp");
+        assert!(rgb_icc_profile_valid(&profile));
+        profile[16..20].copy_from_slice(b"CMYK");
+        assert!(!rgb_icc_profile_valid(&profile));
+        let opts = PdfExportOptions {
+            srgb_output_intent: true,
+            custom_output_intent_icc: Some(vec![1, 2, 3, 4]),
+            ..Default::default()
+        };
+        assert_eq!(
+            PdfMetadata::from_options(&opts).output_intent_icc,
+            Some(vec![1, 2, 3, 4])
+        );
     }
 
     #[test]

@@ -11447,7 +11447,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.104.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.105.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11773,7 +11773,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.104.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.105.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11941,7 +11941,8 @@ impl OxidePublisherApp {
                                         ui.label("• Live Index Page Numbers (v1.81.0): generated Index Pages cells store {#refpage:<element-id>} tokens for one matched element per page, so page numbers update when targets move. Terms and entry rows remain static; regenerate after term/content changes.");
                                         ui.label("• N-up PDF Bookmarks (v1.74.0): N-up and booklet PDF exports now emit Heading 1..6 bookmarks targeting their sheet page objects. Repeated copies map to the first matching sheet; sRGB OutputIntent also applies to N-up/booklet exports.");
                                         ui.label("• Clickable N-up/Booklet Links (v1.95.0): N-up, copies, and booklet PDFs now emit link annotations for cross-reference text frames/table cells and external element URLs, with sheet-tile and mirror-image rectangles. Rotated external-link elements and per-cell URLs remain unsupported.");
-                                        ui.label("• sRGB OutputIntent (v1.72.0): Export Studio can embed the system sRGB ICC profile and declare an sRGB PDF OutputIntent for raster and vector PDFs, including N-up/booklet. It declares RGB content without converting pixels. Press Ready and Flattened Archival enable it; no CMYK conversion, ICC soft proofing, or PDF/A certification is included.");
+                                        ui.label("• sRGB OutputIntent (v1.72.0): Export Studio can embed the system sRGB ICC profile and declare an sRGB PDF OutputIntent for raster and vector PDFs, including N-up/booklet. It declares RGB content without converting pixels. Press Ready and Flattened Archival enable it; no CMYK conversion, ICC color-managed soft proofing, or PDF/A certification is included.");
+                                        ui.label("• Custom RGB ICC OutputIntent (v1.105.0): Export Studio → Load Custom RGB ICC... embeds a validated RGB .icc/.icm profile as the PDF OutputIntent, overriding the sRGB checkbox in single-page and N-up/booklet raster/vector PDFs. Pixel data is not converted; CMYK/Gray profiles are rejected and there is no ICC color-managed soft proof.");
                                         ui.label("• Grayscale Soft Proof Preview (v1.102.0): Print Setup → Soft Proof Preview (grayscale) converts only the on-screen print-preview sheet using the same luminance formula as Grayscale Proof export. Print/PDF output is unchanged; no ICC/CMYK soft proofing or gamut warning.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");

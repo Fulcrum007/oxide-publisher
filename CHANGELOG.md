@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.105.0] — Custom RGB ICC OutputIntent (2026-12-24)
+
+- Export Studio can now load a custom RGB `.icc`/`.icm` profile for the PDF
+  OutputIntent. The profile is validated as an RGB ICC profile, cached in the session,
+  and overrides the system-sRGB OutputIntent checkbox; it is embedded in single-page
+  and N-up/booklet raster and vector PDFs. Pixel data is not converted.
+- Added a minimal RGB ICC header validation and sRGB-override test. 826 tests pass;
+  fmt/clippy clean.
+- CMYK/Gray profiles are rejected; there is no ICC color conversion, custom profile
+  selection in print rendering, ICC soft proofing, or gamut warning.
+
 ## [1.104.0] — Text tracking (2026-12-24)
 
 - Added **Tracking** to the text inspector (-20..100 pt) and `TextStyle`. Positive values

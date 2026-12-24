@@ -1578,6 +1578,8 @@ pub struct OxidePublisherApp {
     pub show_export_studio: bool,
     pub export_studio_grayscale: bool,
     pub export_studio_srgb_intent: bool,
+    pub export_studio_custom_icc: Option<Vec<u8>>,
+    pub export_studio_custom_icc_name: Option<String>,
     pub show_index_dialog: bool,
     pub index_terms_buffer: String,
     pub show_xref_dialog: bool,
@@ -2566,6 +2568,8 @@ impl OxidePublisherApp {
             show_export_studio: false,
             export_studio_grayscale: false,
             export_studio_srgb_intent: false,
+            export_studio_custom_icc: None,
+            export_studio_custom_icc_name: None,
             show_index_dialog: false,
             index_terms_buffer: String::new(),
             show_xref_dialog: false,
@@ -9458,6 +9462,46 @@ impl OxidePublisherApp {
     /// Build the PDF job options from the live print setup (JPEG quality,
     /// experimental vector/tagged flags, document language, metadata). Page
     /// selection is passed separately.
+    /// Load a custom RGB ICC profile for the PDF OutputIntent.
+    pub fn load_custom_icc_output_intent(&mut self) -> bool {
+        let Some(path) = crate::win32_media::open_icc_file_dialog() else {
+            return false;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.notify(format!("Could not read ICC profile: {}", error));
+                return false;
+            }
+        };
+        if !crate::pdf_export::rgb_icc_profile_valid(&bytes) {
+            self.notify(
+                "ICC profile must be a valid RGB profile (CMYK/Gray profiles are not supported)",
+            );
+            return false;
+        }
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Custom RGB ICC")
+            .to_string();
+        self.export_studio_custom_icc = Some(bytes);
+        self.export_studio_custom_icc_name = Some(name.clone());
+        self.notify(format!("Loaded custom RGB ICC OutputIntent: {}", name));
+        true
+    }
+
+    /// Remove the custom RGB ICC OutputIntent profile.
+    pub fn clear_custom_icc_output_intent(&mut self) -> bool {
+        if self.export_studio_custom_icc.is_none() {
+            return false;
+        }
+        self.export_studio_custom_icc = None;
+        self.export_studio_custom_icc_name = None;
+        self.notify("Removed custom RGB ICC OutputIntent");
+        true
+    }
+
     fn pdf_export_options(&self, page_indices: Option<Vec<usize>>) -> PdfExportOptions {
         let title = self
             .doc
@@ -9501,6 +9545,7 @@ impl OxidePublisherApp {
             metadata_creator: Some("Oxide Studio Publisher".to_string()),
             grayscale,
             srgb_output_intent: self.export_studio_srgb_intent,
+            custom_output_intent_icc: self.export_studio_custom_icc.clone(),
         }
     }
 

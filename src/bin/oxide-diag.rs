@@ -333,6 +333,7 @@ fn build_options(
         metadata_creator: Some("Oxide Studio Publisher / oxide-diag".to_string()),
         grayscale: false,
         srgb_output_intent: false,
+        custom_output_intent_icc: None,
     }
 }
 
