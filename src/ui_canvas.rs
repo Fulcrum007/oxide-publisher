@@ -7170,6 +7170,7 @@ impl OxidePublisherApp {
         let mut edit_path_nodes_requested = false;
         let mut warp_path_requested = false;
         let mut boolean_requested: Option<crate::vector_path::PathBooleanOp> = None;
+        let mut divide_requested = false;
         if self.active_tool == ToolKind::Pointer {
             if response.secondary_clicked() && !in_ruler_zone && !facing_hover {
                 if let Some(pos) = response.hover_pos() {
@@ -7313,6 +7314,15 @@ impl OxidePublisherApp {
                                     if ui_kit::menu_item(ui, icons::MINUS, "Subtract", None).clicked() {
                                         boolean_requested =
                                             Some(crate::vector_path::PathBooleanOp::Subtract);
+                                        ui.close_menu();
+                                    }
+                                    if ui_kit::menu_item(ui, icons::TRIM, "Divide", None)
+                                        .on_hover_text(
+                                            "Create Left Region, Intersection, and Right Region paths",
+                                        )
+                                        .clicked()
+                                    {
+                                        divide_requested = true;
                                         ui.close_menu();
                                     }
                                 },
@@ -7786,6 +7796,9 @@ impl OxidePublisherApp {
             }
             if let Some(op) = boolean_requested {
                 self.boolean_selected_paths(op);
+            }
+            if divide_requested {
+                self.divide_selected_paths();
             }
         } // End if self.active_tool == ToolKind::Pointer
 

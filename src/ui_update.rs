@@ -11413,7 +11413,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.100.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.101.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11455,7 +11455,7 @@ impl OxidePublisherApp {
                         ui.label("Select two objects to attach a live routed Smart Connector; detach it from the top bar or context menu to move it freely.");
                         ui.label("Insert → Chart creates native grouped bar, stacked bar, and line charts with an editable data grid.");
                         ui.label("Text Effects provides one-click typography looks in the text inspector, with editable outline and shadow controls.");
-                        ui.label("Convert shapes to editable paths and use Shape Operations (Unite, Intersect, Subtract) for vector geometry.");
+                        ui.label("Convert shapes to editable paths and use Shape Operations (Unite, Intersect, Subtract, Divide) for vector geometry.");
                         ui.label("Export Studio provides Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles.");
                         ui.label("View → Style Gallery applies curated shape, text, and image looks to the selected objects.");
                         ui.label("Curved arc and circle text supports inline editing and the Text inspector.");
@@ -11739,7 +11739,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.100.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.101.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11872,7 +11872,7 @@ impl OxidePublisherApp {
                                         ui.label("• Text Effects (v1.63.0): the text inspector includes Ink, Display, Editorial Blue, Gold Leaf, Neon, Chalk, and Soft Shadow presets. They set color, bold, outline, and shadow; Text Outline and Text Drop Shadow remain editable for fine tuning. Curved text uses the same style fields.");
                                         ui.label("• Drop Caps (v1.88.0): select a standalone non-artistic text frame and choose Insert → Drop Cap (selected frame). The first character moves to a larger bold drop-cap frame with a square wrap obstacle and the body text flows around it. The first character is removed from the body; this is not a live drop-cap style property.");
                                         ui.label("• Change Case (v1.92.0): Insert → Change Case offers UPPERCASE, lowercase, and Title Case for the selected unlocked text frame. Text is rewritten and character runs are shifted. Token-containing text, continuations, and multi-frame selections are refused; Title Case uses simple whitespace word starts.");
-                                        ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Warp Path... subdivides edges and bends a path/shape with Wave or Arc mode (amplitude, frequency, subdivisions). Select two closed shapes/paths for Shape Operations → Unite, Intersect, or Subtract. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
+                                        ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Warp Path... subdivides edges and bends a path/shape with Wave or Arc mode (amplitude, frequency, subdivisions). Select two closed shapes/paths for Shape Operations → Unite, Intersect, Subtract, or Divide; Divide creates left-only, intersection, and right-only paths. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
                                         ui.label("• Vector Warp (v1.83.0): right-click a vector path or supported shape and choose Warp Path.... Wave/Arc modes subdivide straight edges and bend normalized nodes with amplitude/frequency controls. The operation is destructive (Undo reverts) and clamps nodes to element bounds; no live warp envelope, mesh grid, or Bezier warp yet.");
                                         ui.label("• Export Studio (v1.65.0): File → Export Studio... offers Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles. Cards set DPI, vector/raster mode, JPEG quality, crop marks, grayscale, and tagging. Grayscale exports flatten to raster and equalize RGB channels. True CMYK, ICC embedding/selection, PDF/X, and certified PDF/A are not included; the dialog says so.");
                                         ui.label("• Table of Contents (v1.66.0): Insert → Table of Contents scans text frames linked to Heading 1..6 paragraph styles and inserts an editable two-column table. Page cells store live {#refpage:<heading-id>} tokens, so page numbers update when headings move; the entry list itself is static and can be rebuilt with Insert → Update Generated Tables after heading changes. Entries follow page/visual order, indent by heading level, and truncate to fit the page. Index, live cross-references, named anchors, endnotes, and PDF bookmarks are included; page-bottom footnotes and clickable hyperlinks are not.");

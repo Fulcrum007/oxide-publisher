@@ -13987,6 +13987,99 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Split two closed shapes into their non-overlapping regions: left-only, intersection,
+    /// and right-only. This is the non-interactive "Divide" shape-builder operation.
+    pub fn divide_selected_paths(&mut self) -> bool {
+        let Some((left_id, right_id)) = self.selected_boolean_pair() else {
+            self.notify("Select exactly two closed shapes/paths for Divide");
+            return false;
+        };
+        let (left, right) = {
+            let Some(page) = self.current_page_map() else {
+                return false;
+            };
+            let Some(left) = page.get(&left_id).cloned() else {
+                return false;
+            };
+            let Some(right) = page.get(&right_id).cloned() else {
+                return false;
+            };
+            (left, right)
+        };
+        let mut regions: Vec<(LayoutElement, vector_path::PathBooleanResult, &'static str)> =
+            Vec::new();
+        for (source, op, other, label) in [
+            (
+                &left,
+                vector_path::PathBooleanOp::Intersect,
+                &right,
+                "Intersection",
+            ),
+            (
+                &left,
+                vector_path::PathBooleanOp::Subtract,
+                &right,
+                "Left Region",
+            ),
+            (
+                &right,
+                vector_path::PathBooleanOp::Subtract,
+                &left,
+                "Right Region",
+            ),
+        ] {
+            if let Some(result) = vector_path::boolean_elements(source, other, op) {
+                regions.push((source.clone(), result, label));
+            }
+        }
+        if regions.is_empty() {
+            self.notify("Divide did not produce any usable regions");
+            return false;
+        }
+        self.snapshot_for_undo();
+        let mut new_ids = Vec::new();
+        for (source, result, label) in &regions {
+            let new_id = self.allocate_next_id();
+            let mut result_elem = source.clone();
+            result_elem.id = new_id;
+            result_elem.name = format!("Divide {} #{}", label, new_id);
+            result_elem.x = result.bounds.min.x;
+            result_elem.y = result.bounds.min.y;
+            result_elem.width = result.bounds.width().max(1.0_f32);
+            result_elem.height = result.bounds.height().max(1.0_f32);
+            result_elem.rotation_deg = 0.0_f32;
+            result_elem.visible = true;
+            result_elem.smart_connector = None;
+            result_elem.vector_path = Some(VectorPath {
+                nodes: result.nodes.clone(),
+                closed: true,
+            });
+            new_ids.push((new_id, result_elem));
+        }
+        let first_new_id = new_ids.first().map(|(id, _)| *id);
+        {
+            let page = if self.doc.editing_master_page {
+                &mut self.doc.master_page
+            } else {
+                &mut self.doc.pages[self.doc.active_page_idx]
+            };
+            page.elements.remove(&left_id);
+            page.elements.remove(&right_id);
+            for (new_id, result_elem) in new_ids {
+                page.elements.insert(new_id, result_elem);
+            }
+        }
+        self.doc.element_groups.remove(&left_id);
+        self.doc.element_groups.remove(&right_id);
+        self.select_single(first_new_id);
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!("Divided into {} region(s)", regions.len()));
+        true
+    }
+
     pub fn open_path_node_editor(&mut self, id: ElementId) -> bool {
         let Some(path) = self
             .current_page_map()
@@ -21323,6 +21416,42 @@ mod app_tests {
         );
         assert!(app.remove_cell_hyperlink_from_selection());
         assert!(app.doc.cell_hyperlinks.is_empty());
+    }
+
+    #[test]
+    fn divide_two_overlapping_rectangles_creates_three_regions() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        let ids: Vec<ElementId> = app.doc.pages[0].elements.keys().copied().collect();
+        assert_eq!(ids.len(), 2);
+        {
+            let page = &mut app.doc.pages[0];
+            let left = page.elements.get_mut(&ids[0]).expect("left rectangle");
+            left.x = 0.0_f32;
+            left.y = 0.0_f32;
+            left.width = 100.0_f32;
+            left.height = 100.0_f32;
+            let right = page.elements.get_mut(&ids[1]).expect("right rectangle");
+            right.x = 50.0_f32;
+            right.y = 0.0_f32;
+            right.width = 100.0_f32;
+            right.height = 100.0_f32;
+        }
+        app.selected_ids.clear();
+        app.selected_ids.insert(ids[0]);
+        app.selected_ids.insert(ids[1]);
+        app.selected_id = Some(ids[0]);
+        assert!(app.divide_selected_paths());
+        let page = &app.doc.pages[0];
+        assert_eq!(page.elements.len(), 3);
+        assert!(page
+            .elements
+            .values()
+            .all(|elem| elem.vector_path.is_some()));
     }
 }
 

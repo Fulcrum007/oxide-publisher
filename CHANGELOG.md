@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.101.0] — Shape Operations Divide (2026-12-24)
+
+- Added **Shape Operations → Divide** for two selected closed shapes/paths. It replaces
+  the pair with up to three editable path regions: left-only, intersection, and
+  right-only, using the existing polygon boolean engine and source styling.
+- Added an app-level overlapping-rectangle divide test. 821 tests pass; fmt/clippy clean.
+- Divide is a non-interactive two-shape command; polygon-only, hole regions are
+  simplified to the largest contour, and repeated manual region picking is not a
+  continuous Shape Builder tool.
+
 ## [1.100.0] — Shape Color Overlay blend modes (2026-12-24)
 
 - Shape Color Overlay now supports **Normal, Multiply, Screen, and Overlay** blending in
