@@ -4028,6 +4028,40 @@ struct PdfLinkPageContext<'a> {
     target_pages: &'a HashMap<usize, usize>,
 }
 
+fn rotated_rect_aabb_for_element(elem: &LayoutElement, rect: egui::Rect) -> egui::Rect {
+    if elem.rotation_deg.abs() < 0.001_f32 {
+        return rect;
+    }
+    let center = elem.rect().center();
+    let rad = elem.rotation_deg.to_radians();
+    let (cos, sin) = (rad.cos(), rad.sin());
+    let rotate = |point: egui::Pos2| {
+        let dx = point.x - center.x;
+        let dy = point.y - center.y;
+        egui::pos2(
+            center.x + dx * cos - dy * sin,
+            center.y + dx * sin + dy * cos,
+        )
+    };
+    let corners = [
+        rotate(rect.left_top()),
+        rotate(rect.right_top()),
+        rotate(rect.right_bottom()),
+        rotate(rect.left_bottom()),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for point in corners {
+        min_x = min_x.min(point.x);
+        min_y = min_y.min(point.y);
+        max_x = max_x.max(point.x);
+        max_y = max_y.max(point.y);
+    }
+    egui::Rect::from_min_max(egui::pos2(min_x, min_y), egui::pos2(max_x, max_y))
+}
+
 fn pdf_links_for_page(
     doc: &PublisherDocument,
     page_index: usize,
@@ -4054,13 +4088,11 @@ fn pdf_links_for_page(
         }
         if let Some(url) = doc.hyperlinks.get(&elem.id).map(|value| value.trim()) {
             if !url.is_empty() {
-                if elem.rotation_deg.abs() > 0.001 {
-                    continue;
-                }
-                let x0 = context.origin_x + elem.x;
-                let x1 = x0 + elem.width;
-                let y0 = context.origin_y + context.page_dim.y - elem.y - elem.height;
-                let y1 = y0 + elem.height;
+                let bounds = elem.rotated_aabb();
+                let x0 = context.origin_x + bounds.left();
+                let x1 = context.origin_x + bounds.right();
+                let y0 = context.origin_y + context.page_dim.y - bounds.bottom();
+                let y1 = context.origin_y + context.page_dim.y - bounds.top();
                 if let Some(rect) = make_rect(x0, y0, x1, y1) {
                     links.push(PdfLinkAnnotation {
                         page_index: output_page,
@@ -4080,10 +4112,11 @@ fn pdf_links_for_page(
                 else {
                     continue;
                 };
-                let x0 = context.origin_x + elem.x;
-                let x1 = x0 + elem.width;
-                let y0 = context.origin_y + context.page_dim.y - elem.y - elem.height;
-                let y1 = y0 + elem.height;
+                let bounds = elem.rotated_aabb();
+                let x0 = context.origin_x + bounds.left();
+                let x1 = context.origin_x + bounds.right();
+                let y0 = context.origin_y + context.page_dim.y - bounds.bottom();
+                let y1 = context.origin_y + context.page_dim.y - bounds.top();
                 if let Some(rect) = make_rect(x0, y0, x1, y1) {
                     links.push(PdfLinkAnnotation {
                         page_index: output_page,
@@ -4100,7 +4133,7 @@ fn pdf_links_for_page(
                 row_heights,
                 merged_cells,
                 ..
-            } if elem.rotation_deg.abs() <= 0.001 => {
+            } => {
                 if *rows == 0 || *cols == 0 {
                     continue;
                 }
@@ -4146,10 +4179,15 @@ fn pdf_links_for_page(
                     };
                     let col_end = (cell.col + cell.col_span).min(*cols);
                     let row_end = (cell.row + cell.row_span).min(*rows);
-                    let x0 = context.origin_x + elem.x + col_x[cell.col];
-                    let x1 = context.origin_x + elem.x + col_x[col_end];
-                    let y0 = context.origin_y + context.page_dim.y - (elem.y + row_y[row_end]);
-                    let y1 = context.origin_y + context.page_dim.y - (elem.y + row_y[cell.row]);
+                    let cell_rect = egui::Rect::from_min_max(
+                        egui::pos2(elem.x + col_x[cell.col], elem.y + row_y[cell.row]),
+                        egui::pos2(elem.x + col_x[col_end], elem.y + row_y[row_end]),
+                    );
+                    let bounds = rotated_rect_aabb_for_element(elem, cell_rect);
+                    let x0 = context.origin_x + bounds.left();
+                    let x1 = context.origin_x + bounds.right();
+                    let y0 = context.origin_y + context.page_dim.y - bounds.bottom();
+                    let y1 = context.origin_y + context.page_dim.y - bounds.top();
                     let Some(rect) = make_rect(x0, y0, x1, y1) else {
                         continue;
                     };
@@ -8623,7 +8661,7 @@ mod tests {
     }
 
     #[test]
-    fn table_cell_external_hyperlink_creates_uri_annotation() {
+    fn rotated_table_cell_external_hyperlink_creates_uri_annotation() {
         let mut doc = table_element_doc(
             vec![vec!["Visit example".to_string()]],
             vec![180.0],
@@ -8632,6 +8670,11 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
+        doc.pages[0]
+            .elements
+            .get_mut(&1)
+            .expect("table element")
+            .rotation_deg = 30.0_f32;
         doc.cell_hyperlinks.insert(
             PublisherDocument::cell_hyperlink_key(1, 0, 0),
             "https://example.com/cell".to_string(),
@@ -12804,6 +12847,22 @@ mod tests {
         );
         assert!(text.contains("/Names << /Dests"));
         assert!(text.contains("(Target Anchor) [4 0 R /Fit]"));
+    }
+
+    #[test]
+    fn vector_pdf_rotated_hyperlinked_frame_emits_uri_link() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        let mut frame = simple_text_frame(1, "Rotated link");
+        frame.rotation_deg = 45.0_f32;
+        doc.pages[0].elements.insert(1, frame);
+        doc.hyperlinks
+            .insert(1, "https://example.com/rotated".to_string());
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Link"));
+        assert!(text.contains("/S /URI"));
+        assert!(text.contains("/URI (https://example.com/rotated)"));
     }
 
     #[test]

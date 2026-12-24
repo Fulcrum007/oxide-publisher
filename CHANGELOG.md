@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.114.0] — Rotated PDF link annotations (2026-12-24)
+
+- Cross-reference text frames, table cells, and external element URLs now emit PDF
+  link annotations even when the source element/table is rotated. Rotated rectangles
+  use an axis-aligned bounding box around the rotated frame or cell, including N-up
+  mirroring.
+- Added rotated external-frame and rotated table-cell URI-link tests. 833 tests pass;
+  fmt/clippy clean.
+- Rotated links use rectangular AABB hit regions rather than PDF quadrilateral/corner
+  link geometry, so their clickable area can exceed the visual element.
+
 ## [1.113.0] — Preserve symbols on page/object duplication (2026-12-24)
 
 - Page duplication and Duplicate Selected now map copied group IDs to the original
