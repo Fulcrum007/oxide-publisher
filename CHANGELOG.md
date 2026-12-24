@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.89.0] — Image Levels and Gamma (2026-12-24)
+
+- Image Adjustments now includes **Levels** controls: input black point, white point, and midtone
+  gamma. Black/white are percentages and gamma runs from 0.1× to 5.0×.
+- Levels run in the shared image pipeline after exposure/white balance, preserving alpha and all
+  other adjustment behavior.
+- Added black/white remap and gamma tests. 806 tests pass; fmt/clippy clean.
+- Levels are picture-only; there is still no tonal-curve editor or general per-element effects
+  stack.
+
 ## [1.88.0] — Drop caps (2026-12-24)
 
 - Added **Insert → Drop Cap (selected frame)**. It moves the first character of a standalone text

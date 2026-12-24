@@ -1504,6 +1504,12 @@ pub struct ImageAdjustments {
     pub saturation: f32,
     /// -3..=3 EV.
     pub exposure: f32,
+    /// 0..=100 input black point, as a percentage.
+    pub levels_black: f32,
+    /// 0..=100 input white point, as a percentage.
+    pub levels_white: f32,
+    /// 0.1..=5.0 midtone gamma; values above 1 lighten midtones.
+    pub gamma: f32,
     /// -100..=100; positive warms the image.
     pub temperature: f32,
     /// -100..=100; positive adds magenta/green shift.
@@ -1537,6 +1543,9 @@ impl Default for ImageAdjustments {
             contrast: 0.0_f32,
             saturation: 100.0_f32,
             exposure: 0.0_f32,
+            levels_black: 0.0_f32,
+            levels_white: 100.0_f32,
+            gamma: 1.0_f32,
             temperature: 0.0_f32,
             tint: 0.0_f32,
             highlights: 0.0_f32,
@@ -1563,6 +1572,9 @@ impl ImageAdjustments {
             && self.contrast.is_finite()
             && self.saturation.is_finite()
             && self.exposure.is_finite()
+            && self.levels_black.is_finite()
+            && self.levels_white.is_finite()
+            && self.gamma.is_finite()
             && self.temperature.is_finite()
             && self.tint.is_finite()
             && self.highlights.is_finite()
@@ -1581,6 +1593,10 @@ impl ImageAdjustments {
             && (-100.0..=100.0).contains(&self.contrast)
             && (0.0..=200.0).contains(&self.saturation)
             && (-3.0..=3.0).contains(&self.exposure)
+            && (0.0..=100.0).contains(&self.levels_black)
+            && (0.0..=100.0).contains(&self.levels_white)
+            && self.levels_white >= self.levels_black
+            && (0.1..=5.0).contains(&self.gamma)
             && (-100.0..=100.0).contains(&self.temperature)
             && (-100.0..=100.0).contains(&self.tint)
             && (-100.0..=100.0).contains(&self.highlights)
@@ -1605,6 +1621,12 @@ impl ImageAdjustments {
         self.contrast = clamp_or(self.contrast, -100.0, 100.0, 0.0);
         self.saturation = clamp_or(self.saturation, 0.0, 200.0, 100.0);
         self.exposure = clamp_or(self.exposure, -3.0, 3.0, 0.0);
+        self.levels_black = clamp_or(self.levels_black, 0.0, 100.0, 0.0);
+        self.levels_white = clamp_or(self.levels_white, 0.0, 100.0, 100.0);
+        if self.levels_white < self.levels_black {
+            self.levels_white = self.levels_black;
+        }
+        self.gamma = clamp_or(self.gamma, 0.1, 5.0, 1.0);
         self.temperature = clamp_or(self.temperature, -100.0, 100.0, 0.0);
         self.tint = clamp_or(self.tint, -100.0, 100.0, 0.0);
         self.highlights = clamp_or(self.highlights, -100.0, 100.0, 0.0);
@@ -1624,6 +1646,9 @@ impl ImageAdjustments {
         self.contrast.to_bits().hash(&mut hasher);
         self.saturation.to_bits().hash(&mut hasher);
         self.exposure.to_bits().hash(&mut hasher);
+        self.levels_black.to_bits().hash(&mut hasher);
+        self.levels_white.to_bits().hash(&mut hasher);
+        self.gamma.to_bits().hash(&mut hasher);
         self.temperature.to_bits().hash(&mut hasher);
         self.tint.to_bits().hash(&mut hasher);
         self.highlights.to_bits().hash(&mut hasher);

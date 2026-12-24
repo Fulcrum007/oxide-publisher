@@ -112,6 +112,12 @@ pub fn apply_image_adjustments_to_pixels(
     let r_mult = exposure * (1.0_f32 + 0.18_f32 * temperature - 0.05_f32 * tint);
     let g_mult = exposure * (1.0_f32 + 0.18_f32 * tint - 0.02_f32 * temperature);
     let b_mult = exposure * (1.0_f32 - 0.18_f32 * temperature - 0.05_f32 * tint);
+    let levels_black = (adjustments.levels_black / 100.0_f32).clamp(0.0_f32, 1.0_f32);
+    let levels_white = (adjustments.levels_white / 100.0_f32).clamp(0.0_f32, 1.0_f32);
+    let levels_range = (levels_white - levels_black).max(0.001_f32);
+    let gamma = adjustments.gamma.clamp(0.1_f32, 5.0_f32);
+    let apply_levels =
+        levels_black > 0.0_f32 || levels_white < 1.0_f32 || (gamma - 1.0_f32).abs() > 0.001_f32;
     let inv_w = 1.0_f32 / width as f32;
     let inv_h = 1.0_f32 / height as f32;
 
@@ -127,6 +133,12 @@ pub fn apply_image_adjustments_to_pixels(
             r = clamp01(r * r_mult);
             g = clamp01(g * g_mult);
             b = clamp01(b * b_mult);
+
+            if apply_levels {
+                r = clamp01((r - levels_black) / levels_range).powf(1.0_f32 / gamma);
+                g = clamp01((g - levels_black) / levels_range).powf(1.0_f32 / gamma);
+                b = clamp01((b - levels_black) / levels_range).powf(1.0_f32 / gamma);
+            }
 
             // Luminance-masked shadow/highlight recovery.
             if shadows != 0.0_f32 || highlights != 0.0_f32 {
@@ -667,6 +679,26 @@ mod tests {
         };
         apply_image_adjustments_to_pixels(&mut screen, 1, 1, &screen_adjustments);
         assert_eq!(&screen[0..3], &[255, 128, 128]);
+    }
+
+    #[test]
+    fn levels_remap_black_white_and_gamma() {
+        let mut pixels = vec![153u8, 153, 153, 255];
+        let adjustments = ImageAdjustments {
+            levels_black: 20.0_f32,
+            levels_white: 80.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 1, 1, &adjustments);
+        assert_eq!(&pixels[0..3], &[170, 170, 170]);
+
+        let mut gamma_pixels = vec![64u8, 64, 64, 255];
+        let gamma_adjustments = ImageAdjustments {
+            gamma: 2.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut gamma_pixels, 1, 1, &gamma_adjustments);
+        assert_eq!(&gamma_pixels[0..3], &[128, 128, 128]);
     }
 
     #[test]

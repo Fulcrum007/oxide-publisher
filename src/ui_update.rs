@@ -5497,6 +5497,38 @@ impl OxidePublisherApp {
                                                         cols[0].add(egui::Slider::new(&mut adjustments.vignette, 0.0_f32..=100.0_f32).text("Vignette").suffix("%"));
                                                     });
                                                     ui.horizontal_wrapped(|ui| {
+                                                        ui.label("Levels");
+                                                        ui.add(
+                                                            egui::Slider::new(
+                                                                &mut adjustments.levels_black,
+                                                                0.0_f32..=100.0_f32,
+                                                            )
+                                                            .text("Black")
+                                                            .suffix("%"),
+                                                        );
+                                                        ui.add(
+                                                            egui::Slider::new(
+                                                                &mut adjustments.levels_white,
+                                                                0.0_f32..=100.0_f32,
+                                                            )
+                                                            .text("White")
+                                                            .suffix("%"),
+                                                        );
+                                                        ui.add(
+                                                            egui::Slider::new(
+                                                                &mut adjustments.gamma,
+                                                                0.1_f32..=5.0_f32,
+                                                            )
+                                                            .text("Gamma"),
+                                                        );
+                                                        if adjustments.levels_white
+                                                            < adjustments.levels_black
+                                                        {
+                                                            adjustments.levels_white =
+                                                                adjustments.levels_black;
+                                                        }
+                                                    });
+                                                    ui.horizontal_wrapped(|ui| {
                                                         ui.label("Color Overlay");
                                                         let mut overlay = egui::Color32::from_rgb(
                                                             adjustments.overlay_color[0],
@@ -11262,7 +11294,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.88.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.89.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11588,7 +11620,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.88.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.89.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11730,6 +11762,7 @@ impl OxidePublisherApp {
                                         ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
                                         ui.label("• Image Color Overlay (v1.80.0): Image Adjustments adds a color swatch and 0..100% overlay opacity. RGB is blended toward the selected color while alpha is preserved; it is a picture-only overlay, not a general effects stack with blend modes, bevel, glow, or masks.");
                                         ui.label("• Color Overlay Blend Modes (v1.84.0): the picture Color Overlay effect now supports Normal, Multiply, Screen, and Overlay modes at the selected opacity. This is still picture-only; no general per-element effects stack, bevel, or masks.");
+                                        ui.label("• Image Levels and Gamma (v1.89.0): Image Adjustments adds black/white input Levels and midtone Gamma (0.1x–5.0x). These remap RGB channels in the shared pipeline; no tonal-curve editor or general element effects stack.");
                                         ui.label("• Image Glow (v1.82.0): Image Adjustments adds a 0..100% highlight-bloom Glow slider. Highlights are extracted, box-blurred, and screen-blended into RGB while alpha stays intact. It is picture-only; vector elements still have no general glow/bevel/blend/mask effects stack.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
                                         ui.label("• Linked Symbols (v1.71.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, or detach. Symbols are templates rendered as ordinary native elements; copy/paste of an instance does not carry its symbol association, and chart/connector semantics inside templates are not preserved.");
@@ -11757,7 +11790,7 @@ impl OxidePublisherApp {
                                         ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
-                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Exposure, Temperature, Tint, Highlights, Shadows, Sharpen, Blur, Grain, Color Overlay, Glow, and Vignette, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; each preserves the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Glow extracts highlights, blurs them, and screen-blends them back. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate or crop aspect presets; auto tools are simple estimates, not scene analysis or RAW development.");
+                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Exposure, Levels (black/white/gamma), Temperature, Tint, Highlights, Shadows, Sharpen, Blur, Grain, Color Overlay, Glow, and Vignette, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; each preserves the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Glow extracts highlights, blurs them, and screen-blends them back; Levels remap black/white/gamma. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate or crop aspect presets; auto tools are simple estimates, not scene analysis or RAW development.");
                                     }
                                     4 => {
                                         ui.heading(egui::RichText::new("Guides, Layers & Assets").font(semibold_font(16.0_f32)).color(pal.accent));
