@@ -4014,30 +4014,110 @@ fn pdf_links_for_pages(
             if !elem.visible {
                 continue;
             }
-            let ElementPayload::TextFrame { text, .. } = &elem.payload else {
-                continue;
-            };
-            let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
-                continue;
-            };
-            let Some(target_page_index) = selection
-                .iter()
-                .position(|&selected| selected == target_doc_page)
-            else {
-                continue;
-            };
-            let x0 = boxes.trim_x0 + elem.x;
-            let x1 = x0 + elem.width;
-            let y0 = boxes.trim_y0 + page_dim.y - elem.y - elem.height;
-            let y1 = y0 + elem.height;
-            if x1 <= x0 || y1 <= y0 {
-                continue;
+            match &elem.payload {
+                ElementPayload::TextFrame { text, .. } => {
+                    let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
+                        continue;
+                    };
+                    let Some(target_page_index) = selection
+                        .iter()
+                        .position(|&selected| selected == target_doc_page)
+                    else {
+                        continue;
+                    };
+                    let x0 = boxes.trim_x0 + elem.x;
+                    let x1 = x0 + elem.width;
+                    let y0 = boxes.trim_y0 + page_dim.y - elem.y - elem.height;
+                    let y1 = y0 + elem.height;
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    links.push(PdfLinkAnnotation {
+                        page_index: output_page,
+                        target_page_index,
+                        rect: [x0, y0, x1, y1],
+                    });
+                }
+                ElementPayload::Table {
+                    rows,
+                    cols,
+                    cells,
+                    col_widths,
+                    row_heights,
+                    merged_cells,
+                    ..
+                } if elem.rotation_deg.abs() <= 0.001 => {
+                    if *rows == 0 || *cols == 0 {
+                        continue;
+                    }
+                    let total_w = if col_widths.len() == *cols {
+                        col_widths.iter().sum::<f32>().max(1.0e-3_f32)
+                    } else {
+                        *cols as f32
+                    };
+                    let total_h = if row_heights.len() == *rows {
+                        row_heights.iter().sum::<f32>().max(1.0e-3_f32)
+                    } else {
+                        *rows as f32
+                    };
+                    let scale_w = elem.width / total_w;
+                    let scale_h = elem.height / total_h;
+                    let mut col_x = Vec::with_capacity(*cols + 1);
+                    let mut cursor = 0.0_f32;
+                    col_x.push(cursor);
+                    for col in 0..*cols {
+                        let width = if col_widths.len() == *cols {
+                            col_widths[col]
+                        } else {
+                            1.0_f32
+                        };
+                        cursor += width * scale_w;
+                        col_x.push(cursor);
+                    }
+                    let mut row_y = Vec::with_capacity(*rows + 1);
+                    cursor = 0.0_f32;
+                    row_y.push(cursor);
+                    for row in 0..*rows {
+                        let height = if row_heights.len() == *rows {
+                            row_heights[row]
+                        } else {
+                            1.0_f32
+                        };
+                        cursor += height * scale_h;
+                        row_y.push(cursor);
+                    }
+                    for cell in crate::table_ops::visible_cells(*rows, *cols, merged_cells) {
+                        let Some(text) = cells.get(cell.row).and_then(|row| row.get(cell.col))
+                        else {
+                            continue;
+                        };
+                        let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
+                            continue;
+                        };
+                        let Some(target_page_index) = selection
+                            .iter()
+                            .position(|&selected| selected == target_doc_page)
+                        else {
+                            continue;
+                        };
+                        let col_end = (cell.col + cell.col_span).min(*cols);
+                        let row_end = (cell.row + cell.row_span).min(*rows);
+                        let x0 = boxes.trim_x0 + elem.x + col_x[cell.col];
+                        let x1 = boxes.trim_x0 + elem.x + col_x[col_end];
+                        let y0 = boxes.trim_y0 + page_dim.y - (elem.y + row_y[row_end]);
+                        let y1 = boxes.trim_y0 + page_dim.y - (elem.y + row_y[cell.row]);
+                        if x1 <= x0 || y1 <= y0 {
+                            continue;
+                        }
+                        links.push(PdfLinkAnnotation {
+                            page_index: output_page,
+                            target_page_index,
+                            rect: [x0, y0, x1, y1],
+                        });
+                    }
+                }
+                _ => {}
             }
-            links.push(PdfLinkAnnotation {
-                page_index: output_page,
-                target_page_index,
-                rect: [x0, y0, x1, y1],
-            });
         }
     }
     links
@@ -8129,6 +8209,36 @@ mod tests {
             !text.contains("{#refpage:1}"),
             "raw table token leaked into PDF"
         );
+    }
+
+    #[test]
+    fn table_cell_cross_reference_creates_clickable_pdf_link() {
+        let mut doc = table_element_doc(
+            vec![vec!["See {#refpage:99}".to_string()]],
+            vec![180.0],
+            vec![28.0],
+            5.0,
+            Vec::new(),
+            Vec::new(),
+        );
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1]
+            .elements
+            .insert(99, simple_text_frame(99, "Target"));
+        let opts = PdfExportOptions {
+            vector: true,
+            page_indices: Some(vec![0, 1]),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_pdf_stream_with_options(&doc, false, 150.0_f32, &opts, &cancel, &mut noop)
+            .expect("table-linked vector PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Link"));
+        assert!(text.contains("/Annots"));
+        assert!(text.contains("/Dest [4 0 R /Fit]"));
     }
 
     #[test]

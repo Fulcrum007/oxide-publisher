@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.85.0] — Clickable table-cell cross-references (2026-12-24)
+
+- Single-page PDF link extraction now also resolves cross-reference tokens inside table cells.
+  Each linked cell becomes its own `/Link` annotation using the table's actual cell geometry
+  (including merged-cell spans), and the TOC/Index page cells therefore become clickable.
+- Added a table-cell cross-reference PDF test. 802 tests pass; fmt/clippy clean.
+- Rotated tables, N-up/booklet sheets, arbitrary URL hyperlinks, and named PDF destinations are
+  still not linked.
+
 ## [1.84.0] — Color Overlay blend modes (2026-12-24)
 
 - The image **Color Overlay** effect now supports **Normal, Multiply, Screen, and Overlay** blend
