@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.79.0] — Clickable cross-reference PDF links (2026-12-24)
+
+- Single-page PDF exports now add internal `/Link` annotations for visible text frames containing
+  cross-reference tokens. The annotation covers the text frame and targets the exported page of
+  the first resolvable reference (Heading or named anchor).
+- Implemented in both raster and vector single-page builders; annotations are attached to page
+  `/Annots`. Whole-frame link rectangles are used because token-level glyph bounds are not tracked.
+- Added vector extraction and raster annotation tests. 796 tests pass; fmt/clippy clean.
+- N-up/booklet, TOC/Index table cells, arbitrary URL hyperlinks, and named PDF destinations are not
+  included yet.
+
 ## [1.78.0] — Live TOC page numbers (2026-12-24)
 
 - Generated Table of Contents page cells now store `{#refpage:<heading-id>}` tokens instead of

@@ -7736,6 +7736,13 @@ impl PublisherDocument {
             })
     }
 
+    /// Zero-based page index containing an element on a normal page.
+    pub fn element_page_index(&self, element_id: ElementId) -> Option<usize> {
+        self.pages
+            .iter()
+            .position(|page| page.elements.contains_key(&element_id))
+    }
+
     /// Resolve a user-named anchor to its target element.
     pub fn element_id_for_anchor(&self, name: &str) -> Option<ElementId> {
         self.anchors.get(name).copied()
@@ -7745,6 +7752,12 @@ impl PublisherDocument {
     pub fn anchor_page_reference(&self, name: &str) -> Option<String> {
         self.element_id_for_anchor(name)
             .and_then(|id| self.element_page_reference(id))
+    }
+
+    /// Zero-based page index for a user-named anchor target.
+    pub fn anchor_page_index(&self, name: &str) -> Option<usize> {
+        self.element_id_for_anchor(name)
+            .and_then(|id| self.element_page_index(id))
     }
 
     /// Expand `{#page}`, `{#p}`, `{#serial}`, `{#total}` and CSV column tokens in a single pass

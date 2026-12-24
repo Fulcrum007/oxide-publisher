@@ -11187,7 +11187,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.78.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.79.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11513,7 +11513,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.78.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.79.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11653,7 +11653,8 @@ impl OxidePublisherApp {
                                         ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
                                         ui.label("• Linked Symbols (v1.71.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, or detach. Symbols are templates rendered as ordinary native elements; copy/paste of an instance does not carry its symbol association, and chart/connector semantics inside templates are not preserved.");
-                                        ui.label("• Live Cross-References (v1.73.0): Insert → Cross-Reference... lists Heading 1..6 targets and named anchors, then inserts a live {#refpage:<id>} or {#refpage:anchor:<name>} page-number token. It appends to the selected text frame or creates a new text frame; page labels update when the target moves. No title/section fields or clickable hyperlinks yet.");
+                                        ui.label("• Live Cross-References (v1.73.0): Insert → Cross-Reference... lists Heading 1..6 targets and named anchors, then inserts a live {#refpage:<id>} or {#refpage:anchor:<name>} page-number token. It appends to the selected text frame or creates a new text frame; page labels update when the target moves. Single-page PDF exports add clickable whole-frame links for text frames with cross-reference tokens. No title/section fields yet.");
+                                        ui.label("• Clickable Cross-Reference PDF Links (v1.79.0): single-page raster and vector PDFs attach /Link annotations to page /Annots for visible text frames with cross-reference tokens. The whole frame links to the first resolvable target page. Table cells, N-up/booklet sheets, arbitrary URL hyperlinks, and named PDF destinations are not linked yet.");
                                         ui.label("• Named Anchors (v1.76.0): Insert → Anchors... creates/retargets or removes user-named anchors on the selected object. Anchors are logical cross-reference targets only; they add no visible marks and are not PDF named destinations or clickable links.");
                                         ui.label("• Endnotes (v1.77.0): Insert → Endnotes... stores plain-text notes, inserts live {#endnote:N} markers that resolve to [N], and can insert a static editable Endnotes text frame on the active page. No page-bottom footnotes, superscript markers, automatic renumbering, backlinks, or clickable note links.");
                                         ui.label("• Live TOC Page Numbers (v1.78.0): generated TOC page cells use {#refpage:<heading-id>} tokens that resolve on canvas, raster/print, and vector PDF. Table cells generally expand page tokens; cell editing still shows raw text/tokens, and TOC entries remain a static editable table.");

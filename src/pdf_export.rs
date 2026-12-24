@@ -3878,6 +3878,7 @@ struct PdfMetadata {
     language: Option<String>,
     bookmarks: Vec<PdfBookmark>,
     output_intent_icc: Option<Vec<u8>>,
+    links: Vec<PdfLinkAnnotation>,
 }
 
 #[derive(Clone, Debug)]
@@ -3886,6 +3887,16 @@ struct PdfBookmark {
     level: usize,
     /// Zero-based index into the exported PDF pages (not the document page index).
     page_index: usize,
+}
+
+#[derive(Clone, Debug)]
+struct PdfLinkAnnotation {
+    /// Zero-based exported page containing the link rectangle.
+    page_index: usize,
+    /// Zero-based exported target page.
+    target_page_index: usize,
+    /// PDF user-space rectangle `[x0, y0, x1, y1]`.
+    rect: [f32; 4],
 }
 
 fn pdf_bookmarks_for_pages(doc: &PublisherDocument, selection: &[usize]) -> Vec<PdfBookmark> {
@@ -3962,6 +3973,74 @@ fn pdf_bookmarks_for_nup_sheets(
                 })
         })
         .collect()
+}
+
+fn first_cross_reference_page(doc: &PublisherDocument, text: &str) -> Option<usize> {
+    let mut rest = text;
+    while let Some(start) = rest.find("{#refpage:") {
+        let after_open = &rest[start + "{#refpage:".len()..];
+        let Some(close) = after_open.find('}') else {
+            break;
+        };
+        let token = after_open[..close].trim();
+        let target = if let Some(name) = token.strip_prefix("anchor:") {
+            doc.anchor_page_index(name.trim())
+        } else {
+            token
+                .parse::<ElementId>()
+                .ok()
+                .and_then(|id| doc.element_page_index(id))
+        };
+        if target.is_some() {
+            return target;
+        }
+        rest = &after_open[close + 1..];
+    }
+    None
+}
+
+fn pdf_links_for_pages(
+    doc: &PublisherDocument,
+    selection: &[usize],
+    page_dim: egui::Vec2,
+    boxes: PdfPageBoxes,
+) -> Vec<PdfLinkAnnotation> {
+    let mut links = Vec::new();
+    for (output_page, &page_index) in selection.iter().enumerate() {
+        let Some(page) = doc.pages.get(page_index) else {
+            continue;
+        };
+        for elem in page.elements.values() {
+            if !elem.visible {
+                continue;
+            }
+            let ElementPayload::TextFrame { text, .. } = &elem.payload else {
+                continue;
+            };
+            let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
+                continue;
+            };
+            let Some(target_page_index) = selection
+                .iter()
+                .position(|&selected| selected == target_doc_page)
+            else {
+                continue;
+            };
+            let x0 = boxes.trim_x0 + elem.x;
+            let x1 = x0 + elem.width;
+            let y0 = boxes.trim_y0 + page_dim.y - elem.y - elem.height;
+            let y1 = y0 + elem.height;
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            links.push(PdfLinkAnnotation {
+                page_index: output_page,
+                target_page_index,
+                rect: [x0, y0, x1, y1],
+            });
+        }
+    }
+    links
 }
 
 fn append_pdf_bookmarks(
@@ -4125,6 +4204,29 @@ fn append_pdf_output_intent(
     out.extend_from_slice(b"\nendstream\nendobj\n");
 }
 
+fn append_pdf_links(
+    out: &mut Vec<u8>,
+    obj_offsets: &mut Vec<usize>,
+    base_id: usize,
+    links: &[PdfLinkAnnotation],
+) {
+    for (index, link) in links.iter().enumerate() {
+        append_pdf_object(
+            out,
+            obj_offsets,
+            base_id + index,
+            &format!(
+                "<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] /Dest [{} 0 R /Fit] >>",
+                link.rect[0],
+                link.rect[1],
+                link.rect[2],
+                link.rect[3],
+                3 + link.target_page_index
+            ),
+        );
+    }
+}
+
 impl PdfMetadata {
     fn from_options(opts: &PdfExportOptions) -> Self {
         Self {
@@ -4139,6 +4241,7 @@ impl PdfMetadata {
             } else {
                 None
             },
+            links: Vec::new(),
         }
     }
 
@@ -5183,6 +5286,14 @@ impl NativePdfExport {
             .as_ref()
             .map(|_| next_free + outline_count);
         let profile_id = output_intent_id.map(|id| id + 1);
+        let intent_count = if output_intent_id.is_some() { 2 } else { 0 };
+        let link_base_id = next_free + outline_count + intent_count;
+        let mut annots_by_page: Vec<Vec<usize>> = vec![Vec::new(); num_pages];
+        for (index, link) in metadata.links.iter().enumerate() {
+            if link.page_index < num_pages {
+                annots_by_page[link.page_index].push(link_base_id + index);
+            }
+        }
 
         // 1: Catalog
         obj_offsets.push(out.len());
@@ -5224,11 +5335,19 @@ impl NativePdfExport {
             let page_obj_id = 3 + i;
             let img_obj_id = 3 + num_pages + 2 * i;
             let content_obj_id = img_obj_id + 1;
+            let annots = annots_by_page
+                .get(i)
+                .filter(|ids| !ids.is_empty())
+                .map(|ids| {
+                    let refs: String = ids.iter().map(|id| format!("{} 0 R ", id)).collect();
+                    format!(" /Annots [ {}]", refs)
+                })
+                .unwrap_or_default();
 
             obj_offsets.push(out.len());
             out.extend_from_slice(format!(
-                "{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media_w:.2} {media_h:.2}] /CropBox [0 0 {media_w:.2} {media_h:.2}] /TrimBox [{trim_x0:.2} {trim_y0:.2} {trim_x1:.2} {trim_y1:.2}] /BleedBox [0 0 {media_w:.2} {media_h:.2}] /Resources << /XObject << /Im1 {} 0 R >> >> /Contents {} 0 R >>\nendobj\n",
-                page_obj_id, img_obj_id, content_obj_id
+                "{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media_w:.2} {media_h:.2}] /CropBox [0 0 {media_w:.2} {media_h:.2}] /TrimBox [{trim_x0:.2} {trim_y0:.2} {trim_x1:.2} {trim_y1:.2}] /BleedBox [0 0 {media_w:.2} {media_h:.2}] /Resources << /XObject << /Im1 {} 0 R >> >> /Contents {} 0 R{} >>\nendobj\n",
+                page_obj_id, img_obj_id, content_obj_id, annots
             ).as_bytes());
         }
 
@@ -5268,6 +5387,9 @@ impl NativePdfExport {
             metadata.output_intent_icc.as_deref(),
         ) {
             append_pdf_output_intent(&mut out, &mut obj_offsets, intent_id, profile_id, profile);
+        }
+        if !metadata.links.is_empty() {
+            append_pdf_links(&mut out, &mut obj_offsets, link_base_id, &metadata.links);
         }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
@@ -5531,6 +5653,14 @@ impl NativePdfExport {
             .as_ref()
             .map(|_| next_free + outline_count);
         let profile_id = output_intent_id.map(|id| id + 1);
+        let intent_count = if output_intent_id.is_some() { 2 } else { 0 };
+        let link_base_id = next_free + outline_count + intent_count;
+        let mut annots_by_page: Vec<Vec<usize>> = vec![Vec::new(); page_count];
+        for (index, link) in metadata.links.iter().enumerate() {
+            if link.page_index < page_count {
+                annots_by_page[link.page_index].push(link_base_id + index);
+            }
+        }
 
         // 1: Catalog
         obj_offsets.push(out.len());
@@ -5579,6 +5709,15 @@ impl NativePdfExport {
             } else {
                 String::new()
             };
+            let annots = annots_by_page
+                .get(idx)
+                .filter(|ids| !ids.is_empty())
+                .map(|ids| {
+                    let refs: String = ids.iter().map(|id| format!("{} 0 R ", id)).collect();
+                    format!(" /Annots [ {}]", refs)
+                })
+                .unwrap_or_default();
+            let page_attrs = format!("{}{}", tagging_attrs, annots);
 
             obj_offsets.push(out.len());
             out.extend_from_slice(format!(
@@ -5596,7 +5735,7 @@ impl NativePdfExport {
   /F11 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Oblique /Encoding /WinAnsiEncoding >>
   /F12 << /Type /Font /Subtype /Type1 /BaseFont /Courier-BoldOblique /Encoding /WinAnsiEncoding >>
 >> {xobject_dict}>> /Contents {} 0 R{} >>\nendobj\n",
-                page_obj_id, content_obj_id, tagging_attrs
+                page_obj_id, content_obj_id, page_attrs
             ).as_bytes());
         }
 
@@ -5648,6 +5787,9 @@ impl NativePdfExport {
             metadata.output_intent_icc.as_deref(),
         ) {
             append_pdf_output_intent(&mut out, &mut obj_offsets, intent_id, profile_id, profile);
+        }
+        if !metadata.links.is_empty() {
+            append_pdf_links(&mut out, &mut obj_offsets, link_base_id, &metadata.links);
         }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
@@ -7300,6 +7442,7 @@ pub fn build_pdf_stream_with_options(
     boxes.validate()?;
     let mut metadata = PdfMetadata::from_options(opts);
     metadata.bookmarks = pdf_bookmarks_for_pages(doc, &selection);
+    metadata.links = pdf_links_for_pages(doc, &selection, page_dim, boxes);
 
     #[cfg(target_os = "windows")]
     {
@@ -12056,5 +12199,106 @@ mod tests {
         assert!(text.contains("/OutputIntents [5 0 R]"));
         assert!(text.contains("/Type /OutputIntent"));
         assert!(text.contains("/DestOutputProfile 6 0 R"));
+    }
+
+    fn simple_text_frame(id: ElementId, text: &str) -> LayoutElement {
+        LayoutElement {
+            id,
+            name: "Text".to_string(),
+            x: 40.0_f32,
+            y: 50.0_f32,
+            width: 400.0_f32,
+            height: 40.0_f32,
+            rotation_deg: 0.0_f32,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id: 1,
+            smart_connector: None,
+            vector_path: None,
+            text_wrap: Default::default(),
+            payload: ElementPayload::TextFrame {
+                text: text.to_string(),
+                style: TextStyle::default(),
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [0.0_f32; 4],
+                vertical_align: Default::default(),
+                is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0_f32,
+                text_path: None,
+            },
+        }
+    }
+
+    #[test]
+    fn vector_pdf_adds_clickable_link_for_cross_reference_frame() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, simple_text_frame(1, "See page {#refpage:99}"));
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1]
+            .elements
+            .insert(99, simple_text_frame(99, "Target"));
+        let opts = PdfExportOptions {
+            vector: true,
+            page_indices: Some(vec![0, 1]),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_pdf_stream_with_options(&doc, false, 150.0_f32, &opts, &cancel, &mut noop)
+            .expect("linked vector PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Link"), "link annotation missing");
+        assert!(text.contains("/Annots"), "page annots missing");
+        assert!(
+            text.contains("/Dest [4 0 R /Fit]"),
+            "link target should be the second exported page"
+        );
+    }
+
+    #[test]
+    fn raster_pdf_emits_metadata_links_on_page_objects() {
+        let pages = vec![
+            RasterPagePdfData {
+                width_px: 2,
+                height_px: 2,
+                jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+            },
+            RasterPagePdfData {
+                width_px: 2,
+                height_px: 2,
+                jpeg_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+            },
+        ];
+        let metadata = PdfMetadata {
+            links: vec![PdfLinkAnnotation {
+                page_index: 0,
+                target_page_index: 1,
+                rect: [10.0, 20.0, 30.0, 40.0],
+            }],
+            ..Default::default()
+        };
+        let pdf = NativePdfExport::make_multi_image_pdf_with_info(
+            &pages,
+            PdfPageBoxes::full(612.0, 792.0),
+            &metadata,
+        )
+        .expect("linked raster PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Link"));
+        assert!(text.contains("/Annots"));
+        assert!(text.contains("/Dest [4 0 R /Fit]"));
     }
 }
