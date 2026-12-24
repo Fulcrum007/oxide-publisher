@@ -15,6 +15,8 @@ pub struct HeadingEntry {
 pub struct IndexEntry {
     pub term: String,
     pub pages: String,
+    /// One target element per page occurrence, in page order, for live page-cell tokens.
+    pub page_targets: Vec<ElementId>,
 }
 
 fn heading_level(style_name: &str) -> Option<usize> {
@@ -153,24 +155,27 @@ pub fn index_entries(doc: &PublisherDocument, terms: &[String]) -> Vec<IndexEntr
         if term.is_empty() {
             continue;
         }
-        let mut pages = std::collections::BTreeSet::new();
+        let mut page_targets: std::collections::BTreeMap<usize, ElementId> =
+            std::collections::BTreeMap::new();
         for (page_index, page) in doc.pages.iter().enumerate() {
             for elem in page.elements.values() {
                 if contains_word_case_insensitive(&element_search_text(doc, elem, page_index), term)
                 {
-                    pages.insert(page_index);
+                    page_targets.entry(page_index).or_insert(elem.id);
                     break;
                 }
             }
         }
-        if !pages.is_empty() {
+        if !page_targets.is_empty() {
             entries.push(IndexEntry {
                 term: term.to_string(),
-                pages: pages
-                    .into_iter()
+                pages: page_targets
+                    .keys()
+                    .copied()
                     .map(|index| doc.resolve_page_number(index))
                     .collect::<Vec<_>>()
                     .join(", "),
+                page_targets: page_targets.values().copied().collect(),
             });
         }
     }
@@ -284,8 +289,10 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].term, "art");
         assert_eq!(entries[0].pages, doc.resolve_page_number(1));
+        assert_eq!(entries[0].page_targets, vec![2]);
         assert_eq!(entries[1].term, "artist");
         assert_eq!(entries[1].pages, doc.resolve_page_number(0));
+        assert_eq!(entries[1].page_targets, vec![1]);
     }
 
     #[test]

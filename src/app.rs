@@ -14252,7 +14252,17 @@ impl OxidePublisherApp {
         let mut cells: Vec<Vec<String>> = Vec::with_capacity(rows);
         cells.push(vec!["Term".to_string(), "Pages".to_string()]);
         for entry in entries {
-            cells.push(vec![entry.term.clone(), entry.pages.clone()]);
+            let page_cell = if entry.page_targets.is_empty() {
+                entry.pages.clone()
+            } else {
+                entry
+                    .page_targets
+                    .iter()
+                    .map(|id| format!("{{#refpage:{}}}", id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            cells.push(vec![entry.term.clone(), page_cell]);
         }
         self.snapshot_for_undo();
         let new_id = self.allocate_next_id();

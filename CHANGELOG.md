@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.81.0] — Live Index page numbers (2026-12-24)
+
+- Generated Index entries now retain one target element per matched page and write
+  `{#refpage:<element-id>}` tokens into the Pages cells instead of static labels.
+- Index page cells therefore update through the existing table-cell token renderer on canvas,
+  raster/print, and vector PDF. Terms remain static; regenerate after term/content changes.
+- Extended index-entry coverage for page targets. 797 tests pass; fmt/clippy clean.
+
 ## [1.80.0] — Image Color Overlay (2026-12-24)
 
 - Image Adjustments now includes a non-destructive **Color Overlay** color swatch and 0..100%
