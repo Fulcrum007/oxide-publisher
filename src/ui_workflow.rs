@@ -3035,6 +3035,7 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     let mut delete: Option<u64> = None;
     let mut insert_marker: Option<u64> = None;
     let mut insert_list = false;
+    let mut insert_page_footnotes = false;
     let mut cancel = false;
     let _ = ui_kit::dialog_window(
         ctx,
@@ -3107,9 +3108,14 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                 {
                     insert_list = true;
                 }
+                if ui_kit::secondary_button(ui, &pal, Some(icons::TABLE), "Page Footnotes")
+                    .clicked()
+                {
+                    insert_page_footnotes = true;
+                }
             });
             ui.label(ui_kit::text_caption(
-                "Insert Marker appends to the selected text frame or creates a new text frame. Insert Endnotes List places a static editable text frame on the active page.",
+                "Insert Marker appends to the selected text frame or creates a new text frame. Insert Endnotes List places all notes on the active page; Page Footnotes places only notes referenced on that page at the bottom.",
             ));
             ui.separator();
             ui.horizontal(|ui| {
@@ -3147,6 +3153,9 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     }
     if insert_list {
         app.insert_endnotes_list();
+    }
+    if insert_page_footnotes {
+        app.insert_page_footnotes();
     }
     if cancel || !open {
         app.show_endnote_dialog = false;

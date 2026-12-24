@@ -129,6 +129,23 @@ pub fn parse_index_terms(input: &str) -> Vec<String> {
     terms
 }
 
+/// Numeric endnote/footnote markers found in a single text string, in occurrence order.
+pub fn endnote_ids_in_text(text: &str) -> Vec<u64> {
+    let mut ids = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{#endnote:") {
+        let after_open = &rest[start + "{#endnote:".len()..];
+        let Some(close) = after_open.find('}') else {
+            break;
+        };
+        if let Ok(id) = after_open[..close].trim().parse::<u64>() {
+            ids.push(id);
+        }
+        rest = &after_open[close + 1..];
+    }
+    ids
+}
+
 fn element_search_text(
     doc: &PublisherDocument,
     elem: &crate::model::LayoutElement,
@@ -293,6 +310,18 @@ mod tests {
         assert_eq!(entries[1].term, "artist");
         assert_eq!(entries[1].pages, doc.resolve_page_number(0));
         assert_eq!(entries[1].page_targets, vec![1]);
+    }
+
+    #[test]
+    fn endnote_ids_are_read_in_order_and_ignore_malformed_tokens() {
+        assert_eq!(
+            endnote_ids_in_text("A{#endnote:2} B{#endnote:1} C{#endnote:2}"),
+            vec![2, 1, 2]
+        );
+        assert_eq!(
+            endnote_ids_in_text("{#endnote:nope} {#endnote:} {#endnote:7"),
+            Vec::<u64>::new()
+        );
     }
 
     #[test]

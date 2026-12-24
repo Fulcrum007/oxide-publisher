@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.87.0] — Page-bottom footnotes from endnote markers (2026-12-24)
+
+- The Endnotes dialog now includes **Page Footnotes**: it scans the active page's text frames and
+  table cells for `{#endnote:N}` markers and inserts a static Page Footnotes text frame at the
+  page bottom, listing only notes referenced on that page.
+- Added a marker-scanning unit test. 804 tests pass; fmt/clippy clean.
+- This is still an endnote marker store with manual/static page-bottom placement; there is no
+  automatic per-page footnote numbering/reflow or true footnote reference tracking.
+
 ## [1.86.0] — External element hyperlinks (2026-12-24)
 
 - Added **Insert → Hyperlink...** to attach, replace, or remove an external URL on the selected

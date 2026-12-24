@@ -14128,6 +14128,87 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Insert a static page-bottom footnote list for endnote markers on the active page.
+    pub fn insert_page_footnotes(&mut self) -> bool {
+        if self.doc.editing_master_page {
+            self.notify("Insert Page Footnotes from a document page, not the master page");
+            return false;
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        {
+            let page = &self.doc.pages[self.doc.active_page_idx];
+            for elem in page.elements.values() {
+                match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        for id in publication::endnote_ids_in_text(text) {
+                            ids.insert(id);
+                        }
+                    }
+                    ElementPayload::Table { cells, .. } => {
+                        for row in cells {
+                            for cell in row {
+                                for id in publication::endnote_ids_in_text(cell) {
+                                    ids.insert(id);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut body = String::from("Footnotes\n");
+        let mut count = 0usize;
+        for id in ids {
+            if let Some(text) = self.doc.endnotes.get(&id) {
+                body.push_str(&format!("{}. {}\n", id, text.trim()));
+                count += 1;
+            }
+        }
+        if count == 0 {
+            self.notify("No endnote markers with note text on this page");
+            return false;
+        }
+        let page_dim = self.doc.format.dimensions_pt();
+        let left = self.doc.margins.inside_left.max(0.0_f32);
+        let right = self.doc.margins.outside_right.max(0.0_f32);
+        let bottom = self.doc.margins.bottom.max(0.0_f32);
+        let width = (page_dim.x - left - right).max(220.0_f32);
+        let height = (page_dim.y * 0.2_f32).clamp(80.0_f32, 220.0_f32);
+        let y = (page_dim.y - bottom - height).max(0.0_f32);
+        self.insert_body_text();
+        let Some(frame_id) = self.selected_id else {
+            return false;
+        };
+        let page = &mut self.doc.pages[self.doc.active_page_idx];
+        let Some(elem) = page.elements.get_mut(&frame_id) else {
+            return false;
+        };
+        elem.name = "Page Footnotes".to_string();
+        elem.x = left;
+        elem.y = y;
+        elem.width = width;
+        elem.height = height;
+        let ElementPayload::TextFrame { text, .. } = &mut elem.payload else {
+            return false;
+        };
+        *text = body;
+        self.editing_text_id = None;
+        self.just_started_text_edit = false;
+        self.text_edit_selection = None;
+        self.text_edit_frame_id = None;
+        self.text_edit_caret = None;
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!(
+            "Inserted {} page footnote(s) at the page bottom",
+            count
+        ));
+        true
+    }
+
     /// Create or retarget a user-named anchor at the selected element on the active page.
     pub fn create_or_update_anchor_from_selection(&mut self, name: &str) -> bool {
         let name = name.trim();
