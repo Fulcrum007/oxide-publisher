@@ -3888,6 +3888,8 @@ struct PdfMetadata {
     bookmarks: Vec<PdfBookmark>,
     output_intent_icc: Option<Vec<u8>>,
     links: Vec<PdfLinkAnnotation>,
+    /// Sorted PDF named destinations: anchor name -> zero-based exported page/sheet.
+    named_destinations: Vec<(String, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -4299,6 +4301,85 @@ fn pdf_links_for_nup_sheets(
     links
 }
 
+fn anchor_page_indices(doc: &PublisherDocument) -> Vec<(String, usize)> {
+    let mut page_by_element = HashMap::new();
+    for (page_index, page) in doc.pages.iter().enumerate() {
+        for element_id in page.elements.keys() {
+            page_by_element.insert(*element_id, page_index);
+        }
+    }
+    let mut destinations = std::collections::BTreeMap::new();
+    for (name, element_id) in &doc.anchors {
+        let Some(page_index) = page_by_element.get(element_id).copied() else {
+            continue;
+        };
+        let name = name.trim();
+        if !name.is_empty() {
+            destinations.entry(name.to_string()).or_insert(page_index);
+        }
+    }
+    destinations.into_iter().collect()
+}
+
+fn pdf_named_destinations_for_pages(
+    doc: &PublisherDocument,
+    selection: &[usize],
+) -> Vec<(String, usize)> {
+    let selected_pages: HashMap<usize, usize> = selection
+        .iter()
+        .enumerate()
+        .map(|(output_page, &page_index)| (page_index, output_page))
+        .collect();
+    anchor_page_indices(doc)
+        .into_iter()
+        .filter_map(|(name, page_index)| {
+            selected_pages
+                .get(&page_index)
+                .map(|&output_page| (name, output_page))
+        })
+        .collect()
+}
+
+fn pdf_named_destinations_for_nup_sheets(
+    doc: &PublisherDocument,
+    settings: &PrintSetupSettings,
+    grid: &CalculatedTiledGrid,
+    target_sheets: &[usize],
+) -> Vec<(String, usize)> {
+    let target_pages = pdf_page_to_sheet_map(doc, settings, grid, target_sheets);
+    anchor_page_indices(doc)
+        .into_iter()
+        .filter_map(|(name, page_index)| {
+            target_pages
+                .get(&page_index)
+                .map(|&sheet_index| (name, sheet_index))
+        })
+        .collect()
+}
+
+fn append_pdf_named_destinations(
+    out: &mut Vec<u8>,
+    obj_offsets: &mut Vec<usize>,
+    obj_id: usize,
+    destinations: &[(String, usize)],
+) {
+    if destinations.is_empty() {
+        return;
+    }
+    let mut entries = String::new();
+    for (name, page_index) in destinations {
+        entries.push_str(&format!(
+            "{} [{} 0 R /Fit] ",
+            PdfMetadata::pdf_string(name),
+            3 + page_index
+        ));
+    }
+    obj_offsets.push(out.len());
+    out.extend_from_slice(
+        format!("{} 0 obj\n<< /Names [ {}] >>\nendobj\n", obj_id, entries).as_bytes(),
+    );
+}
+
 fn append_pdf_bookmarks(
     out: &mut Vec<u8>,
     obj_offsets: &mut Vec<usize>,
@@ -4506,6 +4587,7 @@ impl PdfMetadata {
                 None
             },
             links: Vec::new(),
+            named_destinations: Vec::new(),
         }
     }
 
@@ -5552,6 +5634,11 @@ impl NativePdfExport {
         let profile_id = output_intent_id.map(|id| id + 1);
         let intent_count = if output_intent_id.is_some() { 2 } else { 0 };
         let link_base_id = next_free + outline_count + intent_count;
+        let names_id = if metadata.named_destinations.is_empty() {
+            None
+        } else {
+            Some(link_base_id + metadata.links.len())
+        };
         let mut annots_by_page: Vec<Vec<usize>> = vec![Vec::new(); num_pages];
         for (index, link) in metadata.links.iter().enumerate() {
             if link.page_index < num_pages {
@@ -5561,13 +5648,16 @@ impl NativePdfExport {
 
         // 1: Catalog
         obj_offsets.push(out.len());
-        if bookmark_root_id.is_some() || output_intent_id.is_some() {
+        if bookmark_root_id.is_some() || output_intent_id.is_some() || names_id.is_some() {
             let mut extra = String::new();
             if let Some(root_id) = bookmark_root_id {
                 extra.push_str(&format!(" /Outlines {} 0 R", root_id));
             }
             if let Some(intent_id) = output_intent_id {
                 extra.push_str(&format!(" /OutputIntents [{} 0 R]", intent_id));
+            }
+            if let Some(id) = names_id {
+                extra.push_str(&format!(" /Names << /Dests {} 0 R >>", id));
             }
             out.extend_from_slice(
                 format!(
@@ -5654,6 +5744,14 @@ impl NativePdfExport {
         }
         if !metadata.links.is_empty() {
             append_pdf_links(&mut out, &mut obj_offsets, link_base_id, &metadata.links);
+        }
+        if let Some(id) = names_id {
+            append_pdf_named_destinations(
+                &mut out,
+                &mut obj_offsets,
+                id,
+                &metadata.named_destinations,
+            );
         }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
@@ -5919,6 +6017,11 @@ impl NativePdfExport {
         let profile_id = output_intent_id.map(|id| id + 1);
         let intent_count = if output_intent_id.is_some() { 2 } else { 0 };
         let link_base_id = next_free + outline_count + intent_count;
+        let names_id = if metadata.named_destinations.is_empty() {
+            None
+        } else {
+            Some(link_base_id + metadata.links.len())
+        };
         let mut annots_by_page: Vec<Vec<usize>> = vec![Vec::new(); page_count];
         for (index, link) in metadata.links.iter().enumerate() {
             if link.page_index < page_count {
@@ -5934,7 +6037,11 @@ impl NativePdfExport {
         let output_intent_entry = output_intent_id
             .map(|id| format!(" /OutputIntents [{} 0 R]", id))
             .unwrap_or_default();
-        let extra_catalog_entries = format!("{}{}", outline_entry, output_intent_entry);
+        let names_entry = names_id
+            .map(|id| format!(" /Names << /Dests {} 0 R >>", id))
+            .unwrap_or_default();
+        let extra_catalog_entries =
+            format!("{}{}{}", outline_entry, output_intent_entry, names_entry);
         let catalog_body = match &structure_plan {
             Some(plan) => format!(
                 "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /Lang {} /ViewerPreferences << /DisplayDocTitle true >> /StructTreeRoot {} 0 R{} >>",
@@ -6054,6 +6161,14 @@ impl NativePdfExport {
         }
         if !metadata.links.is_empty() {
             append_pdf_links(&mut out, &mut obj_offsets, link_base_id, &metadata.links);
+        }
+        if let Some(id) = names_id {
+            append_pdf_named_destinations(
+                &mut out,
+                &mut obj_offsets,
+                id,
+                &metadata.named_destinations,
+            );
         }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
@@ -7356,6 +7471,11 @@ impl NativePdfExport {
         let profile_id = output_intent_id.map(|id| id + 1);
         let intent_count = if output_intent_id.is_some() { 2 } else { 0 };
         let link_base_id = next_obj_id + outline_count + intent_count;
+        let names_id = if metadata.named_destinations.is_empty() {
+            None
+        } else {
+            Some(link_base_id + metadata.links.len())
+        };
         let mut annots_by_page: Vec<Vec<usize>> = vec![Vec::new(); sheet_count];
         for (index, link) in metadata.links.iter().enumerate() {
             if link.page_index < sheet_count {
@@ -7372,6 +7492,9 @@ impl NativePdfExport {
         }
         if let Some(intent_id) = output_intent_id {
             extra_catalog.push_str(&format!(" /OutputIntents [{} 0 R]", intent_id));
+        }
+        if let Some(id) = names_id {
+            extra_catalog.push_str(&format!(" /Names << /Dests {} 0 R >>", id));
         }
         out.extend_from_slice(
             format!(
@@ -7668,6 +7791,14 @@ impl NativePdfExport {
         if !metadata.links.is_empty() {
             append_pdf_links(&mut out, &mut obj_offsets, link_base_id, &metadata.links);
         }
+        if let Some(id) = names_id {
+            append_pdf_named_destinations(
+                &mut out,
+                &mut obj_offsets,
+                id,
+                &metadata.named_destinations,
+            );
+        }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
 
@@ -7736,6 +7867,7 @@ pub fn build_pdf_stream_with_options(
     let mut metadata = PdfMetadata::from_options(opts);
     metadata.bookmarks = pdf_bookmarks_for_pages(doc, &selection);
     metadata.links = pdf_links_for_pages(doc, &selection, page_dim, boxes);
+    metadata.named_destinations = pdf_named_destinations_for_pages(doc, &selection);
 
     #[cfg(target_os = "windows")]
     {
@@ -7845,6 +7977,8 @@ pub fn build_nup_pdf_stream_with_options(
     metadata.bookmarks = pdf_bookmarks_for_nup_sheets(doc, settings, &grid, &target_sheets);
     metadata.links =
         pdf_links_for_nup_sheets(doc, settings, &grid, &target_sheets, grid.sheet_dim.x);
+    metadata.named_destinations =
+        pdf_named_destinations_for_nup_sheets(doc, settings, &grid, &target_sheets);
 
     #[cfg(target_os = "windows")]
     {
@@ -12574,6 +12708,7 @@ mod tests {
         doc.pages[1]
             .elements
             .insert(99, simple_text_frame(99, "Target"));
+        doc.anchors.insert("Target Anchor".to_string(), 99);
         let opts = PdfExportOptions {
             vector: true,
             page_indices: Some(vec![0, 1]),
@@ -12591,6 +12726,8 @@ mod tests {
             text.contains("/Dest [4 0 R /Fit]"),
             "link target should be the second exported page"
         );
+        assert!(text.contains("/Names << /Dests"));
+        assert!(text.contains("(Target Anchor) [4 0 R /Fit]"));
     }
 
     #[test]
@@ -12637,6 +12774,7 @@ mod tests {
                 rect: [10.0, 20.0, 30.0, 40.0],
                 target: PdfLinkTarget::Page(1),
             }],
+            named_destinations: vec![("Anchor".to_string(), 1)],
             ..Default::default()
         };
         let pdf = NativePdfExport::make_multi_image_pdf_with_info(
@@ -12650,6 +12788,8 @@ mod tests {
         assert!(text.contains("/Subtype /Link"));
         assert!(text.contains("/Annots"));
         assert!(text.contains("/Dest [4 0 R /Fit]"));
+        assert!(text.contains("/Names << /Dests"));
+        assert!(text.contains("(Anchor) [4 0 R /Fit]"));
     }
 
     #[test]
@@ -12667,6 +12807,7 @@ mod tests {
         doc.pages[1]
             .elements
             .insert(99, simple_text_frame(99, "Target"));
+        doc.anchors.insert("Nup Target".to_string(), 99);
         let settings = PrintSetupSettings {
             target_paper: PageFormat::Custom {
                 width_pt: 1300.0_f32,
@@ -12694,6 +12835,8 @@ mod tests {
             text.contains("/Dest [3 0 R /Fit]"),
             "N-up link should target the sheet containing the referenced page"
         );
+        assert!(text.contains("/Names << /Dests"));
+        assert!(text.contains("(Nup Target) [3 0 R /Fit]"));
     }
 
     #[test]

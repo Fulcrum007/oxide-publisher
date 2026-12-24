@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.96.0] — PDF named destinations for anchors (2026-12-24)
+
+- Named anchors now export as a PDF `/Names` destination tree in single-page, N-up,
+  copies, and booklet PDFs. Raster and vector builders share sorted anchor-to-page/sheet
+  destinations; the name tree is appended after link annotations.
+- Added named-destination assertions to the raster, vector single-page, and N-up link
+  tests. 816 tests pass; fmt/clippy clean.
+- Anchors without an empty name and without a visible document-page element are skipped;
+  repeated anchor names use the first matching page.
+
 ## [1.95.0] — Clickable N-up and booklet links (2026-12-24)
 
 - N-up, copies, and booklet PDF exports now emit link annotations for cross-reference
