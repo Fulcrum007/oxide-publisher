@@ -1731,6 +1731,7 @@ mod tests {
                 font_family: Some("Georgia".to_string()),
                 font_size: Some(19.0),
                 tracking_pt: None,
+                baseline_shift_pt: None,
                 color: Some([4, 5, 6, 255]),
                 bold: Some(true),
                 italic: Some(false),

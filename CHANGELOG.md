@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.109.0] — Text baseline shift (2026-12-24)
+
+- Added **Baseline Shift** to the text inspector (-200..200 pt) and character styles.
+  The value is stored in `TextStyle`, inherited through paragraph styles, and can be
+  overridden per run. Positive values raise text; pair with a smaller font size for
+  manual superscript/subscript.
+- Rich text now routes baseline-shifted frames through the rich engine and offsets spans
+  in canvas, vector PDF, and GDI rendering. Added override and rich-path tests. 828 tests
+  pass; fmt/clippy clean.
+- Baseline shift does not automatically resize glyphs, and curved text still uses its
+  path baseline.
+
 ## [1.108.0] — Per-channel image curves (2026-12-24)
 
 - Image Curves now offers a **Channel** selector: master RGB, Red, Green, and Blue.

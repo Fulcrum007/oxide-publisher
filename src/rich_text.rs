@@ -1502,6 +1502,7 @@ impl StyleCtx<'_> {
         let mut scaled = style.clone();
         scaled.font_size *= self.scale;
         scaled.tracking_pt *= self.scale;
+        scaled.baseline_shift_pt *= self.scale;
         scaled
     }
 }

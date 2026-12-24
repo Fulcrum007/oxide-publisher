@@ -11722,7 +11722,10 @@ fn paint_rich_text_lines(
                 continue;
             }
             let style = &span.style;
-            let span_anchor = egui::pos2(r_screen.left() + span.x * zoom, line_top_screen);
+            let span_anchor = egui::pos2(
+                r_screen.left() + span.x * zoom,
+                line_top_screen - span.style.baseline_shift_pt * zoom,
+            );
             let anchor = CanvasTextAnchor::new(span_anchor, rotated, rad, center);
             // Decorations are drawn manually across the span's laid-out width below, because rich
             // whitespace spans can be widened by justification.
@@ -15909,6 +15912,7 @@ mod tests {
                 font_family: Some("Georgia".to_string()),
                 font_size: Some(20.0),
                 tracking_pt: None,
+                baseline_shift_pt: None,
                 color: Some([200, 40, 40, 255]),
                 bold: Some(true),
                 italic: Some(true),

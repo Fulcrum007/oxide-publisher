@@ -1279,6 +1279,7 @@ fn append_rich_text_frame_pdf(
             let font_tag = vector_font_tag(family, style.bold, style.italic);
             let (pos_x, baseline_y) =
                 rich_span_pdf_position(elem.x, frame_top_pdf, line.y, span.x, style.font_size);
+            let baseline_y = baseline_y + style.baseline_shift_pt;
             let tr = style.color[0] as f32 / 255.0_f32;
             let tg = style.color[1] as f32 / 255.0_f32;
             let tb = style.color[2] as f32 / 255.0_f32;
@@ -1690,7 +1691,7 @@ impl NativePageRasterizer {
                         font_size_px,
                         &span.text,
                         x,
-                        line_top,
+                        line_top - span.style.baseline_shift_pt * scale,
                         &span.style,
                         scale,
                         opacity,

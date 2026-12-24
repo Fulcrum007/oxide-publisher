@@ -76,6 +76,8 @@ pub fn renders_with_rich_path(elem: &LayoutElement) -> bool {
                 || *first_line_indent_pt != 0.0
                 // Character tracking requires per-character span placement in the rich engine.
                 || style.tracking_pt != 0.0
+                // Baseline shift is painted per rich span.
+                || style.baseline_shift_pt != 0.0
                 // Paragraph spacing needs the rich flow engine so legacy `text_layout` (which has
                 // no paragraph-gap concept) is never used for a story that renders gaps.
                 || crate::rich_text::paragraph_spacing_gap_pt(style) != 0.0
@@ -3501,10 +3503,26 @@ mod tests {
     fn tracking_routes_plain_frames_through_rich_path() {
         let mut frame = text_frame(1, "tracked", 0.0, 0.0, 100.0, 80.0);
         assert!(!renders_with_rich_path(&frame));
-        let ElementPayload::TextFrame { style, .. } = &mut frame.payload else {
-            panic!("expected text frame");
-        };
-        style.tracking_pt = 1.5_f32;
+        {
+            let ElementPayload::TextFrame { style, .. } = &mut frame.payload else {
+                panic!("expected text frame");
+            };
+            style.tracking_pt = 1.5_f32;
+        }
+        assert!(renders_with_rich_path(&frame));
+        {
+            let ElementPayload::TextFrame { style, .. } = &mut frame.payload else {
+                panic!("expected text frame");
+            };
+            style.tracking_pt = 0.0_f32;
+        }
+        assert!(!renders_with_rich_path(&frame));
+        {
+            let ElementPayload::TextFrame { style, .. } = &mut frame.payload else {
+                panic!("expected text frame");
+            };
+            style.baseline_shift_pt = 2.0_f32;
+        }
         assert!(renders_with_rich_path(&frame));
     }
 

@@ -16731,6 +16731,8 @@ impl OxidePublisherApp {
             font_size: (effective.font_size != base.font_size).then_some(effective.font_size),
             tracking_pt: (effective.tracking_pt != base.tracking_pt)
                 .then_some(effective.tracking_pt),
+            baseline_shift_pt: (effective.baseline_shift_pt != base.baseline_shift_pt)
+                .then_some(effective.baseline_shift_pt),
             color: (effective.color != base.color).then_some(effective.color),
             bold: (effective.bold != base.bold).then_some(effective.bold),
             italic: (effective.italic != base.italic).then_some(effective.italic),
@@ -20593,6 +20595,7 @@ mod app_tests {
             font_size: 30.0,
             line_height_factor: 1.4,
             tracking_pt: 0.0,
+            baseline_shift_pt: 0.0,
             space_after_pt: 18.0,
             space_before_pt: 9.0,
             color: [9, 8, 7, 255],
