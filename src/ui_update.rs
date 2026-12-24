@@ -5466,6 +5466,33 @@ impl OxidePublisherApp {
                                                         cols[0].add(egui::Slider::new(&mut adjustments.grain, 0.0_f32..=100.0_f32).text("Grain").suffix("%"));
                                                         cols[1].add(egui::Slider::new(&mut adjustments.vignette, 0.0_f32..=100.0_f32).text("Vignette").suffix("%"));
                                                     });
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.label("Color Overlay");
+                                                        let mut overlay = egui::Color32::from_rgb(
+                                                            adjustments.overlay_color[0],
+                                                            adjustments.overlay_color[1],
+                                                            adjustments.overlay_color[2],
+                                                        );
+                                                        if egui::color_picker::color_edit_button_srgba(
+                                                            ui,
+                                                            &mut overlay,
+                                                            egui::color_picker::Alpha::Opaque,
+                                                        )
+                                                        .on_hover_text("Overlay color")
+                                                        .changed()
+                                                        {
+                                                            adjustments.overlay_color = overlay.to_array();
+                                                            adjustments.overlay_color[3] = 255;
+                                                        }
+                                                        ui.add(
+                                                            egui::Slider::new(
+                                                                &mut adjustments.overlay_opacity,
+                                                                0.0_f32..=100.0_f32,
+                                                            )
+                                                            .text("Overlay")
+                                                            .suffix("%"),
+                                                        );
+                                                    });
                                                     ui.label(ui_kit::text_caption("Non-destructive. Applied live on the canvas and in print, PDF, and copied images."));
                                                 });
 
@@ -11187,7 +11214,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.79.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.80.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11513,7 +11540,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.79.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.80.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11651,6 +11678,7 @@ impl OxidePublisherApp {
                                         ui.label("• PDF Bookmarks (v1.68.0): raster and vector PDF exports emit a PDF Outlines tree from Heading 1..6 text frames. Bookmarks target exported page or sheet objects. Internal anchors/hyperlinks are still pending.");
                                         ui.label("• Nested PDF Bookmarks (v1.69.0): PDF bookmarks form a parent/child outline from Heading 1..6 levels, with First/Last/Count and Prev/Next links. Internal anchors and hyperlinks remain pending.");
                                         ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
+                                        ui.label("• Image Color Overlay (v1.80.0): Image Adjustments adds a color swatch and 0..100% overlay opacity. RGB is blended toward the selected color while alpha is preserved; it is a picture-only overlay, not a general effects stack with blend modes, bevel, glow, or masks.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
                                         ui.label("• Linked Symbols (v1.71.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, or detach. Symbols are templates rendered as ordinary native elements; copy/paste of an instance does not carry its symbol association, and chart/connector semantics inside templates are not preserved.");
                                         ui.label("• Live Cross-References (v1.73.0): Insert → Cross-Reference... lists Heading 1..6 targets and named anchors, then inserts a live {#refpage:<id>} or {#refpage:anchor:<name>} page-number token. It appends to the selected text frame or creates a new text frame; page labels update when the target moves. Single-page PDF exports add clickable whole-frame links for text frames with cross-reference tokens. No title/section fields yet.");
@@ -11673,7 +11701,7 @@ impl OxidePublisherApp {
                                         ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
-                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Exposure, Temperature, Tint, Highlights, Shadows, Sharpen, Blur, Grain, and Vignette, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; each preserves the other manual sliders. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate or crop aspect presets; auto tools are simple estimates, not scene analysis or RAW development.");
+                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Exposure, Temperature, Tint, Highlights, Shadows, Sharpen, Blur, Grain, Color Overlay, and Vignette, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; each preserves the other manual sliders. Color Overlay blends RGB toward a chosen color by its opacity while preserving alpha. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate or crop aspect presets; auto tools are simple estimates, not scene analysis or RAW development.");
                                     }
                                     4 => {
                                         ui.heading(egui::RichText::new("Guides, Layers & Assets").font(semibold_font(16.0_f32)).color(pal.accent));

@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.80.0] — Image Color Overlay (2026-12-24)
+
+- Image Adjustments now includes a non-destructive **Color Overlay** color swatch and 0..100%
+  opacity. RGB is blended toward the overlay color in the shared image pipeline while alpha is
+  preserved; it applies to canvas, print, PDF, and copied images.
+- Added an overlay blend/alpha test. 797 tests pass; fmt/clippy clean.
+- This is a picture-only overlay effect, not a full vector/photo effects stack; no blend modes,
+  bevel, masks, or per-element effects list yet.
+
 ## [1.79.0] — Clickable cross-reference PDF links (2026-12-24)
 
 - Single-page PDF exports now add internal `/Link` annotations for visible text frames containing

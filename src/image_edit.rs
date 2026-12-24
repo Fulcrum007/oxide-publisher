@@ -172,6 +172,18 @@ pub fn apply_image_adjustments_to_pixels(
         }
     }
 
+    if adjustments.overlay_opacity > 0.0_f32 {
+        let amount = (adjustments.overlay_opacity / 100.0_f32).clamp(0.0_f32, 1.0_f32);
+        let overlay = adjustments.overlay_color;
+        for index in (0..pixel_count.saturating_mul(4)).step_by(4) {
+            for channel in 0..3 {
+                let base = rgba[index + channel] as f32;
+                rgba[index + channel] =
+                    (base * (1.0_f32 - amount) + overlay[channel] as f32 * amount).round() as u8;
+            }
+        }
+    }
+
     if adjustments.blur > 0.0_f32 && width > 2 && height > 2 {
         let radius = ((adjustments.blur / 100.0_f32) * (width.min(height) as f32 * 0.02_f32))
             .round() as usize;
@@ -565,5 +577,20 @@ mod tests {
         assert!(tint.is_finite());
         assert!(temperature.abs() <= 80.0_f32);
         assert!(tint.abs() <= 80.0_f32);
+    }
+
+    #[test]
+    fn color_overlay_blends_rgb_and_preserves_alpha() {
+        let mut pixels = vec![100u8, 100, 100, 255, 0, 0, 0, 255];
+        let adjustments = ImageAdjustments {
+            overlay_color: [255, 0, 0, 255],
+            overlay_opacity: 50.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 2, 1, &adjustments);
+        assert_eq!(&pixels[0..3], &[178, 50, 50]);
+        assert_eq!(pixels[3], 255);
+        assert_eq!(&pixels[4..7], &[128, 0, 0]);
+        assert_eq!(pixels[7], 255);
     }
 }
