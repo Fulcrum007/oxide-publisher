@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.86.0] — External element hyperlinks (2026-12-24)
+
+- Added **Insert → Hyperlink...** to attach, replace, or remove an external URL on the selected
+  element. Hyperlinks are stored in the project (`hyperlinks`) and included in the content
+  fingerprint.
+- Single-page raster and vector PDF exports make the whole element a `/Link` annotation with a
+  `/URI` action. Internal cross-reference links continue to use page destinations.
+- Added an external URI PDF test. 803 tests pass; fmt/clippy clean.
+- N-up/booklet sheets, rotated-element link rectangles, named PDF destinations, and link editing
+  for individual table cells are still not supported.
+
 ## [1.85.0] — Clickable table-cell cross-references (2026-12-24)
 
 - Single-page PDF link extraction now also resolves cross-reference tokens inside table cells.

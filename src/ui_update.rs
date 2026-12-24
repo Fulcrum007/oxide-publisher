@@ -296,6 +296,7 @@ struct DialogFlags {
     anchor: bool,
     endnote: bool,
     warp: bool,
+    hyperlink: bool,
     spellcheck: bool,
     update: bool,
 }
@@ -329,6 +330,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.anchor
         || flags.endnote
         || flags.warp
+        || flags.hyperlink
         || flags.spellcheck
         || flags.update
 }
@@ -827,6 +829,7 @@ impl OxidePublisherApp {
             anchor: self.show_anchor_dialog,
             endnote: self.show_endnote_dialog,
             warp: self.show_warp_dialog,
+            hyperlink: self.show_hyperlink_dialog,
             spellcheck: self.show_spellcheck_dialog,
             update: self.update_dialog_open,
         }
@@ -884,6 +887,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_warp_dialog {
             self.show_warp_dialog = false;
+            true
+        } else if self.show_hyperlink_dialog {
+            self.show_hyperlink_dialog = false;
             true
         } else if self.show_spellcheck_dialog {
             // Keep the issue list for reopening; the dialog rescans on open.
@@ -2435,6 +2441,14 @@ impl OxidePublisherApp {
                         .clicked()
                     {
                         self.show_xref_dialog = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::LINK, "Hyperlink...", None)
+                        .on_hover_text("Attach or remove an external URL on the selected object")
+                        .clicked()
+                    {
+                        self.hyperlink_buffer = self.selected_hyperlink_url().unwrap_or_default();
+                        self.show_hyperlink_dialog = true;
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::LINK, "Anchors...", None)
@@ -11239,7 +11253,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.85.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.86.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11565,7 +11579,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.85.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.86.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11712,6 +11726,7 @@ impl OxidePublisherApp {
                                         ui.label("• Live Cross-References (v1.73.0): Insert → Cross-Reference... lists Heading 1..6 targets and named anchors, then inserts a live {#refpage:<id>} or {#refpage:anchor:<name>} page-number token. It appends to the selected text frame or creates a new text frame; page labels update when the target moves. Single-page PDF exports add clickable whole-frame links for text frames with cross-reference tokens. No title/section fields yet.");
                                         ui.label("• Clickable Cross-Reference PDF Links (v1.79.0): single-page raster and vector PDFs attach /Link annotations to page /Annots for visible text frames and table cells with cross-reference tokens. The whole frame or individual cell links to the first resolvable target page. Rotated tables, N-up/booklet sheets, arbitrary URL hyperlinks, and named PDF destinations are not linked yet.");
                                         ui.label("• Clickable Table-Cell Cross-References (v1.85.0): table-cell tokens (including live TOC/Index page cells) now get their own /Link annotations using actual cell geometry and merged-cell spans. Rotated tables remain unlinked; N-up/booklet sheets and URL hyperlinks are still not supported.");
+                                        ui.label("• External Element Hyperlinks (v1.86.0): Insert → Hyperlink... attaches, replaces, or removes an external URL on the selected element. Single-page raster/vector PDFs make the whole unrotated element a clickable /URI link. N-up/booklet sheets, rotated external-link elements, and per-cell URL editing are not supported yet.");
                                         ui.label("• Named Anchors (v1.76.0): Insert → Anchors... creates/retargets or removes user-named anchors on the selected object. Anchors are logical cross-reference targets only; they add no visible marks and are not PDF named destinations or clickable links.");
                                         ui.label("• Endnotes (v1.77.0): Insert → Endnotes... stores plain-text notes, inserts live {#endnote:N} markers that resolve to [N], and can insert a static editable Endnotes text frame on the active page. No page-bottom footnotes, superscript markers, automatic renumbering, backlinks, or clickable note links.");
                                         ui.label("• Live TOC Page Numbers (v1.78.0): generated TOC page cells use {#refpage:<heading-id>} tokens that resolve on canvas, raster/print, and vector PDF. Table cells generally expand page tokens; cell editing still shows raw text/tokens, and TOC entries remain a static editable table.");

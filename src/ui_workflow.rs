@@ -757,6 +757,9 @@ impl OxidePublisherApp {
         if self.show_warp_dialog {
             render_warp_dialog(self, ctx, pal);
         }
+        if self.show_hyperlink_dialog {
+            render_hyperlink_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2886,6 +2889,78 @@ fn render_index_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
         app.show_index_dialog = false;
     } else {
         app.index_terms_buffer = terms;
+    }
+}
+
+fn render_hyperlink_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let mut open = app.show_hyperlink_dialog;
+    let mut url = app.hyperlink_buffer.clone();
+    let mut apply = false;
+    let mut remove = false;
+    let mut cancel = false;
+    let selected_label = app.selected_element_name();
+    let has_link = app.selected_hyperlink_url().is_some();
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_hyperlink_dialog",
+        icons::LINK,
+        "External Hyperlink",
+        560.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            if let Some(label) = &selected_label {
+                ui.label(format!("Selected object: {}", label));
+            } else {
+                ui.label(ui_kit::text_caption(
+                    "Select an object first; hyperlinks apply to the whole element.",
+                ));
+            }
+            ui.add_space(SPACE_1);
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Single-page PDF exports make the whole selected element a clickable external URL. Cross-reference tokens still use the internal page links.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            ui.add(
+                egui::TextEdit::singleline(&mut url)
+                    .desired_width(500.0_f32)
+                    .hint_text("https://example.com"),
+            );
+            ui.add_space(SPACE_1);
+            ui.horizontal(|ui| {
+                if selected_label.is_some()
+                    && ui_kit::primary_button(ui, &pal, Some(icons::LINK), "Apply Link").clicked()
+                {
+                    apply = true;
+                }
+                if has_link
+                    && ui_kit::secondary_button(ui, &pal, Some(icons::TRASH), "Remove Link")
+                        .clicked()
+                {
+                    remove = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_hyperlink_dialog = open;
+    app.hyperlink_buffer = url.clone();
+    if apply {
+        if app.apply_hyperlink_from_selection(&url) {
+            app.show_hyperlink_dialog = false;
+        }
+    } else if remove {
+        if app.remove_hyperlink_from_selection() {
+            app.hyperlink_buffer.clear();
+            app.show_hyperlink_dialog = false;
+        }
+    } else if cancel || !open {
+        app.show_hyperlink_dialog = false;
     }
 }
 

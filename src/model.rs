@@ -3444,6 +3444,9 @@ pub struct PublisherDocument {
     /// Endnote text keyed by the numeric marker used in `{#endnote:N}` tokens.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub endnotes: BTreeMap<u64, String>,
+    /// External URL hyperlinks keyed by the clickable element they cover.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hyperlinks: BTreeMap<ElementId, String>,
 }
 
 impl Default for PublisherDocument {
@@ -3520,6 +3523,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            hyperlinks: BTreeMap::new(),
         }
     }
 }
@@ -8498,6 +8502,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            hyperlinks: BTreeMap::new(),
         }
     }
 
@@ -8792,6 +8797,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            hyperlinks: BTreeMap::new(),
         }
     }
 
@@ -8977,6 +8983,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            hyperlinks: BTreeMap::new(),
         }
     }
 
@@ -9457,6 +9464,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            hyperlinks: BTreeMap::new(),
         }
     }
 }

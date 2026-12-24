@@ -534,6 +534,11 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
         id.hash(&mut h);
         text.hash(&mut h);
     }
+    doc.hyperlinks.len().hash(&mut h);
+    for (id, url) in &doc.hyperlinks {
+        id.hash(&mut h);
+        url.hash(&mut h);
+    }
     let ps_json = serde_json::to_string(print_setup).unwrap_or_default();
     ps_json.hash(&mut h);
     h.finish()
@@ -1564,6 +1569,8 @@ pub struct OxidePublisherApp {
     pub show_endnote_dialog: bool,
     pub endnote_draft_buffer: String,
     pub endnote_snapshot_taken: bool,
+    pub show_hyperlink_dialog: bool,
+    pub hyperlink_buffer: String,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2541,6 +2548,8 @@ impl OxidePublisherApp {
             show_endnote_dialog: false,
             endnote_draft_buffer: String::new(),
             endnote_snapshot_taken: false,
+            show_hyperlink_dialog: false,
+            hyperlink_buffer: String::new(),
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -13993,6 +14002,75 @@ impl OxidePublisherApp {
         self.preflight_dirty = true;
         self.print_preview_tex = None;
         self.notify("Detached Symbol (elements remain as a normal group)");
+        true
+    }
+
+    /// Current selection's external hyperlink URL, if any.
+    pub fn selected_hyperlink_url(&self) -> Option<String> {
+        let id = self.selected_id?;
+        self.doc.hyperlinks.get(&id).cloned()
+    }
+
+    /// Display name for the primary selected element, if it is on the active page.
+    pub fn selected_element_name(&self) -> Option<String> {
+        let id = self.selected_id?;
+        self.current_page_map().and_then(|page| {
+            page.get(&id).map(|elem| {
+                if elem.name.trim().is_empty() {
+                    format!("Element {}", elem.id)
+                } else {
+                    elem.name.clone()
+                }
+            })
+        })
+    }
+
+    /// Attach an external URL hyperlink to the selected element.
+    pub fn apply_hyperlink_from_selection(&mut self, url: &str) -> bool {
+        let url = url.trim();
+        if url.is_empty() {
+            self.notify("Enter a URL first");
+            return false;
+        }
+        if url.chars().any(char::is_control) {
+            self.notify("Hyperlink URLs cannot contain control characters or line breaks");
+            return false;
+        }
+        let Some(id) = self.selected_id else {
+            self.notify("Select an object to attach a hyperlink to");
+            return false;
+        };
+        let on_page = self
+            .current_page_map()
+            .map(|page| page.contains_key(&id))
+            .unwrap_or(false);
+        if !on_page {
+            self.notify("The selected object is not on the active page");
+            return false;
+        }
+        self.snapshot_for_undo();
+        self.doc.hyperlinks.insert(id, url.to_string());
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Attached external hyperlink");
+        true
+    }
+
+    /// Remove the selected element's external hyperlink.
+    pub fn remove_hyperlink_from_selection(&mut self) -> bool {
+        let Some(id) = self.selected_id else {
+            return false;
+        };
+        if !self.doc.hyperlinks.contains_key(&id) {
+            return false;
+        }
+        self.snapshot_for_undo();
+        self.doc.hyperlinks.remove(&id);
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Removed external hyperlink");
         true
     }
 

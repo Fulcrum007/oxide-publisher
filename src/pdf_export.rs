@@ -3893,10 +3893,17 @@ struct PdfBookmark {
 struct PdfLinkAnnotation {
     /// Zero-based exported page containing the link rectangle.
     page_index: usize,
-    /// Zero-based exported target page.
-    target_page_index: usize,
     /// PDF user-space rectangle `[x0, y0, x1, y1]`.
     rect: [f32; 4],
+    target: PdfLinkTarget,
+}
+
+#[derive(Clone, Debug)]
+enum PdfLinkTarget {
+    /// Zero-based exported target page.
+    Page(usize),
+    /// External URL action.
+    Url(String),
 }
 
 fn pdf_bookmarks_for_pages(doc: &PublisherDocument, selection: &[usize]) -> Vec<PdfBookmark> {
@@ -4014,6 +4021,25 @@ fn pdf_links_for_pages(
             if !elem.visible {
                 continue;
             }
+            if let Some(url) = doc.hyperlinks.get(&elem.id).map(|value| value.trim()) {
+                if !url.is_empty() {
+                    if elem.rotation_deg.abs() > 0.001 {
+                        continue;
+                    }
+                    let x0 = boxes.trim_x0 + elem.x;
+                    let x1 = x0 + elem.width;
+                    let y0 = boxes.trim_y0 + page_dim.y - elem.y - elem.height;
+                    let y1 = y0 + elem.height;
+                    if x1 > x0 && y1 > y0 {
+                        links.push(PdfLinkAnnotation {
+                            page_index: output_page,
+                            rect: [x0, y0, x1, y1],
+                            target: PdfLinkTarget::Url(url.to_string()),
+                        });
+                    }
+                    continue;
+                }
+            }
             match &elem.payload {
                 ElementPayload::TextFrame { text, .. } => {
                     let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
@@ -4034,7 +4060,7 @@ fn pdf_links_for_pages(
                     }
                     links.push(PdfLinkAnnotation {
                         page_index: output_page,
-                        target_page_index,
+                        target: PdfLinkTarget::Page(target_page_index),
                         rect: [x0, y0, x1, y1],
                     });
                 }
@@ -4111,7 +4137,7 @@ fn pdf_links_for_pages(
                         }
                         links.push(PdfLinkAnnotation {
                             page_index: output_page,
-                            target_page_index,
+                            target: PdfLinkTarget::Page(target_page_index),
                             rect: [x0, y0, x1, y1],
                         });
                     }
@@ -4291,17 +4317,25 @@ fn append_pdf_links(
     links: &[PdfLinkAnnotation],
 ) {
     for (index, link) in links.iter().enumerate() {
+        let action = match &link.target {
+            PdfLinkTarget::Page(page_index) => {
+                format!("/Dest [{} 0 R /Fit]", 3 + page_index)
+            }
+            PdfLinkTarget::Url(url) => {
+                format!("/A << /S /URI /URI {} >>", PdfMetadata::pdf_string(url))
+            }
+        };
         append_pdf_object(
             out,
             obj_offsets,
             base_id + index,
             &format!(
-                "<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] /Dest [{} 0 R /Fit] >>",
+                "<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] {} >>",
                 link.rect[0],
                 link.rect[1],
                 link.rect[2],
                 link.rect[3],
-                3 + link.target_page_index
+                action
             ),
         );
     }
@@ -12378,6 +12412,30 @@ mod tests {
     }
 
     #[test]
+    fn vector_pdf_adds_external_uri_link_for_hyperlinked_frame() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, simple_text_frame(1, "Visit example"));
+        doc.hyperlinks
+            .insert(1, "https://example.com/docs".to_string());
+        let opts = PdfExportOptions {
+            vector: true,
+            page_indices: Some(vec![0]),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_pdf_stream_with_options(&doc, false, 150.0_f32, &opts, &cancel, &mut noop)
+            .expect("hyperlink vector PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Link"));
+        assert!(text.contains("/S /URI"));
+        assert!(text.contains("/URI (https://example.com/docs)"));
+    }
+
+    #[test]
     fn raster_pdf_emits_metadata_links_on_page_objects() {
         let pages = vec![
             RasterPagePdfData {
@@ -12394,8 +12452,8 @@ mod tests {
         let metadata = PdfMetadata {
             links: vec![PdfLinkAnnotation {
                 page_index: 0,
-                target_page_index: 1,
                 rect: [10.0, 20.0, 30.0, 40.0],
+                target: PdfLinkTarget::Page(1),
             }],
             ..Default::default()
         };
