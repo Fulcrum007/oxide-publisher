@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.91.0] — Image Hue and Lightness (2026-12-24)
+
+- Image Adjustments now includes **Hue** (-180..180°) and **Lightness** (-100..100%) sliders,
+  applied through an HSL round-trip after saturation. Existing saturation remains its own luma-mix
+  control.
+- Added HSL hue-rotation and lightness unit tests. 809 tests pass; fmt/clippy clean.
+- Hue/Lightness are picture-only; the HSL model is global rather than selective color ranges.
+
 ## [1.90.0] — Shape Color Overlay (2026-12-24)
 
 - Added **Insert → Shape Color Overlay...** for a selected shape. The overlay is stored in the

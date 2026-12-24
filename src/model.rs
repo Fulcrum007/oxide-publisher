@@ -1568,6 +1568,10 @@ pub struct ImageAdjustments {
     pub contrast: f32,
     /// 0..=200; 100 is neutral.
     pub saturation: f32,
+    /// -180..=180 hue rotation in degrees.
+    pub hue_shift: f32,
+    /// -100..=100 HSL lightness shift.
+    pub lightness: f32,
     /// -3..=3 EV.
     pub exposure: f32,
     /// 0..=100 input black point, as a percentage.
@@ -1608,6 +1612,8 @@ impl Default for ImageAdjustments {
             brightness: 0.0_f32,
             contrast: 0.0_f32,
             saturation: 100.0_f32,
+            hue_shift: 0.0_f32,
+            lightness: 0.0_f32,
             exposure: 0.0_f32,
             levels_black: 0.0_f32,
             levels_white: 100.0_f32,
@@ -1637,6 +1643,8 @@ impl ImageAdjustments {
         self.brightness.is_finite()
             && self.contrast.is_finite()
             && self.saturation.is_finite()
+            && self.hue_shift.is_finite()
+            && self.lightness.is_finite()
             && self.exposure.is_finite()
             && self.levels_black.is_finite()
             && self.levels_white.is_finite()
@@ -1658,6 +1666,8 @@ impl ImageAdjustments {
             && (-100.0..=100.0).contains(&self.brightness)
             && (-100.0..=100.0).contains(&self.contrast)
             && (0.0..=200.0).contains(&self.saturation)
+            && (-180.0..=180.0).contains(&self.hue_shift)
+            && (-100.0..=100.0).contains(&self.lightness)
             && (-3.0..=3.0).contains(&self.exposure)
             && (0.0..=100.0).contains(&self.levels_black)
             && (0.0..=100.0).contains(&self.levels_white)
@@ -1686,6 +1696,8 @@ impl ImageAdjustments {
         self.brightness = clamp_or(self.brightness, -100.0, 100.0, 0.0);
         self.contrast = clamp_or(self.contrast, -100.0, 100.0, 0.0);
         self.saturation = clamp_or(self.saturation, 0.0, 200.0, 100.0);
+        self.hue_shift = clamp_or(self.hue_shift, -180.0, 180.0, 0.0);
+        self.lightness = clamp_or(self.lightness, -100.0, 100.0, 0.0);
         self.exposure = clamp_or(self.exposure, -3.0, 3.0, 0.0);
         self.levels_black = clamp_or(self.levels_black, 0.0, 100.0, 0.0);
         self.levels_white = clamp_or(self.levels_white, 0.0, 100.0, 100.0);
@@ -1711,6 +1723,8 @@ impl ImageAdjustments {
         self.brightness.to_bits().hash(&mut hasher);
         self.contrast.to_bits().hash(&mut hasher);
         self.saturation.to_bits().hash(&mut hasher);
+        self.hue_shift.to_bits().hash(&mut hasher);
+        self.lightness.to_bits().hash(&mut hasher);
         self.exposure.to_bits().hash(&mut hasher);
         self.levels_black.to_bits().hash(&mut hasher);
         self.levels_white.to_bits().hash(&mut hasher);

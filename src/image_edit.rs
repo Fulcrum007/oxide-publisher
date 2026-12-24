@@ -84,6 +84,68 @@ fn clamp01(value: f32) -> f32 {
     value.clamp(0.0_f32, 1.0_f32)
 }
 
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5_f32;
+    if (max - min).abs() <= f32::EPSILON {
+        return (0.0_f32, 0.0_f32, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5_f32 {
+        d / (2.0_f32 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let mut h = if max == r {
+        (g - b) / d + if g < b { 6.0_f32 } else { 0.0_f32 }
+    } else if max == g {
+        (b - r) / d + 2.0_f32
+    } else {
+        (r - g) / d + 4.0_f32
+    };
+    h *= 60.0_f32;
+    (h.rem_euclid(360.0_f32), s.clamp(0.0_f32, 1.0_f32), l)
+}
+
+fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
+    if t < 0.0_f32 {
+        t += 1.0_f32;
+    }
+    if t > 1.0_f32 {
+        t -= 1.0_f32;
+    }
+    if t < 1.0_f32 / 6.0_f32 {
+        p + (q - p) * 6.0_f32 * t
+    } else if t < 0.5_f32 {
+        q
+    } else if t < 2.0_f32 / 3.0_f32 {
+        p + (q - p) * (2.0_f32 / 3.0_f32 - t) * 6.0_f32
+    } else {
+        p
+    }
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+    let h = h.rem_euclid(360.0_f32) / 360.0_f32;
+    let s = s.clamp(0.0_f32, 1.0_f32);
+    let l = l.clamp(0.0_f32, 1.0_f32);
+    if s <= f32::EPSILON {
+        return (l, l, l);
+    }
+    let q = if l < 0.5_f32 {
+        l * (1.0_f32 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0_f32 * l - q;
+    (
+        hue_to_rgb(p, q, h + 1.0_f32 / 3.0_f32),
+        hue_to_rgb(p, q, h),
+        hue_to_rgb(p, q, h - 1.0_f32 / 3.0_f32),
+    )
+}
+
 /// Apply tone and colour adjustments to straight-alpha RGBA pixels. Alpha is preserved.
 pub fn apply_image_adjustments_to_pixels(
     rgba: &mut [u8],
@@ -106,6 +168,8 @@ pub fn apply_image_adjustments_to_pixels(
     let brightness = adjustments.brightness / 100.0_f32;
     let contrast = 1.0_f32 + adjustments.contrast / 100.0_f32;
     let saturation = adjustments.saturation / 100.0_f32;
+    let hue_shift = adjustments.hue_shift;
+    let lightness_shift = (adjustments.lightness / 100.0_f32).clamp(-1.0_f32, 1.0_f32);
     let shadows = adjustments.shadows / 100.0_f32;
     let highlights = adjustments.highlights / 100.0_f32;
     let vignette = adjustments.vignette / 100.0_f32;
@@ -166,6 +230,21 @@ pub fn apply_image_adjustments_to_pixels(
                 r = clamp01(luma + (r - luma) * saturation);
                 g = clamp01(luma + (g - luma) * saturation);
                 b = clamp01(luma + (b - luma) * saturation);
+            }
+            if hue_shift.abs() > 0.001_f32 || lightness_shift.abs() > 0.001_f32 {
+                let (h, s, l) = rgb_to_hsl(r, g, b);
+                let (r2, g2, b2) = hsl_to_rgb(
+                    (h + hue_shift).rem_euclid(360.0_f32),
+                    s,
+                    if lightness_shift >= 0.0_f32 {
+                        l + (1.0_f32 - l) * lightness_shift
+                    } else {
+                        l * (1.0_f32 + lightness_shift)
+                    },
+                );
+                r = r2;
+                g = g2;
+                b = b2;
             }
             if vignette > 0.0_f32 {
                 let dx = ((x as f32 + 0.5_f32) * inv_w - 0.5_f32) * 2.0_f32;
@@ -699,6 +778,25 @@ mod tests {
         };
         apply_image_adjustments_to_pixels(&mut gamma_pixels, 1, 1, &gamma_adjustments);
         assert_eq!(&gamma_pixels[0..3], &[128, 128, 128]);
+    }
+
+    #[test]
+    fn hue_and_lightness_use_hsl_rotation() {
+        let mut red = vec![255u8, 0, 0, 255];
+        let hue_adjustments = ImageAdjustments {
+            hue_shift: 120.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut red, 1, 1, &hue_adjustments);
+        assert_eq!(&red[0..3], &[0, 255, 0]);
+
+        let mut gray = vec![128u8, 128, 128, 255];
+        let light_adjustments = ImageAdjustments {
+            lightness: 50.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut gray, 1, 1, &light_adjustments);
+        assert_eq!(&gray[0..3], &[192, 192, 192]);
     }
 
     #[test]
