@@ -5982,6 +5982,136 @@ impl OxidePublisherApp {
         self.notify("Added Body Text");
     }
 
+    /// Convert the first character of a standalone text frame into a drop-cap frame
+    /// with a square wrap obstacle, removing it from the body text.
+    pub fn apply_drop_cap_to_selection(&mut self) -> bool {
+        if self.doc.editing_master_page {
+            self.notify("Apply Drop Cap on a document page, not the master page");
+            return false;
+        }
+        let Some(id) = self.selected_id else {
+            self.notify("Select a standalone text frame first");
+            return false;
+        };
+        let Some(page) = self.current_page_map() else {
+            return false;
+        };
+        let Some(elem) = page.get(&id) else {
+            return false;
+        };
+        if elem.locked {
+            self.notify("Unlock the text frame before applying a Drop Cap");
+            return false;
+        }
+        let ElementPayload::TextFrame {
+            text,
+            style,
+            flow_prev,
+            flow_next,
+            artistic,
+            padding_pt,
+            ..
+        } = &elem.payload
+        else {
+            self.notify("Select a text frame to apply a Drop Cap");
+            return false;
+        };
+        if flow_prev.is_some() || flow_next.is_some() {
+            self.notify("Drop Cap requires a standalone text frame (not a threaded story)");
+            return false;
+        }
+        if *artistic {
+            self.notify("Drop Cap is not available for Artistic Text");
+            return false;
+        }
+        let Some(first) = text.chars().next() else {
+            self.notify("The text frame is empty");
+            return false;
+        };
+        if first.is_whitespace() {
+            self.notify("Remove leading whitespace before applying a Drop Cap");
+            return false;
+        }
+        let first_len = first.len_utf8();
+        let old_text = text.clone();
+        let new_text = old_text[first_len..].to_string();
+        let base_size = style.font_size;
+        let line_height = style.line_height_factor;
+        let cap_size = (base_size * 3.0_f32).clamp(18.0_f32, 160.0_f32);
+        let mut cap_style = style.clone();
+        cap_style.font_size = cap_size;
+        cap_style.bold = true;
+        cap_style.underline = false;
+        cap_style.strikethrough = false;
+        cap_style.space_before_pt = 0.0_f32;
+        cap_style.space_after_pt = 0.0_f32;
+        let cap_width = (cap_size * 0.8_f32).max(base_size * 1.4_f32);
+        let cap_height = (base_size * line_height * 3.0_f32).max(cap_size * 0.9_f32);
+        let body_x = elem.x;
+        let body_y = elem.y;
+        let cap_x = body_x + padding_pt[3];
+        let cap_y = body_y + padding_pt[0];
+        let rotation_deg = elem.rotation_deg;
+        let layer_id = elem.layer_id;
+        self.snapshot_for_undo();
+        let cap_id = self.allocate_next_id();
+        let page = &mut self.doc.pages[self.doc.active_page_idx];
+        if let Some(body) = page.elements.get_mut(&id) {
+            if let ElementPayload::TextFrame { text, runs, .. } = &mut body.payload {
+                adjust_text_runs_for_edit(runs, &old_text, &new_text);
+                *text = new_text;
+            }
+        }
+        let cap = LayoutElement {
+            id: cap_id,
+            name: format!("Drop Cap {}", cap_id),
+            x: cap_x,
+            y: cap_y,
+            width: cap_width,
+            height: cap_height,
+            rotation_deg,
+            opacity: 1.0_f32,
+            locked: false,
+            visible: true,
+            layer_id,
+            text_wrap: TextWrapSettings {
+                mode: TextWrapMode::Square,
+                side: TextWrapSide::BothSides,
+                top_pt: 0.0_f32,
+                bottom_pt: 2.0_f32,
+                left_pt: 4.0_f32,
+                right_pt: 4.0_f32,
+            },
+            payload: ElementPayload::TextFrame {
+                text: first.to_string(),
+                style: cap_style,
+                columns: 1,
+                column_gutter_pt: 0.0_f32,
+                padding_pt: [0.0_f32; 4],
+                vertical_align: VerticalAlign::Top,
+                is_overset: false,
+                paragraph_style_id: None,
+                runs: Vec::new(),
+                hyphenate: false,
+                flow_prev: None,
+                flow_next: None,
+                artistic: false,
+                auto_size: TextAutoSize::Fixed,
+                first_line_indent_pt: 0.0_f32,
+                text_path: None,
+            },
+            smart_connector: None,
+            vector_path: None,
+        };
+        page.elements.insert(cap_id, cap);
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Applied Drop Cap and enabled square text wrap");
+        true
+    }
+
     // ========================================================================
     // MICROSOFT PUBLISHER ALIGNMENT & DISTRIBUTION SUITE
     // ========================================================================
@@ -20550,6 +20680,38 @@ mod app_tests {
         assert_eq!(fill, FillStyle::None);
         assert_eq!(stroke.color, [55, 65, 81, 255]);
         assert_eq!(stroke.width, 1.25_f32);
+    }
+
+    #[test]
+    fn drop_cap_moves_first_character_to_a_square_wrap_frame() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "Hello world"));
+        app.doc = doc;
+        app.selected_id = Some(1);
+        assert!(app.apply_drop_cap_to_selection());
+        let page = &app.doc.pages[0];
+        let ElementPayload::TextFrame { text, .. } = &page.elements[&1].payload else {
+            panic!("body frame");
+        };
+        assert_eq!(text, "ello world");
+        let cap = page
+            .elements
+            .values()
+            .find(|elem| elem.id != 1)
+            .expect("drop cap frame");
+        assert_eq!(cap.text_wrap.mode, TextWrapMode::Square);
+        assert_eq!(cap.text_wrap.side, TextWrapSide::BothSides);
+        let ElementPayload::TextFrame { text, style, .. } = &cap.payload else {
+            panic!("drop cap text frame");
+        };
+        assert_eq!(text, "H");
+        assert!(style.bold);
+        assert!(style.font_size > TextStyle::default().font_size);
     }
 }
 

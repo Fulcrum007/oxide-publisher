@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.88.0] — Drop caps (2026-12-24)
+
+- Added **Insert → Drop Cap (selected frame)**. It moves the first character of a standalone text
+  frame into a larger bold drop-cap frame and enables a square wrap obstacle so the body text flows
+  around it.
+- Character runs in the body are shifted with the existing text-edit run adjuster. Added a drop-cap
+  unit test. 805 tests pass; fmt/clippy clean.
+- Drop caps require a standalone non-artistic text frame and remove the first character from the
+  body; they are a typographic object pair, not a live linked drop-cap property.
+
 ## [1.87.0] — Page-bottom footnotes from endnote markers (2026-12-24)
 
 - The Endnotes dialog now includes **Page Footnotes**: it scans the active page's text frames and
