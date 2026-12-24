@@ -763,6 +763,9 @@ impl OxidePublisherApp {
         if self.show_shape_overlay_dialog {
             render_shape_overlay_dialog(self, ctx, pal);
         }
+        if self.show_curve_dialog {
+            render_curve_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2987,6 +2990,129 @@ fn render_shape_overlay_dialog(
         }
     } else if cancel || !open {
         app.show_shape_overlay_dialog = false;
+    }
+}
+
+fn render_curve_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let mut open = app.show_curve_dialog;
+    let mut curve = app.curve_draft;
+    let mut apply = false;
+    let mut cancel = false;
+    let selected_label = app.selected_element_name();
+    let has_picture = app.selected_picture_curve().is_some();
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_curve_dialog",
+        icons::FADERS,
+        "Image Curves",
+        540.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            if let Some(label) = &selected_label {
+                ui.label(format!("Selected picture: {}", label));
+            } else {
+                ui.label(ui_kit::text_caption("Select a picture first."));
+            }
+            ui.add_space(SPACE_1);
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Drag the five control points to shape the RGB tone curve. Control points are evenly spaced from shadows to highlights.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            let (response, painter) = ui.allocate_painter(
+                egui::vec2(360.0_f32, 320.0_f32),
+                egui::Sense::click_and_drag(),
+            );
+            let graph = response.rect.shrink(10.0_f32);
+            if response.clicked() || response.dragged() {
+                if let Some(pointer) = response.interact_pointer_pos() {
+                    let mut nearest: Option<(usize, f32)> = None;
+                    for (index, value) in curve.iter().enumerate() {
+                        let px = graph.left() + index as f32 / 4.0_f32 * graph.width();
+                        let py = graph.bottom() - *value * graph.height();
+                        let distance = (pointer.x - px).powi(2) + (pointer.y - py).powi(2);
+                        if nearest.is_none_or(|(_, best)| distance < best) {
+                            nearest = Some((index, distance));
+                        }
+                    }
+                    if let Some((index, distance)) = nearest {
+                        let close_enough = distance <= (graph.width() * 0.09_f32).powi(2);
+                        if response.dragged() || close_enough {
+                            curve[index] =
+                                ((graph.bottom() - pointer.y) / graph.height()).clamp(0.0, 1.0);
+                        }
+                    }
+                }
+            }
+            painter.rect_filled(graph, 4.0, pal.deck_bg);
+            for step in 0..=4 {
+                let t = step as f32 / 4.0_f32;
+                let x = graph.left() + t * graph.width();
+                let y = graph.bottom() - t * graph.height();
+                painter.line_segment(
+                    [egui::pos2(x, graph.top()), egui::pos2(x, graph.bottom())],
+                    egui::Stroke::new(1.0_f32, pal.border),
+                );
+                painter.line_segment(
+                    [egui::pos2(graph.left(), y), egui::pos2(graph.right(), y)],
+                    egui::Stroke::new(1.0_f32, pal.border),
+                );
+            }
+            let mut points = Vec::new();
+            for step in 0..=80 {
+                let x = step as f32 / 80.0_f32;
+                let y = crate::image_edit::curve_value(curve, x);
+                points.push(egui::pos2(
+                    graph.left() + x * graph.width(),
+                    graph.bottom() - y * graph.height(),
+                ));
+            }
+            for pair in points.windows(2) {
+                painter.line_segment([pair[0], pair[1]], egui::Stroke::new(2.0_f32, pal.accent));
+            }
+            for (index, value) in curve.iter().enumerate() {
+                let x = graph.left() + index as f32 / 4.0_f32 * graph.width();
+                let y = graph.bottom() - *value * graph.height();
+                painter.circle_filled(egui::pos2(x, y), 5.0, pal.accent);
+                painter.circle_stroke(
+                    egui::pos2(x, y),
+                    5.0,
+                    egui::Stroke::new(1.5_f32, pal.panel_bg),
+                );
+            }
+            ui.add_space(SPACE_1);
+            ui.label(ui_kit::text_caption(
+                "Applies to RGB after Levels and before shadow/highlight recovery. Alpha is preserved.",
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if has_picture
+                    && ui_kit::primary_button(ui, &pal, Some(icons::CHECK), "Apply Curve").clicked()
+                {
+                    apply = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, Some(icons::ROTATE_CCW), "Reset Curve")
+                    .clicked()
+                {
+                    curve = ImageAdjustments::default().curve;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_curve_dialog = open;
+    app.curve_draft = curve;
+    if apply {
+        if app.apply_curve_to_selected_picture(curve) {
+            app.show_curve_dialog = false;
+        }
+    } else if cancel || !open {
+        app.show_curve_dialog = false;
     }
 }
 

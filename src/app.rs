@@ -1586,6 +1586,8 @@ pub struct OxidePublisherApp {
     pub show_shape_overlay_dialog: bool,
     pub shape_overlay_color: [u8; 4],
     pub shape_overlay_opacity: f32,
+    pub show_curve_dialog: bool,
+    pub curve_draft: [f32; 5],
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2568,6 +2570,8 @@ impl OxidePublisherApp {
             show_shape_overlay_dialog: false,
             shape_overlay_color: [0, 0, 0, 255],
             shape_overlay_opacity: 0.0_f32,
+            show_curve_dialog: false,
+            curve_draft: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -11398,6 +11402,59 @@ impl OxidePublisherApp {
             ImageImportTarget::Replace(_) => format!("Replaced Image: {}", fname),
             ImageImportTarget::New => format!("Inserted Image: {}", fname),
         });
+        true
+    }
+
+    /// Current selected picture's five-point tone curve.
+    pub fn selected_picture_curve(&self) -> Option<[f32; 5]> {
+        let id = self.selected_id?;
+        let elem = self.current_page_map()?.get(&id)?;
+        match &elem.payload {
+            ElementPayload::PictureFrame { adjustments, .. } => Some(adjustments.curve),
+            _ => None,
+        }
+    }
+
+    /// Apply a five-point RGB tone curve to the selected picture frame.
+    pub fn apply_curve_to_selected_picture(&mut self, curve: [f32; 5]) -> bool {
+        let Some(id) = self.selected_id else {
+            self.notify("Select a picture frame to apply a curve");
+            return false;
+        };
+        let is_picture = self
+            .current_page_map()
+            .and_then(|page| page.get(&id))
+            .map(|elem| matches!(elem.payload, ElementPayload::PictureFrame { .. }))
+            .unwrap_or(false);
+        if !is_picture {
+            self.notify("Select a picture frame to apply a curve");
+            return false;
+        }
+        let mut curve = curve;
+        for (index, value) in curve.iter_mut().enumerate() {
+            *value = if value.is_finite() {
+                value.clamp(0.0_f32, 1.0_f32)
+            } else {
+                index as f32 * 0.25_f32
+            };
+        }
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&id) else {
+            return false;
+        };
+        let ElementPayload::PictureFrame { adjustments, .. } = &mut elem.payload else {
+            return false;
+        };
+        adjustments.curve = curve;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Updated image tone curve");
         true
     }
 

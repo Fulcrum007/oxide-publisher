@@ -146,6 +146,66 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     )
 }
 
+/// Evaluate a five-point monotone cubic tone curve at `x` in 0..=1.
+pub fn curve_value(points: [f32; 5], x: f32) -> f32 {
+    const H: f32 = 0.25_f32;
+    let mut p = [0.0_f32; 5];
+    for (index, value) in points.iter().enumerate() {
+        p[index] = if value.is_finite() {
+            value.clamp(0.0_f32, 1.0_f32)
+        } else {
+            index as f32 * H
+        };
+    }
+    let mut delta = [0.0_f32; 4];
+    for index in 0..4 {
+        delta[index] = (p[index + 1] - p[index]) / H;
+    }
+    let mut slopes = [0.0_f32; 5];
+    slopes[0] = delta[0];
+    slopes[4] = delta[3];
+    for index in 1..4 {
+        slopes[index] = if delta[index - 1] * delta[index] <= 0.0_f32 {
+            0.0_f32
+        } else {
+            (delta[index - 1] + delta[index]) * 0.5_f32
+        };
+    }
+    for index in 0..4 {
+        if delta[index].abs() <= f32::EPSILON {
+            slopes[index] = 0.0_f32;
+            slopes[index + 1] = 0.0_f32;
+            continue;
+        }
+        let a = slopes[index] / delta[index];
+        let b = slopes[index + 1] / delta[index];
+        let scale = a * a + b * b;
+        if scale > 9.0_f32 {
+            let t = 3.0_f32 / scale.sqrt();
+            slopes[index] = t * a * delta[index];
+            slopes[index + 1] = t * b * delta[index];
+        }
+    }
+    let x = x.clamp(0.0_f32, 1.0_f32);
+    let segment = ((x / H).floor() as usize).min(3);
+    let t = (x - segment as f32 * H) / H;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let y = (2.0_f32 * t3 - 3.0_f32 * t2 + 1.0_f32) * p[segment]
+        + (t3 - 2.0_f32 * t2 + t) * H * slopes[segment]
+        + (-2.0_f32 * t3 + 3.0_f32 * t2) * p[segment + 1]
+        + (t3 - t2) * H * slopes[segment + 1];
+    y.clamp(0.0_f32, 1.0_f32)
+}
+
+fn build_curve_lut(points: [f32; 5]) -> [f32; 256] {
+    let mut lut = [0.0_f32; 256];
+    for (index, value) in lut.iter_mut().enumerate() {
+        *value = curve_value(points, index as f32 / 255.0_f32);
+    }
+    lut
+}
+
 /// Apply tone and colour adjustments to straight-alpha RGBA pixels. Alpha is preserved.
 pub fn apply_image_adjustments_to_pixels(
     rgba: &mut [u8],
@@ -182,6 +242,11 @@ pub fn apply_image_adjustments_to_pixels(
     let gamma = adjustments.gamma.clamp(0.1_f32, 5.0_f32);
     let apply_levels =
         levels_black > 0.0_f32 || levels_white < 1.0_f32 || (gamma - 1.0_f32).abs() > 0.001_f32;
+    let curve_lut = if adjustments.curve == ImageAdjustments::default().curve {
+        None
+    } else {
+        Some(build_curve_lut(adjustments.curve))
+    };
     let inv_w = 1.0_f32 / width as f32;
     let inv_h = 1.0_f32 / height as f32;
 
@@ -202,6 +267,11 @@ pub fn apply_image_adjustments_to_pixels(
                 r = clamp01((r - levels_black) / levels_range).powf(1.0_f32 / gamma);
                 g = clamp01((g - levels_black) / levels_range).powf(1.0_f32 / gamma);
                 b = clamp01((b - levels_black) / levels_range).powf(1.0_f32 / gamma);
+            }
+            if let Some(lut) = &curve_lut {
+                r = lut[(r * 255.0_f32).round().clamp(0.0_f32, 255.0_f32) as usize];
+                g = lut[(g * 255.0_f32).round().clamp(0.0_f32, 255.0_f32) as usize];
+                b = lut[(b * 255.0_f32).round().clamp(0.0_f32, 255.0_f32) as usize];
             }
 
             // Luminance-masked shadow/highlight recovery.
@@ -844,6 +914,20 @@ mod tests {
         };
         apply_image_adjustments_to_pixels(&mut pixels, 1, 1, &adjustments);
         assert_eq!(&pixels[0..3], &[0, 255, 255]);
+        assert_eq!(pixels[3], 255);
+    }
+
+    #[test]
+    fn five_point_curve_darkens_midtones() {
+        let curve = [0.0_f32, 0.0_f32, 0.25_f32, 0.75_f32, 1.0_f32];
+        assert!((curve_value(curve, 0.5_f32) - 0.25_f32).abs() < 0.001_f32);
+        let mut pixels = vec![128u8, 128, 128, 255];
+        let adjustments = ImageAdjustments {
+            curve,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 1, 1, &adjustments);
+        assert!(pixels[0] < 100, "curve should darken midtones");
         assert_eq!(pixels[3], 255);
     }
 }

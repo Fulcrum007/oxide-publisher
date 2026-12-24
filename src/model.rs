@@ -1608,6 +1608,8 @@ pub struct ImageAdjustments {
     pub glow: f32,
     /// 0..=100 vignette strength.
     pub vignette: f32,
+    /// Five RGB tone-curve control values at x = 0, 0.25, 0.5, 0.75, 1.
+    pub curve: [f32; 5],
 }
 
 impl Default for ImageAdjustments {
@@ -1636,6 +1638,7 @@ impl Default for ImageAdjustments {
             overlay_blend: OverlayBlendMode::Normal,
             glow: 0.0_f32,
             vignette: 0.0_f32,
+            curve: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
         }
     }
 }
@@ -1666,6 +1669,7 @@ impl ImageAdjustments {
             && self.overlay_opacity.is_finite()
             && self.glow.is_finite()
             && self.vignette.is_finite()
+            && self.curve.iter().all(|value| value.is_finite())
     }
 
     pub fn is_in_range(&self) -> bool {
@@ -1691,6 +1695,7 @@ impl ImageAdjustments {
             && (0.0..=100.0).contains(&self.overlay_opacity)
             && (0.0..=100.0).contains(&self.glow)
             && (0.0..=100.0).contains(&self.vignette)
+            && self.curve.iter().all(|value| (0.0..=1.0).contains(value))
     }
 
     pub fn clamp(&mut self) {
@@ -1724,6 +1729,9 @@ impl ImageAdjustments {
         self.overlay_opacity = clamp_or(self.overlay_opacity, 0.0, 100.0, 0.0);
         self.glow = clamp_or(self.glow, 0.0, 100.0, 0.0);
         self.vignette = clamp_or(self.vignette, 0.0, 100.0, 0.0);
+        for value in &mut self.curve {
+            *value = clamp_or(*value, 0.0, 1.0, 0.5);
+        }
     }
 
     pub fn fingerprint(&self) -> u64 {
@@ -1752,6 +1760,9 @@ impl ImageAdjustments {
         self.overlay_blend.hash(&mut hasher);
         self.glow.to_bits().hash(&mut hasher);
         self.vignette.to_bits().hash(&mut hasher);
+        for value in self.curve {
+            value.to_bits().hash(&mut hasher);
+        }
         hasher.finish()
     }
 }

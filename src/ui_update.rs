@@ -298,6 +298,7 @@ struct DialogFlags {
     warp: bool,
     hyperlink: bool,
     shape_overlay: bool,
+    curve: bool,
     spellcheck: bool,
     update: bool,
 }
@@ -333,6 +334,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.warp
         || flags.hyperlink
         || flags.shape_overlay
+        || flags.curve
         || flags.spellcheck
         || flags.update
 }
@@ -833,6 +835,7 @@ impl OxidePublisherApp {
             warp: self.show_warp_dialog,
             hyperlink: self.show_hyperlink_dialog,
             shape_overlay: self.show_shape_overlay_dialog,
+            curve: self.show_curve_dialog,
             spellcheck: self.show_spellcheck_dialog,
             update: self.update_dialog_open,
         }
@@ -896,6 +899,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_shape_overlay_dialog {
             self.show_shape_overlay_dialog = false;
+            true
+        } else if self.show_curve_dialog {
+            self.show_curve_dialog = false;
             true
         } else if self.show_spellcheck_dialog {
             // Keep the issue list for reopening; the dialog rescans on open.
@@ -2429,6 +2435,18 @@ impl OxidePublisherApp {
                         .clicked()
                     {
                         self.clear_lut_from_selected_picture();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::FADERS, "Image Curves...", None)
+                        .on_hover_text(
+                            "Edit a five-point RGB tone curve for the selected picture",
+                        )
+                        .clicked()
+                    {
+                        self.curve_draft = self
+                            .selected_picture_curve()
+                            .unwrap_or(ImageAdjustments::default().curve);
+                        self.show_curve_dialog = true;
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::PLUS, "Heading (32 pt)", None).clicked() {
@@ -11372,7 +11390,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.96.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.97.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11698,7 +11716,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.96.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.97.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11846,6 +11864,7 @@ impl OxidePublisherApp {
                                         ui.label("• Image Levels and Gamma (v1.89.0): Image Adjustments adds black/white input Levels and midtone Gamma (0.1x–5.0x). These remap RGB channels in the shared pipeline; no tonal-curve editor or general element effects stack.");
                                         ui.label("• Image Hue and Lightness (v1.91.0): Image Adjustments adds Hue rotation (-180..180°) and Lightness (-100..100%) through a global HSL round-trip after saturation. No selective color ranges, curves, or masks.");
                                         ui.label("• 3D LUTs (v1.93.0): Insert → Load LUT for Selected Picture... imports a .cube 3D LUT, embeds the profile in the document, and applies it through the image pipeline with a LUT Amount slider and Clear LUT control. 1D LUTs, non-0..1 input ranges, and multiple LUTs per picture are not supported.");
+                                        ui.label("• Image Curves (v1.97.0): Insert → Image Curves... opens a five-point RGB tone-curve editor for the selected picture. Drag evenly spaced control points on a monotone-cubic graph; Reset Curve returns to identity and Apply Curve stores it on the frame. The curve runs after Levels and before shadow/highlight recovery, with alpha preserved. No per-channel curves or arbitrary-point editor yet.");
                                         ui.label("• Image Glow (v1.82.0): Image Adjustments adds a 0..100% highlight-bloom Glow slider. Highlights are extracted, box-blurred, and screen-blended into RGB while alpha stays intact. It is picture-only; vector elements still have no general glow/bevel/blend/mask effects stack.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
                                         ui.label("• Linked Symbols (v1.71.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, or detach. Symbols are templates rendered as ordinary native elements; copy/paste of an instance does not carry its symbol association, and chart/connector semantics inside templates are not preserved.");

@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.97.0] — Five-point image tone curves (2026-12-24)
+
+- Added **Insert → Image Curves...** for the selected picture. The dialog edits five evenly
+  spaced RGB control points with a draggable monotone-cubic graph, plus Reset and Apply.
+- Curves are stored per picture frame, included in the adjustment fingerprint, and applied
+  after Levels before shadow/highlight recovery on the shared image pipeline. Added curve
+  interpolation and midtone-darkening tests. 817 tests pass; fmt/clippy clean.
+- RGB-only curve: no per-channel curves, parametric highlights/shadows curves, or masks.
+
 ## [1.96.0] — PDF named destinations for anchors (2026-12-24)
 
 - Named anchors now export as a PDF `/Names` destination tree in single-page, N-up,
