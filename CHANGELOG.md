@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.84.0] — Color Overlay blend modes (2026-12-24)
+
+- The image **Color Overlay** effect now supports **Normal, Multiply, Screen, and Overlay** blend
+  modes, with the existing opacity slider controlling blend strength.
+- Added multiply/screen overlay tests. 801 tests pass; fmt/clippy clean.
+- Blend modes are currently limited to the picture color-overlay effect; there is still no general
+  per-element effects stack, mask stack, or bevel effect.
+
 ## [1.83.0] — Vector Wave/Arc Warp (2026-12-24)
 
 - Added a **Warp Path...** context command for vector paths and supported shapes. Supported shapes

@@ -1,7 +1,7 @@
 //! Non-destructive basic image adjustments shared by the canvas, printing, PDF, and clipboard
 //! rendering paths.
 
-use crate::model::ImageAdjustments;
+use crate::model::{ImageAdjustments, OverlayBlendMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImagePreset {
@@ -177,9 +177,22 @@ pub fn apply_image_adjustments_to_pixels(
         let overlay = adjustments.overlay_color;
         for index in (0..pixel_count.saturating_mul(4)).step_by(4) {
             for channel in 0..3 {
-                let base = rgba[index + channel] as f32;
-                rgba[index + channel] =
-                    (base * (1.0_f32 - amount) + overlay[channel] as f32 * amount).round() as u8;
+                let base = rgba[index + channel] as f32 / 255.0_f32;
+                let top = overlay[channel] as f32 / 255.0_f32;
+                let blended = match adjustments.overlay_blend {
+                    OverlayBlendMode::Normal => top,
+                    OverlayBlendMode::Multiply => base * top,
+                    OverlayBlendMode::Screen => 1.0_f32 - (1.0_f32 - base) * (1.0_f32 - top),
+                    OverlayBlendMode::Overlay => {
+                        if base <= 0.5_f32 {
+                            2.0_f32 * base * top
+                        } else {
+                            1.0_f32 - 2.0_f32 * (1.0_f32 - base) * (1.0_f32 - top)
+                        }
+                    }
+                };
+                let out = base * (1.0_f32 - amount) + blended * amount;
+                rgba[index + channel] = (out.clamp(0.0_f32, 1.0_f32) * 255.0_f32).round() as u8;
             }
         }
     }
@@ -631,6 +644,29 @@ mod tests {
         assert_eq!(pixels[3], 255);
         assert_eq!(&pixels[4..7], &[128, 0, 0]);
         assert_eq!(pixels[7], 255);
+    }
+
+    #[test]
+    fn color_overlay_supports_multiply_and_screen_modes() {
+        let mut multiply = vec![128u8, 128, 128, 255];
+        let multiply_adjustments = ImageAdjustments {
+            overlay_color: [255, 0, 0, 255],
+            overlay_opacity: 100.0_f32,
+            overlay_blend: OverlayBlendMode::Multiply,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut multiply, 1, 1, &multiply_adjustments);
+        assert_eq!(&multiply[0..3], &[128, 0, 0]);
+
+        let mut screen = vec![128u8, 128, 128, 255];
+        let screen_adjustments = ImageAdjustments {
+            overlay_color: [255, 0, 0, 255],
+            overlay_opacity: 100.0_f32,
+            overlay_blend: OverlayBlendMode::Screen,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut screen, 1, 1, &screen_adjustments);
+        assert_eq!(&screen[0..3], &[255, 128, 128]);
     }
 
     #[test]

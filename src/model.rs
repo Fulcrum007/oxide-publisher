@@ -1471,6 +1471,28 @@ impl ImageColorMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
+pub enum OverlayBlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+}
+
+impl OverlayBlendMode {
+    pub const ALL: [Self; 4] = [Self::Normal, Self::Multiply, Self::Screen, Self::Overlay];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Multiply => "Multiply",
+            Self::Screen => "Screen",
+            Self::Overlay => "Overlay",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImageAdjustments {
@@ -1500,6 +1522,8 @@ pub struct ImageAdjustments {
     pub overlay_color: [u8; 4],
     /// 0..=100 color-overlay opacity.
     pub overlay_opacity: f32,
+    /// Blend mode used when applying the color overlay.
+    pub overlay_blend: OverlayBlendMode,
     /// 0..=100 highlight bloom/glow strength.
     pub glow: f32,
     /// 0..=100 vignette strength.
@@ -1522,6 +1546,7 @@ impl Default for ImageAdjustments {
             grain: 0.0_f32,
             overlay_color: [0, 0, 0, 255],
             overlay_opacity: 0.0_f32,
+            overlay_blend: OverlayBlendMode::Normal,
             glow: 0.0_f32,
             vignette: 0.0_f32,
         }
@@ -1608,6 +1633,7 @@ impl ImageAdjustments {
         self.grain.to_bits().hash(&mut hasher);
         self.overlay_color.hash(&mut hasher);
         self.overlay_opacity.to_bits().hash(&mut hasher);
+        self.overlay_blend.hash(&mut hasher);
         self.glow.to_bits().hash(&mut hasher);
         self.vignette.to_bits().hash(&mut hasher);
         hasher.finish()
