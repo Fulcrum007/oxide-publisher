@@ -7861,6 +7861,14 @@ impl OxidePublisherApp {
                             });
 
                             ui.add_space(SPACE_1);
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.soft_proof_grayscale, "Soft Proof Preview (grayscale)")
+                                    .on_hover_text(
+                                        "Preview sheets as grayscale using the same luma conversion as Grayscale Proof export. This is preview-only; print/PDF output and ICC/CMYK handling are unchanged.",
+                                    );
+                            });
+
+                            ui.add_space(SPACE_1);
                             let _ = ui_kit::card(ui, &pal, |ui| {
                                 ui.set_width(left_w - 38.0_f32);
                                 ui.label(
@@ -8392,11 +8400,15 @@ impl OxidePublisherApp {
                                 (grid.sheet_dim.y.to_bits()).hash(&mut hasher);
                                 (grid.page_dim.x.to_bits()).hash(&mut hasher);
                                 (grid.page_dim.y.to_bits()).hash(&mut hasher);
+                                self.soft_proof_grayscale.hash(&mut hasher);
                                 let preview_key = hasher.finish();
 
                                 let needs_render = self.print_preview_tex.as_ref().map(|(k, _)| *k != preview_key).unwrap_or(true);
                                 if needs_render {
-                                    if let Some((w_px, h_px, rgb)) = NativePageRasterizer::render_sheet_layout_to_rgb(&self.doc, &self.print_setup_settings, cur_sheet, 96.0_f32, true) {
+                                    if let Some((w_px, h_px, mut rgb)) = NativePageRasterizer::render_sheet_layout_to_rgb(&self.doc, &self.print_setup_settings, cur_sheet, 96.0_f32, true) {
+                                        if self.soft_proof_grayscale {
+                                            crate::pdf_export::grayscale_soft_proof_rgb(&mut rgb);
+                                        }
                                         let color_img = egui::ColorImage::from_rgb([w_px as usize, h_px as usize], &rgb);
                                         let tex = ctx.load_texture("oxide_wysiwyg_print_preview", color_img, egui::TextureOptions::LINEAR);
                                         self.print_preview_tex = Some((preview_key, tex));
@@ -11413,7 +11425,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.101.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.102.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11739,7 +11751,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.101.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.102.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11905,7 +11917,8 @@ impl OxidePublisherApp {
                                         ui.label("• Live Index Page Numbers (v1.81.0): generated Index Pages cells store {#refpage:<element-id>} tokens for one matched element per page, so page numbers update when targets move. Terms and entry rows remain static; regenerate after term/content changes.");
                                         ui.label("• N-up PDF Bookmarks (v1.74.0): N-up and booklet PDF exports now emit Heading 1..6 bookmarks targeting their sheet page objects. Repeated copies map to the first matching sheet; sRGB OutputIntent also applies to N-up/booklet exports.");
                                         ui.label("• Clickable N-up/Booklet Links (v1.95.0): N-up, copies, and booklet PDFs now emit link annotations for cross-reference text frames/table cells and external element URLs, with sheet-tile and mirror-image rectangles. Rotated external-link elements and per-cell URLs remain unsupported.");
-                                        ui.label("• sRGB OutputIntent (v1.72.0): Export Studio can embed the system sRGB ICC profile and declare an sRGB PDF OutputIntent for raster and vector PDFs, including N-up/booklet. It declares RGB content without converting pixels. Press Ready and Flattened Archival enable it; no CMYK conversion, soft proofing, or PDF/A certification is included.");
+                                        ui.label("• sRGB OutputIntent (v1.72.0): Export Studio can embed the system sRGB ICC profile and declare an sRGB PDF OutputIntent for raster and vector PDFs, including N-up/booklet. It declares RGB content without converting pixels. Press Ready and Flattened Archival enable it; no CMYK conversion, ICC soft proofing, or PDF/A certification is included.");
+                                        ui.label("• Grayscale Soft Proof Preview (v1.102.0): Print Setup → Soft Proof Preview (grayscale) converts only the on-screen print-preview sheet using the same luminance formula as Grayscale Proof export. Print/PDF output is unchanged; no ICC/CMYK soft proofing or gamut warning.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");

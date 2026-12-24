@@ -5321,6 +5321,11 @@ fn rgb_to_grayscale_rgb(rgb: &mut [u8]) {
     }
 }
 
+/// Preview-only grayscale soft proof using the same luma conversion as grayscale PDF export.
+pub fn grayscale_soft_proof_rgb(rgb: &mut [u8]) {
+    rgb_to_grayscale_rgb(rgb);
+}
+
 /// Decodes, applies the colour mode, crops and flips an image into the
 /// top-down RGB buffer needed by a vector PDF Image XObject.
 fn load_cropped_rgb_image(
@@ -12545,6 +12550,9 @@ mod tests {
         assert_eq!(&rgb[3..6], &[182, 182, 182]);
         assert_eq!(&rgb[6..9], &[18, 18, 18]);
         assert_eq!(&rgb[9..12], &[255, 255, 255]);
+        let mut soft_proof = vec![255, 0, 0, 0, 255, 0];
+        grayscale_soft_proof_rgb(&mut soft_proof);
+        assert_eq!(soft_proof, vec![54, 54, 54, 182, 182, 182]);
     }
 
     #[cfg(target_os = "windows")]

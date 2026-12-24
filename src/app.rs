@@ -1636,6 +1636,7 @@ pub struct OxidePublisherApp {
     // because has_unsaved_changes takes &self and is called per frame by the UI).
     pub(crate) dirty_cache: std::cell::RefCell<ContentCache>,
     pub print_preview_tex: Option<(u64, egui::TextureHandle)>,
+    pub soft_proof_grayscale: bool,
     pub page_thumbnail_cache: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
     pub(crate) preflight_issues: Vec<PreflightIssue>,
     pub(crate) preflight_dirty: bool,
@@ -2604,6 +2605,7 @@ impl OxidePublisherApp {
             table_selection_dragging: false,
             dirty_cache: std::cell::RefCell::new(ContentCache::default()),
             print_preview_tex: None,
+            soft_proof_grayscale: false,
             page_thumbnail_cache: std::collections::HashMap::new(),
             preflight_issues: issues,
             preflight_dirty: false,

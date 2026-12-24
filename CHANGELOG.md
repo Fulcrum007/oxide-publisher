@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.102.0] — Grayscale soft-proof preview (2026-12-24)
+
+- Print Setup now has a **Soft Proof Preview (grayscale)** checkbox. The print-preview
+  sheet is converted with the same luminance formula as Grayscale Proof export; the
+  preview cache key includes the toggle. Print and PDF output are unchanged.
+- Added a grayscale soft-proof helper assertion. 821 tests pass; fmt/clippy clean.
+- Preview-only luminance proofing; no ICC profile simulation, CMYK preview, gamut
+  warning, or color-managed soft proofing.
+
 ## [1.101.0] — Shape Operations Divide (2026-12-24)
 
 - Added **Shape Operations → Divide** for two selected closed shapes/paths. It replaces
