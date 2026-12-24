@@ -4892,6 +4892,26 @@ impl OxidePublisherApp {
                                                         }
                                                     });
                                                     ui.horizontal(|ui| {
+                                                        ui.label(ui_kit::text_label("Tracking:"));
+                                                        if ui
+                                                            .add(
+                                                                egui::DragValue::new(
+                                                                    &mut style.tracking_pt,
+                                                                )
+                                                                .speed(0.1_f32)
+                                                                .clamp_range(-20.0_f32..=100.0_f32)
+                                                                .suffix(" pt"),
+                                                            )
+                                                            .on_hover_text(
+                                                                "Extra advance after each character except the last; negative tightens, positive loosens",
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            clear_editing_text_id = true;
+                                                            ui.ctx().request_repaint();
+                                                        }
+                                                    });
+                                                    ui.horizontal(|ui| {
                                                         if ui.checkbox(&mut style.auto_shrink_to_fit, "Fit text to frame (shrink font)")
                                                             .on_hover_text("Automatically reduce font size when text overflows frame boundaries (the frame stays the same size)")
                                                             .changed()
@@ -11427,7 +11447,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.103.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.104.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11753,7 +11773,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.103.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.104.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11886,6 +11906,7 @@ impl OxidePublisherApp {
                                         ui.label("• Text Effects (v1.63.0): the text inspector includes Ink, Display, Editorial Blue, Gold Leaf, Neon, Chalk, and Soft Shadow presets. They set color, bold, outline, and shadow; Text Outline and Text Drop Shadow remain editable for fine tuning. Curved text uses the same style fields.");
                                         ui.label("• Drop Caps (v1.88.0): select a standalone non-artistic text frame and choose Insert → Drop Cap (selected frame). The first character moves to a larger bold drop-cap frame with a square wrap obstacle and the body text flows around it. The first character is removed from the body; this is not a live drop-cap style property.");
                                         ui.label("• Change Case (v1.92.0): Insert → Change Case offers UPPERCASE, lowercase, and Title Case for the selected unlocked text frame. Text is rewritten and character runs are shifted. Token-containing text, continuations, and multi-frame selections are refused; Title Case uses simple whitespace word starts.");
+                                        ui.label("• Text Tracking (v1.104.0): the text inspector Tracking control (-20..100 pt) adds or removes advance after each character except the last. Tracking is stored in TextStyle and paragraph-style inheritance; tracked frames use rich per-character spans. Character-run overrides and curved-path tracking are separate; tracked text may not preserve kerning/ligatures.");
                                         ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Warp Path... subdivides edges and bends a path/shape with Wave or Arc mode (amplitude, frequency, subdivisions). Select two closed shapes/paths for Shape Operations → Unite, Intersect, Subtract, or Divide; Divide creates left-only, intersection, and right-only paths. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
                                         ui.label("• Vector Warp (v1.83.0): right-click a vector path or supported shape and choose Warp Path.... Wave/Arc modes subdivide straight edges and bend normalized nodes with amplitude/frequency controls. The operation is destructive (Undo reverts) and clamps nodes to element bounds; no live warp envelope, mesh grid, or Bezier warp yet.");
                                         ui.label("• Export Studio (v1.65.0): File → Export Studio... offers Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles. Cards set DPI, vector/raster mode, JPEG quality, crop marks, grayscale, and tagging. Grayscale exports flatten to raster and equalize RGB channels. True CMYK, ICC embedding/selection, PDF/X, and certified PDF/A are not included; the dialog says so.");

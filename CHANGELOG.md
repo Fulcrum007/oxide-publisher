@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.104.0] — Text tracking (2026-12-24)
+
+- Added **Tracking** to the text inspector (-20..100 pt) and `TextStyle`. Positive values
+  add advance after each character except the last; negative values tighten. Tracked
+  frames route through the rich layout engine, which splits spans into per-character
+  advances; paragraph-style inheritance tracks the new field. Added rich-layout and
+  rich-path-routing tests. 825 tests pass; fmt/clippy clean.
+- Tracking is frame/paragraph-style wide; there is no per-run tracking override, and
+  curved text continues to use the path's own Tracking control.
+
 ## [1.103.0] — Image Vibrance and Clarity (2026-12-24)
 
 - Image Adjustments now includes **Vibrance** (-100..100%) and **Clarity** (0..100%).

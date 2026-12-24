@@ -398,6 +398,9 @@ pub struct TextStyle {
     pub font_family: String,
     pub font_size: f32,
     pub line_height_factor: f32,
+    /// Extra advance in points added after each character except the last (negative tightens).
+    #[serde(default)]
+    pub tracking_pt: f32,
     /// Vertical gap added after this paragraph's last line when another paragraph follows in the
     /// same story (points, non-negative). Suppressed after the story's final paragraph.
     #[serde(default)]
@@ -433,6 +436,7 @@ impl Default for TextStyle {
             font_family: "Segoe UI".to_string(),
             font_size: 14.0_f32,
             line_height_factor: 1.25_f32,
+            tracking_pt: 0.0_f32,
             space_after_pt: 0.0_f32,
             space_before_pt: 0.0_f32,
             color: [30, 35, 45, 255],
@@ -467,6 +471,7 @@ pub struct TextStyleOverrides {
     pub font_family: bool,
     pub font_size: bool,
     pub line_height_factor: bool,
+    pub tracking_pt: bool,
     pub space_after_pt: bool,
     pub space_before_pt: bool,
     pub color: bool,
@@ -492,6 +497,7 @@ impl TextStyleOverrides {
             font_family: parent.font_family != child.font_family,
             font_size: parent.font_size != child.font_size,
             line_height_factor: parent.line_height_factor != child.line_height_factor,
+            tracking_pt: parent.tracking_pt != child.tracking_pt,
             space_after_pt: parent.space_after_pt != child.space_after_pt,
             space_before_pt: parent.space_before_pt != child.space_before_pt,
             color: parent.color != child.color,
@@ -513,6 +519,7 @@ impl TextStyleOverrides {
             self.font_family,
             self.font_size,
             self.line_height_factor,
+            self.tracking_pt,
             self.space_after_pt,
             self.space_before_pt,
             self.color,
@@ -561,6 +568,11 @@ fn overlay_text_style(
             child.line_height_factor
         } else {
             parent.line_height_factor
+        },
+        tracking_pt: if overrides.tracking_pt {
+            child.tracking_pt
+        } else {
+            parent.tracking_pt
         },
         space_after_pt: if overrides.space_after_pt {
             child.space_after_pt
@@ -6142,6 +6154,7 @@ fn check_fill_finite(fill: &FillStyle, context: &str) -> Result<(), String> {
 fn check_text_style_finite(style: &TextStyle, context: &str) -> Result<(), String> {
     require_finite(style.font_size, context, "text font_size")?;
     require_finite(style.line_height_factor, context, "text line_height_factor")?;
+    require_finite(style.tracking_pt, context, "text tracking_pt")?;
     require_finite(style.space_after_pt, context, "text space_after_pt")?;
     require_finite(style.space_before_pt, context, "text space_before_pt")?;
     require_finite(style.outline_width, context, "text outline_width")?;
@@ -6670,6 +6683,7 @@ fn clamp_text_style(style: &mut TextStyle) {
         MIN_LINE_HEIGHT_FACTOR,
         MAX_LINE_HEIGHT_FACTOR,
     );
+    style.tracking_pt = clamp_num(style.tracking_pt, -20.0_f32, 100.0_f32);
     style.space_after_pt = clamp_num(style.space_after_pt, 0.0, MAX_TEXT_PARAGRAPH_SPACE_PT);
     style.space_before_pt = clamp_num(style.space_before_pt, 0.0, MAX_TEXT_PARAGRAPH_SPACE_PT);
     style.outline_width = clamp_num(style.outline_width, 0.0, MAX_OUTLINE_WIDTH_PT);
@@ -13588,6 +13602,7 @@ mod tests {
             font_family: "Georgia".to_string(),
             font_size: 24.0,
             line_height_factor: 1.15,
+            tracking_pt: 0.0,
             space_after_pt: 0.0,
             space_before_pt: 0.0,
             color: [9, 8, 7, 255],
@@ -17116,6 +17131,7 @@ mod tests {
             font_family: "Segoe UI".to_string(),
             font_size: 14.0,
             line_height_factor: 1.5,
+            tracking_pt: 0.0,
             space_after_pt: 5.0,
             space_before_pt: 7.0,
             color: [10, 20, 30, 255],

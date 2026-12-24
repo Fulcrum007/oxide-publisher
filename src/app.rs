@@ -20528,6 +20528,7 @@ mod app_tests {
             font_family: "Georgia".to_string(),
             font_size: 30.0,
             line_height_factor: 1.4,
+            tracking_pt: 0.0,
             space_after_pt: 18.0,
             space_before_pt: 9.0,
             color: [9, 8, 7, 255],

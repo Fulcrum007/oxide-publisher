@@ -1501,18 +1501,33 @@ impl StyleCtx<'_> {
     fn scaled_style(&self, style: &TextStyle) -> TextStyle {
         let mut scaled = style.clone();
         scaled.font_size *= self.scale;
+        scaled.tracking_pt *= self.scale;
         scaled
     }
 }
 
+fn tracking_extra(text: &str, tracking: f32) -> f32 {
+    if !tracking.is_finite() || tracking == 0.0_f32 {
+        return 0.0_f32;
+    }
+    let count = text.chars().count();
+    tracking * count.saturating_sub(1) as f32
+}
+
 /// Measure one span text in `style` at the context's current scale.
 fn measure_at_scale(ctx: &StyleCtx<'_>, text: &str, style: &TextStyle) -> f32 {
-    if ctx.scale == 1.0 {
+    let base = if ctx.scale == 1.0 {
         sanitized_measure(ctx.measurer, text, style)
     } else {
         let scaled = ctx.scaled_style(style);
         sanitized_measure(ctx.measurer, text, &scaled)
-    }
+    };
+    let tracking = if ctx.scale == 1.0 {
+        style.tracking_pt
+    } else {
+        style.tracking_pt * ctx.scale
+    };
+    base + tracking_extra(text, tracking)
 }
 
 /// Measure the visible content of a source range, summing per atom (style/word/whitespace segment).
@@ -2269,16 +2284,37 @@ fn build_rich_line(
                 return;
             }
             let scaled = ctx.scaled_style(style);
-            let width = sanitized_measure(ctx.measurer, &visible, &scaled);
-            atoms.push((
-                RichSpan {
-                    text: visible,
-                    style: scaled,
-                    x: 0.0,
-                    width,
-                },
-                is_whitespace,
-            ));
+            if scaled.tracking_pt.abs() > f32::EPSILON && visible.chars().count() > 1 {
+                let chars: Vec<char> = visible.chars().collect();
+                for (index, ch) in chars.iter().enumerate() {
+                    let text = ch.to_string();
+                    let mut width = sanitized_measure(ctx.measurer, &text, &scaled);
+                    if index + 1 < chars.len() {
+                        width += scaled.tracking_pt;
+                    }
+                    atoms.push((
+                        RichSpan {
+                            text,
+                            style: scaled.clone(),
+                            x: 0.0,
+                            width,
+                        },
+                        is_whitespace,
+                    ));
+                }
+            } else {
+                let width = sanitized_measure(ctx.measurer, &visible, &scaled)
+                    + tracking_extra(&visible, scaled.tracking_pt);
+                atoms.push((
+                    RichSpan {
+                        text: visible,
+                        style: scaled,
+                        x: 0.0,
+                        width,
+                    },
+                    is_whitespace,
+                ));
+            }
         },
     );
 
@@ -2286,14 +2322,30 @@ fn build_rich_line(
     if wrapped.append_hyphen {
         // The inserted hyphen inherits the style of the prefix's last visible character, which is
         // the last atom (hyphenation never breaks after whitespace).
+        let mut hyphen_span: Option<RichSpan> = None;
         if let Some((last_span, is_whitespace)) = atoms.last_mut() {
             if !*is_whitespace {
                 let hyphen_width =
                     sanitized_measure(ctx.measurer, VISIBLE_HYPHEN, &last_span.style);
-                last_span.text.push_str(VISIBLE_HYPHEN);
-                last_span.width += hyphen_width;
+                let tracking = last_span.style.tracking_pt;
+                if tracking.abs() > f32::EPSILON {
+                    last_span.width += tracking;
+                    natural_width += tracking;
+                    hyphen_span = Some(RichSpan {
+                        text: VISIBLE_HYPHEN.to_string(),
+                        style: last_span.style.clone(),
+                        x: 0.0,
+                        width: hyphen_width,
+                    });
+                } else {
+                    last_span.text.push_str(VISIBLE_HYPHEN);
+                    last_span.width += hyphen_width;
+                }
                 natural_width += hyphen_width;
             }
+        }
+        if let Some(span) = hyphen_span {
+            atoms.push((span, false));
         }
     }
     if !natural_width.is_finite() || natural_width < 0.0 {
@@ -4322,6 +4374,19 @@ mod tests {
         close(line.width, 55.0);
         close(line.height, 10.0);
         assert_finite_layout(&layout);
+    }
+
+    #[test]
+    fn tracking_splits_spans_and_adds_advance_between_characters() {
+        let mut tracked = base_style();
+        tracked.tracking_pt = 2.0_f32;
+        let layouts = layout_with_base("abcd", &tracked, &[], &[frame(120.0, 60.0)]);
+        let layout = &layouts[0];
+        let line = &layout.lines[0];
+        assert_eq!(span_labels(line), vec!["a", "b", "c", "d"]);
+        assert_eq!(span_widths(line), vec![7.0, 7.0, 7.0, 5.0]);
+        assert_eq!(span_xs(line), vec![0.0, 7.0, 14.0, 21.0]);
+        close(line.width, 26.0);
     }
 
     #[test]
