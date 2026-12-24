@@ -4015,143 +4015,284 @@ fn first_cross_reference_page(doc: &PublisherDocument, text: &str) -> Option<usi
     None
 }
 
+struct PdfLinkPageContext<'a> {
+    page_dim: egui::Vec2,
+    origin_x: f32,
+    origin_y: f32,
+    mirror_sheet_width: Option<f32>,
+    target_pages: &'a HashMap<usize, usize>,
+}
+
+fn pdf_links_for_page(
+    doc: &PublisherDocument,
+    page_index: usize,
+    output_page: usize,
+    context: &PdfLinkPageContext<'_>,
+) -> Vec<PdfLinkAnnotation> {
+    let mut links = Vec::new();
+    let Some(page) = doc.pages.get(page_index) else {
+        return links;
+    };
+    let make_rect = |x0: f32, y0: f32, x1: f32, y1: f32| -> Option<[f32; 4]> {
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some(if let Some(width) = context.mirror_sheet_width {
+            [width - x1, y0, width - x0, y1]
+        } else {
+            [x0, y0, x1, y1]
+        })
+    };
+    for elem in page.elements.values() {
+        if !elem.visible {
+            continue;
+        }
+        if let Some(url) = doc.hyperlinks.get(&elem.id).map(|value| value.trim()) {
+            if !url.is_empty() {
+                if elem.rotation_deg.abs() > 0.001 {
+                    continue;
+                }
+                let x0 = context.origin_x + elem.x;
+                let x1 = x0 + elem.width;
+                let y0 = context.origin_y + context.page_dim.y - elem.y - elem.height;
+                let y1 = y0 + elem.height;
+                if let Some(rect) = make_rect(x0, y0, x1, y1) {
+                    links.push(PdfLinkAnnotation {
+                        page_index: output_page,
+                        rect,
+                        target: PdfLinkTarget::Url(url.to_string()),
+                    });
+                }
+                continue;
+            }
+        }
+        match &elem.payload {
+            ElementPayload::TextFrame { text, .. } => {
+                let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
+                    continue;
+                };
+                let Some(target_page_index) = context.target_pages.get(&target_doc_page).copied()
+                else {
+                    continue;
+                };
+                let x0 = context.origin_x + elem.x;
+                let x1 = x0 + elem.width;
+                let y0 = context.origin_y + context.page_dim.y - elem.y - elem.height;
+                let y1 = y0 + elem.height;
+                if let Some(rect) = make_rect(x0, y0, x1, y1) {
+                    links.push(PdfLinkAnnotation {
+                        page_index: output_page,
+                        target: PdfLinkTarget::Page(target_page_index),
+                        rect,
+                    });
+                }
+            }
+            ElementPayload::Table {
+                rows,
+                cols,
+                cells,
+                col_widths,
+                row_heights,
+                merged_cells,
+                ..
+            } if elem.rotation_deg.abs() <= 0.001 => {
+                if *rows == 0 || *cols == 0 {
+                    continue;
+                }
+                let total_w = if col_widths.len() == *cols {
+                    col_widths.iter().sum::<f32>().max(1.0e-3_f32)
+                } else {
+                    *cols as f32
+                };
+                let total_h = if row_heights.len() == *rows {
+                    row_heights.iter().sum::<f32>().max(1.0e-3_f32)
+                } else {
+                    *rows as f32
+                };
+                let scale_w = elem.width / total_w;
+                let scale_h = elem.height / total_h;
+                let mut col_x = Vec::with_capacity(*cols + 1);
+                let mut cursor = 0.0_f32;
+                col_x.push(cursor);
+                for col in 0..*cols {
+                    let width = if col_widths.len() == *cols {
+                        col_widths[col]
+                    } else {
+                        1.0_f32
+                    };
+                    cursor += width * scale_w;
+                    col_x.push(cursor);
+                }
+                let mut row_y = Vec::with_capacity(*rows + 1);
+                cursor = 0.0_f32;
+                row_y.push(cursor);
+                for row in 0..*rows {
+                    let height = if row_heights.len() == *rows {
+                        row_heights[row]
+                    } else {
+                        1.0_f32
+                    };
+                    cursor += height * scale_h;
+                    row_y.push(cursor);
+                }
+                for cell in crate::table_ops::visible_cells(*rows, *cols, merged_cells) {
+                    let Some(text) = cells.get(cell.row).and_then(|row| row.get(cell.col)) else {
+                        continue;
+                    };
+                    let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
+                        continue;
+                    };
+                    let Some(target_page_index) =
+                        context.target_pages.get(&target_doc_page).copied()
+                    else {
+                        continue;
+                    };
+                    let col_end = (cell.col + cell.col_span).min(*cols);
+                    let row_end = (cell.row + cell.row_span).min(*rows);
+                    let x0 = context.origin_x + elem.x + col_x[cell.col];
+                    let x1 = context.origin_x + elem.x + col_x[col_end];
+                    let y0 = context.origin_y + context.page_dim.y - (elem.y + row_y[row_end]);
+                    let y1 = context.origin_y + context.page_dim.y - (elem.y + row_y[cell.row]);
+                    if let Some(rect) = make_rect(x0, y0, x1, y1) {
+                        links.push(PdfLinkAnnotation {
+                            page_index: output_page,
+                            target: PdfLinkTarget::Page(target_page_index),
+                            rect,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    links
+}
+
 fn pdf_links_for_pages(
     doc: &PublisherDocument,
     selection: &[usize],
     page_dim: egui::Vec2,
     boxes: PdfPageBoxes,
 ) -> Vec<PdfLinkAnnotation> {
+    let target_pages: HashMap<usize, usize> = selection
+        .iter()
+        .enumerate()
+        .map(|(output_page, &page_index)| (page_index, output_page))
+        .collect();
     let mut links = Vec::new();
     for (output_page, &page_index) in selection.iter().enumerate() {
-        let Some(page) = doc.pages.get(page_index) else {
-            continue;
-        };
-        for elem in page.elements.values() {
-            if !elem.visible {
-                continue;
-            }
-            if let Some(url) = doc.hyperlinks.get(&elem.id).map(|value| value.trim()) {
-                if !url.is_empty() {
-                    if elem.rotation_deg.abs() > 0.001 {
-                        continue;
-                    }
-                    let x0 = boxes.trim_x0 + elem.x;
-                    let x1 = x0 + elem.width;
-                    let y0 = boxes.trim_y0 + page_dim.y - elem.y - elem.height;
-                    let y1 = y0 + elem.height;
-                    if x1 > x0 && y1 > y0 {
-                        links.push(PdfLinkAnnotation {
-                            page_index: output_page,
-                            rect: [x0, y0, x1, y1],
-                            target: PdfLinkTarget::Url(url.to_string()),
-                        });
-                    }
-                    continue;
-                }
-            }
-            match &elem.payload {
-                ElementPayload::TextFrame { text, .. } => {
-                    let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
-                        continue;
-                    };
-                    let Some(target_page_index) = selection
-                        .iter()
-                        .position(|&selected| selected == target_doc_page)
-                    else {
-                        continue;
-                    };
-                    let x0 = boxes.trim_x0 + elem.x;
-                    let x1 = x0 + elem.width;
-                    let y0 = boxes.trim_y0 + page_dim.y - elem.y - elem.height;
-                    let y1 = y0 + elem.height;
-                    if x1 <= x0 || y1 <= y0 {
-                        continue;
-                    }
-                    links.push(PdfLinkAnnotation {
-                        page_index: output_page,
-                        target: PdfLinkTarget::Page(target_page_index),
-                        rect: [x0, y0, x1, y1],
-                    });
-                }
-                ElementPayload::Table {
-                    rows,
+        links.extend(pdf_links_for_page(
+            doc,
+            page_index,
+            output_page,
+            &PdfLinkPageContext {
+                page_dim,
+                origin_x: boxes.trim_x0,
+                origin_y: boxes.trim_y0,
+                mirror_sheet_width: None,
+                target_pages: &target_pages,
+            },
+        ));
+    }
+    links
+}
+
+fn pdf_page_to_sheet_map(
+    doc: &PublisherDocument,
+    settings: &PrintSetupSettings,
+    grid: &CalculatedTiledGrid,
+    target_sheets: &[usize],
+) -> HashMap<usize, usize> {
+    let mut target_pages = HashMap::new();
+    let cols = grid.cols.max(1);
+    let rows = grid.rows.max(1);
+    let tiles_per_sheet = grid.tiles_per_sheet.max(1);
+    let start_slot =
+        (settings.start_row.clamp(1, rows) - 1) * cols + (settings.start_col.clamp(1, cols) - 1);
+    let is_booklet = settings.layout_mode == PrintLayoutMode::Booklet;
+    let sides = if is_booklet {
+        crate::imposition::booklet_sides(doc.pages.len())
+    } else {
+        Vec::new()
+    };
+    for (sheet_idx, &sheet) in target_sheets.iter().enumerate() {
+        for row in 0..rows {
+            for col in 0..cols {
+                let Some(plan) = nup_slot_plan(
+                    doc,
+                    settings,
+                    grid,
+                    &sides,
+                    sheet,
+                    row,
+                    col,
                     cols,
-                    cells,
-                    col_widths,
-                    row_heights,
-                    merged_cells,
-                    ..
-                } if elem.rotation_deg.abs() <= 0.001 => {
-                    if *rows == 0 || *cols == 0 {
-                        continue;
-                    }
-                    let total_w = if col_widths.len() == *cols {
-                        col_widths.iter().sum::<f32>().max(1.0e-3_f32)
-                    } else {
-                        *cols as f32
-                    };
-                    let total_h = if row_heights.len() == *rows {
-                        row_heights.iter().sum::<f32>().max(1.0e-3_f32)
-                    } else {
-                        *rows as f32
-                    };
-                    let scale_w = elem.width / total_w;
-                    let scale_h = elem.height / total_h;
-                    let mut col_x = Vec::with_capacity(*cols + 1);
-                    let mut cursor = 0.0_f32;
-                    col_x.push(cursor);
-                    for col in 0..*cols {
-                        let width = if col_widths.len() == *cols {
-                            col_widths[col]
-                        } else {
-                            1.0_f32
-                        };
-                        cursor += width * scale_w;
-                        col_x.push(cursor);
-                    }
-                    let mut row_y = Vec::with_capacity(*rows + 1);
-                    cursor = 0.0_f32;
-                    row_y.push(cursor);
-                    for row in 0..*rows {
-                        let height = if row_heights.len() == *rows {
-                            row_heights[row]
-                        } else {
-                            1.0_f32
-                        };
-                        cursor += height * scale_h;
-                        row_y.push(cursor);
-                    }
-                    for cell in crate::table_ops::visible_cells(*rows, *cols, merged_cells) {
-                        let Some(text) = cells.get(cell.row).and_then(|row| row.get(cell.col))
-                        else {
-                            continue;
-                        };
-                        let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
-                            continue;
-                        };
-                        let Some(target_page_index) = selection
-                            .iter()
-                            .position(|&selected| selected == target_doc_page)
-                        else {
-                            continue;
-                        };
-                        let col_end = (cell.col + cell.col_span).min(*cols);
-                        let row_end = (cell.row + cell.row_span).min(*rows);
-                        let x0 = boxes.trim_x0 + elem.x + col_x[cell.col];
-                        let x1 = boxes.trim_x0 + elem.x + col_x[col_end];
-                        let y0 = boxes.trim_y0 + page_dim.y - (elem.y + row_y[row_end]);
-                        let y1 = boxes.trim_y0 + page_dim.y - (elem.y + row_y[cell.row]);
-                        if x1 <= x0 || y1 <= y0 {
-                            continue;
-                        }
-                        links.push(PdfLinkAnnotation {
-                            page_index: output_page,
-                            target: PdfLinkTarget::Page(target_page_index),
-                            rect: [x0, y0, x1, y1],
-                        });
-                    }
+                    tiles_per_sheet,
+                    start_slot,
+                ) else {
+                    continue;
+                };
+                if let Some(page_index) = plan.page {
+                    target_pages.entry(page_index).or_insert(sheet_idx);
                 }
-                _ => {}
+            }
+        }
+    }
+    target_pages
+}
+
+fn pdf_links_for_nup_sheets(
+    doc: &PublisherDocument,
+    settings: &PrintSetupSettings,
+    grid: &CalculatedTiledGrid,
+    target_sheets: &[usize],
+    sheet_width: f32,
+) -> Vec<PdfLinkAnnotation> {
+    let target_pages = pdf_page_to_sheet_map(doc, settings, grid, target_sheets);
+    let cols = grid.cols.max(1);
+    let rows = grid.rows.max(1);
+    let tiles_per_sheet = grid.tiles_per_sheet.max(1);
+    let start_slot =
+        (settings.start_row.clamp(1, rows) - 1) * cols + (settings.start_col.clamp(1, cols) - 1);
+    let is_booklet = settings.layout_mode == PrintLayoutMode::Booklet;
+    let sides = if is_booklet {
+        crate::imposition::booklet_sides(doc.pages.len())
+    } else {
+        Vec::new()
+    };
+    let mut links = Vec::new();
+    for (sheet_idx, &sheet) in target_sheets.iter().enumerate() {
+        for row in 0..rows {
+            for col in 0..cols {
+                let Some(plan) = nup_slot_plan(
+                    doc,
+                    settings,
+                    grid,
+                    &sides,
+                    sheet,
+                    row,
+                    col,
+                    cols,
+                    tiles_per_sheet,
+                    start_slot,
+                ) else {
+                    continue;
+                };
+                let Some(page_index) = plan.page else {
+                    continue;
+                };
+                links.extend(pdf_links_for_page(
+                    doc,
+                    page_index,
+                    sheet_idx,
+                    &PdfLinkPageContext {
+                        page_dim: grid.page_dim,
+                        origin_x: plan.tile_x,
+                        origin_y: plan.tile_y,
+                        mirror_sheet_width: settings.mirror_image.then_some(sheet_width),
+                        target_pages: &target_pages,
+                    },
+                ));
             }
         }
     }
@@ -7213,6 +7354,14 @@ impl NativePdfExport {
             .as_ref()
             .map(|_| next_obj_id + outline_count);
         let profile_id = output_intent_id.map(|id| id + 1);
+        let intent_count = if output_intent_id.is_some() { 2 } else { 0 };
+        let link_base_id = next_obj_id + outline_count + intent_count;
+        let mut annots_by_page: Vec<Vec<usize>> = vec![Vec::new(); sheet_count];
+        for (index, link) in metadata.links.iter().enumerate() {
+            if link.page_index < sheet_count {
+                annots_by_page[link.page_index].push(link_base_id + index);
+            }
+        }
 
         // 1: Catalog (bookmark/output-intent object IDs are known after image
         // and sheet-content allocation).
@@ -7259,6 +7408,14 @@ impl NativePdfExport {
         for (out_idx, &_s_num) in target_sheets.iter().enumerate() {
             let page_obj_id = 3 + out_idx;
             let content_obj_id = sheet_content_obj_ids[out_idx];
+            let annots = annots_by_page
+                .get(out_idx)
+                .filter(|ids| !ids.is_empty())
+                .map(|ids| {
+                    let refs: String = ids.iter().map(|id| format!("{} 0 R ", id)).collect();
+                    format!(" /Annots [ {}]", refs)
+                })
+                .unwrap_or_default();
 
             obj_offsets.push(out.len());
             out.extend_from_slice(format!(
@@ -7275,8 +7432,8 @@ impl NativePdfExport {
   /F10 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>
   /F11 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Oblique /Encoding /WinAnsiEncoding >>
   /F12 << /Type /Font /Subtype /Type1 /BaseFont /Courier-BoldOblique /Encoding /WinAnsiEncoding >>
->> {xobject_dict}>> /Contents {} 0 R >>\nendobj\n",
-                page_obj_id, content_obj_id
+>> {xobject_dict}>> /Contents {} 0 R{} >>\nendobj\n",
+                page_obj_id, content_obj_id, annots
             ).as_bytes());
         }
 
@@ -7508,6 +7665,9 @@ impl NativePdfExport {
         ) {
             append_pdf_output_intent(&mut out, &mut obj_offsets, intent_id, profile_id, profile);
         }
+        if !metadata.links.is_empty() {
+            append_pdf_links(&mut out, &mut obj_offsets, link_base_id, &metadata.links);
+        }
         Ok(finalize_pdf(out, obj_offsets, metadata))
     }
 
@@ -7683,6 +7843,8 @@ pub fn build_nup_pdf_stream_with_options(
     boxes.validate()?;
     let mut metadata = PdfMetadata::from_options(opts);
     metadata.bookmarks = pdf_bookmarks_for_nup_sheets(doc, settings, &grid, &target_sheets);
+    metadata.links =
+        pdf_links_for_nup_sheets(doc, settings, &grid, &target_sheets, grid.sheet_dim.x);
 
     #[cfg(target_os = "windows")]
     {
@@ -12488,6 +12650,50 @@ mod tests {
         assert!(text.contains("/Subtype /Link"));
         assert!(text.contains("/Annots"));
         assert!(text.contains("/Dest [4 0 R /Fit]"));
+    }
+
+    #[test]
+    fn vector_nup_pdf_adds_uri_and_cross_reference_links() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[0]
+            .elements
+            .insert(1, simple_text_frame(1, "Visit example"));
+        doc.hyperlinks
+            .insert(1, "https://example.com/nup".to_string());
+        doc.pages[0]
+            .elements
+            .insert(2, simple_text_frame(2, "See page {#refpage:99}"));
+        doc.pages[1]
+            .elements
+            .insert(99, simple_text_frame(99, "Target"));
+        let settings = PrintSetupSettings {
+            target_paper: PageFormat::Custom {
+                width_pt: 1300.0_f32,
+                height_pt: 900.0_f32,
+            },
+            auto_calculate_grid: true,
+            layout_mode: PrintLayoutMode::MultiplePagesPerSheet,
+            start_row: 1,
+            start_col: 1,
+            ..PrintSetupSettings::default()
+        };
+        let opts = PdfExportOptions {
+            vector: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_nup_pdf_stream_with_options(&doc, &settings, &opts, &cancel, &mut noop)
+            .expect("linked N-up vector PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Link"));
+        assert!(text.contains("/S /URI"));
+        assert!(
+            text.contains("/Dest [3 0 R /Fit]"),
+            "N-up link should target the sheet containing the referenced page"
+        );
     }
 
     #[test]

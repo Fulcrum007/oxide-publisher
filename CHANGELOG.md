@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.95.0] — Clickable N-up and booklet links (2026-12-24)
+
+- N-up, copies, and booklet PDF exports now emit link annotations for cross-reference
+  text frames/table cells and external element URLs. Raster and vector N-up paths share
+  the computed sheet rectangles; mirror-image exports reflect link rectangles too.
+- Refactored link generation through a shared page context and added a vector N-up
+  URI/cross-reference test. 816 tests pass; fmt/clippy clean.
+- Page links, table-cell links, and URLs remain limited to the existing element/cell
+  scope; rotated external-link elements and per-cell URL editing are still excluded.
+
 ## [1.94.0] — Update Generated Tables (2026-12-24)
 
 - Added **Insert → Update Generated Tables** to rebuild Table of Contents and Index rows from
