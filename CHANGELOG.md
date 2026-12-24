@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.113.0] — Preserve symbols on page/object duplication (2026-12-24)
+
+- Page duplication and Duplicate Selected now map copied group IDs to the original
+  symbol definition when the complete symbol instance is duplicated. Duplicated pages
+  and objects remain linked for Update Symbol and Detach.
+- Added an app-level page/object symbol-duplication test. 832 tests pass; fmt/clippy
+  clean.
+- Partial-group copies and cross-document pastes without the referenced symbol still do
+  not carry an association; no dedicated symbol template editor yet.
+
 ## [1.112.0] — Rename symbols (2026-12-24)
 
 - Added **Insert → Symbols → Rename Selected Symbol...** and a rename dialog. Renaming

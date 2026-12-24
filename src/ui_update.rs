@@ -11594,7 +11594,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.112.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.113.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11920,7 +11920,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.112.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.113.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12077,7 +12077,7 @@ impl OxidePublisherApp {
                                         ui.label("• Picture Edge Masks (v1.107.0): Image Adjustments adds Picture Mask (None/Rectangle/Ellipse) and Feather 0..100%. The mask attenuates picture alpha at the frame edges/corners and applies on canvas, print, and PDFs. It is not a vector-shape, luminance, or layer mask; rectangle with zero feather is a no-op.");
                                         ui.label("• Image Glow (v1.82.0): Image Adjustments adds a 0..100% highlight-bloom Glow slider. Highlights are extracted, box-blurred, and screen-blended into RGB while alpha stays intact. It is picture-only; vector elements still have no general glow/bevel/blend/mask effects stack.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
-                                        ui.label("• Linked Symbols (v1.71.0, copy/paste v1.111.0, rename v1.112.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, rename the selected symbol, or detach. Complete-instance copy/paste now preserves the symbol association; partial copies, page duplication, and cross-document pastes without the symbol definition do not. Symbols are templates rendered as ordinary native elements; chart/connector semantics inside templates are not preserved. No dedicated symbol template editor yet.");
+                                        ui.label("• Linked Symbols (v1.71.0, copy/paste v1.111.0, rename v1.112.0, duplication v1.113.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, rename the selected symbol, or detach. Complete-instance copy/paste, page duplication, and Duplicate Selected now preserve the symbol association; partial copies and cross-document pastes without the symbol definition do not. Symbols are templates rendered as ordinary native elements; chart/connector semantics inside templates are not preserved. No dedicated symbol template editor yet.");
                                         ui.label("• Live Cross-References (v1.73.0): Insert → Cross-Reference... lists Heading 1..6 targets and named anchors, then inserts a live {#refpage:<id>} or {#refpage:anchor:<name>} page-number token. It appends to the selected text frame or creates a new text frame; page labels update when the target moves. Single-page and N-up/booklet PDF exports add clickable whole-frame links for text frames with cross-reference tokens. No title/section fields yet.");
                                         ui.label("• Clickable Cross-Reference PDF Links (v1.79.0): single-page, N-up, copies, and booklet raster/vector PDFs attach /Link annotations to page /Annots for visible text frames and table cells with cross-reference tokens. The whole frame or individual cell links to the first resolvable target page or sheet. Rotated tables and arbitrary URL hyperlinks are not linked yet.");
                                         ui.label("• Clickable Table-Cell Cross-References (v1.85.0): table-cell tokens (including live TOC/Index page cells) now get their own /Link annotations using actual cell geometry and merged-cell spans. This works in single-page and N-up/booklet PDFs. Rotated tables are still not link-annotated; per-cell URL hyperlinks are handled by Table Cell Hyperlink.");

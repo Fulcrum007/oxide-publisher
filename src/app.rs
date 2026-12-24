@@ -4741,6 +4741,23 @@ impl OxidePublisherApp {
         } else {
             None
         };
+        let duplicate_symbol_id = if was_grouped {
+            src_id_list
+                .first()
+                .and_then(|id| self.doc.element_groups.get(id).copied())
+                .and_then(|gid| {
+                    let member_count = self
+                        .current_page_map()?
+                        .keys()
+                        .filter(|id| self.doc.element_groups.get(*id) == Some(&gid))
+                        .count();
+                    (member_count == src_id_list.len())
+                        .then(|| self.doc.symbol_groups.get(&gid).copied())
+                        .flatten()
+                })
+        } else {
+            None
+        };
 
         self.snapshot_for_undo();
         let new_ids: Vec<ElementId> = (0..found.len()).map(|_| self.allocate_next_id()).collect();
@@ -4776,6 +4793,11 @@ impl OxidePublisherApp {
             if let Some(gid) = new_gid {
                 for &nid in &created_ids {
                     self.doc.element_groups.insert(nid, gid);
+                }
+                if let Some(symbol_id) = duplicate_symbol_id {
+                    if self.doc.symbols.contains_key(&symbol_id) {
+                        self.doc.symbol_groups.insert(gid, symbol_id);
+                    }
                 }
             }
             self.selected_id = created_ids.last().copied();
@@ -6330,6 +6352,9 @@ impl OxidePublisherApp {
                     let new_gid = *group_remap
                         .entry(old_gid)
                         .or_insert_with(|| self.next_group_id());
+                    if let Some(&symbol_id) = self.doc.symbol_groups.get(&old_gid) {
+                        self.doc.symbol_groups.insert(new_gid, symbol_id);
+                    }
                     self.doc.element_groups.insert(new_id, new_gid);
                 }
                 new_elements.insert(new_id, elem);
@@ -6406,6 +6431,9 @@ impl OxidePublisherApp {
                     let new_gid = *group_remap
                         .entry(old_gid)
                         .or_insert_with(|| self.next_group_id());
+                    if let Some(&symbol_id) = self.doc.symbol_groups.get(&old_gid) {
+                        self.doc.symbol_groups.insert(new_gid, symbol_id);
+                    }
                     self.doc.element_groups.insert(new_id, new_gid);
                 }
                 new_elements.insert(new_id, elem);
@@ -21643,6 +21671,35 @@ mod app_tests {
             Some(symbol_id)
         );
         assert!(!app.rename_symbol(symbol_id, "   "));
+    }
+
+    #[test]
+    fn page_duplication_and_object_duplication_keep_symbol_instances_linked() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        app.insert_shape_direct(ShapeKind::Ellipse, "Ellipse");
+        let ids: Vec<ElementId> = app.doc.pages[0].elements.keys().copied().collect();
+        app.selected_ids = ids.iter().copied().collect();
+        app.selected_id = Some(ids[0]);
+        assert!(app.create_symbol_from_selection());
+        let symbol_id = *app.doc.symbols.keys().next().expect("symbol");
+
+        app.page_duplicate(0);
+        assert_eq!(app.doc.symbol_groups.len(), 2);
+
+        app.doc.active_page_idx = 0;
+        app.selected_ids = ids.iter().copied().collect();
+        app.selected_id = Some(ids[0]);
+        app.duplicate_selected();
+        assert_eq!(app.doc.symbol_groups.len(), 3);
+        assert!(app
+            .doc
+            .symbol_groups
+            .values()
+            .all(|value| *value == symbol_id));
     }
 }
 
