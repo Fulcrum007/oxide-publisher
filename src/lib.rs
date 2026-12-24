@@ -41,6 +41,7 @@ pub mod ui_workflow;
 pub mod units;
 pub mod updater;
 pub mod vector_path;
+pub mod vector_warp;
 pub mod win32_media;
 
 pub use app::*;

@@ -7159,6 +7159,7 @@ impl OxidePublisherApp {
         let mut edit_chart_requested = false;
         let mut convert_path_requested = false;
         let mut edit_path_nodes_requested = false;
+        let mut warp_path_requested = false;
         let mut boolean_requested: Option<crate::vector_path::PathBooleanOp> = None;
         if self.active_tool == ToolKind::Pointer {
             if response.secondary_clicked() && !in_ruler_zone && !facing_hover {
@@ -7185,6 +7186,7 @@ impl OxidePublisherApp {
                 let convert_path_available = self.can_convert_selected_shape_to_path();
                 let boolean_available = self.can_boolean_selected_paths();
                 let edit_path_available = self.selected_has_vector_path();
+                let warp_path_available = edit_path_available || convert_path_available;
                 response.context_menu(|ui| {
                     ui.set_min_width(200.0_f32);
                     if let Some(id) = self.selected_id {
@@ -7275,6 +7277,14 @@ impl OxidePublisherApp {
                                 .clicked()
                         {
                             convert_path_requested = true;
+                            ui.close_menu();
+                        }
+                        if warp_path_available
+                            && ui_kit::menu_item(ui, icons::CROP, "Warp Path...", None)
+                                .on_hover_text("Apply a wave or arc warp to this path or shape")
+                                .clicked()
+                        {
+                            warp_path_requested = true;
                             ui.close_menu();
                         }
                         if boolean_available {
@@ -7761,6 +7771,9 @@ impl OxidePublisherApp {
                 if let Some(id) = self.selected_id {
                     self.open_path_node_editor(id);
                 }
+            }
+            if warp_path_requested {
+                self.show_warp_dialog = true;
             }
             if let Some(op) = boolean_requested {
                 self.boolean_selected_paths(op);

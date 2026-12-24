@@ -1548,6 +1548,11 @@ pub struct OxidePublisherApp {
     pub show_path_node_dialog: bool,
     pub path_node_edit_id: Option<ElementId>,
     pub path_node_buffer: VectorPath,
+    pub show_warp_dialog: bool,
+    pub warp_mode: crate::vector_warp::WarpMode,
+    pub warp_amount: f32,
+    pub warp_frequency: f32,
+    pub warp_subdivisions: usize,
     pub show_export_studio: bool,
     pub export_studio_grayscale: bool,
     pub export_studio_srgb_intent: bool,
@@ -2520,6 +2525,11 @@ impl OxidePublisherApp {
             show_path_node_dialog: false,
             path_node_edit_id: None,
             path_node_buffer: VectorPath::default(),
+            show_warp_dialog: false,
+            warp_mode: crate::vector_warp::WarpMode::default(),
+            warp_amount: 0.1_f32,
+            warp_frequency: 1.0_f32,
+            warp_subdivisions: 4,
             show_export_studio: false,
             export_studio_grayscale: false,
             export_studio_srgb_intent: false,
@@ -13381,6 +13391,75 @@ impl OxidePublisherApp {
                 })
             })
             .unwrap_or(false)
+    }
+
+    /// Apply a wave or arc warp to the selected path, or to a supported shape converted to one.
+    pub fn apply_selected_path_warp(
+        &mut self,
+        mode: crate::vector_warp::WarpMode,
+        amount_percent: f32,
+        frequency: f32,
+        subdivisions: usize,
+    ) -> bool {
+        let Some(id) = self
+            .selected_id
+            .or_else(|| self.selected_ids.iter().next().copied())
+        else {
+            self.notify("Select a path or supported shape to warp");
+            return false;
+        };
+        let eligible = self
+            .current_page_map()
+            .and_then(|page| page.get(&id))
+            .map(|elem| {
+                !elem.locked
+                    && elem.smart_connector.is_none()
+                    && (elem.vector_path.is_some()
+                        || matches!(
+                            &elem.payload,
+                            ElementPayload::Shape { kind, .. }
+                                if vector_path::shape_local_polygon(*kind).is_some()
+                        ))
+            })
+            .unwrap_or(false);
+        if !eligible {
+            self.notify("Select an unlocked vector path or supported shape to warp");
+            return false;
+        }
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&id) else {
+            return false;
+        };
+        if elem.vector_path.is_none() && !vector_path::convert_shape_to_path(elem) {
+            self.notify("This shape cannot be converted to a path for warping");
+            return false;
+        }
+        let Some(path) = elem.vector_path.clone() else {
+            self.notify("The selection has no vector path to warp");
+            return false;
+        };
+        let amount = if amount_percent.is_finite() {
+            (amount_percent / 100.0_f32).clamp(0.0_f32, 0.25_f32)
+        } else {
+            0.0_f32
+        };
+        elem.vector_path = Some(crate::vector_warp::warp_path(
+            &path,
+            mode,
+            amount,
+            frequency,
+            subdivisions,
+        ));
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Warped vector path");
+        true
     }
 
     pub fn can_convert_selected_shape_to_path(&self) -> bool {

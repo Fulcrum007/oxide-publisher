@@ -754,6 +754,9 @@ impl OxidePublisherApp {
         if self.show_endnote_dialog {
             render_endnote_dialog(self, ctx, pal);
         }
+        if self.show_warp_dialog {
+            render_warp_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2883,6 +2886,70 @@ fn render_index_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
         app.show_index_dialog = false;
     } else {
         app.index_terms_buffer = terms;
+    }
+}
+
+fn render_warp_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    let mut open = app.show_warp_dialog;
+    let mut mode = app.warp_mode;
+    let mut amount_percent = app.warp_amount * 100.0_f32;
+    let mut frequency = app.warp_frequency;
+    let mut subdivisions = app.warp_subdivisions;
+    let mut apply = false;
+    let mut cancel = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_warp_dialog",
+        icons::CROP,
+        "Warp Path",
+        520.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "Subdivide the selected path (or supported shape converted to a path), then bend it with a deterministic wave or arc.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut mode, crate::vector_warp::WarpMode::Wave, "Wave");
+                ui.radio_value(&mut mode, crate::vector_warp::WarpMode::Arc, "Arc");
+            });
+            ui.add(
+                egui::Slider::new(&mut amount_percent, 0.0_f32..=25.0_f32)
+                    .text("Amplitude")
+                    .suffix("%"),
+            );
+            if mode == crate::vector_warp::WarpMode::Wave {
+                ui.add(egui::Slider::new(&mut frequency, 0.25_f32..=4.0_f32).text("Frequency"));
+            }
+            ui.add(egui::Slider::new(&mut subdivisions, 1..=16).text("Subdivisions per edge"));
+            ui.label(ui_kit::text_caption(
+                "Amplitude is a fraction of the path's bounding-box height. Warped nodes are clamped to the element bounds; the operation is destructive (use Undo to revert).",
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::primary_button(ui, &pal, Some(icons::CROP), "Apply Warp").clicked() {
+                    apply = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.warp_mode = mode;
+    app.warp_amount = (amount_percent / 100.0_f32).clamp(0.0_f32, 0.25_f32);
+    app.warp_frequency = frequency;
+    app.warp_subdivisions = subdivisions;
+    if apply {
+        if app.apply_selected_path_warp(mode, amount_percent, frequency, subdivisions) {
+            app.show_warp_dialog = false;
+        }
+    } else if cancel || !open {
+        app.show_warp_dialog = false;
     }
 }
 

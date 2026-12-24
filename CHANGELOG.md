@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.83.0] — Vector Wave/Arc Warp (2026-12-24)
+
+- Added a **Warp Path...** context command for vector paths and supported shapes. Supported shapes
+  are converted to editable paths as part of the operation.
+- Warp dialog offers **Wave** and **Arc** modes with amplitude, wave frequency, and edge
+  subdivisions. Edges are sampled into polygons before warping; nodes are clamped to element bounds.
+- Added vector-warp unit tests. 800 tests pass; fmt/clippy clean.
+- This is a destructive polygon-node warp, not a live effect: no Bezier handles, mesh grids, or
+  non-destructive warp envelopes yet.
+
 ## [1.82.0] — Image Glow (2026-12-24)
 
 - Image Adjustments now includes a non-destructive **Glow** slider (0..100%). Highlights are
