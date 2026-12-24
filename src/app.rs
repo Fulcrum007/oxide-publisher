@@ -1597,7 +1597,8 @@ pub struct OxidePublisherApp {
     pub shape_overlay_opacity: f32,
     pub shape_overlay_blend: OverlayBlendMode,
     pub show_curve_dialog: bool,
-    pub curve_draft: [f32; 5],
+    pub curve_drafts: [[f32; 5]; 4],
+    pub curve_channel: usize,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2587,7 +2588,13 @@ impl OxidePublisherApp {
             shape_overlay_opacity: 0.0_f32,
             shape_overlay_blend: OverlayBlendMode::Normal,
             show_curve_dialog: false,
-            curve_draft: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
+            curve_drafts: [
+                [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
+                [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
+                [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
+                [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
+            ],
+            curve_channel: 0,
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -11463,18 +11470,23 @@ impl OxidePublisherApp {
         true
     }
 
-    /// Current selected picture's five-point tone curve.
-    pub fn selected_picture_curve(&self) -> Option<[f32; 5]> {
+    /// Current selected picture's tone curves: RGB, red, green, blue.
+    pub fn selected_picture_curves(&self) -> Option<[[f32; 5]; 4]> {
         let id = self.selected_id?;
         let elem = self.current_page_map()?.get(&id)?;
         match &elem.payload {
-            ElementPayload::PictureFrame { adjustments, .. } => Some(adjustments.curve),
+            ElementPayload::PictureFrame { adjustments, .. } => Some([
+                adjustments.curve,
+                adjustments.curve_red,
+                adjustments.curve_green,
+                adjustments.curve_blue,
+            ]),
             _ => None,
         }
     }
 
-    /// Apply a five-point RGB tone curve to the selected picture frame.
-    pub fn apply_curve_to_selected_picture(&mut self, curve: [f32; 5]) -> bool {
+    /// Apply RGB and per-channel five-point tone curves to the selected picture frame.
+    pub fn apply_curves_to_selected_picture(&mut self, curves: [[f32; 5]; 4]) -> bool {
         let Some(id) = self.selected_id else {
             self.notify("Select a picture frame to apply a curve");
             return false;
@@ -11488,13 +11500,15 @@ impl OxidePublisherApp {
             self.notify("Select a picture frame to apply a curve");
             return false;
         }
-        let mut curve = curve;
-        for (index, value) in curve.iter_mut().enumerate() {
-            *value = if value.is_finite() {
-                value.clamp(0.0_f32, 1.0_f32)
-            } else {
-                index as f32 * 0.25_f32
-            };
+        let mut curves = curves;
+        for curve in &mut curves {
+            for (index, value) in curve.iter_mut().enumerate() {
+                *value = if value.is_finite() {
+                    value.clamp(0.0_f32, 1.0_f32)
+                } else {
+                    index as f32 * 0.25_f32
+                };
+            }
         }
         self.snapshot_for_undo();
         let page = if self.doc.editing_master_page {
@@ -11508,7 +11522,10 @@ impl OxidePublisherApp {
         let ElementPayload::PictureFrame { adjustments, .. } = &mut elem.payload else {
             return false;
         };
-        adjustments.curve = curve;
+        adjustments.curve = curves[0];
+        adjustments.curve_red = curves[1];
+        adjustments.curve_green = curves[2];
+        adjustments.curve_blue = curves[3];
         self.invalidate_dirty_cache();
         self.preflight_dirty = true;
         self.print_preview_tex = None;

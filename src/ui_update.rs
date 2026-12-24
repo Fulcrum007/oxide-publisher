@@ -2449,13 +2449,15 @@ impl OxidePublisherApp {
                     }
                     if ui_kit::menu_item(ui, icons::FADERS, "Image Curves...", None)
                         .on_hover_text(
-                            "Edit a five-point RGB tone curve for the selected picture",
+                            "Edit RGB or per-channel five-point tone curves for the selected picture",
                         )
                         .clicked()
                     {
-                        self.curve_draft = self
-                            .selected_picture_curve()
-                            .unwrap_or(ImageAdjustments::default().curve);
+                        let identity = ImageAdjustments::default().curve;
+                        self.curve_drafts = self
+                            .selected_picture_curves()
+                            .unwrap_or([identity; 4]);
+                        self.curve_channel = 0;
                         self.show_curve_dialog = true;
                         ui.close_menu();
                     }
@@ -11502,7 +11504,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.107.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.108.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11828,7 +11830,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.107.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.108.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11978,6 +11980,7 @@ impl OxidePublisherApp {
                                         ui.label("• Image Hue and Lightness (v1.91.0): Image Adjustments adds Hue rotation (-180..180°) and Lightness (-100..100%) through a global HSL round-trip after saturation. No selective color ranges, curves, or masks.");
                                         ui.label("• 3D LUTs (v1.93.0): Insert → Load LUT for Selected Picture... imports a .cube 3D LUT, embeds the profile in the document, and applies it through the image pipeline with a LUT Amount slider and Clear LUT control. 1D LUTs, non-0..1 input ranges, and multiple LUTs per picture are not supported.");
                                         ui.label("• Image Curves (v1.97.0): Insert → Image Curves... opens a five-point RGB tone-curve editor for the selected picture. Drag evenly spaced control points on a monotone-cubic graph; Reset Curve returns to identity and Apply Curve stores it on the frame. The curve runs after Levels and before shadow/highlight recovery, with alpha preserved. No per-channel curves or arbitrary-point editor yet.");
+                                        ui.label("• Per-Channel Image Curves (v1.108.0): Image Curves adds a Channel selector for master RGB, Red, Green, and Blue. The master curve runs first, then the channel curves, after Levels and before shadow/highlight recovery. Each channel has five evenly spaced monotone-cubic control points; no arbitrary-point editor or parametric shadow/highlight curves.");
                                         ui.label("• Image Bevel (v1.98.0): Image Adjustments adds a 0..100% Bevel slider. It applies a fixed top-left-light luminance emboss after Sharpen and before Grain, preserving alpha. It is a picture filter, not a general vector bevel, layer style, or effects-list entry.");
                                         ui.label("• Image Vibrance and Clarity (v1.103.0): Image Adjustments adds ±100% Vibrance (low-saturation-weighted color boost/reduction) and 0..100% Clarity (large-radius local-contrast unsharp before Sharpen). Both are non-destructive, picture-only, alpha-preserving, and included in image cache fingerprints. No masks or selective color ranges.");
                                         ui.label("• Picture Edge Masks (v1.107.0): Image Adjustments adds Picture Mask (None/Rectangle/Ellipse) and Feather 0..100%. The mask attenuates picture alpha at the frame edges/corners and applies on canvas, print, and PDFs. It is not a vector-shape, luminance, or layer mask; rectangle with zero feather is a no-op.");

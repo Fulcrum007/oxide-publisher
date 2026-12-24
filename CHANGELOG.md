@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.108.0] — Per-channel image curves (2026-12-24)
+
+- Image Curves now offers a **Channel** selector: master RGB, Red, Green, and Blue.
+  Each channel has its own five-point monotone-cubic curve. The master curve runs first,
+  then the selected channel curves, after Levels and before shadow/highlight recovery.
+- Added per-channel curve fields to the adjustment fingerprint and a channel-isolation
+  test. 828 tests pass; fmt/clippy clean.
+- Still five evenly spaced control points per channel; no arbitrary-point editor or
+  parametric shadow/highlight curves.
+
 ## [1.107.0] — Picture edge masks (2026-12-24)
 
 - Image Adjustments now includes a **Picture Mask** shape (`None`, `Rectangle`, `Ellipse`)

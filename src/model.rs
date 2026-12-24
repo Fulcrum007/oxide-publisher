@@ -1666,6 +1666,12 @@ pub struct ImageAdjustments {
     pub vignette: f32,
     /// Five RGB tone-curve control values at x = 0, 0.25, 0.5, 0.75, 1.
     pub curve: [f32; 5],
+    /// Five red-channel tone-curve control values.
+    pub curve_red: [f32; 5],
+    /// Five green-channel tone-curve control values.
+    pub curve_green: [f32; 5],
+    /// Five blue-channel tone-curve control values.
+    pub curve_blue: [f32; 5],
     /// Picture-edge mask shape applied after color effects.
     pub mask_shape: PictureMaskShape,
     /// 0..=100 feather width for the picture mask.
@@ -1702,6 +1708,9 @@ impl Default for ImageAdjustments {
             glow: 0.0_f32,
             vignette: 0.0_f32,
             curve: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
+            curve_red: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
+            curve_green: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
+            curve_blue: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
             mask_shape: PictureMaskShape::None,
             mask_feather: 0.0_f32,
         }
@@ -1738,6 +1747,9 @@ impl ImageAdjustments {
             && self.glow.is_finite()
             && self.vignette.is_finite()
             && self.curve.iter().all(|value| value.is_finite())
+            && self.curve_red.iter().all(|value| value.is_finite())
+            && self.curve_green.iter().all(|value| value.is_finite())
+            && self.curve_blue.iter().all(|value| value.is_finite())
             && self.mask_feather.is_finite()
     }
 
@@ -1768,6 +1780,18 @@ impl ImageAdjustments {
             && (0.0..=100.0).contains(&self.glow)
             && (0.0..=100.0).contains(&self.vignette)
             && self.curve.iter().all(|value| (0.0..=1.0).contains(value))
+            && self
+                .curve_red
+                .iter()
+                .all(|value| (0.0..=1.0).contains(value))
+            && self
+                .curve_green
+                .iter()
+                .all(|value| (0.0..=1.0).contains(value))
+            && self
+                .curve_blue
+                .iter()
+                .all(|value| (0.0..=1.0).contains(value))
             && (0.0..=100.0).contains(&self.mask_feather)
     }
 
@@ -1808,6 +1832,15 @@ impl ImageAdjustments {
         for value in &mut self.curve {
             *value = clamp_or(*value, 0.0, 1.0, 0.5);
         }
+        for curve in [
+            &mut self.curve_red,
+            &mut self.curve_green,
+            &mut self.curve_blue,
+        ] {
+            for value in curve {
+                *value = clamp_or(*value, 0.0, 1.0, 0.5);
+            }
+        }
         self.mask_feather = clamp_or(self.mask_feather, 0.0, 100.0, 0.0);
     }
 
@@ -1842,6 +1875,11 @@ impl ImageAdjustments {
         self.vignette.to_bits().hash(&mut hasher);
         for value in self.curve {
             value.to_bits().hash(&mut hasher);
+        }
+        for curve in [self.curve_red, self.curve_green, self.curve_blue] {
+            for value in curve {
+                value.to_bits().hash(&mut hasher);
+            }
         }
         self.mask_shape.hash(&mut hasher);
         self.mask_feather.to_bits().hash(&mut hasher);

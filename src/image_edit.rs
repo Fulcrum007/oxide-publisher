@@ -243,10 +243,26 @@ pub fn apply_image_adjustments_to_pixels(
     let gamma = adjustments.gamma.clamp(0.1_f32, 5.0_f32);
     let apply_levels =
         levels_black > 0.0_f32 || levels_white < 1.0_f32 || (gamma - 1.0_f32).abs() > 0.001_f32;
-    let curve_lut = if adjustments.curve == ImageAdjustments::default().curve {
+    let default_curve = ImageAdjustments::default().curve;
+    let curve_lut = if adjustments.curve == default_curve {
         None
     } else {
         Some(build_curve_lut(adjustments.curve))
+    };
+    let red_curve_lut = if adjustments.curve_red == default_curve {
+        None
+    } else {
+        Some(build_curve_lut(adjustments.curve_red))
+    };
+    let green_curve_lut = if adjustments.curve_green == default_curve {
+        None
+    } else {
+        Some(build_curve_lut(adjustments.curve_green))
+    };
+    let blue_curve_lut = if adjustments.curve_blue == default_curve {
+        None
+    } else {
+        Some(build_curve_lut(adjustments.curve_blue))
     };
     let inv_w = 1.0_f32 / width as f32;
     let inv_h = 1.0_f32 / height as f32;
@@ -272,6 +288,15 @@ pub fn apply_image_adjustments_to_pixels(
             if let Some(lut) = &curve_lut {
                 r = lut[(r * 255.0_f32).round().clamp(0.0_f32, 255.0_f32) as usize];
                 g = lut[(g * 255.0_f32).round().clamp(0.0_f32, 255.0_f32) as usize];
+                b = lut[(b * 255.0_f32).round().clamp(0.0_f32, 255.0_f32) as usize];
+            }
+            if let Some(lut) = &red_curve_lut {
+                r = lut[(r * 255.0_f32).round().clamp(0.0_f32, 255.0_f32) as usize];
+            }
+            if let Some(lut) = &green_curve_lut {
+                g = lut[(g * 255.0_f32).round().clamp(0.0_f32, 255.0_f32) as usize];
+            }
+            if let Some(lut) = &blue_curve_lut {
                 b = lut[(b * 255.0_f32).round().clamp(0.0_f32, 255.0_f32) as usize];
             }
 
@@ -1176,5 +1201,18 @@ mod tests {
         assert!(rectangle[3] < 128, "rectangle mask should fade edges");
         let rectangle_center = (2 * 5 + 2) * 4;
         assert_eq!(rectangle[rectangle_center + 3], 255);
+    }
+
+    #[test]
+    fn per_channel_curve_only_changes_its_own_channel() {
+        let mut pixels = vec![128u8, 128, 128, 255];
+        let adjustments = ImageAdjustments {
+            curve_red: [0.0_f32, 0.0_f32, 0.25_f32, 0.75_f32, 1.0_f32],
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 1, 1, &adjustments);
+        assert!(pixels[0] < 100, "red curve should darken red");
+        assert_eq!(&pixels[1..3], &[128, 128]);
+        assert_eq!(pixels[3], 255);
     }
 }

@@ -3034,11 +3034,13 @@ fn render_shape_overlay_dialog(
 
 fn render_curve_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
     let mut open = app.show_curve_dialog;
-    let mut curve = app.curve_draft;
+    let mut curves = app.curve_drafts;
+    let mut channel = app.curve_channel.min(3);
     let mut apply = false;
     let mut cancel = false;
     let selected_label = app.selected_element_name();
-    let has_picture = app.selected_picture_curve().is_some();
+    let has_picture = app.selected_picture_curves().is_some();
+    let channel_names = ["RGB", "Red", "Green", "Blue"];
     let _ = ui_kit::dialog_window(
         ctx,
         "oxide_curve_dialog",
@@ -3057,10 +3059,22 @@ fn render_curve_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
             ui.label(
                 ui_kit::text_muted(
                     &pal,
-                    "Drag the five control points to shape the RGB tone curve. Control points are evenly spaced from shadows to highlights.",
+                    "Edit the master RGB curve or an individual channel curve. Drag the five control points; points are evenly spaced from shadows to highlights.",
                 ),
             );
             ui.add_space(SPACE_1);
+            ui.horizontal(|ui| {
+                ui.label("Channel:");
+                egui::ComboBox::from_id_source("curve_channel_cb")
+                    .selected_text(channel_names[channel])
+                    .show_ui(ui, |ui| {
+                        for (index, name) in channel_names.iter().enumerate() {
+                            ui.selectable_value(&mut channel, index, *name);
+                        }
+                    });
+            });
+            ui.add_space(SPACE_1);
+            let mut curve = curves[channel];
             let (response, painter) = ui.allocate_painter(
                 egui::vec2(360.0_f32, 320.0_f32),
                 egui::Sense::click_and_drag(),
@@ -3124,16 +3138,17 @@ fn render_curve_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
             }
             ui.add_space(SPACE_1);
             ui.label(ui_kit::text_caption(
-                "Applies to RGB after Levels and before shadow/highlight recovery. Alpha is preserved.",
+                "The master curve runs first, then the selected channel curve, after Levels and before shadow/highlight recovery. Alpha is preserved.",
             ));
             ui.separator();
             ui.horizontal(|ui| {
                 if has_picture
-                    && ui_kit::primary_button(ui, &pal, Some(icons::CHECK), "Apply Curve").clicked()
+                    && ui_kit::primary_button(ui, &pal, Some(icons::CHECK), "Apply Curves")
+                        .clicked()
                 {
                     apply = true;
                 }
-                if ui_kit::secondary_button(ui, &pal, Some(icons::ROTATE_CCW), "Reset Curve")
+                if ui_kit::secondary_button(ui, &pal, Some(icons::ROTATE_CCW), "Reset Channel")
                     .clicked()
                 {
                     curve = ImageAdjustments::default().curve;
@@ -3142,12 +3157,14 @@ fn render_curve_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
                     cancel = true;
                 }
             });
+            curves[channel] = curve;
         },
     );
     app.show_curve_dialog = open;
-    app.curve_draft = curve;
+    app.curve_drafts = curves;
+    app.curve_channel = channel;
     if apply {
-        if app.apply_curve_to_selected_picture(curve) {
+        if app.apply_curves_to_selected_picture(curves) {
             app.show_curve_dialog = false;
         }
     } else if cancel || !open {
