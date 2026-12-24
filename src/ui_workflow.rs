@@ -2913,6 +2913,7 @@ fn render_shape_overlay_dialog(
         app.shape_overlay_color[2],
     );
     let mut opacity = app.shape_overlay_opacity;
+    let mut blend = app.shape_overlay_blend;
     let mut apply = false;
     let mut remove = false;
     let mut cancel = false;
@@ -2953,6 +2954,16 @@ fn render_shape_overlay_dialog(
                         .suffix("%"),
                 );
             });
+            ui.horizontal(|ui| {
+                ui.label("Blend:");
+                egui::ComboBox::from_id_source("shape_overlay_blend_cb")
+                    .selected_text(blend.label())
+                    .show_ui(ui, |ui| {
+                        for mode in OverlayBlendMode::ALL {
+                            ui.selectable_value(&mut blend, mode, mode.label());
+                        }
+                    });
+            });
             ui.label(ui_kit::text_caption(
                 "This is shape-only; text and picture color overlays are separate.",
             ));
@@ -2980,10 +2991,12 @@ fn render_shape_overlay_dialog(
     let bytes = color.to_array();
     app.shape_overlay_color = [bytes[0], bytes[1], bytes[2], 255];
     app.shape_overlay_opacity = opacity;
+    app.shape_overlay_blend = blend;
     if apply {
         if app.apply_shape_overlay_from_selection(ColorOverlay {
             color: app.shape_overlay_color,
             opacity: opacity / 100.0_f32,
+            blend,
         }) {
             app.show_shape_overlay_dialog = false;
         }

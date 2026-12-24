@@ -548,6 +548,7 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
         id.hash(&mut h);
         overlay.color.hash(&mut h);
         overlay.opacity.to_bits().hash(&mut h);
+        overlay.blend.hash(&mut h);
     }
     doc.luts.len().hash(&mut h);
     for (id, profile) in &doc.luts {
@@ -1592,6 +1593,7 @@ pub struct OxidePublisherApp {
     pub show_shape_overlay_dialog: bool,
     pub shape_overlay_color: [u8; 4],
     pub shape_overlay_opacity: f32,
+    pub shape_overlay_blend: OverlayBlendMode,
     pub show_curve_dialog: bool,
     pub curve_draft: [f32; 5],
     pub snippet_name_buffer: String,
@@ -2578,6 +2580,7 @@ impl OxidePublisherApp {
             show_shape_overlay_dialog: false,
             shape_overlay_color: [0, 0, 0, 255],
             shape_overlay_opacity: 0.0_f32,
+            shape_overlay_blend: OverlayBlendMode::Normal,
             show_curve_dialog: false,
             curve_draft: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
             snippet_name_buffer: String::new(),

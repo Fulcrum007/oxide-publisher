@@ -1089,6 +1089,7 @@ impl Default for StrokeStyle {
 pub struct ColorOverlay {
     pub color: [u8; 4],
     pub opacity: f32,
+    pub blend: OverlayBlendMode,
 }
 
 impl Default for ColorOverlay {
@@ -1096,6 +1097,7 @@ impl Default for ColorOverlay {
         Self {
             color: [0, 0, 0, 255],
             opacity: 0.0_f32,
+            blend: OverlayBlendMode::Normal,
         }
     }
 }
@@ -1109,6 +1111,7 @@ impl ColorOverlay {
             } else {
                 0.0
             },
+            blend: self.blend,
         }
     }
 
@@ -1118,12 +1121,26 @@ impl ColorOverlay {
         if amount <= 0.0_f32 {
             return base;
         }
-        [
-            (base[0] as f32 + (overlay.color[0] as f32 - base[0] as f32) * amount).round() as u8,
-            (base[1] as f32 + (overlay.color[1] as f32 - base[1] as f32) * amount).round() as u8,
-            (base[2] as f32 + (overlay.color[2] as f32 - base[2] as f32) * amount).round() as u8,
-            base[3],
-        ]
+        let mut out = base;
+        for channel in 0..3 {
+            let base_norm = base[channel] as f32 / 255.0_f32;
+            let top_norm = overlay.color[channel] as f32 / 255.0_f32;
+            let blended = match overlay.blend {
+                OverlayBlendMode::Normal => top_norm,
+                OverlayBlendMode::Multiply => base_norm * top_norm,
+                OverlayBlendMode::Screen => 1.0_f32 - (1.0_f32 - base_norm) * (1.0_f32 - top_norm),
+                OverlayBlendMode::Overlay => {
+                    if base_norm <= 0.5_f32 {
+                        2.0_f32 * base_norm * top_norm
+                    } else {
+                        1.0_f32 - 2.0_f32 * (1.0_f32 - base_norm) * (1.0_f32 - top_norm)
+                    }
+                }
+            };
+            let value = base_norm * (1.0_f32 - amount) + blended * amount;
+            out[channel] = (value.clamp(0.0_f32, 1.0_f32) * 255.0_f32).round() as u8;
+        }
+        out
     }
 
     pub fn apply_fill(&self, fill: FillStyle) -> FillStyle {
@@ -20154,6 +20171,7 @@ mod tests {
         let overlay = ColorOverlay {
             color: [0, 255, 0, 255],
             opacity: 0.5_f32,
+            blend: OverlayBlendMode::Normal,
         };
         assert_eq!(
             overlay.apply_fill(FillStyle::Solid([255, 0, 0, 255])),
@@ -20179,6 +20197,24 @@ mod tests {
                 end_color: [128, 255, 128, 255],
                 angle_deg: 45.0_f32,
             }
+        );
+        let screen = ColorOverlay {
+            color: [0, 255, 0, 255],
+            opacity: 1.0_f32,
+            blend: OverlayBlendMode::Screen,
+        };
+        assert_eq!(
+            screen.apply_fill(FillStyle::Solid([255, 0, 0, 255])),
+            FillStyle::Solid([255, 255, 0, 255])
+        );
+        let multiply = ColorOverlay {
+            color: [0, 255, 0, 255],
+            opacity: 1.0_f32,
+            blend: OverlayBlendMode::Multiply,
+        };
+        assert_eq!(
+            multiply.apply_fill(FillStyle::Solid([255, 0, 0, 255])),
+            FillStyle::Solid([0, 0, 0, 255])
         );
     }
 }

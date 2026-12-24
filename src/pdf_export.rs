@@ -12912,6 +12912,7 @@ mod tests {
             ColorOverlay {
                 color: [0, 255, 0, 255],
                 opacity: 1.0_f32,
+                blend: OverlayBlendMode::Normal,
             },
         );
         let pdf = build_vector_pdf(&doc);

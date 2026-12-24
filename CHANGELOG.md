@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.100.0] — Shape Color Overlay blend modes (2026-12-24)
+
+- Shape Color Overlay now supports **Normal, Multiply, Screen, and Overlay** blending in
+  addition to the color and opacity controls. Blending applies to the shape's fill and
+  stroke colors while preserving alpha and shadow geometry.
+- Extended the shape-overlay model test for Screen and Multiply. 820 tests pass;
+  fmt/clippy clean.
+- Still shape-only and color-based; not a general per-element compositing effects list.
+
 ## [1.99.0] — Table-cell external hyperlinks (2026-12-24)
 
 - Added **Insert → Table Cell Hyperlink...** for exactly one selected table cell. Cell URLs

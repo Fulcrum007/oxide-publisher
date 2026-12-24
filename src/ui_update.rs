@@ -2427,6 +2427,7 @@ impl OxidePublisherApp {
                         self.shape_overlay_color = overlay.color;
                         self.shape_overlay_color[3] = 255;
                         self.shape_overlay_opacity = overlay.opacity * 100.0_f32;
+                        self.shape_overlay_blend = overlay.blend;
                         self.show_shape_overlay_dialog = true;
                         ui.close_menu();
                     }
@@ -11412,7 +11413,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.99.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.100.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11738,7 +11739,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.99.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.100.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11882,7 +11883,7 @@ impl OxidePublisherApp {
                                         ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
                                         ui.label("• Image Color Overlay (v1.80.0): Image Adjustments adds a color swatch and 0..100% overlay opacity. RGB is blended toward the selected color while alpha is preserved; it is a picture-only overlay, not a general effects stack with blend modes, bevel, glow, or masks.");
                                         ui.label("• Color Overlay Blend Modes (v1.84.0): the picture Color Overlay effect now supports Normal, Multiply, Screen, and Overlay modes at the selected opacity. This is still picture-only; no general per-element effects stack, bevel, or masks.");
-                                        ui.label("• Shape Color Overlay (v1.90.0): Insert → Shape Color Overlay... applies a non-destructive fill/stroke color blend to the selected shape on canvas, raster/print, and vector PDF. Alpha and shadow stay intact. Shape-only; no general effects list, bevel, masks, or blend modes for shapes.");
+                                        ui.label("• Shape Color Overlay (v1.90.0, blend modes v1.100.0): Insert → Shape Color Overlay... applies a non-destructive fill/stroke color blend to the selected shape on canvas, raster/print, and vector PDF, with Normal, Multiply, Screen, or Overlay blending and an opacity slider. Alpha and shadow stay intact. Shape-only; no general effects list, vector bevel, masks, or layer compositing yet.");
                                         ui.label("• Image Levels and Gamma (v1.89.0): Image Adjustments adds black/white input Levels and midtone Gamma (0.1x–5.0x). These remap RGB channels in the shared pipeline; no tonal-curve editor or general element effects stack.");
                                         ui.label("• Image Hue and Lightness (v1.91.0): Image Adjustments adds Hue rotation (-180..180°) and Lightness (-100..100%) through a global HSL round-trip after saturation. No selective color ranges, curves, or masks.");
                                         ui.label("• 3D LUTs (v1.93.0): Insert → Load LUT for Selected Picture... imports a .cube 3D LUT, embeds the profile in the document, and applies it through the image pipeline with a LUT Amount slider and Clear LUT control. 1D LUTs, non-0..1 input ranges, and multiple LUTs per picture are not supported.");
