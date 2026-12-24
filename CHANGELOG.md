@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.98.0] — Image bevel/emboss (2026-12-24)
+
+- Image Adjustments now has a **Bevel** slider (0..100%) that adds a directional
+  luminance-gradient relief with top-left highlights and bottom-right shading. It is
+  picture-only, non-destructive, alpha-preserving, and runs after Sharpen and before Grain.
+- Added an image-level bevel edge test. 818 tests pass; fmt/clippy clean.
+- This is a picture filter, not a general vector bevel or effects-list layer style.
+
 ## [1.97.0] — Five-point image tone curves (2026-12-24)
 
 - Added **Insert → Image Curves...** for the selected picture. The dialog edits five evenly
