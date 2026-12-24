@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.106.0] — Per-run tracking overrides (2026-12-24)
+
+- Character styles can now override **Tracking** in the Character Style Manager. The
+  optional override resolves into run styles used by the rich text engine, so tracking
+  can vary by inline run; unset inherits the base paragraph/frame tracking.
+- Extended character-style resolution, summary, and sanitizer tests. 826 tests pass;
+  fmt/clippy clean.
+- DOCX import does not synthesize tracking overrides; tracking remains a user-applied
+  property. Tracked rich text still uses per-character spans and may not preserve
+  kerning/ligatures.
+
 ## [1.105.0] — Custom RGB ICC OutputIntent (2026-12-24)
 
 - Export Studio can now load a custom RGB `.icc`/`.icm` profile for the PDF

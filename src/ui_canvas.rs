@@ -15908,6 +15908,7 @@ mod tests {
             CharacterStyleOverrides {
                 font_family: Some("Georgia".to_string()),
                 font_size: Some(20.0),
+                tracking_pt: None,
                 color: Some([200, 40, 40, 255]),
                 bold: Some(true),
                 italic: Some(true),

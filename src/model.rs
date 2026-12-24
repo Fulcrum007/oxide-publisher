@@ -823,6 +823,7 @@ pub struct NextStyleParagraphInsertion {
 pub struct CharacterStyleOverrides {
     pub font_family: Option<String>,
     pub font_size: Option<f32>,
+    pub tracking_pt: Option<f32>,
     pub color: Option<[u8; 4]>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
@@ -6183,6 +6184,14 @@ fn validate_character_overrides(
             ));
         }
     }
+    if let Some(tracking) = overrides.tracking_pt {
+        if !tracking.is_finite() || !(-20.0_f32..=100.0_f32).contains(&tracking) {
+            return Err(format!(
+                "{}: tracking_pt override {} is outside -20..=100 pt.",
+                context, tracking
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -6786,9 +6795,17 @@ fn sanitize_character_overrides(overrides: &CharacterStyleOverrides) -> Characte
             None
         }
     });
+    let tracking_pt = overrides.tracking_pt.and_then(|tracking| {
+        if tracking.is_finite() {
+            Some(tracking.clamp(-20.0_f32, 100.0_f32))
+        } else {
+            None
+        }
+    });
     CharacterStyleOverrides {
         font_family,
         font_size,
+        tracking_pt,
         color: overrides.color,
         bold: overrides.bold,
         italic: overrides.italic,
@@ -6814,6 +6831,9 @@ pub fn resolve_character_style(base: &TextStyle, overrides: &CharacterStyleOverr
     }
     if let Some(size) = clean.font_size {
         resolved.font_size = size;
+    }
+    if let Some(tracking) = clean.tracking_pt {
+        resolved.tracking_pt = tracking;
     }
     if let Some(color) = clean.color {
         resolved.color = color;
@@ -16421,6 +16441,7 @@ mod tests {
             &CharacterStyleOverrides {
                 font_family: Some("Georgia".to_string()),
                 font_size: Some(14.0),
+                tracking_pt: None,
                 color: Some([10, 20, 30, 255]),
                 bold: Some(true),
                 italic: Some(true),
@@ -16516,6 +16537,7 @@ mod tests {
         let sanitized = CharacterStyleOverrides {
             font_family: Some("   ".to_string()),
             font_size: Some(f32::NAN),
+            tracking_pt: None,
             color: Some([1, 2, 3, 255]),
             bold: Some(true),
             italic: None,
@@ -17154,6 +17176,7 @@ mod tests {
         let overrides = CharacterStyleOverrides {
             font_family: Some("Georgia".to_string()),
             font_size: Some(20.0),
+            tracking_pt: Some(3.0),
             color: Some([200, 10, 10, 255]),
             bold: Some(true),
             italic: Some(true),
@@ -17163,6 +17186,7 @@ mod tests {
         let resolved = resolve_character_style(&base, &overrides);
         assert_eq!(resolved.font_family, "Georgia");
         assert_eq!(resolved.font_size, 20.0);
+        assert_eq!(resolved.tracking_pt, 3.0);
         assert_eq!(resolved.color, [200, 10, 10, 255]);
         assert!(resolved.bold && resolved.italic && resolved.underline && resolved.strikethrough);
         // Paragraph-level fields not present in CharacterStyleOverrides inherit the base style.

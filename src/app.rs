@@ -16712,6 +16712,8 @@ impl OxidePublisherApp {
             font_family: (effective.font_family != base.font_family)
                 .then(|| effective.font_family.clone()),
             font_size: (effective.font_size != base.font_size).then_some(effective.font_size),
+            tracking_pt: (effective.tracking_pt != base.tracking_pt)
+                .then_some(effective.tracking_pt),
             color: (effective.color != base.color).then_some(effective.color),
             bold: (effective.bold != base.bold).then_some(effective.bold),
             italic: (effective.italic != base.italic).then_some(effective.italic),
