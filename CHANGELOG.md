@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.117.0] — Refresh Endnotes/Page Footnotes frames (2026-12-24)
+
+- Added **Endnotes → Refresh Note Frames**, which rebuilds existing "Endnotes" and
+  per-page "Page Footnotes" text frames from the current endnote text and marker
+  references, without changing frame position/size. PDF export/print also refresh
+  them automatically alongside generated TOC/Index tables.
+- Page-footnote refresh scans that page's text frames and table cells (excluding the
+  note frames themselves) and rebuilds notes in stored-ID order.
+- Added an app-level Endnotes/Page Footnotes refresh test. 836 tests pass; fmt/clippy
+  clean.
+- Markers are still plain `[N]` text by stored ID, not superscripted or auto-renumbered;
+  no per-page footnote numbering/reflow, backlinks, or clickable note navigation.
+
 ## [1.116.0] — Picture mask rounded rectangle and invert (2026-12-24)
 
 - Picture Edge Masks now offer a **Rounded Rectangle** shape in addition to None,

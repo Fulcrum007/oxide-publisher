@@ -15278,11 +15278,107 @@ impl OxidePublisherApp {
     /// status message when there is nothing to update.
     fn refresh_generated_tables_for_export(&mut self) -> bool {
         let previous_notification = self.status_notification.clone();
-        let updated = self.refresh_generated_tables();
+        let tables_updated = self.refresh_generated_tables();
+        let notes_updated = self.refresh_note_frames();
+        let updated = tables_updated || notes_updated;
         if !updated {
             self.status_notification = previous_notification;
         }
         updated
+    }
+
+    /// Rebuild static "Endnotes" and per-page "Page Footnotes" text frames from the
+    /// current endnote text and marker references.
+    pub fn refresh_note_frames(&mut self) -> bool {
+        struct NoteFrameUpdate {
+            page_index: usize,
+            element_id: ElementId,
+            text: String,
+        }
+        let endnotes_body = {
+            let mut body = String::from("Endnotes\n");
+            for (id, text) in &self.doc.endnotes {
+                body.push_str(&format!("{}. {}\n", id, text.trim()));
+            }
+            body
+        };
+        let mut updates: Vec<NoteFrameUpdate> = Vec::new();
+        for (page_index, page) in self.doc.pages.iter().enumerate() {
+            let mut ids = std::collections::BTreeSet::new();
+            for elem in page.elements.values() {
+                if elem.name == "Page Footnotes" || elem.name == "Endnotes" {
+                    continue;
+                }
+                match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        for id in publication::endnote_ids_in_text(text) {
+                            ids.insert(id);
+                        }
+                    }
+                    ElementPayload::Table { cells, .. } => {
+                        for row in cells {
+                            for cell in row {
+                                for id in publication::endnote_ids_in_text(cell) {
+                                    ids.insert(id);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut footnotes_body = String::from("Footnotes\n");
+            for id in ids {
+                if let Some(text) = self.doc.endnotes.get(&id) {
+                    footnotes_body.push_str(&format!("{}. {}\n", id, text.trim()));
+                }
+            }
+            for (element_id, elem) in &page.elements {
+                let desired = if elem.name == "Endnotes" {
+                    &endnotes_body
+                } else if elem.name == "Page Footnotes" {
+                    &footnotes_body
+                } else {
+                    continue;
+                };
+                if let ElementPayload::TextFrame { text, .. } = &elem.payload {
+                    if text != desired {
+                        updates.push(NoteFrameUpdate {
+                            page_index,
+                            element_id: *element_id,
+                            text: desired.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        if updates.is_empty() {
+            self.notify("No Endnotes/Page Footnotes frames need updating");
+            return false;
+        }
+        self.snapshot_for_undo();
+        let mut count = 0usize;
+        for update in updates {
+            let Some(page) = self.doc.pages.get_mut(update.page_index) else {
+                continue;
+            };
+            let Some(elem) = page.elements.get_mut(&update.element_id) else {
+                continue;
+            };
+            if let ElementPayload::TextFrame { text, .. } = &mut elem.payload {
+                *text = update.text;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return false;
+        }
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!("Refreshed {} note frame(s)", count));
+        true
     }
 
     pub fn insert_table_of_contents(&mut self) -> bool {
@@ -21589,6 +21685,42 @@ mod app_tests {
                 .map(|(message, _)| message.as_str()),
             Some("keep me")
         );
+    }
+
+    #[test]
+    fn refresh_note_frames_updates_endnotes_and_page_footnotes() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.endnotes.insert(1, "First note".to_string());
+        doc.endnotes.insert(2, "Second note".to_string());
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "See{#endnote:2}"));
+        let mut page_notes = text_element_for_test(2, "Footnotes\n2. Old");
+        page_notes.name = "Page Footnotes".to_string();
+        doc.pages[0].elements.insert(2, page_notes);
+        let mut endnotes = text_element_for_test(3, "Endnotes\nOld");
+        endnotes.name = "Endnotes".to_string();
+        doc.pages[0].elements.insert(3, endnotes);
+        doc.next_element_id = 4;
+        app.doc = doc;
+
+        assert!(app.refresh_note_frames());
+        let page_text = match &app.doc.pages[0].elements[&2].payload {
+            ElementPayload::TextFrame { text, .. } => text,
+            _ => panic!("page footnote frame"),
+        };
+        assert!(page_text.contains("2. Second note"));
+        assert!(!page_text.contains("Old"));
+        let endnotes_text = match &app.doc.pages[0].elements[&3].payload {
+            ElementPayload::TextFrame { text, .. } => text,
+            _ => panic!("endnotes frame"),
+        };
+        assert!(endnotes_text.contains("1. First note"));
+        assert!(endnotes_text.contains("2. Second note"));
+        assert!(!app.refresh_note_frames());
     }
 
     #[test]
