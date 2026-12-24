@@ -184,6 +184,10 @@ pub fn apply_image_adjustments_to_pixels(
         }
     }
 
+    if adjustments.glow > 0.0_f32 && width > 2 && height > 2 {
+        apply_glow_rgba(rgba, width, height, adjustments.glow / 100.0_f32);
+    }
+
     if adjustments.blur > 0.0_f32 && width > 2 && height > 2 {
         let radius = ((adjustments.blur / 100.0_f32) * (width.min(height) as f32 * 0.02_f32))
             .round() as usize;
@@ -194,6 +198,41 @@ pub fn apply_image_adjustments_to_pixels(
     }
     if adjustments.grain > 0.0_f32 {
         apply_grain_rgba(rgba, width, height, adjustments.grain / 100.0_f32);
+    }
+}
+
+fn apply_glow_rgba(rgba: &mut [u8], width: usize, height: usize, strength: f32) {
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return;
+    };
+    if pixel_count == 0 || rgba.len() < pixel_count.saturating_mul(4) {
+        return;
+    }
+    let strength = strength.clamp(0.0_f32, 1.0_f32);
+    let mut glow = vec![0u8; pixel_count.saturating_mul(4)];
+    for index in 0..pixel_count {
+        let offset = index * 4;
+        let r = rgba[offset] as f32 / 255.0_f32;
+        let g = rgba[offset + 1] as f32 / 255.0_f32;
+        let b = rgba[offset + 2] as f32 / 255.0_f32;
+        let luma = 0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b;
+        let weight = ((luma - 0.62_f32) / 0.38_f32).clamp(0.0_f32, 1.0_f32);
+        glow[offset] = (rgba[offset] as f32 * weight).round() as u8;
+        glow[offset + 1] = (rgba[offset + 1] as f32 * weight).round() as u8;
+        glow[offset + 2] = (rgba[offset + 2] as f32 * weight).round() as u8;
+        glow[offset + 3] = 255;
+    }
+    let radius = ((strength * width.min(height) as f32 * 0.02_f32).round() as usize).clamp(1, 48);
+    box_blur_rgb(&mut glow, width, height, radius);
+    let gain = strength * 0.9_f32;
+    for index in 0..pixel_count {
+        let offset = index * 4;
+        for channel in 0..3 {
+            let base = rgba[offset + channel] as f32 / 255.0_f32;
+            let bloom = glow[offset + channel] as f32 / 255.0_f32 * gain;
+            let out = 1.0_f32 - (1.0_f32 - base) * (1.0_f32 - bloom);
+            rgba[offset + channel] = (out.clamp(0.0_f32, 1.0_f32) * 255.0_f32).round() as u8;
+        }
     }
 }
 
@@ -592,5 +631,23 @@ mod tests {
         assert_eq!(pixels[3], 255);
         assert_eq!(&pixels[4..7], &[128, 0, 0]);
         assert_eq!(pixels[7], 255);
+    }
+
+    #[test]
+    fn glow_blooms_highlights_into_neighbors() {
+        let mut pixels = vec![0u8; 5 * 5 * 4];
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        let center = (2 * 5 + 2) * 4;
+        pixels[center..center + 3].copy_from_slice(&[255, 255, 255]);
+        let adjustments = ImageAdjustments {
+            glow: 100.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 5, 5, &adjustments);
+        let neighbor = (2 * 5 + 1) * 4;
+        assert!(pixels[neighbor] > 0, "glow should spread into a neighbor");
+        assert_eq!(pixels[center + 3], 255, "alpha stays untouched");
     }
 }

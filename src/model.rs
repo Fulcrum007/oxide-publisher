@@ -1500,6 +1500,8 @@ pub struct ImageAdjustments {
     pub overlay_color: [u8; 4],
     /// 0..=100 color-overlay opacity.
     pub overlay_opacity: f32,
+    /// 0..=100 highlight bloom/glow strength.
+    pub glow: f32,
     /// 0..=100 vignette strength.
     pub vignette: f32,
 }
@@ -1520,6 +1522,7 @@ impl Default for ImageAdjustments {
             grain: 0.0_f32,
             overlay_color: [0, 0, 0, 255],
             overlay_opacity: 0.0_f32,
+            glow: 0.0_f32,
             vignette: 0.0_f32,
         }
     }
@@ -1543,6 +1546,7 @@ impl ImageAdjustments {
             && self.blur.is_finite()
             && self.grain.is_finite()
             && self.overlay_opacity.is_finite()
+            && self.glow.is_finite()
             && self.vignette.is_finite()
     }
 
@@ -1560,6 +1564,7 @@ impl ImageAdjustments {
             && (0.0..=100.0).contains(&self.blur)
             && (0.0..=100.0).contains(&self.grain)
             && (0.0..=100.0).contains(&self.overlay_opacity)
+            && (0.0..=100.0).contains(&self.glow)
             && (0.0..=100.0).contains(&self.vignette)
     }
 
@@ -1583,6 +1588,7 @@ impl ImageAdjustments {
         self.blur = clamp_or(self.blur, 0.0, 100.0, 0.0);
         self.grain = clamp_or(self.grain, 0.0, 100.0, 0.0);
         self.overlay_opacity = clamp_or(self.overlay_opacity, 0.0, 100.0, 0.0);
+        self.glow = clamp_or(self.glow, 0.0, 100.0, 0.0);
         self.vignette = clamp_or(self.vignette, 0.0, 100.0, 0.0);
     }
 
@@ -1602,6 +1608,7 @@ impl ImageAdjustments {
         self.grain.to_bits().hash(&mut hasher);
         self.overlay_color.hash(&mut hasher);
         self.overlay_opacity.to_bits().hash(&mut hasher);
+        self.glow.to_bits().hash(&mut hasher);
         self.vignette.to_bits().hash(&mut hasher);
         hasher.finish()
     }

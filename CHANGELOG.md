@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.82.0] — Image Glow (2026-12-24)
+
+- Image Adjustments now includes a non-destructive **Glow** slider (0..100%). Highlights are
+  extracted, box-blurred, and screen-blended back into the RGB image while preserving alpha.
+- Added a highlight-bloom test. 798 tests pass; fmt/clippy clean.
+- Glow is picture-only; vector elements and a general effects stack still do not have glow,
+  bevel, blend modes, or masks.
+
 ## [1.81.0] — Live Index page numbers (2026-12-24)
 
 - Generated Index entries now retain one target element per matched page and write
