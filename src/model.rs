@@ -1589,6 +1589,26 @@ impl OverlayBlendMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum PictureMaskShape {
+    #[default]
+    None,
+    Rectangle,
+    Ellipse,
+}
+
+impl PictureMaskShape {
+    pub const ALL: [Self; 3] = [Self::None, Self::Rectangle, Self::Ellipse];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Rectangle => "Rectangle",
+            Self::Ellipse => "Ellipse",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImageAdjustments {
@@ -1646,6 +1666,10 @@ pub struct ImageAdjustments {
     pub vignette: f32,
     /// Five RGB tone-curve control values at x = 0, 0.25, 0.5, 0.75, 1.
     pub curve: [f32; 5],
+    /// Picture-edge mask shape applied after color effects.
+    pub mask_shape: PictureMaskShape,
+    /// 0..=100 feather width for the picture mask.
+    pub mask_feather: f32,
 }
 
 impl Default for ImageAdjustments {
@@ -1678,6 +1702,8 @@ impl Default for ImageAdjustments {
             glow: 0.0_f32,
             vignette: 0.0_f32,
             curve: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
+            mask_shape: PictureMaskShape::None,
+            mask_feather: 0.0_f32,
         }
     }
 }
@@ -1712,6 +1738,7 @@ impl ImageAdjustments {
             && self.glow.is_finite()
             && self.vignette.is_finite()
             && self.curve.iter().all(|value| value.is_finite())
+            && self.mask_feather.is_finite()
     }
 
     pub fn is_in_range(&self) -> bool {
@@ -1741,6 +1768,7 @@ impl ImageAdjustments {
             && (0.0..=100.0).contains(&self.glow)
             && (0.0..=100.0).contains(&self.vignette)
             && self.curve.iter().all(|value| (0.0..=1.0).contains(value))
+            && (0.0..=100.0).contains(&self.mask_feather)
     }
 
     pub fn clamp(&mut self) {
@@ -1780,6 +1808,7 @@ impl ImageAdjustments {
         for value in &mut self.curve {
             *value = clamp_or(*value, 0.0, 1.0, 0.5);
         }
+        self.mask_feather = clamp_or(self.mask_feather, 0.0, 100.0, 0.0);
     }
 
     pub fn fingerprint(&self) -> u64 {
@@ -1814,6 +1843,8 @@ impl ImageAdjustments {
         for value in self.curve {
             value.to_bits().hash(&mut hasher);
         }
+        self.mask_shape.hash(&mut hasher);
+        self.mask_feather.to_bits().hash(&mut hasher);
         hasher.finish()
     }
 }

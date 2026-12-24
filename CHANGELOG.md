@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.107.0] — Picture edge masks (2026-12-24)
+
+- Image Adjustments now includes a **Picture Mask** shape (`None`, `Rectangle`, `Ellipse`)
+  and **Feather** (0–100%). The mask is applied at the end of the picture pipeline by
+  attenuating alpha; center content stays opaque while edges/corners fade. It is stored on
+  the frame, included in fingerprints, and applies on canvas, print, and PDFs.
+- Added ellipse-corner and rectangle-edge mask tests. 827 tests pass; fmt/clippy clean.
+- This is a picture-edge mask, not a general per-element mask layer, vector shape mask,
+  luminance mask, or effects-list mask.
+
 ## [1.106.0] — Per-run tracking overrides (2026-12-24)
 
 - Character styles can now override **Tracking** in the Character Style Manager. The

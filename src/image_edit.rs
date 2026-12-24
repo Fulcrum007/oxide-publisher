@@ -1,7 +1,7 @@
 //! Non-destructive basic image adjustments shared by the canvas, printing, PDF, and clipboard
 //! rendering paths.
 
-use crate::model::{ImageAdjustments, OverlayBlendMode};
+use crate::model::{ImageAdjustments, OverlayBlendMode, PictureMaskShape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImagePreset {
@@ -402,6 +402,15 @@ pub fn apply_image_adjustments_to_pixels(
     if adjustments.grain > 0.0_f32 {
         apply_grain_rgba(rgba, width, height, adjustments.grain / 100.0_f32);
     }
+    if adjustments.mask_shape != PictureMaskShape::None {
+        apply_picture_mask_rgba(
+            rgba,
+            width,
+            height,
+            adjustments.mask_shape,
+            adjustments.mask_feather / 100.0_f32,
+        );
+    }
 }
 
 fn apply_glow_rgba(rgba: &mut [u8], width: usize, height: usize, strength: f32) {
@@ -749,6 +758,65 @@ fn apply_bevel_rgba(rgba: &mut [u8], width: usize, height: usize, strength: f32)
     }
 }
 
+fn apply_picture_mask_rgba(
+    rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    shape: PictureMaskShape,
+    feather: f32,
+) {
+    if width == 0 || height == 0 || shape == PictureMaskShape::None {
+        return;
+    }
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return;
+    };
+    if rgba.len() < pixel_count.saturating_mul(4) {
+        return;
+    }
+    let feather = (if feather.is_finite() {
+        feather.clamp(0.0_f32, 1.0_f32)
+    } else {
+        0.0_f32
+    }) * 0.5_f32;
+    let smooth = |value: f32| {
+        let t = value.clamp(0.0_f32, 1.0_f32);
+        t * t * (3.0_f32 - 2.0_f32 * t)
+    };
+    for y in 0..height {
+        let ny = ((y as f32 + 0.5_f32) / height as f32) * 2.0_f32 - 1.0_f32;
+        for x in 0..width {
+            let nx = ((x as f32 + 0.5_f32) / width as f32) * 2.0_f32 - 1.0_f32;
+            let coverage = match shape {
+                PictureMaskShape::None => 1.0_f32,
+                PictureMaskShape::Rectangle => {
+                    if feather <= f32::EPSILON {
+                        1.0_f32
+                    } else {
+                        let edge = (1.0_f32 - nx.abs()).min(1.0_f32 - ny.abs());
+                        smooth(edge / feather)
+                    }
+                }
+                PictureMaskShape::Ellipse => {
+                    let radius = (nx * nx + ny * ny).sqrt();
+                    if feather <= f32::EPSILON {
+                        if radius <= 1.0_f32 {
+                            1.0_f32
+                        } else {
+                            0.0_f32
+                        }
+                    } else {
+                        smooth((1.0_f32 - radius) / feather)
+                    }
+                }
+            };
+            let offset = (y * width + x) * 4;
+            let alpha = rgba[offset + 3] as f32 * coverage;
+            rgba[offset + 3] = alpha.round().clamp(0.0_f32, 255.0_f32) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,5 +1145,36 @@ mod tests {
             "clarity should boost the local bright center"
         );
         assert_eq!(pixels[center + 3], 255);
+    }
+
+    #[test]
+    fn picture_mask_feathers_corners_for_ellipse_and_edges_for_rectangle() {
+        let mut ellipse = vec![255u8; 9 * 9 * 4];
+        for pixel in ellipse.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        let ellipse_adjustments = ImageAdjustments {
+            mask_shape: PictureMaskShape::Ellipse,
+            mask_feather: 50.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut ellipse, 9, 9, &ellipse_adjustments);
+        assert_eq!(ellipse[3], 0, "ellipse mask should hide corners");
+        let ellipse_center = (4 * 9 + 4) * 4;
+        assert_eq!(ellipse[ellipse_center + 3], 255);
+
+        let mut rectangle = vec![255u8; 5 * 5 * 4];
+        for pixel in rectangle.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        let rectangle_adjustments = ImageAdjustments {
+            mask_shape: PictureMaskShape::Rectangle,
+            mask_feather: 100.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut rectangle, 5, 5, &rectangle_adjustments);
+        assert!(rectangle[3] < 128, "rectangle mask should fade edges");
+        let rectangle_center = (2 * 5 + 2) * 4;
+        assert_eq!(rectangle[rectangle_center + 3], 255);
     }
 }
