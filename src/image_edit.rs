@@ -263,6 +263,18 @@ pub fn apply_image_adjustments_to_pixels(
         }
     }
 
+    if adjustments.lut_id != 0 && adjustments.lut_amount > 0.0_f32 {
+        if let Some(lut) = crate::lut::lookup_lut(adjustments.lut_id) {
+            crate::lut::apply_lut_to_rgba(
+                rgba,
+                width,
+                height,
+                &lut,
+                adjustments.lut_amount / 100.0_f32,
+            );
+        }
+    }
+
     if adjustments.overlay_opacity > 0.0_f32 {
         let amount = (adjustments.overlay_opacity / 100.0_f32).clamp(0.0_f32, 1.0_f32);
         let overlay = adjustments.overlay_color;
@@ -815,5 +827,23 @@ mod tests {
         let neighbor = (2 * 5 + 1) * 4;
         assert!(pixels[neighbor] > 0, "glow should spread into a neighbor");
         assert_eq!(pixels[center + 3], 255, "alpha stays untouched");
+    }
+
+    #[test]
+    fn registered_lut_applies_to_rgb_pixels() {
+        let text = "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n".to_string()
+            + "1 1 0\n0 1 0\n1 0 0\n0 0 0\n";
+        let lut = crate::lut::Lut3d::parse_cube(&text).expect("invert LUT");
+        let id = lut.content_id();
+        crate::lut::register_lut(id, &lut);
+        let mut pixels = vec![255u8, 0, 0, 255];
+        let adjustments = ImageAdjustments {
+            lut_id: id,
+            lut_amount: 100.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 1, 1, &adjustments);
+        assert_eq!(&pixels[0..3], &[0, 255, 255]);
+        assert_eq!(pixels[3], 255);
     }
 }

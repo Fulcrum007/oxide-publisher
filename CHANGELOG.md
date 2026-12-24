@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.93.0] — 3D LUT import (2026-12-24)
+
+- Added **Insert → Load LUT for Selected Picture...** for `.cube` 3D LUT files, plus **Clear LUT
+  from Selected Picture**. Profiles are content-addressed, embedded in the document, and applied
+  by the shared image pipeline at an adjustable amount.
+- Added a trilinear 3D LUT sampler and `.cube` parser with identity/invert and validation tests.
+  LUT profiles are registered from loaded documents and before PDF export. 814 tests pass;
+  fmt/clippy clean.
+- 1D LUTs are rejected; LUT_3D_SIZE is limited to 2..64; one LUT profile can be applied per picture.
+
 ## [1.92.0] — Text case conversion (2026-12-24)
 
 - Added **Insert → Change Case** with UPPERCASE, lowercase, and Title Case for the selected text

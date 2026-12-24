@@ -7557,6 +7557,7 @@ pub fn build_pdf_stream_with_options(
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<Vec<u8>, String> {
     validate_export_options(opts)?;
+    crate::lut::register_luts(&doc.luts);
     if doc.pages.is_empty() {
         return Err("No pages to export".to_string());
     }
@@ -7656,6 +7657,7 @@ pub fn build_nup_pdf_stream_with_options(
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<Vec<u8>, String> {
     validate_export_options(opts)?;
+    crate::lut::register_luts(&doc.luts);
     if opts.tagged {
         return Err(
             "Tagged PDF is only supported for single-page vector exports (layout: One page per sheet). Switch the print layout or turn off Tagged PDF."

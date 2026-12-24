@@ -2418,6 +2418,19 @@ impl OxidePublisherApp {
                         self.show_shape_overlay_dialog = true;
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(ui, icons::IMAGE, "Load LUT for Selected Picture...", None)
+                        .on_hover_text("Import a .cube 3D LUT and apply it to the selected picture")
+                        .clicked()
+                    {
+                        self.import_lut_for_selected_picture();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::FADERS, "Clear LUT from Selected Picture", None)
+                        .clicked()
+                    {
+                        self.clear_lut_from_selected_picture();
+                        ui.close_menu();
+                    }
                     if ui_kit::menu_item(ui, icons::PLUS, "Heading (32 pt)", None).clicked() {
                         self.insert_heading();
                         ui.close_menu();
@@ -5609,6 +5622,26 @@ impl OxidePublisherApp {
                                                             }
                                                         });
                                                     });
+                                                    if adjustments.lut_id != 0 {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.label("LUT");
+                                                            ui.add(
+                                                                egui::Slider::new(
+                                                                    &mut adjustments.lut_amount,
+                                                                    0.0_f32..=100.0_f32,
+                                                                )
+                                                                .text("Amount")
+                                                                .suffix("%"),
+                                                            );
+                                                            if ui
+                                                                .button("Clear LUT")
+                                                                .clicked()
+                                                            {
+                                                                adjustments.lut_id = 0;
+                                                                adjustments.lut_amount = 100.0_f32;
+                                                            }
+                                                        });
+                                                    }
                                                     ui.label(ui_kit::text_caption("Non-destructive. Applied live on the canvas and in print, PDF, and copied images."));
                                                 });
 
@@ -11330,7 +11363,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.92.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.93.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11656,7 +11689,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.92.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.93.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11802,6 +11835,7 @@ impl OxidePublisherApp {
                                         ui.label("• Shape Color Overlay (v1.90.0): Insert → Shape Color Overlay... applies a non-destructive fill/stroke color blend to the selected shape on canvas, raster/print, and vector PDF. Alpha and shadow stay intact. Shape-only; no general effects list, bevel, masks, or blend modes for shapes.");
                                         ui.label("• Image Levels and Gamma (v1.89.0): Image Adjustments adds black/white input Levels and midtone Gamma (0.1x–5.0x). These remap RGB channels in the shared pipeline; no tonal-curve editor or general element effects stack.");
                                         ui.label("• Image Hue and Lightness (v1.91.0): Image Adjustments adds Hue rotation (-180..180°) and Lightness (-100..100%) through a global HSL round-trip after saturation. No selective color ranges, curves, or masks.");
+                                        ui.label("• 3D LUTs (v1.93.0): Insert → Load LUT for Selected Picture... imports a .cube 3D LUT, embeds the profile in the document, and applies it through the image pipeline with a LUT Amount slider and Clear LUT control. 1D LUTs, non-0..1 input ranges, and multiple LUTs per picture are not supported.");
                                         ui.label("• Image Glow (v1.82.0): Image Adjustments adds a 0..100% highlight-bloom Glow slider. Highlights are extracted, box-blurred, and screen-blended into RGB while alpha stays intact. It is picture-only; vector elements still have no general glow/bevel/blend/mask effects stack.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
                                         ui.label("• Linked Symbols (v1.71.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, or detach. Symbols are templates rendered as ordinary native elements; copy/paste of an instance does not carry its symbol association, and chart/connector semantics inside templates are not preserved.");

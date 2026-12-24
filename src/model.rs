@@ -1572,6 +1572,10 @@ pub struct ImageAdjustments {
     pub hue_shift: f32,
     /// -100..=100 HSL lightness shift.
     pub lightness: f32,
+    /// Content-addressed 3D LUT profile ID; 0 means no LUT.
+    pub lut_id: u64,
+    /// 0..=100 LUT blend amount.
+    pub lut_amount: f32,
     /// -3..=3 EV.
     pub exposure: f32,
     /// 0..=100 input black point, as a percentage.
@@ -1614,6 +1618,8 @@ impl Default for ImageAdjustments {
             saturation: 100.0_f32,
             hue_shift: 0.0_f32,
             lightness: 0.0_f32,
+            lut_id: 0,
+            lut_amount: 100.0_f32,
             exposure: 0.0_f32,
             levels_black: 0.0_f32,
             levels_white: 100.0_f32,
@@ -1645,6 +1651,7 @@ impl ImageAdjustments {
             && self.saturation.is_finite()
             && self.hue_shift.is_finite()
             && self.lightness.is_finite()
+            && self.lut_amount.is_finite()
             && self.exposure.is_finite()
             && self.levels_black.is_finite()
             && self.levels_white.is_finite()
@@ -1668,6 +1675,7 @@ impl ImageAdjustments {
             && (0.0..=200.0).contains(&self.saturation)
             && (-180.0..=180.0).contains(&self.hue_shift)
             && (-100.0..=100.0).contains(&self.lightness)
+            && (0.0..=100.0).contains(&self.lut_amount)
             && (-3.0..=3.0).contains(&self.exposure)
             && (0.0..=100.0).contains(&self.levels_black)
             && (0.0..=100.0).contains(&self.levels_white)
@@ -1698,6 +1706,7 @@ impl ImageAdjustments {
         self.saturation = clamp_or(self.saturation, 0.0, 200.0, 100.0);
         self.hue_shift = clamp_or(self.hue_shift, -180.0, 180.0, 0.0);
         self.lightness = clamp_or(self.lightness, -100.0, 100.0, 0.0);
+        self.lut_amount = clamp_or(self.lut_amount, 0.0, 100.0, 100.0);
         self.exposure = clamp_or(self.exposure, -3.0, 3.0, 0.0);
         self.levels_black = clamp_or(self.levels_black, 0.0, 100.0, 0.0);
         self.levels_white = clamp_or(self.levels_white, 0.0, 100.0, 100.0);
@@ -1725,6 +1734,8 @@ impl ImageAdjustments {
         self.saturation.to_bits().hash(&mut hasher);
         self.hue_shift.to_bits().hash(&mut hasher);
         self.lightness.to_bits().hash(&mut hasher);
+        self.lut_id.hash(&mut hasher);
+        self.lut_amount.to_bits().hash(&mut hasher);
         self.exposure.to_bits().hash(&mut hasher);
         self.levels_black.to_bits().hash(&mut hasher);
         self.levels_white.to_bits().hash(&mut hasher);
@@ -3555,6 +3566,9 @@ pub struct PublisherDocument {
     /// Non-destructive color overlays for shape elements.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shape_overlays: BTreeMap<ElementId, ColorOverlay>,
+    /// Embedded 3D LUT profiles keyed by content address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub luts: BTreeMap<u64, crate::lut::LutProfile>,
 }
 
 impl Default for PublisherDocument {
@@ -3633,6 +3647,7 @@ impl PublisherDocument {
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
+            luts: BTreeMap::new(),
         }
     }
 }
@@ -5685,6 +5700,7 @@ impl PublisherDocument {
             setup.page_range_text = sanitize_page_range_text(&setup.page_range_text);
         }
 
+        crate::lut::register_luts(&self.luts);
         Ok(())
     }
 
@@ -8613,6 +8629,7 @@ impl PublisherDocument {
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
+            luts: BTreeMap::new(),
         }
     }
 
@@ -8909,6 +8926,7 @@ impl PublisherDocument {
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
+            luts: BTreeMap::new(),
         }
     }
 
@@ -9096,6 +9114,7 @@ impl PublisherDocument {
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
+            luts: BTreeMap::new(),
         }
     }
 
@@ -9578,6 +9597,7 @@ impl PublisherDocument {
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
+            luts: BTreeMap::new(),
         }
     }
 }

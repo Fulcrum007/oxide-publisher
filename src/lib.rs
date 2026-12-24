@@ -17,6 +17,7 @@ pub mod import_formats;
 pub mod imposition;
 pub mod jobs;
 pub mod library;
+pub mod lut;
 pub mod model;
 pub mod multi_edit;
 pub mod pdf_export;

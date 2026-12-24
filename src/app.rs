@@ -545,6 +545,12 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
         overlay.color.hash(&mut h);
         overlay.opacity.to_bits().hash(&mut h);
     }
+    doc.luts.len().hash(&mut h);
+    for (id, profile) in &doc.luts {
+        id.hash(&mut h);
+        profile.name.hash(&mut h);
+        profile.lut.content_id().hash(&mut h);
+    }
     let ps_json = serde_json::to_string(print_setup).unwrap_or_default();
     ps_json.hash(&mut h);
     h.finish()
@@ -11392,6 +11398,101 @@ impl OxidePublisherApp {
             ImageImportTarget::Replace(_) => format!("Replaced Image: {}", fname),
             ImageImportTarget::New => format!("Inserted Image: {}", fname),
         });
+        true
+    }
+
+    /// Import a `.cube` 3D LUT and apply it to the selected filled picture frame.
+    pub fn import_lut_for_selected_picture(&mut self) -> bool {
+        let Some(id) = self.selected_id else {
+            self.notify("Select a picture frame to load a LUT");
+            return false;
+        };
+        let is_picture = self
+            .current_page_map()
+            .and_then(|page| page.get(&id))
+            .map(|elem| {
+                matches!(
+                    &elem.payload,
+                    ElementPayload::PictureFrame {
+                        image_path: Some(_),
+                        ..
+                    }
+                )
+            })
+            .unwrap_or(false);
+        if !is_picture {
+            self.notify("Select a filled picture frame to load a LUT");
+            return false;
+        }
+        let Some(path) = crate::win32_media::open_lut_file_dialog() else {
+            return false;
+        };
+        let profile = match crate::lut::parse_cube_file(&path) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.notify(format!("LUT import failed: {}", error));
+                return false;
+            }
+        };
+        let lut_id = profile.id;
+        let lut_name = profile.name.clone();
+        crate::lut::register_lut(lut_id, &profile.lut);
+        self.snapshot_for_undo();
+        self.doc.luts.insert(lut_id, profile);
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&id) else {
+            return false;
+        };
+        let ElementPayload::PictureFrame { adjustments, .. } = &mut elem.payload else {
+            return false;
+        };
+        adjustments.lut_id = lut_id;
+        adjustments.lut_amount = 100.0_f32;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!("Loaded LUT: {}", lut_name));
+        true
+    }
+
+    /// Clear the LUT from the selected picture frame (the profile remains in the document).
+    pub fn clear_lut_from_selected_picture(&mut self) -> bool {
+        let Some(id) = self.selected_id else {
+            return false;
+        };
+        let has_lut = self
+            .current_page_map()
+            .and_then(|page| page.get(&id))
+            .map(|elem| match &elem.payload {
+                ElementPayload::PictureFrame { adjustments, .. } => adjustments.lut_id != 0,
+                _ => false,
+            })
+            .unwrap_or(false);
+        if !has_lut {
+            return false;
+        }
+        self.snapshot_for_undo();
+        let page = if self.doc.editing_master_page {
+            &mut self.doc.master_page
+        } else {
+            &mut self.doc.pages[self.doc.active_page_idx]
+        };
+        let Some(elem) = page.elements.get_mut(&id) else {
+            return false;
+        };
+        let ElementPayload::PictureFrame { adjustments, .. } = &mut elem.payload else {
+            return false;
+        };
+        adjustments.lut_id = 0;
+        adjustments.lut_amount = 100.0_f32;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Cleared picture LUT");
         true
     }
 
