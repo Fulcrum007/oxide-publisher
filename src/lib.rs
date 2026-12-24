@@ -31,6 +31,7 @@ pub mod style_gallery;
 pub mod symbols;
 pub mod table_csv;
 pub mod table_ops;
+pub mod text_case;
 pub mod text_layout;
 pub mod text_story;
 pub mod theme;

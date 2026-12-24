@@ -5994,6 +5994,64 @@ impl OxidePublisherApp {
         self.notify("Added Body Text");
     }
 
+    /// Change the selected text frame to UPPERCASE, lowercase, or Title Case.
+    pub fn change_selected_text_case(&mut self, mode: crate::text_case::TextCaseMode) -> bool {
+        let Some(id) = self.selected_id else {
+            self.notify("Select a text frame first");
+            return false;
+        };
+        let Some(page) = self.current_page_map() else {
+            return false;
+        };
+        let Some(elem) = page.get(&id) else {
+            return false;
+        };
+        if elem.locked {
+            self.notify("Unlock the text frame before changing case");
+            return false;
+        }
+        let ElementPayload::TextFrame {
+            text, flow_prev, ..
+        } = &elem.payload
+        else {
+            self.notify("Select a text frame to change case");
+            return false;
+        };
+        if flow_prev.is_some() {
+            self.notify("Select the first frame of a threaded story to change case");
+            return false;
+        }
+        if text.is_empty() {
+            self.notify("The text frame is empty");
+            return false;
+        }
+        if text.contains("{#") {
+            self.notify("Text case conversion is not available for token-containing text");
+            return false;
+        }
+        let old_text = text.clone();
+        let new_text = crate::text_case::convert(&old_text, mode);
+        if new_text == old_text {
+            self.notify("Text is already in the requested case");
+            return false;
+        }
+        self.snapshot_for_undo();
+        let page = &mut self.doc.pages[self.doc.active_page_idx];
+        let Some(body) = page.elements.get_mut(&id) else {
+            return false;
+        };
+        let ElementPayload::TextFrame { text, runs, .. } = &mut body.payload else {
+            return false;
+        };
+        adjust_text_runs_for_edit(runs, &old_text, &new_text);
+        *text = new_text;
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Changed text case");
+        true
+    }
+
     /// Convert the first character of a standalone text frame into a drop-cap frame
     /// with a square wrap obstacle, removing it from the body text.
     pub fn apply_drop_cap_to_selection(&mut self) -> bool {
@@ -20780,6 +20838,24 @@ mod app_tests {
         assert_eq!(text, "H");
         assert!(style.bold);
         assert!(style.font_size > TextStyle::default().font_size);
+    }
+
+    #[test]
+    fn text_case_changes_the_selected_frame() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "Welcome to OLD case"));
+        app.doc = doc;
+        app.selected_id = Some(1);
+        assert!(app.change_selected_text_case(crate::text_case::TextCaseMode::Title));
+        let ElementPayload::TextFrame { text, .. } = &app.doc.pages[0].elements[&1].payload else {
+            panic!("text frame");
+        };
+        assert_eq!(text, "Welcome To Old Case");
     }
 }
 

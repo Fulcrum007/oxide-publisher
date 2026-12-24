@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.92.0] — Text case conversion (2026-12-24)
+
+- Added **Insert → Change Case** with UPPERCASE, lowercase, and Title Case for the selected text
+  frame. Character runs are shifted through the existing run adjuster.
+- Added case-conversion and app-level tests. 811 tests pass; fmt/clippy clean.
+- Text case is destructive and unavailable for token-containing text, continuations, locked
+  frames, or multi-frame selections.
+
 ## [1.91.0] — Image Hue and Lightness (2026-12-24)
 
 - Image Adjustments now includes **Hue** (-180..180°) and **Lightness** (-100..100%) sliders,

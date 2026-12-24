@@ -2390,6 +2390,21 @@ impl OxidePublisherApp {
                         self.apply_drop_cap_to_selection();
                         ui.close_menu();
                     }
+                    ui.menu_button(
+                        format!("{}  Change Case", icons::TEXT),
+                        |ui| {
+                            for (label, mode) in [
+                                ("UPPERCASE", crate::text_case::TextCaseMode::Upper),
+                                ("lowercase", crate::text_case::TextCaseMode::Lower),
+                                ("Title Case", crate::text_case::TextCaseMode::Title),
+                            ] {
+                                if ui_kit::menu_item(ui, icons::TEXT, label, None).clicked() {
+                                    self.change_selected_text_case(mode);
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
                     if ui_kit::menu_item(ui, icons::FILL, "Shape Color Overlay...", None)
                         .on_hover_text(
                             "Apply a non-destructive color overlay to the selected shape's fill and stroke",
@@ -11315,7 +11330,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.91.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.92.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11641,7 +11656,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.91.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.92.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11773,6 +11788,7 @@ impl OxidePublisherApp {
                                         ui.label("• Charts (v1.62.0): use Insert → Chart... for Bar, Stacked Bar, or Line charts. Enter a title and edit categories, series names, and numeric values in the data grid. Charts are grouped native shapes/text and therefore print and export as vectors. Select a chart and use Edit Chart... to rebuild it at its current group bounds. Pie charts are not included; chart definitions are not copied with duplicated chart groups.");
                                         ui.label("• Text Effects (v1.63.0): the text inspector includes Ink, Display, Editorial Blue, Gold Leaf, Neon, Chalk, and Soft Shadow presets. They set color, bold, outline, and shadow; Text Outline and Text Drop Shadow remain editable for fine tuning. Curved text uses the same style fields.");
                                         ui.label("• Drop Caps (v1.88.0): select a standalone non-artistic text frame and choose Insert → Drop Cap (selected frame). The first character moves to a larger bold drop-cap frame with a square wrap obstacle and the body text flows around it. The first character is removed from the body; this is not a live drop-cap style property.");
+                                        ui.label("• Change Case (v1.92.0): Insert → Change Case offers UPPERCASE, lowercase, and Title Case for the selected unlocked text frame. Text is rewritten and character runs are shifted. Token-containing text, continuations, and multi-frame selections are refused; Title Case uses simple whitespace word starts.");
                                         ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Warp Path... subdivides edges and bends a path/shape with Wave or Arc mode (amplitude, frequency, subdivisions). Select two closed shapes/paths for Shape Operations → Unite, Intersect, or Subtract. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
                                         ui.label("• Vector Warp (v1.83.0): right-click a vector path or supported shape and choose Warp Path.... Wave/Arc modes subdivide straight edges and bend normalized nodes with amplitude/frequency controls. The operation is destructive (Undo reverts) and clamps nodes to element bounds; no live warp envelope, mesh grid, or Bezier warp yet.");
                                         ui.label("• Export Studio (v1.65.0): File → Export Studio... offers Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles. Cards set DPI, vector/raster mode, JPEG quality, crop marks, grayscale, and tagging. Grayscale exports flatten to raster and equalize RGB channels. True CMYK, ICC embedding/selection, PDF/X, and certified PDF/A are not included; the dialog says so.");
