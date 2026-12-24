@@ -1497,6 +1497,7 @@ pub struct OxidePublisherApp {
     pub(crate) clipboard: Option<LayoutElement>,
     pub(crate) clipboard_multi: Vec<LayoutElement>,
     pub(crate) clipboard_multi_grouped: bool,
+    pub(crate) clipboard_symbol_id: Option<u64>,
     pub(crate) last_copied_clipboard_seq: Option<u32>,
     pub(crate) was_ctrl_v_down: bool,
     pub(crate) viewport: CanvasViewport,
@@ -2491,6 +2492,7 @@ impl OxidePublisherApp {
             clipboard: None,
             clipboard_multi: Vec::new(),
             clipboard_multi_grouped: false,
+            clipboard_symbol_id: None,
             last_copied_clipboard_seq: None,
             was_ctrl_v_down: false,
             viewport: CanvasViewport {
@@ -4857,6 +4859,7 @@ impl OxidePublisherApp {
 
     pub fn copy_selected(&mut self, ctx: Option<&egui::Context>) {
         self.last_copied_clipboard_seq = None;
+        self.clipboard_symbol_id = None;
         let mut src_ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
         if let Some(id) = self.selected_id {
             if !src_ids.contains(&id) {
@@ -4881,9 +4884,26 @@ impl OxidePublisherApp {
             if copied.is_empty() {
                 return;
             }
+            let mut clipboard_symbol_id = None;
+            if was_grouped {
+                if let Some(gid) = src_ids
+                    .first()
+                    .and_then(|id| self.doc.element_groups.get(id).copied())
+                {
+                    let member_count = page
+                        .elements
+                        .keys()
+                        .filter(|id| self.doc.element_groups.get(*id) == Some(&gid))
+                        .count();
+                    if member_count == src_ids.len() {
+                        clipboard_symbol_id = self.doc.symbol_groups.get(&gid).copied();
+                    }
+                }
+            }
             self.clipboard = copied.last().cloned();
             self.clipboard_multi = copied.clone();
             self.clipboard_multi_grouped = was_grouped;
+            self.clipboard_symbol_id = clipboard_symbol_id;
             if let Some(c) = ctx {
                 if let Ok(json_str) = serde_json::to_string(&copied) {
                     c.output_mut(|o| o.copied_text = json_str);
@@ -5187,6 +5207,11 @@ impl OxidePublisherApp {
                         for &nid in &new_ids {
                             self.doc.element_groups.insert(nid, gid);
                         }
+                        if let Some(symbol_id) = self.clipboard_symbol_id {
+                            if self.doc.symbols.contains_key(&symbol_id) {
+                                self.doc.symbol_groups.insert(gid, symbol_id);
+                            }
+                        }
                     }
                     if new_ids.len() == 1 {
                         self.select_single(Some(new_id));
@@ -5370,6 +5395,11 @@ impl OxidePublisherApp {
             if let Some(gid) = new_gid {
                 for &nid in &new_ids {
                     self.doc.element_groups.insert(nid, gid);
+                }
+                if let Some(symbol_id) = self.clipboard_symbol_id {
+                    if self.doc.symbols.contains_key(&symbol_id) {
+                        self.doc.symbol_groups.insert(gid, symbol_id);
+                    }
                 }
             }
             self.selected_id = new_ids.last().copied();
@@ -21522,6 +21552,31 @@ mod app_tests {
             .elements
             .values()
             .all(|elem| elem.vector_path.is_some()));
+    }
+
+    #[test]
+    fn copying_and_pasting_symbol_instance_preserves_symbol_association() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        app.insert_shape_direct(ShapeKind::Ellipse, "Ellipse");
+        let ids: Vec<ElementId> = app.doc.pages[0].elements.keys().copied().collect();
+        app.selected_ids = ids.iter().copied().collect();
+        app.selected_id = Some(ids[0]);
+        assert!(app.create_symbol_from_selection());
+        app.copy_selected(None);
+        assert!(app.clipboard_symbol_id.is_some());
+        let json = serde_json::to_string(&app.clipboard_multi).expect("clipboard JSON");
+        app.paste_clipboard_content(Some(json));
+        let symbol_id = *app.doc.symbols.keys().next().expect("symbol");
+        assert_eq!(app.doc.symbol_groups.len(), 2);
+        assert!(app
+            .doc
+            .symbol_groups
+            .values()
+            .all(|value| *value == symbol_id));
     }
 }
 

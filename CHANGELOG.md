@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.111.0] — Preserve symbol association on copy/paste (2026-12-24)
+
+- Copying a complete symbol instance and pasting it (including the internal JSON/OS
+  clipboard path) now preserves its `symbol_groups` association, so the pasted copy
+  remains linked for Update Symbol and Detach. Single-element or partial-group copies
+  do not claim a symbol association.
+- Added an app-level copy/paste symbol-association test. 830 tests pass; fmt/clippy clean.
+- Still no symbol template editor or cross-document symbol-definition merge; pasting into
+  a document without the referenced symbol does not create an association.
+
 ## [1.110.0] — Image bevel light angle and width (2026-12-24)
 
 - Image Bevel now has **Bevel Light Angle** (0–360°) and **Bevel Width** (0–100%).
