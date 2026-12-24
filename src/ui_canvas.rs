@@ -3463,7 +3463,10 @@ impl OxidePublisherApp {
                         if is_editing_this_cell {
                             continue;
                         }
-                        if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
+                        if let Some(raw_txt) = cells.get(r).and_then(|row| row.get(c)) {
+                            let txt = self
+                                .doc
+                                .format_text_for_page(raw_txt, self.doc.active_page_idx);
                             if !txt.is_empty() {
                                 let tc = apply_op(cell_format.color.unwrap_or([30, 35, 45, 255]));
                                 let fam = resolve_safe_font_family(
@@ -3478,7 +3481,7 @@ impl OxidePublisherApp {
                                     (cell_rect.width() - 2.0_f32 * cell_pad).max(1.0_f32);
                                 job.wrap.break_anywhere = false;
                                 job.append(
-                                    txt,
+                                    &txt,
                                     0.0,
                                     egui::TextFormat {
                                         font_id,

@@ -3293,7 +3293,8 @@ impl NativePageRasterizer {
                             if let Some(pen) = pen {
                                 GdipDrawRectangle(g, pen, cx, cy, cw, rh);
                             }
-                            if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
+                            if let Some(raw_txt) = cells.get(r).and_then(|row| row.get(c)) {
+                                let txt = doc.format_text_for_page(raw_txt, item_idx);
                                 if !txt.trim().is_empty() {
                                     if let (Some(family), Some(fmt)) = (family, fmt) {
                                         let pad = cell_padding_pt * scale;
@@ -6616,7 +6617,8 @@ impl NativePdfExport {
                             ));
                         }
 
-                        if let Some(txt) = cells.get(r).and_then(|row| row.get(c)) {
+                        if let Some(raw_txt) = cells.get(r).and_then(|row| row.get(c)) {
+                            let txt = doc.format_text_for_page(raw_txt, idx);
                             if !txt.trim().is_empty() {
                                 // Defensive padding: non-finite values would put
                                 // the text anchor at infinity and corrupt the
@@ -6692,7 +6694,7 @@ impl NativePdfExport {
                                 // inner width is handled by the helper as safe
                                 // overflow (no character-by-character flood).
                                 let wrapped = wrap_pdf_table_cell_text(
-                                    txt,
+                                    &txt,
                                     cur_w - pad * 2.0_f32,
                                     font_size,
                                     bold,
@@ -6701,10 +6703,10 @@ impl NativePdfExport {
                                     // Preserve the legacy single-line output
                                     // byte for byte: original text, original
                                     // width estimate, original baseline.
-                                    let text_w = estimate_pdf_text_width(txt, font_size, bold);
+                                    let text_w = estimate_pdf_text_width(&txt, font_size, bold);
                                     let baseline_y = cur_y
                                         + (cur_h * 0.5_f32 - font_size * 0.35_f32).max(2.0_f32);
-                                    emit_line(txt, text_w, baseline_y);
+                                    emit_line(&txt, text_w, baseline_y);
                                 } else {
                                     // Multi-line policy: 1.2x font-size leading,
                                     // the whole line block centred vertically on
@@ -7960,6 +7962,29 @@ mod tests {
         assert!(
             text.contains("re W n"),
             "wrapped table text must stay clipped to the cell"
+        );
+    }
+
+    #[test]
+    fn table_cells_resolve_live_page_tokens() {
+        let doc = table_element_doc(
+            vec![vec!["Page {#refpage:1}".to_string()]],
+            vec![180.0],
+            vec![28.0],
+            5.0,
+            Vec::new(),
+            Vec::new(),
+        );
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(
+            text.contains("Page 00001"),
+            "resolved table token missing:\n{text}"
+        );
+        assert!(
+            !text.contains("{#refpage:1}"),
+            "raw table token leaked into PDF"
         );
     }
 

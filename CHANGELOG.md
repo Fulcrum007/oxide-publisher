@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.78.0] — Live TOC page numbers (2026-12-24)
+
+- Generated Table of Contents page cells now store `{#refpage:<heading-id>}` tokens instead of
+  static labels. Table-cell rendering expands live tokens on the canvas, raster/print path, and
+  vector PDF, so TOC page numbers update when headings move.
+- Table cells generally gain token expansion in all renderers, while cell editing still shows the
+  raw cell text/token. TOC entries themselves remain a static editable table.
+- Added a vector-PDF table-token test. 794 tests pass; fmt/clippy clean.
+
 ## [1.77.0] — Endnotes (2026-12-24)
 
 - Added **Insert → Endnotes...** with in-document endnote text storage, editable endnote list,

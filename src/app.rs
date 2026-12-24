@@ -14162,7 +14162,7 @@ impl OxidePublisherApp {
             let indent = "  ".repeat(entry.level.saturating_sub(1));
             cells.push(vec![
                 format!("{}{}", indent, entry.title),
-                entry.page_label.clone(),
+                format!("{{#refpage:{}}}", entry.element_id),
             ]);
         }
         self.snapshot_for_undo();
