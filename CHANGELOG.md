@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.112.0] — Rename symbols (2026-12-24)
+
+- Added **Insert → Symbols → Rename Selected Symbol...** and a rename dialog. Renaming
+  updates the symbol definition name while keeping its ID and all linked instances.
+  Names are trimmed, non-empty, and capped at 120 characters.
+- Added an app-level symbol rename test. 831 tests pass; fmt/clippy clean.
+- Still no dedicated symbol template editor; page duplication and partial symbol-group
+  copies remain unlinked.
+
 ## [1.111.0] — Preserve symbol association on copy/paste (2026-12-24)
 
 - Copying a complete symbol instance and pasting it (including the internal JSON/OS

@@ -1600,6 +1600,9 @@ pub struct OxidePublisherApp {
     pub show_curve_dialog: bool,
     pub curve_drafts: [[f32; 5]; 4],
     pub curve_channel: usize,
+    pub show_symbol_rename_dialog: bool,
+    pub symbol_rename_id: Option<u64>,
+    pub symbol_rename_buffer: String,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2597,6 +2600,9 @@ impl OxidePublisherApp {
                 [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
             ],
             curve_channel: 0,
+            show_symbol_rename_dialog: false,
+            symbol_rename_id: None,
+            symbol_rename_buffer: String::new(),
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -14254,6 +14260,44 @@ impl OxidePublisherApp {
         None
     }
 
+    /// Open the rename dialog for a symbol definition.
+    pub fn open_symbol_rename_dialog(&mut self, symbol_id: u64) -> bool {
+        let Some(symbol) = self.doc.symbols.get(&symbol_id) else {
+            return false;
+        };
+        self.symbol_rename_id = Some(symbol_id);
+        self.symbol_rename_buffer = symbol.name.clone();
+        self.show_symbol_rename_dialog = true;
+        true
+    }
+
+    /// Rename a symbol definition while preserving its ID and all instance associations.
+    pub fn rename_symbol(&mut self, symbol_id: u64, raw_name: &str) -> bool {
+        let trimmed = raw_name.trim();
+        let name: String = trimmed.chars().take(120).collect();
+        if name.is_empty() {
+            self.notify("Symbol name cannot be empty");
+            return false;
+        }
+        let Some(current) = self.doc.symbols.get(&symbol_id).map(|s| s.name.clone()) else {
+            self.notify("Symbol not found");
+            return false;
+        };
+        if current == name {
+            self.notify("Symbol name is unchanged");
+            return false;
+        }
+        self.snapshot_for_undo();
+        if let Some(symbol) = self.doc.symbols.get_mut(&symbol_id) {
+            symbol.name = name.clone();
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!("Renamed Symbol to {}", name));
+        true
+    }
+
     /// Turn the selected elements (or the primary group) into a linked symbol definition.
     pub fn create_symbol_from_selection(&mut self) -> bool {
         let selected = self.active_selected_unlocked_ids();
@@ -21577,6 +21621,28 @@ mod app_tests {
             .symbol_groups
             .values()
             .all(|value| *value == symbol_id));
+    }
+
+    #[test]
+    fn renaming_symbol_updates_definition_and_keeps_instances() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        app.insert_shape_direct(ShapeKind::Ellipse, "Ellipse");
+        let ids: Vec<ElementId> = app.doc.pages[0].elements.keys().copied().collect();
+        app.selected_ids = ids.iter().copied().collect();
+        app.selected_id = Some(ids[0]);
+        assert!(app.create_symbol_from_selection());
+        let symbol_id = *app.doc.symbols.keys().next().expect("symbol");
+        assert!(app.rename_symbol(symbol_id, "Brand Mark"));
+        assert_eq!(app.doc.symbols[&symbol_id].name, "Brand Mark");
+        assert_eq!(
+            app.selected_symbol_instance().map(|(_, id)| id),
+            Some(symbol_id)
+        );
+        assert!(!app.rename_symbol(symbol_id, "   "));
     }
 }
 

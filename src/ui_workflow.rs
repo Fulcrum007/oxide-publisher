@@ -769,6 +769,9 @@ impl OxidePublisherApp {
         if self.show_curve_dialog {
             render_curve_dialog(self, ctx, pal);
         }
+        if self.show_symbol_rename_dialog {
+            render_symbol_rename_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -3029,6 +3032,69 @@ fn render_shape_overlay_dialog(
         }
     } else if cancel || !open {
         app.show_shape_overlay_dialog = false;
+    }
+}
+
+fn render_symbol_rename_dialog(
+    app: &mut OxidePublisherApp,
+    ctx: &egui::Context,
+    pal: StudioPalette,
+) {
+    let mut open = app.show_symbol_rename_dialog;
+    let mut name = app.symbol_rename_buffer.clone();
+    let mut apply = false;
+    let mut cancel = false;
+    let symbol_id = app.symbol_rename_id;
+    let current_name = symbol_id
+        .and_then(|id| app.doc.symbols.get(&id))
+        .map(|symbol| symbol.name.clone());
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_symbol_rename_dialog",
+        icons::RENAME,
+        "Rename Symbol",
+        500.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            if let Some(current) = &current_name {
+                ui.label(format!("Current name: {}", current));
+            } else {
+                ui.label(ui_kit::text_caption("Symbol no longer exists."));
+            }
+            ui.add_space(SPACE_1);
+            ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .desired_width(450.0_f32)
+                    .hint_text("Symbol name"),
+            );
+            ui.label(ui_kit::text_caption(
+                "Renaming keeps the symbol ID and all linked instances.",
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if current_name.is_some()
+                    && ui_kit::primary_button(ui, &pal, Some(icons::CHECK), "Apply Rename")
+                        .clicked()
+                {
+                    apply = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_symbol_rename_dialog = open;
+    app.symbol_rename_buffer = name.clone();
+    if apply {
+        if let Some(id) = symbol_id {
+            if app.rename_symbol(id, &name) {
+                app.show_symbol_rename_dialog = false;
+            }
+        }
+    } else if cancel || !open {
+        app.show_symbol_rename_dialog = false;
     }
 }
 
