@@ -441,6 +441,7 @@ pub fn apply_image_adjustments_to_pixels(
             height,
             adjustments.mask_shape,
             adjustments.mask_feather / 100.0_f32,
+            adjustments.mask_invert,
         );
     }
 }
@@ -815,6 +816,7 @@ fn apply_picture_mask_rgba(
     height: usize,
     shape: PictureMaskShape,
     feather: f32,
+    invert: bool,
 ) {
     if width == 0 || height == 0 || shape == PictureMaskShape::None {
         return;
@@ -860,7 +862,25 @@ fn apply_picture_mask_rgba(
                         smooth((1.0_f32 - radius) / feather)
                     }
                 }
+                PictureMaskShape::RoundedRectangle => {
+                    let radius = 0.25_f32;
+                    let corner = 1.0_f32 - radius;
+                    let qx = nx.abs() - corner;
+                    let qy = ny.abs() - corner;
+                    let outside = (qx.max(0.0_f32).powi(2) + qy.max(0.0_f32).powi(2)).sqrt();
+                    let distance = qx.max(qy).min(0.0_f32) + outside - radius;
+                    if feather <= f32::EPSILON {
+                        if distance <= 0.0_f32 {
+                            1.0_f32
+                        } else {
+                            0.0_f32
+                        }
+                    } else {
+                        smooth(-distance / feather)
+                    }
+                }
             };
+            let coverage = if invert { 1.0_f32 - coverage } else { coverage };
             let offset = (y * width + x) * 4;
             let alpha = rgba[offset + 3] as f32 * coverage;
             rgba[offset + 3] = alpha.round().clamp(0.0_f32, 255.0_f32) as u8;
@@ -1270,5 +1290,32 @@ mod tests {
             pixels[middle] > 128,
             "reversed light should brighten the edge"
         );
+    }
+
+    #[test]
+    fn rounded_rectangle_mask_and_invert_control_coverage() {
+        let mut pixels = vec![255u8; 21 * 21 * 4];
+        let adjustments = ImageAdjustments {
+            mask_shape: PictureMaskShape::RoundedRectangle,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 21, 21, &adjustments);
+        let corner = 3;
+        let center = ((10 * 21 + 10) * 4) + 3;
+        assert_eq!(pixels[corner], 0, "rounded corner should be masked out");
+        assert_eq!(
+            pixels[center], 255,
+            "rounded rectangle center stays visible"
+        );
+
+        let mut inverted = vec![255u8; 21 * 21 * 4];
+        let adjustments = ImageAdjustments {
+            mask_shape: PictureMaskShape::RoundedRectangle,
+            mask_invert: true,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut inverted, 21, 21, &adjustments);
+        assert_eq!(inverted[corner], 255, "inverted corner becomes visible");
+        assert_eq!(inverted[center], 0, "inverted center becomes transparent");
     }
 }

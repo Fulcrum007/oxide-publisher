@@ -1608,16 +1608,23 @@ pub enum PictureMaskShape {
     None,
     Rectangle,
     Ellipse,
+    RoundedRectangle,
 }
 
 impl PictureMaskShape {
-    pub const ALL: [Self; 3] = [Self::None, Self::Rectangle, Self::Ellipse];
+    pub const ALL: [Self; 4] = [
+        Self::None,
+        Self::Rectangle,
+        Self::Ellipse,
+        Self::RoundedRectangle,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "None",
             Self::Rectangle => "Rectangle",
             Self::Ellipse => "Ellipse",
+            Self::RoundedRectangle => "Rounded Rectangle",
         }
     }
 }
@@ -1693,6 +1700,8 @@ pub struct ImageAdjustments {
     pub mask_shape: PictureMaskShape,
     /// 0..=100 feather width for the picture mask.
     pub mask_feather: f32,
+    /// Invert the picture mask coverage.
+    pub mask_invert: bool,
 }
 
 impl Default for ImageAdjustments {
@@ -1732,6 +1741,7 @@ impl Default for ImageAdjustments {
             curve_blue: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
             mask_shape: PictureMaskShape::None,
             mask_feather: 0.0_f32,
+            mask_invert: false,
         }
     }
 }
@@ -1910,6 +1920,7 @@ impl ImageAdjustments {
         }
         self.mask_shape.hash(&mut hasher);
         self.mask_feather.to_bits().hash(&mut hasher);
+        self.mask_invert.hash(&mut hasher);
         hasher.finish()
     }
 }

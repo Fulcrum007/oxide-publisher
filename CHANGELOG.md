@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.116.0] — Picture mask rounded rectangle and invert (2026-12-24)
+
+- Picture Edge Masks now offer a **Rounded Rectangle** shape in addition to None,
+  Rectangle, and Ellipse. A new **Invert** toggle flips mask coverage, exposing the
+  corners/outside while masking the center. Both are stored on the picture frame and
+  included in the adjustment fingerprint.
+- Added a rounded-rectangle/invert coverage test. 835 tests pass; fmt/clippy clean.
+- Still a frame-edge alpha mask, not a vector-shape clip, luminance mask, layer mask,
+  or general per-element mask stack.
+
 ## [1.115.0] — Auto-refresh TOC/Index before export and print (2026-12-24)
 
 - Starting a PDF export or print job now refreshes generated Table of Contents and

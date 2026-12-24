@@ -5705,6 +5705,14 @@ impl OxidePublisherApp {
                                                             .text("Feather")
                                                             .suffix("%"),
                                                         );
+                                                        ui.add_enabled(
+                                                            adjustments.mask_shape
+                                                                != crate::model::PictureMaskShape::None,
+                                                            egui::Checkbox::new(
+                                                                &mut adjustments.mask_invert,
+                                                                "Invert",
+                                                            ),
+                                                        );
                                                     });
                                                     ui.horizontal_wrapped(|ui| {
                                                         ui.label("Levels");
@@ -11594,7 +11602,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.115.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.116.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11920,7 +11928,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.115.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.116.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12074,7 +12082,7 @@ impl OxidePublisherApp {
                                         ui.label("• Per-Channel Image Curves (v1.108.0): Image Curves adds a Channel selector for master RGB, Red, Green, and Blue. The master curve runs first, then the channel curves, after Levels and before shadow/highlight recovery. Each channel has five evenly spaced monotone-cubic control points; no arbitrary-point editor or parametric shadow/highlight curves.");
                                         ui.label("• Image Bevel (v1.98.0, angle/width v1.110.0): Image Adjustments adds Bevel (0..100%), Bevel Light Angle (0..360°), and Bevel Width (0..100%). It applies a luminance-gradient emboss after Sharpen and before Grain, preserving alpha. It is a picture filter, not a general vector bevel, layer style, or effects-list entry.");
                                         ui.label("• Image Vibrance and Clarity (v1.103.0): Image Adjustments adds ±100% Vibrance (low-saturation-weighted color boost/reduction) and 0..100% Clarity (large-radius local-contrast unsharp before Sharpen). Both are non-destructive, picture-only, alpha-preserving, and included in image cache fingerprints. No masks or selective color ranges.");
-                                        ui.label("• Picture Edge Masks (v1.107.0): Image Adjustments adds Picture Mask (None/Rectangle/Ellipse) and Feather 0..100%. The mask attenuates picture alpha at the frame edges/corners and applies on canvas, print, and PDFs. It is not a vector-shape, luminance, or layer mask; rectangle with zero feather is a no-op.");
+                                        ui.label("• Picture Edge Masks (v1.107.0, rounded/invert v1.116.0): Image Adjustments adds Picture Mask (None/Rectangle/Ellipse/Rounded Rectangle), Feather 0..100%, and Invert. The mask attenuates picture alpha at the frame edges/corners and applies on canvas, print, and PDFs; Invert flips coverage. It is not a vector-shape, luminance, or layer mask; rectangle with zero feather and no invert is a no-op.");
                                         ui.label("• Image Glow (v1.82.0): Image Adjustments adds a 0..100% highlight-bloom Glow slider. Highlights are extracted, box-blurred, and screen-blended into RGB while alpha stays intact. It is picture-only; vector elements still have no general glow/bevel/blend/mask effects stack.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
                                         ui.label("• Linked Symbols (v1.71.0, copy/paste v1.111.0, rename v1.112.0, duplication v1.113.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, rename the selected symbol, or detach. Complete-instance copy/paste, page duplication, and Duplicate Selected now preserve the symbol association; partial copies and cross-document pastes without the symbol definition do not. Symbols are templates rendered as ordinary native elements; chart/connector semantics inside templates are not preserved. No dedicated symbol template editor yet.");
