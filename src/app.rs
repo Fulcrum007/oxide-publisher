@@ -539,6 +539,12 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
         id.hash(&mut h);
         url.hash(&mut h);
     }
+    doc.shape_overlays.len().hash(&mut h);
+    for (id, overlay) in &doc.shape_overlays {
+        id.hash(&mut h);
+        overlay.color.hash(&mut h);
+        overlay.opacity.to_bits().hash(&mut h);
+    }
     let ps_json = serde_json::to_string(print_setup).unwrap_or_default();
     ps_json.hash(&mut h);
     h.finish()
@@ -1571,6 +1577,9 @@ pub struct OxidePublisherApp {
     pub endnote_snapshot_taken: bool,
     pub show_hyperlink_dialog: bool,
     pub hyperlink_buffer: String,
+    pub show_shape_overlay_dialog: bool,
+    pub shape_overlay_color: [u8; 4],
+    pub shape_overlay_opacity: f32,
     pub snippet_name_buffer: String,
     pub template_name_buffer: String,
     pub library_status: String,
@@ -2550,6 +2559,9 @@ impl OxidePublisherApp {
             endnote_snapshot_taken: false,
             show_hyperlink_dialog: false,
             hyperlink_buffer: String::new(),
+            show_shape_overlay_dialog: false,
+            shape_overlay_color: [0, 0, 0, 255],
+            shape_overlay_opacity: 0.0_f32,
             snippet_name_buffer: String::new(),
             template_name_buffer: String::new(),
             library_status: String::new(),
@@ -14132,6 +14144,62 @@ impl OxidePublisherApp {
         self.preflight_dirty = true;
         self.print_preview_tex = None;
         self.notify("Detached Symbol (elements remain as a normal group)");
+        true
+    }
+
+    /// Current selection's shape overlay, when the selection is a shape.
+    pub fn selected_shape_overlay(&self) -> Option<ColorOverlay> {
+        let id = self.selected_id?;
+        let page = self.current_page_map()?;
+        let elem = page.get(&id)?;
+        matches!(elem.payload, ElementPayload::Shape { .. })
+            .then(|| self.doc.shape_overlays.get(&id).copied())
+            .flatten()
+    }
+
+    /// Apply a non-destructive color overlay to the selected shape.
+    pub fn apply_shape_overlay_from_selection(&mut self, overlay: ColorOverlay) -> bool {
+        let Some(id) = self.selected_id else {
+            self.notify("Select a shape to apply a Color Overlay");
+            return false;
+        };
+        let is_shape = self
+            .current_page_map()
+            .and_then(|page| page.get(&id))
+            .map(|elem| matches!(elem.payload, ElementPayload::Shape { .. }))
+            .unwrap_or(false);
+        if !is_shape {
+            self.notify("Color Overlay is currently available for shapes only");
+            return false;
+        }
+        let overlay = overlay.sanitized();
+        self.snapshot_for_undo();
+        if overlay.opacity <= 0.0_f32 {
+            self.doc.shape_overlays.remove(&id);
+        } else {
+            self.doc.shape_overlays.insert(id, overlay);
+        }
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Updated shape Color Overlay");
+        true
+    }
+
+    /// Remove the selected shape's Color Overlay.
+    pub fn remove_shape_overlay_from_selection(&mut self) -> bool {
+        let Some(id) = self.selected_id else {
+            return false;
+        };
+        if !self.doc.shape_overlays.contains_key(&id) {
+            return false;
+        }
+        self.snapshot_for_undo();
+        self.doc.shape_overlays.remove(&id);
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify("Removed shape Color Overlay");
         true
     }
 

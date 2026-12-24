@@ -1895,6 +1895,15 @@ impl NativePageRasterizer {
                         stroke,
                         shadow,
                     } => {
+                        let overlay = doc.shape_overlays.get(&elem.id).copied();
+                        let fill_value = overlay
+                            .map(|effect| effect.apply_fill(*fill))
+                            .unwrap_or(*fill);
+                        let fill = &fill_value;
+                        let stroke_value = overlay
+                            .map(|effect| effect.apply_stroke(*stroke))
+                            .unwrap_or(*stroke);
+                        let stroke = &stroke_value;
                         let op = elem.opacity.clamp(0.0_f32, 1.0_f32);
                         let with_op = |c: [u8; 4]| -> [u8; 4] {
                             [c[0], c[1], c[2], ((c[3] as f32) * op).round() as u8]
@@ -6043,6 +6052,15 @@ impl NativePdfExport {
                     stroke,
                     shadow,
                 } => {
+                    let overlay = doc.shape_overlays.get(&elem.id).copied();
+                    let fill_value = overlay
+                        .map(|effect| effect.apply_fill(*fill))
+                        .unwrap_or(*fill);
+                    let fill = &fill_value;
+                    let stroke_value = overlay
+                        .map(|effect| effect.apply_stroke(*stroke))
+                        .unwrap_or(*stroke);
+                    let stroke = &stroke_value;
                     // Shapes (and their drop shadows) are painting-only; they are
                     // artifacts so they never become structure elements.
                     tags.begin_artifact(stream_ops);
@@ -12468,5 +12486,59 @@ mod tests {
         assert!(text.contains("/Subtype /Link"));
         assert!(text.contains("/Annots"));
         assert!(text.contains("/Dest [4 0 R /Fit]"));
+    }
+
+    #[test]
+    fn vector_pdf_uses_shape_color_overlay_for_fill_and_stroke() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0].elements.insert(
+            1,
+            LayoutElement {
+                id: 1,
+                name: "Shape".to_string(),
+                x: 72.0_f32,
+                y: 72.0_f32,
+                width: 100.0_f32,
+                height: 80.0_f32,
+                rotation_deg: 0.0_f32,
+                opacity: 1.0_f32,
+                locked: false,
+                visible: true,
+                layer_id: 1,
+                text_wrap: Default::default(),
+                payload: ElementPayload::Shape {
+                    kind: ShapeKind::Rectangle {
+                        corner_radius: 0.0_f32,
+                    },
+                    fill: FillStyle::Solid([255, 0, 0, 255]),
+                    stroke: StrokeStyle {
+                        color: [0, 0, 255, 255],
+                        width: 1.0_f32,
+                        ..StrokeStyle::default()
+                    },
+                    shadow: ShadowEffect::default(),
+                },
+                smart_connector: None,
+                vector_path: None,
+            },
+        );
+        doc.shape_overlays.insert(
+            1,
+            ColorOverlay {
+                color: [0, 255, 0, 255],
+                opacity: 1.0_f32,
+            },
+        );
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(
+            text.contains("0.000 1.000 0.000 rg"),
+            "overlay fill missing"
+        );
+        assert!(
+            text.contains("0.000 1.000 0.000 RG"),
+            "overlay stroke missing"
+        );
     }
 }

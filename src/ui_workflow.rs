@@ -760,6 +760,9 @@ impl OxidePublisherApp {
         if self.show_hyperlink_dialog {
             render_hyperlink_dialog(self, ctx, pal);
         }
+        if self.show_shape_overlay_dialog {
+            render_shape_overlay_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -2889,6 +2892,101 @@ fn render_index_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
         app.show_index_dialog = false;
     } else {
         app.index_terms_buffer = terms;
+    }
+}
+
+fn render_shape_overlay_dialog(
+    app: &mut OxidePublisherApp,
+    ctx: &egui::Context,
+    pal: StudioPalette,
+) {
+    let mut open = app.show_shape_overlay_dialog;
+    let mut color = egui::Color32::from_rgb(
+        app.shape_overlay_color[0],
+        app.shape_overlay_color[1],
+        app.shape_overlay_color[2],
+    );
+    let mut opacity = app.shape_overlay_opacity;
+    let mut apply = false;
+    let mut remove = false;
+    let mut cancel = false;
+    let selected_label = app.selected_element_name();
+    let has_overlay = app.selected_shape_overlay().is_some();
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_shape_overlay_dialog",
+        icons::FILL,
+        "Shape Color Overlay",
+        540.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            if let Some(label) = &selected_label {
+                ui.label(format!("Selected shape: {}", label));
+            } else {
+                ui.label(ui_kit::text_caption("Select a shape first."));
+            }
+            ui.add_space(SPACE_1);
+            ui.label(
+                ui_kit::text_muted(
+                    &pal,
+                    "The overlay blends the shape's fill and stroke colors while keeping its alpha and geometry. Shadows are not tinted.",
+                ),
+            );
+            ui.add_space(SPACE_1);
+            ui.horizontal(|ui| {
+                ui.label("Color:");
+                let _ = egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut color,
+                    egui::color_picker::Alpha::Opaque,
+                );
+                ui.add(
+                    egui::Slider::new(&mut opacity, 0.0_f32..=100.0_f32)
+                        .text("Opacity")
+                        .suffix("%"),
+                );
+            });
+            ui.label(ui_kit::text_caption(
+                "This is shape-only; text and picture color overlays are separate.",
+            ));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if selected_label.is_some()
+                    && ui_kit::primary_button(ui, &pal, Some(icons::FILL), "Apply Overlay")
+                        .clicked()
+                {
+                    apply = true;
+                }
+                if has_overlay
+                    && ui_kit::secondary_button(ui, &pal, Some(icons::TRASH), "Remove Overlay")
+                        .clicked()
+                {
+                    remove = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_shape_overlay_dialog = open;
+    let bytes = color.to_array();
+    app.shape_overlay_color = [bytes[0], bytes[1], bytes[2], 255];
+    app.shape_overlay_opacity = opacity;
+    if apply {
+        if app.apply_shape_overlay_from_selection(ColorOverlay {
+            color: app.shape_overlay_color,
+            opacity: opacity / 100.0_f32,
+        }) {
+            app.show_shape_overlay_dialog = false;
+        }
+    } else if remove {
+        if app.remove_shape_overlay_from_selection() {
+            app.show_shape_overlay_dialog = false;
+        }
+    } else if cancel || !open {
+        app.show_shape_overlay_dialog = false;
     }
 }
 

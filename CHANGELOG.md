@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.90.0] — Shape Color Overlay (2026-12-24)
+
+- Added **Insert → Shape Color Overlay...** for a selected shape. The overlay is stored in the
+  document (`shape_overlays`) and blends the shape's fill and stroke colors non-destructively while
+  preserving shape alpha and shadow.
+- Canvas, Windows raster rendering, and vector PDF paths apply the overlay to solid fills, linear
+  gradient stops, and strokes. Added model and vector-PDF tests. 808 tests pass; fmt/clippy clean.
+- Shape-only: text and picture overlays remain separate, and there is no general effects stack,
+  blend modes, bevel, or masks for shapes.
+
 ## [1.89.0] — Image Levels and Gamma (2026-12-24)
 
 - Image Adjustments now includes **Levels** controls: input black point, white point, and midtone

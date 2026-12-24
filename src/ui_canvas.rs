@@ -1329,6 +1329,15 @@ impl OxidePublisherApp {
                     stroke,
                     shadow,
                 } => {
+                    let overlay = self.doc.shape_overlays.get(&elem.id).copied();
+                    let fill_value = overlay
+                        .map(|effect| effect.apply_fill(*fill))
+                        .unwrap_or(*fill);
+                    let fill = &fill_value;
+                    let stroke_value = overlay
+                        .map(|effect| effect.apply_stroke(*stroke))
+                        .unwrap_or(*stroke);
+                    let stroke = &stroke_value;
                     if let Some(path) = &elem.vector_path {
                         if path.nodes.len() >= 2 {
                             let points: Vec<egui::Pos2> = path

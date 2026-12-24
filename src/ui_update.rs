@@ -297,6 +297,7 @@ struct DialogFlags {
     endnote: bool,
     warp: bool,
     hyperlink: bool,
+    shape_overlay: bool,
     spellcheck: bool,
     update: bool,
 }
@@ -331,6 +332,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.endnote
         || flags.warp
         || flags.hyperlink
+        || flags.shape_overlay
         || flags.spellcheck
         || flags.update
 }
@@ -830,6 +832,7 @@ impl OxidePublisherApp {
             endnote: self.show_endnote_dialog,
             warp: self.show_warp_dialog,
             hyperlink: self.show_hyperlink_dialog,
+            shape_overlay: self.show_shape_overlay_dialog,
             spellcheck: self.show_spellcheck_dialog,
             update: self.update_dialog_open,
         }
@@ -890,6 +893,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_hyperlink_dialog {
             self.show_hyperlink_dialog = false;
+            true
+        } else if self.show_shape_overlay_dialog {
+            self.show_shape_overlay_dialog = false;
             true
         } else if self.show_spellcheck_dialog {
             // Keep the issue list for reopening; the dialog rescans on open.
@@ -2382,6 +2388,19 @@ impl OxidePublisherApp {
                         .clicked()
                     {
                         self.apply_drop_cap_to_selection();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::FILL, "Shape Color Overlay...", None)
+                        .on_hover_text(
+                            "Apply a non-destructive color overlay to the selected shape's fill and stroke",
+                        )
+                        .clicked()
+                    {
+                        let overlay = self.selected_shape_overlay().unwrap_or_default();
+                        self.shape_overlay_color = overlay.color;
+                        self.shape_overlay_color[3] = 255;
+                        self.shape_overlay_opacity = overlay.opacity * 100.0_f32;
+                        self.show_shape_overlay_dialog = true;
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::PLUS, "Heading (32 pt)", None).clicked() {
@@ -11294,7 +11313,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.89.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.90.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11620,7 +11639,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.89.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.90.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11762,6 +11781,7 @@ impl OxidePublisherApp {
                                         ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
                                         ui.label("• Image Color Overlay (v1.80.0): Image Adjustments adds a color swatch and 0..100% overlay opacity. RGB is blended toward the selected color while alpha is preserved; it is a picture-only overlay, not a general effects stack with blend modes, bevel, glow, or masks.");
                                         ui.label("• Color Overlay Blend Modes (v1.84.0): the picture Color Overlay effect now supports Normal, Multiply, Screen, and Overlay modes at the selected opacity. This is still picture-only; no general per-element effects stack, bevel, or masks.");
+                                        ui.label("• Shape Color Overlay (v1.90.0): Insert → Shape Color Overlay... applies a non-destructive fill/stroke color blend to the selected shape on canvas, raster/print, and vector PDF. Alpha and shadow stay intact. Shape-only; no general effects list, bevel, masks, or blend modes for shapes.");
                                         ui.label("• Image Levels and Gamma (v1.89.0): Image Adjustments adds black/white input Levels and midtone Gamma (0.1x–5.0x). These remap RGB channels in the shared pipeline; no tonal-curve editor or general element effects stack.");
                                         ui.label("• Image Glow (v1.82.0): Image Adjustments adds a 0..100% highlight-bloom Glow slider. Highlights are extracted, box-blurred, and screen-blended into RGB while alpha stays intact. It is picture-only; vector elements still have no general glow/bevel/blend/mask effects stack.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");

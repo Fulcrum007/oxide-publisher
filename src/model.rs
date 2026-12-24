@@ -1084,6 +1084,72 @@ impl Default for StrokeStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorOverlay {
+    pub color: [u8; 4],
+    pub opacity: f32,
+}
+
+impl Default for ColorOverlay {
+    fn default() -> Self {
+        Self {
+            color: [0, 0, 0, 255],
+            opacity: 0.0_f32,
+        }
+    }
+}
+
+impl ColorOverlay {
+    pub fn sanitized(&self) -> Self {
+        Self {
+            color: self.color,
+            opacity: if self.opacity.is_finite() {
+                self.opacity.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+        }
+    }
+
+    fn blend_color(&self, base: [u8; 4]) -> [u8; 4] {
+        let overlay = self.sanitized();
+        let amount = overlay.opacity;
+        if amount <= 0.0_f32 {
+            return base;
+        }
+        [
+            (base[0] as f32 + (overlay.color[0] as f32 - base[0] as f32) * amount).round() as u8,
+            (base[1] as f32 + (overlay.color[1] as f32 - base[1] as f32) * amount).round() as u8,
+            (base[2] as f32 + (overlay.color[2] as f32 - base[2] as f32) * amount).round() as u8,
+            base[3],
+        ]
+    }
+
+    pub fn apply_fill(&self, fill: FillStyle) -> FillStyle {
+        match fill {
+            FillStyle::None => FillStyle::None,
+            FillStyle::Solid(color) => FillStyle::Solid(self.blend_color(color)),
+            FillStyle::LinearGradient {
+                start_color,
+                end_color,
+                angle_deg,
+            } => FillStyle::LinearGradient {
+                start_color: self.blend_color(start_color),
+                end_color: self.blend_color(end_color),
+                angle_deg,
+            },
+        }
+    }
+
+    pub fn apply_stroke(&self, stroke: StrokeStyle) -> StrokeStyle {
+        StrokeStyle {
+            color: self.blend_color(stroke.color),
+            ..stroke
+        }
+    }
+}
+
 pub fn rounded_rect_points(
     r: egui::Rect,
     radius: f32,
@@ -3472,6 +3538,9 @@ pub struct PublisherDocument {
     /// External URL hyperlinks keyed by the clickable element they cover.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hyperlinks: BTreeMap<ElementId, String>,
+    /// Non-destructive color overlays for shape elements.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shape_overlays: BTreeMap<ElementId, ColorOverlay>,
 }
 
 impl Default for PublisherDocument {
@@ -3549,6 +3618,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            shape_overlays: BTreeMap::new(),
         }
     }
 }
@@ -8528,6 +8598,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            shape_overlays: BTreeMap::new(),
         }
     }
 
@@ -8823,6 +8894,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            shape_overlays: BTreeMap::new(),
         }
     }
 
@@ -9009,6 +9081,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            shape_overlays: BTreeMap::new(),
         }
     }
 
@@ -9490,6 +9563,7 @@ impl PublisherDocument {
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
+            shape_overlays: BTreeMap::new(),
         }
     }
 }
@@ -20007,6 +20081,39 @@ mod tests {
             "new frame must not be threaded onto the story"
         );
         assert!(doc.validate_for_save().is_ok());
+    }
+
+    #[test]
+    fn color_overlay_blends_shape_fill_and_stroke() {
+        let overlay = ColorOverlay {
+            color: [0, 255, 0, 255],
+            opacity: 0.5_f32,
+        };
+        assert_eq!(
+            overlay.apply_fill(FillStyle::Solid([255, 0, 0, 255])),
+            FillStyle::Solid([128, 128, 0, 255])
+        );
+        assert_eq!(
+            overlay
+                .apply_stroke(StrokeStyle {
+                    color: [0, 0, 255, 255],
+                    ..StrokeStyle::default()
+                })
+                .color,
+            [0, 128, 128, 255]
+        );
+        assert_eq!(
+            overlay.apply_fill(FillStyle::LinearGradient {
+                start_color: [255, 0, 0, 255],
+                end_color: [255, 255, 255, 255],
+                angle_deg: 45.0_f32,
+            }),
+            FillStyle::LinearGradient {
+                start_color: [128, 128, 0, 255],
+                end_color: [128, 255, 128, 255],
+                angle_deg: 45.0_f32,
+            }
+        );
     }
 }
 
