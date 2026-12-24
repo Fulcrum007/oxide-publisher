@@ -13902,7 +13902,7 @@ impl OxidePublisherApp {
             .unwrap_or(false)
     }
 
-    /// Apply a wave or arc warp to the selected path, or to a supported shape converted to one.
+    /// Apply a wave, arc, bulge, or pinch warp to the selected path or supported shape.
     pub fn apply_selected_path_warp(
         &mut self,
         mode: crate::vector_warp::WarpMode,
@@ -13957,13 +13957,55 @@ impl OxidePublisherApp {
         } else {
             0.0_f32
         };
-        elem.vector_path = Some(crate::vector_warp::warp_path(
-            &path,
+        let mut warped =
+            crate::vector_warp::warp_path(&path, mode, amount, frequency, subdivisions);
+        if matches!(
             mode,
-            amount,
-            frequency,
-            subdivisions,
-        ));
+            crate::vector_warp::WarpMode::Bulge | crate::vector_warp::WarpMode::Pinch
+        ) {
+            let min_x = warped
+                .nodes
+                .iter()
+                .map(|node| node.x)
+                .fold(f32::INFINITY, f32::min);
+            let max_x = warped
+                .nodes
+                .iter()
+                .map(|node| node.x)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let min_y = warped
+                .nodes
+                .iter()
+                .map(|node| node.y)
+                .fold(f32::INFINITY, f32::min);
+            let max_y = warped
+                .nodes
+                .iter()
+                .map(|node| node.y)
+                .fold(f32::NEG_INFINITY, f32::max);
+            if min_x.is_finite()
+                && max_x.is_finite()
+                && min_y.is_finite()
+                && max_y.is_finite()
+                && (min_x < 0.0_f32 || min_y < 0.0_f32 || max_x > 1.0_f32 || max_y > 1.0_f32)
+            {
+                let old_x = elem.x;
+                let old_y = elem.y;
+                let old_width = elem.width.max(1.0e-3_f32);
+                let old_height = elem.height.max(1.0e-3_f32);
+                let span_x = (max_x - min_x).max(1.0e-3_f32);
+                let span_y = (max_y - min_y).max(1.0e-3_f32);
+                for node in &mut warped.nodes {
+                    node.x = ((node.x - min_x) / span_x).clamp(0.0_f32, 1.0_f32);
+                    node.y = ((node.y - min_y) / span_y).clamp(0.0_f32, 1.0_f32);
+                }
+                elem.x = old_x + min_x * old_width;
+                elem.y = old_y + min_y * old_height;
+                elem.width = old_width * span_x;
+                elem.height = old_height * span_y;
+            }
+        }
+        elem.vector_path = Some(warped);
         self.invalidate_dirty_cache();
         self.preflight_dirty = true;
         self.print_preview_tex = None;
@@ -21975,6 +22017,30 @@ mod app_tests {
             .symbol_groups
             .values()
             .all(|value| *value == symbol_id));
+    }
+
+    #[test]
+    fn bulge_warp_expands_element_bounds_and_renormalizes_path() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        let id = app.selected_id.expect("selected shape");
+        let before = app.doc.pages[0].elements[&id].rect();
+        assert!(app.apply_selected_path_warp(
+            crate::vector_warp::WarpMode::Bulge,
+            20.0_f32,
+            1.0_f32,
+            4,
+        ));
+        let elem = &app.doc.pages[0].elements[&id];
+        assert!(elem.width > before.width() || elem.height > before.height());
+        let path = elem.vector_path.as_ref().expect("warped path");
+        assert!(path
+            .nodes
+            .iter()
+            .all(|node| (0.0..=1.0).contains(&node.x) && (0.0..=1.0).contains(&node.y)));
     }
 }
 

@@ -3408,13 +3408,15 @@ fn render_warp_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
             ui.label(
                 ui_kit::text_muted(
                     &pal,
-                    "Subdivide the selected path (or supported shape converted to a path), then bend it with a deterministic wave or arc.",
+                    "Subdivide the selected path (or supported shape converted to a path), then bend it with a deterministic wave, arc, bulge, or pinch.",
                 ),
             );
             ui.add_space(SPACE_1);
             ui.horizontal(|ui| {
                 ui.radio_value(&mut mode, crate::vector_warp::WarpMode::Wave, "Wave");
                 ui.radio_value(&mut mode, crate::vector_warp::WarpMode::Arc, "Arc");
+                ui.radio_value(&mut mode, crate::vector_warp::WarpMode::Bulge, "Bulge");
+                ui.radio_value(&mut mode, crate::vector_warp::WarpMode::Pinch, "Pinch");
             });
             ui.add(
                 egui::Slider::new(&mut amount_percent, 0.0_f32..=25.0_f32)
@@ -3426,7 +3428,7 @@ fn render_warp_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
             }
             ui.add(egui::Slider::new(&mut subdivisions, 1..=16).text("Subdivisions per edge"));
             ui.label(ui_kit::text_caption(
-                "Amplitude is a fraction of the path's bounding-box height. Warped nodes are clamped to the element bounds; the operation is destructive (use Undo to revert).",
+                "Amplitude is a fraction of the path's bounding-box height. Wave/Arc clamp nodes to the element bounds; Bulge/Pinch expand the element bounds when needed. The operation is destructive (use Undo to revert).",
             ));
             ui.separator();
             ui.horizontal(|ui| {

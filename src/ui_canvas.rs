@@ -7291,7 +7291,7 @@ impl OxidePublisherApp {
                         }
                         if warp_path_available
                             && ui_kit::menu_item(ui, icons::CROP, "Warp Path...", None)
-                                .on_hover_text("Apply a wave or arc warp to this path or shape")
+                                .on_hover_text("Apply a wave, arc, bulge, or pinch warp to this path or shape")
                                 .clicked()
                         {
                             warp_path_requested = true;

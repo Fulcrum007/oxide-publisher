@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.119.0] — Vector warp Bulge and Pinch modes (2026-12-24)
+
+- Vector **Warp Path...** now offers **Bulge** and **Pinch** modes in addition to Wave
+  and Arc. They radially scale normalized nodes with a center falloff.
+- Bulge/Pinch may expand the element bounds when warped nodes would leave 0..1; the
+  path is renormalized into the new bounds. Wave/Arc still clamp to element bounds.
+- Added radial warp and app bounds-expansion tests. 840 tests pass; fmt/clippy clean.
+- Operation remains destructive/polygon-only; no live warp envelope, mesh warp, or
+  Bezier warp.
+
 ## [1.118.0] — Renumber endnotes by reference order (2026-12-24)
 
 - Added **Endnotes → Renumber by Reference Order**. It scans document pages/text

@@ -8,6 +8,8 @@ pub enum WarpMode {
     #[default]
     Wave,
     Arc,
+    Bulge,
+    Pinch,
 }
 
 fn subdivide(path: &VectorPath, subdivisions: usize) -> Vec<PathNode> {
@@ -59,18 +61,35 @@ pub fn warp_path(
     let nodes = subdivide(path, subdivisions)
         .into_iter()
         .map(|point| {
-            let phase = match mode {
-                WarpMode::Wave => (std::f32::consts::TAU * frequency * point.x).sin(),
-                WarpMode::Arc => (std::f32::consts::PI * point.x).sin(),
+            let (x, y) = match mode {
+                WarpMode::Wave => {
+                    let phase = (std::f32::consts::TAU * frequency * point.x).sin();
+                    (point.x, point.y + amount * phase)
+                }
+                WarpMode::Arc => {
+                    let phase = (std::f32::consts::PI * point.x).sin();
+                    (point.x, point.y - amount * phase)
+                }
+                WarpMode::Bulge | WarpMode::Pinch => {
+                    let dx = point.x - 0.5_f32;
+                    let dy = point.y - 0.5_f32;
+                    let radius = (dx * dx + dy * dy).sqrt();
+                    let max_radius = std::f32::consts::FRAC_1_SQRT_2;
+                    let falloff = (1.0_f32 - (radius / max_radius).powi(2)).max(0.0_f32);
+                    let scale = if mode == WarpMode::Bulge {
+                        1.0_f32 + amount * falloff
+                    } else {
+                        1.0_f32 - amount * falloff
+                    };
+                    (0.5_f32 + dx * scale, 0.5_f32 + dy * scale)
+                }
             };
-            let y = match mode {
-                WarpMode::Wave => point.y + amount * phase,
-                WarpMode::Arc => point.y - amount * phase,
+            let (x, y) = if matches!(mode, WarpMode::Bulge | WarpMode::Pinch) {
+                (x.clamp(-0.5_f32, 1.5_f32), y.clamp(-0.5_f32, 1.5_f32))
+            } else {
+                (x.clamp(0.0_f32, 1.0_f32), y.clamp(0.0_f32, 1.0_f32))
             };
-            PathNode {
-                x: point.x.clamp(0.0_f32, 1.0_f32),
-                y: y.clamp(0.0_f32, 1.0_f32),
-            }
+            PathNode { x, y }
         })
         .collect();
     VectorPath {
@@ -90,6 +109,18 @@ mod tests {
                 PathNode { x: 1.0, y: 0.0 },
                 PathNode { x: 1.0, y: 1.0 },
                 PathNode { x: 0.0, y: 1.0 },
+            ],
+            closed: true,
+        }
+    }
+
+    fn small_rectangle() -> VectorPath {
+        VectorPath {
+            nodes: vec![
+                PathNode { x: 0.25, y: 0.25 },
+                PathNode { x: 0.75, y: 0.25 },
+                PathNode { x: 0.75, y: 0.75 },
+                PathNode { x: 0.25, y: 0.75 },
             ],
             closed: true,
         }
@@ -123,5 +154,28 @@ mod tests {
             .nodes
             .iter()
             .any(|node| node.x == 0.0_f32 && node.y == 0.0_f32));
+    }
+
+    #[test]
+    fn bulge_and_pinch_scale_nodes_radially() {
+        let bulge = warp_path(&small_rectangle(), WarpMode::Bulge, 0.2, 1.0, 4);
+        let bulge_max = bulge
+            .nodes
+            .iter()
+            .map(|node| node.x)
+            .fold(0.0_f32, f32::max);
+        assert!(bulge_max > 0.75_f32, "bulge should move nodes outward");
+        let pinch = warp_path(&small_rectangle(), WarpMode::Pinch, 0.2, 1.0, 4);
+        let pinch_max = pinch
+            .nodes
+            .iter()
+            .map(|node| node.x)
+            .fold(0.0_f32, f32::max);
+        assert!(pinch_max < 0.75_f32, "pinch should move nodes inward");
+        let full_bulge = warp_path(&rectangle(), WarpMode::Bulge, 0.2, 1.0, 4);
+        assert!(full_bulge
+            .nodes
+            .iter()
+            .any(|node| node.x > 1.0_f32 || node.y > 1.0_f32));
     }
 }
