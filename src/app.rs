@@ -14725,6 +14725,156 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Rebuild all generated Table of Contents / Index tables from current document content,
+    /// preserving table position, column widths, and row-height pattern.
+    pub fn refresh_generated_tables(&mut self) -> bool {
+        struct GeneratedTableUpdate {
+            page_index: usize,
+            element_id: ElementId,
+            cells: Vec<Vec<String>>,
+            row_heights: Vec<f32>,
+            height: f32,
+            kind: &'static str,
+        }
+        let headings = publication::heading_entries(&self.doc);
+        let mut updates: Vec<GeneratedTableUpdate> = Vec::new();
+        for (page_index, page) in self.doc.pages.iter().enumerate() {
+            for (element_id, elem) in &page.elements {
+                let ElementPayload::Table {
+                    cols,
+                    cells,
+                    row_heights,
+                    ..
+                } = &elem.payload
+                else {
+                    continue;
+                };
+                if *cols != 2 {
+                    continue;
+                }
+                let (kind, entries) = if elem.name == "Table of Contents" {
+                    ("Table of Contents", None)
+                } else if elem.name == "Index" {
+                    let terms: Vec<String> = cells
+                        .iter()
+                        .skip(1)
+                        .filter_map(|row| row.first())
+                        .map(|term| term.trim().to_string())
+                        .filter(|term| !term.is_empty())
+                        .collect();
+                    let terms = publication::parse_index_terms(&terms.join("\n"));
+                    ("Index", Some(publication::index_entries(&self.doc, &terms)))
+                } else {
+                    continue;
+                };
+                let body_height = row_heights
+                    .get(1)
+                    .copied()
+                    .or_else(|| row_heights.last().copied())
+                    .unwrap_or(22.0_f32)
+                    .max(4.0_f32);
+                let page_dim = self.doc.format.dimensions_pt();
+                let available_height = (page_dim.y
+                    - self.doc.margins.top.max(0.0_f32)
+                    - self.doc.margins.bottom.max(0.0_f32))
+                .max(120.0_f32);
+                let max_entries = ((available_height / body_height).floor() as usize)
+                    .saturating_sub(1)
+                    .max(1);
+                let mut new_cells: Vec<Vec<String>> = Vec::new();
+                if kind == "Table of Contents" {
+                    new_cells.push(vec!["Contents".to_string(), "Page".to_string()]);
+                    for entry in headings.iter().take(max_entries) {
+                        new_cells.push(vec![
+                            format!(
+                                "{}{}",
+                                "  ".repeat(entry.level.saturating_sub(1)),
+                                entry.title
+                            ),
+                            format!("{{#refpage:{}}}", entry.element_id),
+                        ]);
+                    }
+                } else {
+                    new_cells.push(vec!["Term".to_string(), "Pages".to_string()]);
+                    for entry in entries.as_deref().unwrap_or(&[]).iter().take(max_entries) {
+                        let page_cell = if entry.page_targets.is_empty() {
+                            entry.pages.clone()
+                        } else {
+                            entry
+                                .page_targets
+                                .iter()
+                                .map(|id| format!("{{#refpage:{}}}", id))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        new_cells.push(vec![entry.term.clone(), page_cell]);
+                    }
+                }
+                let new_rows = new_cells.len();
+                let new_heights: Vec<f32> = (0..new_rows)
+                    .map(|index| row_heights.get(index).copied().unwrap_or(body_height))
+                    .collect();
+                let new_height: f32 = new_heights.iter().sum();
+                if new_cells != *cells || new_heights != *row_heights {
+                    updates.push(GeneratedTableUpdate {
+                        page_index,
+                        element_id: *element_id,
+                        cells: new_cells,
+                        row_heights: new_heights,
+                        height: new_height,
+                        kind,
+                    });
+                }
+            }
+        }
+        if updates.is_empty() {
+            self.notify("No generated TOC/Index tables need updating");
+            return false;
+        }
+        self.snapshot_for_undo();
+        let mut toc_count = 0usize;
+        let mut index_count = 0usize;
+        for update in updates {
+            let Some(page) = self.doc.pages.get_mut(update.page_index) else {
+                continue;
+            };
+            let Some(elem) = page.elements.get_mut(&update.element_id) else {
+                continue;
+            };
+            let ElementPayload::Table {
+                rows,
+                cells,
+                row_heights,
+                ..
+            } = &mut elem.payload
+            else {
+                continue;
+            };
+            *rows = update.cells.len();
+            *cells = update.cells;
+            *row_heights = update.row_heights;
+            elem.height = update.height;
+            if update.kind == "Table of Contents" {
+                toc_count += 1;
+            } else {
+                index_count += 1;
+            }
+        }
+        if toc_count == 0 && index_count == 0 {
+            self.notify("No generated tables were updated");
+            return false;
+        }
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!(
+            "Updated generated tables ({} TOC, {} Index)",
+            toc_count, index_count
+        ));
+        true
+    }
+
     pub fn insert_table_of_contents(&mut self) -> bool {
         if self.doc.editing_master_page {
             self.notify("Insert Table of Contents from a document page, not the master page");
@@ -20957,6 +21107,58 @@ mod app_tests {
             panic!("text frame");
         };
         assert_eq!(text, "Welcome To Old Case");
+    }
+
+    #[test]
+    fn refresh_generated_tables_updates_toc_rows() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.text_styles.push(DocumentTextStyle {
+            id: 1,
+            name: "Heading 1".to_string(),
+            style: TextStyle {
+                font_size: 24.0_f32,
+                bold: true,
+                ..TextStyle::default()
+            },
+            based_on: None,
+            overrides: TextStyleOverrides::default(),
+            next_style_id: None,
+        });
+        let mut first_heading = text_element_for_test(1, "First Heading");
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut first_heading.payload
+        {
+            *paragraph_style_id = Some(1);
+        }
+        doc.pages[0].elements.insert(1, first_heading);
+        doc.next_element_id = 2;
+        app.doc = doc;
+        assert!(app.insert_table_of_contents());
+        let mut second_heading = text_element_for_test(3, "Second Heading");
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut second_heading.payload
+        {
+            *paragraph_style_id = Some(1);
+        }
+        app.doc.pages[0].elements.insert(3, second_heading);
+        app.doc.next_element_id = 4;
+        assert!(app.refresh_generated_tables());
+        let table = app.doc.pages[0]
+            .elements
+            .values()
+            .find(|elem| elem.name == "Table of Contents")
+            .expect("generated TOC");
+        let ElementPayload::Table { rows, cells, .. } = &table.payload else {
+            panic!("expected table");
+        };
+        assert_eq!(*rows, 3);
+        assert_eq!(cells[1][0], "First Heading");
+        assert_eq!(cells[2][0], "Second Heading");
     }
 }
 

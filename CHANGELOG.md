@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.94.0] — Update Generated Tables (2026-12-24)
+
+- Added **Insert → Update Generated Tables** to rebuild Table of Contents and Index rows from
+  current headings/index terms while preserving table position, column widths, and row-height
+  pattern. Page cells keep live `{#refpage:...}` tokens.
+- Added an app-level TOC refresh test. 815 tests pass; fmt/clippy clean.
+- Refresh is manual, caps rows to the page's available height, and reads Index terms from the
+  existing Index table's first column.
+
 ## [1.93.0] — 3D LUT import (2026-12-24)
 
 - Added **Insert → Load LUT for Selected Picture...** for `.cube` 3D LUT files, plus **Clear LUT

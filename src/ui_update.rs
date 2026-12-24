@@ -2490,6 +2490,15 @@ impl OxidePublisherApp {
                         self.show_index_dialog = true;
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(ui, icons::ROTATE_CW, "Update Generated Tables", None)
+                        .on_hover_text(
+                            "Refresh Table of Contents and Index rows from current document content",
+                        )
+                        .clicked()
+                    {
+                        self.refresh_generated_tables();
+                        ui.close_menu();
+                    }
                     if ui_kit::menu_item(ui, icons::LINK, "Cross-Reference...", None)
                         .on_hover_text(
                             "Insert a live page reference to a heading (Heading 1..6)",
@@ -11363,7 +11372,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.93.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.94.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11689,7 +11698,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.93.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.94.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -11825,8 +11834,9 @@ impl OxidePublisherApp {
                                         ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Warp Path... subdivides edges and bends a path/shape with Wave or Arc mode (amplitude, frequency, subdivisions). Select two closed shapes/paths for Shape Operations → Unite, Intersect, or Subtract. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
                                         ui.label("• Vector Warp (v1.83.0): right-click a vector path or supported shape and choose Warp Path.... Wave/Arc modes subdivide straight edges and bend normalized nodes with amplitude/frequency controls. The operation is destructive (Undo reverts) and clamps nodes to element bounds; no live warp envelope, mesh grid, or Bezier warp yet.");
                                         ui.label("• Export Studio (v1.65.0): File → Export Studio... offers Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles. Cards set DPI, vector/raster mode, JPEG quality, crop marks, grayscale, and tagging. Grayscale exports flatten to raster and equalize RGB channels. True CMYK, ICC embedding/selection, PDF/X, and certified PDF/A are not included; the dialog says so.");
-                                        ui.label("• Table of Contents (v1.66.0): Insert → Table of Contents scans text frames linked to Heading 1..6 paragraph styles and inserts an editable two-column table. Page cells store live {#refpage:<heading-id>} tokens, so page numbers update when headings move; the entry list itself is static and should be regenerated after heading changes. Entries follow page/visual order, indent by heading level, and truncate to fit the page. Index, live cross-references, named anchors, endnotes, and PDF bookmarks are included; page-bottom footnotes and clickable hyperlinks are not.");
-                                        ui.label("• Generated Index (v1.67.0): Insert → Index... accepts comma/semicolon/newline-separated terms and builds an editable Term/Pages table. Matching is case-insensitive, whole-word, and covers text frames and table cells; each page appears once per term and terms are alphabetized. Pages cells contain live {#refpage:<element-id>} tokens that update when target pages move; the term list itself remains static. It is a generated index, not inline index markers; no subentries, page-bottom footnotes, or clickable hyperlinks yet.");
+                                        ui.label("• Table of Contents (v1.66.0): Insert → Table of Contents scans text frames linked to Heading 1..6 paragraph styles and inserts an editable two-column table. Page cells store live {#refpage:<heading-id>} tokens, so page numbers update when headings move; the entry list itself is static and can be rebuilt with Insert → Update Generated Tables after heading changes. Entries follow page/visual order, indent by heading level, and truncate to fit the page. Index, live cross-references, named anchors, endnotes, and PDF bookmarks are included; page-bottom footnotes and clickable hyperlinks are not.");
+                                        ui.label("• Generated Index (v1.67.0): Insert → Index... accepts comma/semicolon/newline-separated terms and builds an editable Term/Pages table. Matching is case-insensitive, whole-word, and covers text frames and table cells; each page appears once per term and terms are alphabetized. Pages cells contain live {#refpage:<element-id>} tokens that update when target pages move; the term list itself remains static; Update Generated Tables rebuilds rows from the existing term column. It is a generated index, not inline index markers; no subentries, page-bottom footnotes, or clickable hyperlinks yet.");
+                                        ui.label("• Update Generated Tables (v1.94.0): Insert → Update Generated Tables rebuilds Table of Contents rows from current headings and Index rows from the existing term column, preserving table position, column widths, and row-height pattern. It is manual, caps rows to the page height, and keeps live refpage tokens; there is no automatic background refresh.");
                                         ui.label("• PDF Bookmarks (v1.68.0): raster and vector PDF exports emit a PDF Outlines tree from Heading 1..6 text frames. Bookmarks target exported page or sheet objects. Internal anchors/hyperlinks are still pending.");
                                         ui.label("• Nested PDF Bookmarks (v1.69.0): PDF bookmarks form a parent/child outline from Heading 1..6 levels, with First/Last/Count and Prev/Next links. Internal anchors and hyperlinks remain pending.");
                                         ui.label("• Blur and Grain Adjustments (v1.70.0): Image Adjustments adds 0..100% Blur (separable box blur scaled to image size) and Grain (deterministic monochrome film noise). Both are non-destructive and run through canvas, print, PDF, and copied-image pipelines.");
