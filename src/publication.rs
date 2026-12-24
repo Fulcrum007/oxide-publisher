@@ -146,6 +146,33 @@ pub fn endnote_ids_in_text(text: &str) -> Vec<u64> {
     ids
 }
 
+/// Rewrite `{#endnote:N}` marker IDs according to `mapping`, preserving all other text.
+pub fn rewrite_endnote_ids(text: &str, mapping: &std::collections::BTreeMap<u64, u64>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{#endnote:") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + "{#endnote:".len()..];
+        let Some(close) = after_open.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let raw = after_open[..close].trim();
+        if let Ok(id) = raw.parse::<u64>() {
+            if let Some(new_id) = mapping.get(&id) {
+                out.push_str(&format!("{{#endnote:{}}}", new_id));
+            } else {
+                out.push_str(&rest[start..start + "{#endnote:".len() + close + 1]);
+            }
+        } else {
+            out.push_str(&rest[start..start + "{#endnote:".len() + close + 1]);
+        }
+        rest = &after_open[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn element_search_text(
     doc: &PublisherDocument,
     elem: &crate::model::LayoutElement,
@@ -321,6 +348,17 @@ mod tests {
         assert_eq!(
             endnote_ids_in_text("{#endnote:nope} {#endnote:} {#endnote:7"),
             Vec::<u64>::new()
+        );
+    }
+
+    #[test]
+    fn endnote_ids_can_be_rewritten_without_touching_other_text() {
+        let mut mapping = std::collections::BTreeMap::new();
+        mapping.insert(5, 1);
+        mapping.insert(2, 2);
+        assert_eq!(
+            rewrite_endnote_ids("A{#endnote:5} B{#endnote:2} C{#endnote:9}", &mapping),
+            "A{#endnote:1} B{#endnote:2} C{#endnote:9}"
         );
     }
 

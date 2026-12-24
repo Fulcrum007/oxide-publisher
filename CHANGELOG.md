@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.118.0] — Renumber endnotes by reference order (2026-12-24)
+
+- Added **Endnotes → Renumber by Reference Order**. It scans document pages/text
+  frames/table cells for `{#endnote:N}` markers, assigns new numeric keys 1..N by first
+  reference appearance (unreferenced notes follow in old-key order), rewrites markers,
+  rekeys note text, and refreshes existing note frames.
+- Added publication token-rewrite and app renumbering tests. 838 tests pass; fmt/clippy
+  clean.
+- Still manual, not live renumbering: adding/reordering markers does not renumber
+  automatically until the command is run. No page-local footnote numbering/reflow,
+  backlinks, or clickable note navigation.
+
 ## [1.117.0] — Refresh Endnotes/Page Footnotes frames (2026-12-24)
 
 - Added **Endnotes → Refresh Note Frames**, which rebuilds existing "Endnotes" and

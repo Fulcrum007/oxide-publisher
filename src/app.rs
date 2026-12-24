@@ -15290,6 +15290,10 @@ impl OxidePublisherApp {
     /// Rebuild static "Endnotes" and per-page "Page Footnotes" text frames from the
     /// current endnote text and marker references.
     pub fn refresh_note_frames(&mut self) -> bool {
+        self.refresh_note_frames_inner(true)
+    }
+
+    fn refresh_note_frames_inner(&mut self, snapshot: bool) -> bool {
         struct NoteFrameUpdate {
             page_index: usize,
             element_id: ElementId,
@@ -15356,7 +15360,9 @@ impl OxidePublisherApp {
             self.notify("No Endnotes/Page Footnotes frames need updating");
             return false;
         }
-        self.snapshot_for_undo();
+        if snapshot {
+            self.snapshot_for_undo();
+        }
         let mut count = 0usize;
         for update in updates {
             let Some(page) = self.doc.pages.get_mut(update.page_index) else {
@@ -15378,6 +15384,91 @@ impl OxidePublisherApp {
         self.preflight_dirty = true;
         self.print_preview_tex = None;
         self.notify(format!("Refreshed {} note frame(s)", count));
+        true
+    }
+
+    /// Renumber endnote keys and markers by first reference order in the document.
+    pub fn renumber_endnotes_by_reference_order(&mut self) -> bool {
+        if self.doc.endnotes.is_empty() {
+            self.notify("No endnotes to renumber");
+            return false;
+        }
+        let mut order: Vec<u64> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for page in &self.doc.pages {
+            for elem in page.elements.values() {
+                if elem.name == "Page Footnotes" || elem.name == "Endnotes" {
+                    continue;
+                }
+                match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        for id in publication::endnote_ids_in_text(text) {
+                            if self.doc.endnotes.contains_key(&id) && seen.insert(id) {
+                                order.push(id);
+                            }
+                        }
+                    }
+                    ElementPayload::Table { cells, .. } => {
+                        for row in cells {
+                            for cell in row {
+                                for id in publication::endnote_ids_in_text(cell) {
+                                    if self.doc.endnotes.contains_key(&id) && seen.insert(id) {
+                                        order.push(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for id in self.doc.endnotes.keys().copied() {
+            if seen.insert(id) {
+                order.push(id);
+            }
+        }
+        let mapping: std::collections::BTreeMap<u64, u64> = order
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index as u64 + 1))
+            .collect();
+        if mapping.iter().all(|(old, new)| old == new) {
+            self.notify("Endnotes are already numbered in reference order");
+            return false;
+        }
+        self.snapshot_for_undo();
+        let old_notes = std::mem::take(&mut self.doc.endnotes);
+        self.doc.endnotes = old_notes
+            .into_iter()
+            .map(|(id, text)| (mapping.get(&id).copied().unwrap_or(id), text))
+            .collect();
+        for page in &mut self.doc.pages {
+            for elem in page.elements.values_mut() {
+                match &mut elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        *text = publication::rewrite_endnote_ids(text, &mapping);
+                    }
+                    ElementPayload::Table { cells, .. } => {
+                        for row in cells {
+                            for cell in row {
+                                *cell = publication::rewrite_endnote_ids(cell, &mapping);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let _ = self.refresh_note_frames_inner(false);
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!(
+            "Renumbered {} endnote(s) by first reference order",
+            mapping.len()
+        ));
         true
     }
 
@@ -21721,6 +21812,30 @@ mod app_tests {
         assert!(endnotes_text.contains("1. First note"));
         assert!(endnotes_text.contains("2. Second note"));
         assert!(!app.refresh_note_frames());
+    }
+
+    #[test]
+    fn renumber_endnotes_uses_first_reference_order() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.endnotes.insert(2, "Second note".to_string());
+        doc.endnotes.insert(5, "Fifth note".to_string());
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "A{#endnote:5} B{#endnote:2}"));
+        doc.next_element_id = 2;
+        app.doc = doc;
+
+        assert!(app.renumber_endnotes_by_reference_order());
+        assert_eq!(app.doc.endnotes[&1], "Fifth note");
+        assert_eq!(app.doc.endnotes[&2], "Second note");
+        let ElementPayload::TextFrame { text, .. } = &app.doc.pages[0].elements[&1].payload else {
+            panic!("text frame");
+        };
+        assert_eq!(text, "A{#endnote:1} B{#endnote:2}");
+        assert!(!app.renumber_endnotes_by_reference_order());
     }
 
     #[test]

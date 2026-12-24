@@ -3461,6 +3461,7 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     let mut insert_list = false;
     let mut insert_page_footnotes = false;
     let mut refresh_notes = false;
+    let mut renumber_notes = false;
     let mut cancel = false;
     let _ = ui_kit::dialog_window(
         ctx,
@@ -3548,9 +3549,19 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                 {
                     refresh_notes = true;
                 }
+                if ui_kit::secondary_button(
+                    ui,
+                    &pal,
+                    Some(icons::FADERS),
+                    "Renumber by Reference Order",
+                )
+                .clicked()
+                {
+                    renumber_notes = true;
+                }
             });
             ui.label(ui_kit::text_caption(
-                "Insert Marker appends to the selected text frame or creates a new text frame. Insert Endnotes List places all notes on the active page; Page Footnotes places only notes referenced on that page at the bottom. Refresh Note Frames updates existing Endnotes/Page Footnotes frames in place.",
+                "Insert Marker appends to the selected text frame or creates a new text frame. Insert Endnotes List places all notes on the active page; Page Footnotes places only notes referenced on that page at the bottom. Refresh Note Frames updates existing Endnotes/Page Footnotes frames in place. Renumber by Reference Order rewrites note keys and markers in first-appearance order.",
             ));
             ui.separator();
             ui.horizontal(|ui| {
@@ -3594,6 +3605,9 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     }
     if refresh_notes {
         app.refresh_note_frames();
+    }
+    if renumber_notes {
+        app.renumber_endnotes_by_reference_order();
     }
     if cancel || !open {
         app.show_endnote_dialog = false;
