@@ -9645,6 +9645,7 @@ impl OxidePublisherApp {
             self.notify("Resolve the auto-save recovery prompt before exporting");
             return;
         }
+        let _ = self.refresh_generated_tables_for_export();
         let layout = self.print_setup_settings.layout_mode;
         let use_nup = match mode {
             PdfExportMode::ForceSingle => false,
@@ -10011,6 +10012,7 @@ impl OxidePublisherApp {
             self.notify("Resolve the auto-save recovery prompt before printing");
             return;
         }
+        let _ = self.refresh_generated_tables_for_export();
         if !self.ensure_print_job_fits_document() {
             return;
         }
@@ -10643,6 +10645,7 @@ impl OxidePublisherApp {
     }
 
     pub fn print_document(&mut self) {
+        let _ = self.refresh_generated_tables_for_export();
         self.open_print_setup_dialog();
     }
 
@@ -15269,6 +15272,17 @@ impl OxidePublisherApp {
             toc_count, index_count
         ));
         true
+    }
+
+    /// Refresh TOC/Index tables before export or print without replacing the current
+    /// status message when there is nothing to update.
+    fn refresh_generated_tables_for_export(&mut self) -> bool {
+        let previous_notification = self.status_notification.clone();
+        let updated = self.refresh_generated_tables();
+        if !updated {
+            self.status_notification = previous_notification;
+        }
+        updated
     }
 
     pub fn insert_table_of_contents(&mut self) -> bool {
@@ -21561,6 +21575,20 @@ mod app_tests {
         assert_eq!(*rows, 3);
         assert_eq!(cells[1][0], "First Heading");
         assert_eq!(cells[2][0], "Second Heading");
+    }
+
+    #[test]
+    fn export_refresh_suppresses_noop_notification() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.status_notification = Some(("keep me".to_string(), Instant::now()));
+        assert!(!app.refresh_generated_tables_for_export());
+        assert_eq!(
+            app.status_notification
+                .as_ref()
+                .map(|(message, _)| message.as_str()),
+            Some("keep me")
+        );
     }
 
     #[test]

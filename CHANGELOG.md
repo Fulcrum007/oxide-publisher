@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.115.0] — Auto-refresh TOC/Index before export and print (2026-12-24)
+
+- Starting a PDF export or print job now refreshes generated Table of Contents and
+  Index tables from current document content before page-range/grid validation, so
+  exported entries and page counts match the latest headings/terms.
+- Also refreshes before opening Print Setup. When there is nothing to update, the
+  current status notification is preserved instead of showing the manual-command
+  no-op message.
+- Added an app-level notification-suppression test. 834 tests pass; fmt/clippy clean.
+- No live background refresh while editing; generated tables still need manual Update
+  Generated Tables or an export/print action to pick up later edits.
+
 ## [1.114.0] — Rotated PDF link annotations (2026-12-24)
 
 - Cross-reference text frames, table cells, and external element URLs now emit PDF
