@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.103.0] — Image Vibrance and Clarity (2026-12-24)
+
+- Image Adjustments now includes **Vibrance** (-100..100%) and **Clarity** (0..100%).
+  Vibrance boosts/low-saturation-aware color, while Clarity is a large-radius local
+  contrast unsharp pass before Sharpen. Both are non-destructive, picture-only,
+  alpha-preserving, and included in adjustment fingerprints.
+- Added vibrance and clarity unit tests. 823 tests pass; fmt/clippy clean.
+- No masks, selective color ranges, or per-channel curves; Clarity uses a box-blur
+  radius derived from image size.
+
 ## [1.102.0] — Grayscale soft-proof preview (2026-12-24)
 
 - Print Setup now has a **Soft Proof Preview (grayscale)** checkbox. The print-preview

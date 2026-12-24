@@ -228,6 +228,7 @@ pub fn apply_image_adjustments_to_pixels(
     let brightness = adjustments.brightness / 100.0_f32;
     let contrast = 1.0_f32 + adjustments.contrast / 100.0_f32;
     let saturation = adjustments.saturation / 100.0_f32;
+    let vibrance = adjustments.vibrance / 100.0_f32;
     let hue_shift = adjustments.hue_shift;
     let lightness_shift = (adjustments.lightness / 100.0_f32).clamp(-1.0_f32, 1.0_f32);
     let shadows = adjustments.shadows / 100.0_f32;
@@ -300,6 +301,16 @@ pub fn apply_image_adjustments_to_pixels(
                 r = clamp01(luma + (r - luma) * saturation);
                 g = clamp01(luma + (g - luma) * saturation);
                 b = clamp01(luma + (b - luma) * saturation);
+            }
+            if vibrance != 0.0_f32 {
+                let luma = 0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b;
+                let current_saturation =
+                    (r.max(g).max(b) - r.min(g).min(b)).clamp(0.0_f32, 1.0_f32);
+                let factor = (1.0_f32 + vibrance * 0.9_f32 * (1.0_f32 - current_saturation))
+                    .clamp(0.0_f32, 2.0_f32);
+                r = clamp01(luma + (r - luma) * factor);
+                g = clamp01(luma + (g - luma) * factor);
+                b = clamp01(luma + (b - luma) * factor);
             }
             if hue_shift.abs() > 0.001_f32 || lightness_shift.abs() > 0.001_f32 {
                 let (h, s, l) = rgb_to_hsl(r, g, b);
@@ -378,6 +389,9 @@ pub fn apply_image_adjustments_to_pixels(
         let radius = ((adjustments.blur / 100.0_f32) * (width.min(height) as f32 * 0.02_f32))
             .round() as usize;
         box_blur_rgb(rgba, width, height, radius.clamp(1, 64));
+    }
+    if adjustments.clarity > 0.0_f32 && width > 2 && height > 2 {
+        apply_clarity_rgb(rgba, width, height, adjustments.clarity / 100.0_f32);
     }
     if adjustments.sharpen > 0.0_f32 {
         sharpen_rgb(rgba, width, height, adjustments.sharpen / 100.0_f32);
@@ -620,6 +634,31 @@ fn apply_grain_rgba(rgba: &mut [u8], width: usize, height: usize, strength: f32)
                 let value = (rgba[index + channel] as f32 + noise).clamp(0.0_f32, 255.0_f32);
                 rgba[index + channel] = value.round() as u8;
             }
+        }
+    }
+}
+
+fn apply_clarity_rgb(rgba: &mut [u8], width: usize, height: usize, amount: f32) {
+    if width < 3 || height < 3 || amount <= 0.0_f32 {
+        return;
+    }
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return;
+    };
+    if rgba.len() < pixel_count.saturating_mul(4) {
+        return;
+    }
+    let mut soft = rgba.to_vec();
+    let radius = ((width.min(height) as f32 * 0.06_f32).round() as usize).clamp(2, 64);
+    box_blur_rgb(&mut soft, width, height, radius);
+    let amount = amount.clamp(0.0_f32, 1.0_f32) * 0.8_f32;
+    for index in 0..pixel_count {
+        let offset = index * 4;
+        for channel in 0..3 {
+            let original = rgba[offset + channel] as f32 / 255.0_f32;
+            let blurred = soft[offset + channel] as f32 / 255.0_f32;
+            let value = clamp01(original + (original - blurred) * amount);
+            rgba[offset + channel] = (value * 255.0_f32).round() as u8;
         }
     }
 }
@@ -1002,5 +1041,41 @@ mod tests {
             "bevel should shade the bright-side edge"
         );
         assert_eq!(pixels[middle + 3], 255);
+    }
+
+    #[test]
+    fn vibrance_boosts_muted_color_more_than_saturated_color() {
+        let mut pixels = vec![128u8, 128, 160, 255, 255, 0, 0, 255];
+        let adjustments = ImageAdjustments {
+            vibrance: 100.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 2, 1, &adjustments);
+        let muted_max = *pixels[0..3].iter().max().unwrap();
+        let muted_min = *pixels[0..3].iter().min().unwrap();
+        let muted_spread = muted_max - muted_min;
+        assert!(muted_spread > 32, "muted color should gain saturation");
+        assert_eq!(&pixels[4..7], &[255, 0, 0]);
+        assert_eq!(pixels[3], 255);
+    }
+
+    #[test]
+    fn clarity_adds_local_contrast_around_a_bright_center() {
+        let mut pixels = vec![64u8; 5 * 5 * 4];
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        let center = (2 * 5 + 2) * 4;
+        pixels[center..center + 3].copy_from_slice(&[128, 128, 128]);
+        let adjustments = ImageAdjustments {
+            clarity: 100.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 5, 5, &adjustments);
+        assert!(
+            pixels[center] > 128,
+            "clarity should boost the local bright center"
+        );
+        assert_eq!(pixels[center + 3], 255);
     }
 }

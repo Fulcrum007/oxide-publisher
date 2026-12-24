@@ -1585,6 +1585,8 @@ pub struct ImageAdjustments {
     pub contrast: f32,
     /// 0..=200; 100 is neutral.
     pub saturation: f32,
+    /// -100..=100 vibrance; positive boosts low-saturation pixels more than saturated ones.
+    pub vibrance: f32,
     /// -180..=180 hue rotation in degrees.
     pub hue_shift: f32,
     /// -100..=100 HSL lightness shift.
@@ -1611,6 +1613,8 @@ pub struct ImageAdjustments {
     pub shadows: f32,
     /// 0..=100 unsharp-mask amount.
     pub sharpen: f32,
+    /// 0..=100 local-contrast (clarity) amount.
+    pub clarity: f32,
     /// 0..=100 box-blur strength.
     pub blur: f32,
     /// 0..=100 directional emboss/bevel strength for pictures.
@@ -1637,6 +1641,7 @@ impl Default for ImageAdjustments {
             brightness: 0.0_f32,
             contrast: 0.0_f32,
             saturation: 100.0_f32,
+            vibrance: 0.0_f32,
             hue_shift: 0.0_f32,
             lightness: 0.0_f32,
             lut_id: 0,
@@ -1650,6 +1655,7 @@ impl Default for ImageAdjustments {
             highlights: 0.0_f32,
             shadows: 0.0_f32,
             sharpen: 0.0_f32,
+            clarity: 0.0_f32,
             blur: 0.0_f32,
             bevel: 0.0_f32,
             grain: 0.0_f32,
@@ -1672,6 +1678,7 @@ impl ImageAdjustments {
         self.brightness.is_finite()
             && self.contrast.is_finite()
             && self.saturation.is_finite()
+            && self.vibrance.is_finite()
             && self.hue_shift.is_finite()
             && self.lightness.is_finite()
             && self.lut_amount.is_finite()
@@ -1684,6 +1691,7 @@ impl ImageAdjustments {
             && self.highlights.is_finite()
             && self.shadows.is_finite()
             && self.sharpen.is_finite()
+            && self.clarity.is_finite()
             && self.blur.is_finite()
             && self.bevel.is_finite()
             && self.grain.is_finite()
@@ -1698,6 +1706,7 @@ impl ImageAdjustments {
             && (-100.0..=100.0).contains(&self.brightness)
             && (-100.0..=100.0).contains(&self.contrast)
             && (0.0..=200.0).contains(&self.saturation)
+            && (-100.0..=100.0).contains(&self.vibrance)
             && (-180.0..=180.0).contains(&self.hue_shift)
             && (-100.0..=100.0).contains(&self.lightness)
             && (0.0..=100.0).contains(&self.lut_amount)
@@ -1711,6 +1720,7 @@ impl ImageAdjustments {
             && (-100.0..=100.0).contains(&self.highlights)
             && (-100.0..=100.0).contains(&self.shadows)
             && (0.0..=100.0).contains(&self.sharpen)
+            && (0.0..=100.0).contains(&self.clarity)
             && (0.0..=100.0).contains(&self.blur)
             && (0.0..=100.0).contains(&self.bevel)
             && (0.0..=100.0).contains(&self.grain)
@@ -1731,6 +1741,7 @@ impl ImageAdjustments {
         self.brightness = clamp_or(self.brightness, -100.0, 100.0, 0.0);
         self.contrast = clamp_or(self.contrast, -100.0, 100.0, 0.0);
         self.saturation = clamp_or(self.saturation, 0.0, 200.0, 100.0);
+        self.vibrance = clamp_or(self.vibrance, -100.0, 100.0, 0.0);
         self.hue_shift = clamp_or(self.hue_shift, -180.0, 180.0, 0.0);
         self.lightness = clamp_or(self.lightness, -100.0, 100.0, 0.0);
         self.lut_amount = clamp_or(self.lut_amount, 0.0, 100.0, 100.0);
@@ -1746,6 +1757,7 @@ impl ImageAdjustments {
         self.highlights = clamp_or(self.highlights, -100.0, 100.0, 0.0);
         self.shadows = clamp_or(self.shadows, -100.0, 100.0, 0.0);
         self.sharpen = clamp_or(self.sharpen, 0.0, 100.0, 0.0);
+        self.clarity = clamp_or(self.clarity, 0.0, 100.0, 0.0);
         self.blur = clamp_or(self.blur, 0.0, 100.0, 0.0);
         self.bevel = clamp_or(self.bevel, 0.0, 100.0, 0.0);
         self.grain = clamp_or(self.grain, 0.0, 100.0, 0.0);
@@ -1763,6 +1775,7 @@ impl ImageAdjustments {
         self.brightness.to_bits().hash(&mut hasher);
         self.contrast.to_bits().hash(&mut hasher);
         self.saturation.to_bits().hash(&mut hasher);
+        self.vibrance.to_bits().hash(&mut hasher);
         self.hue_shift.to_bits().hash(&mut hasher);
         self.lightness.to_bits().hash(&mut hasher);
         self.lut_id.hash(&mut hasher);
@@ -1776,6 +1789,7 @@ impl ImageAdjustments {
         self.highlights.to_bits().hash(&mut hasher);
         self.shadows.to_bits().hash(&mut hasher);
         self.sharpen.to_bits().hash(&mut hasher);
+        self.clarity.to_bits().hash(&mut hasher);
         self.blur.to_bits().hash(&mut hasher);
         self.bevel.to_bits().hash(&mut hasher);
         self.grain.to_bits().hash(&mut hasher);
