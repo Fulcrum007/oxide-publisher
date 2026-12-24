@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.110.0] — Image bevel light angle and width (2026-12-24)
+
+- Image Bevel now has **Bevel Light Angle** (0–360°) and **Bevel Width** (0–100%).
+  Width controls the luminance-gradient sampling distance; angle rotates the highlight/
+  shadow direction. Both are stored in the adjustment fingerprint and remain picture-only.
+- Added a reversed-light direction test. 829 tests pass; fmt/clippy clean.
+- Still a picture emboss, not a vector bevel or 3D lighting model.
+
 ## [1.109.0] — Text baseline shift (2026-12-24)
 
 - Added **Baseline Shift** to the text inspector (-200..200 pt) and character styles.

@@ -422,7 +422,14 @@ pub fn apply_image_adjustments_to_pixels(
         sharpen_rgb(rgba, width, height, adjustments.sharpen / 100.0_f32);
     }
     if adjustments.bevel > 0.0_f32 && width > 2 && height > 2 {
-        apply_bevel_rgba(rgba, width, height, adjustments.bevel / 100.0_f32);
+        apply_bevel_rgba(
+            rgba,
+            width,
+            height,
+            adjustments.bevel / 100.0_f32,
+            adjustments.bevel_angle_deg,
+            adjustments.bevel_width,
+        );
     }
     if adjustments.grain > 0.0_f32 {
         apply_grain_rgba(rgba, width, height, adjustments.grain / 100.0_f32);
@@ -743,7 +750,14 @@ fn sharpen_rgb(rgba: &mut [u8], width: usize, height: usize, amount: f32) {
     }
 }
 
-fn apply_bevel_rgba(rgba: &mut [u8], width: usize, height: usize, strength: f32) {
+fn apply_bevel_rgba(
+    rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    strength: f32,
+    angle_deg: f32,
+    width_percent: f32,
+) {
     if width < 3 || height < 3 || strength <= 0.0_f32 {
         return;
     }
@@ -762,15 +776,27 @@ fn apply_bevel_rgba(rgba: &mut [u8], width: usize, height: usize, strength: f32)
             / 255.0_f32;
     }
     let strength = strength.clamp(0.0_f32, 1.0_f32) * 0.6_f32;
+    let step = ((width.min(height) as f32
+        * (width_percent.clamp(0.0_f32, 100.0_f32) / 100.0_f32)
+        * 0.02_f32)
+        .round() as usize)
+        .clamp(1, 64);
+    let angle = if angle_deg.is_finite() {
+        angle_deg.to_radians()
+    } else {
+        45.0_f32.to_radians()
+    };
+    let light_x = angle.cos();
+    let light_y = angle.sin();
     for y in 0..height {
-        let y0 = y.saturating_sub(1);
-        let y1 = (y + 1).min(height - 1);
+        let y0 = y.saturating_sub(step);
+        let y1 = (y + step).min(height - 1);
         for x in 0..width {
-            let x0 = x.saturating_sub(1);
-            let x1 = (x + 1).min(width - 1);
+            let x0 = x.saturating_sub(step);
+            let x1 = (x + step).min(width - 1);
             let gx = luma[y * width + x1] - luma[y * width + x0];
             let gy = luma[y1 * width + x] - luma[y0 * width + x];
-            let relief = (-gx - gy) * strength;
+            let relief = (-gx * light_x - gy * light_y) * strength;
             if relief.abs() <= f32::EPSILON {
                 continue;
             }
@@ -1214,5 +1240,35 @@ mod tests {
         assert!(pixels[0] < 100, "red curve should darken red");
         assert_eq!(&pixels[1..3], &[128, 128]);
         assert_eq!(pixels[3], 255);
+    }
+
+    #[test]
+    fn bevel_angle_reverses_highlight_direction() {
+        let mut pixels = vec![0u8; 3 * 3 * 4];
+        for y in 0..3 {
+            for x in 0..3 {
+                let value = match x {
+                    0 => 0,
+                    1 => 128,
+                    _ => 255,
+                };
+                let offset = (y * 3 + x) * 4;
+                pixels[offset] = value;
+                pixels[offset + 1] = value;
+                pixels[offset + 2] = value;
+                pixels[offset + 3] = 255;
+            }
+        }
+        let adjustments = ImageAdjustments {
+            bevel: 100.0_f32,
+            bevel_angle_deg: 225.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 3, 3, &adjustments);
+        let middle = 4 * 4;
+        assert!(
+            pixels[middle] > 128,
+            "reversed light should brighten the edge"
+        );
     }
 }

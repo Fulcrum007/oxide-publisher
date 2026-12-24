@@ -1665,6 +1665,10 @@ pub struct ImageAdjustments {
     pub blur: f32,
     /// 0..=100 directional emboss/bevel strength for pictures.
     pub bevel: f32,
+    /// 0..=360 light direction for the picture bevel.
+    pub bevel_angle_deg: f32,
+    /// 0..=100 sampling width for the picture bevel.
+    pub bevel_width: f32,
     /// 0..=100 deterministic film-grain strength.
     pub grain: f32,
     /// RGB color for the non-destructive color-overlay effect.
@@ -1714,6 +1718,8 @@ impl Default for ImageAdjustments {
             clarity: 0.0_f32,
             blur: 0.0_f32,
             bevel: 0.0_f32,
+            bevel_angle_deg: 45.0_f32,
+            bevel_width: 0.0_f32,
             grain: 0.0_f32,
             overlay_color: [0, 0, 0, 255],
             overlay_opacity: 0.0_f32,
@@ -1755,6 +1761,8 @@ impl ImageAdjustments {
             && self.clarity.is_finite()
             && self.blur.is_finite()
             && self.bevel.is_finite()
+            && self.bevel_angle_deg.is_finite()
+            && self.bevel_width.is_finite()
             && self.grain.is_finite()
             && self.overlay_opacity.is_finite()
             && self.glow.is_finite()
@@ -1788,6 +1796,8 @@ impl ImageAdjustments {
             && (0.0..=100.0).contains(&self.clarity)
             && (0.0..=100.0).contains(&self.blur)
             && (0.0..=100.0).contains(&self.bevel)
+            && (0.0..=360.0).contains(&self.bevel_angle_deg)
+            && (0.0..=100.0).contains(&self.bevel_width)
             && (0.0..=100.0).contains(&self.grain)
             && (0.0..=100.0).contains(&self.overlay_opacity)
             && (0.0..=100.0).contains(&self.glow)
@@ -1838,6 +1848,8 @@ impl ImageAdjustments {
         self.clarity = clamp_or(self.clarity, 0.0, 100.0, 0.0);
         self.blur = clamp_or(self.blur, 0.0, 100.0, 0.0);
         self.bevel = clamp_or(self.bevel, 0.0, 100.0, 0.0);
+        self.bevel_angle_deg = clamp_or(self.bevel_angle_deg, 0.0, 360.0, 45.0);
+        self.bevel_width = clamp_or(self.bevel_width, 0.0, 100.0, 0.0);
         self.grain = clamp_or(self.grain, 0.0, 100.0, 0.0);
         self.overlay_opacity = clamp_or(self.overlay_opacity, 0.0, 100.0, 0.0);
         self.glow = clamp_or(self.glow, 0.0, 100.0, 0.0);
@@ -1880,6 +1892,8 @@ impl ImageAdjustments {
         self.clarity.to_bits().hash(&mut hasher);
         self.blur.to_bits().hash(&mut hasher);
         self.bevel.to_bits().hash(&mut hasher);
+        self.bevel_angle_deg.to_bits().hash(&mut hasher);
+        self.bevel_width.to_bits().hash(&mut hasher);
         self.grain.to_bits().hash(&mut hasher);
         self.overlay_color.hash(&mut hasher);
         self.overlay_opacity.to_bits().hash(&mut hasher);

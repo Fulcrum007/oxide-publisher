@@ -5646,6 +5646,25 @@ impl OxidePublisherApp {
                                                         cols[1].add(egui::Slider::new(&mut adjustments.bevel, 0.0_f32..=100.0_f32).text("Bevel").suffix("%"));
                                                     });
                                                     ui.horizontal_wrapped(|ui| {
+                                                        ui.label("Bevel Light");
+                                                        ui.add(
+                                                            egui::Slider::new(
+                                                                &mut adjustments.bevel_angle_deg,
+                                                                0.0_f32..=360.0_f32,
+                                                            )
+                                                            .text("Angle")
+                                                            .suffix("°"),
+                                                        );
+                                                        ui.add(
+                                                            egui::Slider::new(
+                                                                &mut adjustments.bevel_width,
+                                                                0.0_f32..=100.0_f32,
+                                                            )
+                                                            .text("Width")
+                                                            .suffix("%"),
+                                                        );
+                                                    });
+                                                    ui.horizontal_wrapped(|ui| {
                                                         ui.label("Picture Mask");
                                                         egui::ComboBox::from_id_source("image_mask_shape_cb")
                                                             .selected_text(adjustments.mask_shape.label())
@@ -11557,7 +11576,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.109.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.110.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11883,7 +11902,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.109.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.110.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12035,7 +12054,7 @@ impl OxidePublisherApp {
                                         ui.label("• 3D LUTs (v1.93.0): Insert → Load LUT for Selected Picture... imports a .cube 3D LUT, embeds the profile in the document, and applies it through the image pipeline with a LUT Amount slider and Clear LUT control. 1D LUTs, non-0..1 input ranges, and multiple LUTs per picture are not supported.");
                                         ui.label("• Image Curves (v1.97.0): Insert → Image Curves... opens a five-point RGB tone-curve editor for the selected picture. Drag evenly spaced control points on a monotone-cubic graph; Reset Curve returns to identity and Apply Curve stores it on the frame. The curve runs after Levels and before shadow/highlight recovery, with alpha preserved. No per-channel curves or arbitrary-point editor yet.");
                                         ui.label("• Per-Channel Image Curves (v1.108.0): Image Curves adds a Channel selector for master RGB, Red, Green, and Blue. The master curve runs first, then the channel curves, after Levels and before shadow/highlight recovery. Each channel has five evenly spaced monotone-cubic control points; no arbitrary-point editor or parametric shadow/highlight curves.");
-                                        ui.label("• Image Bevel (v1.98.0): Image Adjustments adds a 0..100% Bevel slider. It applies a fixed top-left-light luminance emboss after Sharpen and before Grain, preserving alpha. It is a picture filter, not a general vector bevel, layer style, or effects-list entry.");
+                                        ui.label("• Image Bevel (v1.98.0, angle/width v1.110.0): Image Adjustments adds Bevel (0..100%), Bevel Light Angle (0..360°), and Bevel Width (0..100%). It applies a luminance-gradient emboss after Sharpen and before Grain, preserving alpha. It is a picture filter, not a general vector bevel, layer style, or effects-list entry.");
                                         ui.label("• Image Vibrance and Clarity (v1.103.0): Image Adjustments adds ±100% Vibrance (low-saturation-weighted color boost/reduction) and 0..100% Clarity (large-radius local-contrast unsharp before Sharpen). Both are non-destructive, picture-only, alpha-preserving, and included in image cache fingerprints. No masks or selective color ranges.");
                                         ui.label("• Picture Edge Masks (v1.107.0): Image Adjustments adds Picture Mask (None/Rectangle/Ellipse) and Feather 0..100%. The mask attenuates picture alpha at the frame edges/corners and applies on canvas, print, and PDFs. It is not a vector-shape, luminance, or layer mask; rectangle with zero feather is a no-op.");
                                         ui.label("• Image Glow (v1.82.0): Image Adjustments adds a 0..100% highlight-bloom Glow slider. Highlights are extracted, box-blurred, and screen-blended into RGB while alpha stays intact. It is picture-only; vector elements still have no general glow/bevel/blend/mask effects stack.");
