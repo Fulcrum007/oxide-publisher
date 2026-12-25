@@ -1063,6 +1063,48 @@ fn apply_picture_mask_rgba(
                         smooth(-distance / feather)
                     }
                 }
+                PictureMaskShape::Triangle => {
+                    let bottom = 1.0_f32 - ny;
+                    let left = (ny + 2.0_f32 * nx + 1.0_f32) / 5.0_f32.sqrt();
+                    let right = (ny - 2.0_f32 * nx + 1.0_f32) / 5.0_f32.sqrt();
+                    let distance = bottom.min(left).min(right);
+                    if feather <= f32::EPSILON {
+                        if distance >= 0.0_f32 {
+                            1.0_f32
+                        } else {
+                            0.0_f32
+                        }
+                    } else {
+                        smooth(distance / feather)
+                    }
+                }
+                PictureMaskShape::Diamond => {
+                    let distance = (1.0_f32 - (nx.abs() + ny.abs())) / 2.0_f32.sqrt();
+                    if feather <= f32::EPSILON {
+                        if distance >= 0.0_f32 {
+                            1.0_f32
+                        } else {
+                            0.0_f32
+                        }
+                    } else {
+                        smooth(distance / feather)
+                    }
+                }
+                PictureMaskShape::Star => {
+                    let radius = (nx * nx + ny * ny).sqrt();
+                    let angle = nx.atan2(-ny);
+                    let limit = 0.45_f32 + 0.55_f32 * (2.5_f32 * angle).cos().abs();
+                    let distance = limit - radius;
+                    if feather <= f32::EPSILON {
+                        if distance >= 0.0_f32 {
+                            1.0_f32
+                        } else {
+                            0.0_f32
+                        }
+                    } else {
+                        smooth(distance / feather)
+                    }
+                }
             };
             let coverage = if invert { 1.0_f32 - coverage } else { coverage };
             let offset = (y * width + x) * 4;
@@ -1501,6 +1543,26 @@ mod tests {
         apply_image_adjustments_to_pixels(&mut inverted, 21, 21, &adjustments);
         assert_eq!(inverted[corner], 255, "inverted corner becomes visible");
         assert_eq!(inverted[center], 0, "inverted center becomes transparent");
+    }
+
+    #[test]
+    fn triangle_diamond_and_star_masks_cover_center_and_hide_corners() {
+        for shape in [
+            PictureMaskShape::Triangle,
+            PictureMaskShape::Diamond,
+            PictureMaskShape::Star,
+        ] {
+            let mut pixels = vec![255u8; 21 * 21 * 4];
+            let adjustments = ImageAdjustments {
+                mask_shape: shape,
+                ..ImageAdjustments::default()
+            };
+            apply_image_adjustments_to_pixels(&mut pixels, 21, 21, &adjustments);
+            let corner = 3;
+            let center = ((10 * 21 + 10) * 4) + 3;
+            assert_eq!(pixels[center], 255, "{shape:?} center");
+            assert_eq!(pixels[corner], 0, "{shape:?} corner");
+        }
     }
 
     #[test]

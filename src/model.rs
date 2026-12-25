@@ -1635,14 +1635,20 @@ pub enum PictureMaskShape {
     Rectangle,
     Ellipse,
     RoundedRectangle,
+    Triangle,
+    Diamond,
+    Star,
 }
 
 impl PictureMaskShape {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::None,
         Self::Rectangle,
         Self::Ellipse,
         Self::RoundedRectangle,
+        Self::Triangle,
+        Self::Diamond,
+        Self::Star,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1651,6 +1657,9 @@ impl PictureMaskShape {
             Self::Rectangle => "Rectangle",
             Self::Ellipse => "Ellipse",
             Self::RoundedRectangle => "Rounded Rectangle",
+            Self::Triangle => "Triangle",
+            Self::Diamond => "Diamond",
+            Self::Star => "Star",
         }
     }
 }

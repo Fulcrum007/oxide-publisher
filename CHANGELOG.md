@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.150.0] — More picture mask shapes (2026-12-26)
+
+- Picture Masks now include **Triangle**, **Diamond**, and **Star** in addition to
+  Rectangle, Ellipse, and Rounded Rectangle. All use the same feather and invert
+  controls and apply through the shared image adjustment pipeline.
+- Added coverage tests for the new mask shapes. 867 tests pass; fmt/clippy clean.
+- These are raster masks on picture-frame adjustments, not general layer masks or
+  luminance masks.
+
 ## [1.149.0] — Go to endnote reference (2026-12-26)
 
 - Endnotes dialog now has **Go to Reference** for each note. It jumps to the first
