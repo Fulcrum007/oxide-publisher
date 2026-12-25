@@ -303,6 +303,7 @@ struct DialogFlags {
     curve: bool,
     symbol_rename: bool,
     symbol_manager: bool,
+    symbol_template: bool,
     spellcheck: bool,
     update: bool,
 }
@@ -343,6 +344,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.curve
         || flags.symbol_rename
         || flags.symbol_manager
+        || flags.symbol_template
         || flags.spellcheck
         || flags.update
 }
@@ -886,6 +888,7 @@ impl OxidePublisherApp {
             curve: self.show_curve_dialog,
             symbol_rename: self.show_symbol_rename_dialog,
             symbol_manager: self.show_symbol_manager_dialog,
+            symbol_template: self.show_symbol_template_dialog,
             spellcheck: self.show_spellcheck_dialog,
             update: self.update_dialog_open,
         }
@@ -961,6 +964,9 @@ impl OxidePublisherApp {
             true
         } else if self.show_symbol_manager_dialog {
             self.show_symbol_manager_dialog = false;
+            true
+        } else if self.show_symbol_template_dialog {
+            self.show_symbol_template_dialog = false;
             true
         } else if self.show_spellcheck_dialog {
             // Keep the issue list for reopening; the dialog rescans on open.
@@ -12057,9 +12063,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.152.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.153.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering and Go to Reference; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering and Go to Reference; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor.",
                         ));
                                     });
                                 });
@@ -12432,7 +12438,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.152.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.153.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12593,7 +12599,7 @@ impl OxidePublisherApp {
                                         ui.label("• Image Glow (v1.82.0): Image Adjustments adds a 0..100% highlight-bloom Glow slider. Highlights are extracted, box-blurred, and screen-blended into RGB while alpha stays intact. It is picture-only; vector elements still have no general glow/bevel/blend/mask effects stack.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
                                         ui.label("• Image White Balance Presets (v1.128.0): Image Adjustments adds White Balance preset buttons (Daylight, Cloudy, Shade, Tungsten, Fluorescent) that set the Temperature/Tint sliders to fixed bounded suggestions. Not scene analysis, camera-profile matching, or RAW white-balance metadata handling.");
-                                        ui.label("• Linked Symbols (v1.71.0, copy/paste v1.111.0, rename v1.112.0, duplication v1.113.0, delete v1.135.0, manager v1.136.0, symbol-duplicate v1.138.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, rename the selected symbol, or detach. Complete-instance copy/paste, page duplication, and Duplicate Selected now preserve the symbol association; partial copies and cross-document pastes without the symbol definition do not. Symbols are templates rendered as ordinary native elements; chart/connector semantics inside templates are not preserved. Delete Selected Symbol removes the definition and detaches instances into normal groups (Undo restores). Manage Symbols... lists definitions with instance counts and Insert/Rename/Duplicate/Delete actions. No dedicated symbol template editor yet.");
+                                        ui.label("• Linked Symbols (v1.71.0, copy/paste v1.111.0, rename v1.112.0, duplication v1.113.0, delete v1.135.0, manager v1.136.0, symbol-duplicate v1.138.0, template editor v1.153.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, rename the selected symbol, or detach. Complete-instance copy/paste, page duplication, and Duplicate Selected now preserve the symbol association; partial copies and cross-document pastes without the symbol definition do not. Symbols are templates rendered as ordinary native elements; chart/connector semantics inside templates are not preserved. Delete Selected Symbol removes the definition and detaches instances into normal groups (Undo restores). Manage Symbols... lists definitions with instance counts and Insert/Rename/Duplicate/Template/Delete actions. Template... opens a template element editor to rename, duplicate, or remove template elements and rebuild all linked instances; geometry/content are still edited from an instance and applied with Update Symbol.");
                                         ui.label("• Live Cross-References (v1.73.0, titles v1.129.0): Insert → Cross-Reference... lists Heading 1..6 targets and named anchors, then inserts a live {#refpage:<id>} or {#refpage:anchor:<name>} page-number token. Check Insert target title instead of page number to insert {#reftitle:<id>} or {#reftitle:anchor:<name>}, resolving to the target's first non-empty text line (or element name). It appends to the selected text frame or creates a new text frame; page labels and titles update when the target changes. Single-page and N-up/booklet PDF exports add clickable whole-frame links for text frames with cross-reference tokens. No section-number fields yet.");
                                         ui.label("• Clickable Cross-Reference PDF Links (v1.79.0, rotated v1.114.0): single-page, N-up, copies, and booklet raster/vector PDFs attach /Link annotations to page /Annots for visible text frames and table cells with cross-reference tokens. The whole frame or individual cell links to the first resolvable target page or sheet. Rotated frames/tables use axis-aligned AABB hit rectangles; element and cell URLs are separate link types.");
                                         ui.label("• Clickable Table-Cell Cross-References (v1.85.0, rotated v1.114.0): table-cell tokens (including live TOC/Index page cells) now get their own /Link annotations using actual cell geometry and merged-cell spans. This works in single-page and N-up/booklet PDFs, including rotated tables via axis-aligned cell bounding boxes; per-cell URL hyperlinks are handled by Table Cell Hyperlink.");

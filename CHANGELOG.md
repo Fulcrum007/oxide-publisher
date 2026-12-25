@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.153.0] — Symbol template element editor (2026-12-26)
+
+- Symbol Manager now has **Template...** for each symbol. The editor lists template
+  elements and can rename, duplicate, or remove them, then rebuild every linked
+  instance from the edited template.
+- Template geometry, styling, and content remain edited from an instance and applied
+  with Update Symbol from Selection; the template editor handles element identity and
+  composition.
+- Refactored symbol template replacement into a shared helper and added an app-level
+  test. 870 tests pass; fmt/clippy clean.
+
 ## [1.152.0] — Image straighten (2026-12-26)
 
 - Image Adjustments now has a **Straighten** angle from -45° to 45°. Positive angles

@@ -775,6 +775,9 @@ impl OxidePublisherApp {
         if self.show_symbol_manager_dialog {
             render_symbol_manager_dialog(self, ctx, pal);
         }
+        if self.show_symbol_template_dialog {
+            render_symbol_template_dialog(self, ctx, pal);
+        }
         if self.show_preferences_dialog {
             render_preferences_dialog(self, ctx, pal);
         }
@@ -3487,6 +3490,7 @@ fn render_symbol_manager_dialog(
     let mut rename_id: Option<u64> = None;
     let mut delete_id: Option<u64> = None;
     let mut duplicate_id: Option<u64> = None;
+    let mut template_id: Option<u64> = None;
     let mut cancel = false;
     let _ = ui_kit::dialog_window(
         ctx,
@@ -3499,7 +3503,7 @@ fn render_symbol_manager_dialog(
         |ui| {
             ui.label(ui_kit::text_muted(
                 &pal,
-                "Symbol definitions and linked instance counts. Insert keeps this manager open; Rename opens the rename dialog; Duplicate creates a new definition; Delete detaches instances into normal groups.",
+                "Symbol definitions and linked instance counts. Insert keeps this manager open; Rename opens the rename dialog; Duplicate creates a new definition; Template opens the template editor; Delete detaches instances into normal groups.",
             ));
             ui.add_space(SPACE_1);
             if symbols.is_empty() {
@@ -3551,6 +3555,19 @@ fn render_symbol_manager_dialog(
                                         if ui_kit::secondary_button(
                                             ui,
                                             &pal,
+                                            Some(icons::FADERS),
+                                            "Template...",
+                                        )
+                                        .on_hover_text(
+                                            "Edit the symbol's template element names, duplicates, and removals",
+                                        )
+                                        .clicked()
+                                        {
+                                            template_id = Some(*id);
+                                        }
+                                        if ui_kit::secondary_button(
+                                            ui,
+                                            &pal,
                                             Some(icons::GROUP),
                                             "Insert",
                                         )
@@ -3586,8 +3603,131 @@ fn render_symbol_manager_dialog(
     if let Some(id) = rename_id {
         app.show_symbol_manager_dialog = false;
         app.open_symbol_rename_dialog(id);
+    } else if let Some(id) = template_id {
+        app.show_symbol_manager_dialog = false;
+        app.open_symbol_template_dialog(id);
     } else if cancel || !open {
         app.show_symbol_manager_dialog = false;
+    }
+}
+
+fn render_symbol_template_dialog(
+    app: &mut OxidePublisherApp,
+    ctx: &egui::Context,
+    pal: StudioPalette,
+) {
+    let mut open = app.show_symbol_template_dialog;
+    let symbol_id = app.symbol_template_id;
+    let symbol_name = symbol_id
+        .and_then(|id| app.doc.symbols.get(&id))
+        .map(|symbol| symbol.name.clone());
+    let mut draft = app.symbol_template_draft.clone();
+    let mut apply = false;
+    let mut cancel = false;
+    let _ = ui_kit::dialog_window_sized(
+        ctx,
+        "oxide_symbol_template_dialog",
+        icons::FADERS,
+        "Symbol Template",
+        660.0_f32,
+        560.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            if let Some(name) = &symbol_name {
+                ui.label(ui_kit::text_body(format!("Template elements for {}", name)));
+            } else {
+                ui.label(ui_kit::text_caption("Symbol no longer exists."));
+            }
+            ui.label(ui_kit::text_caption(
+                "Rename, duplicate, or remove template elements here. Geometry, styling, and content are edited from an instance, then applied with Update Symbol from Selection. Applying this editor rebuilds every linked instance.",
+            ));
+            ui.separator();
+            if draft.is_empty() {
+                ui.label(ui_kit::text_caption(
+                    "The template is empty. Cancel to keep the stored definition.",
+                ));
+            } else {
+                let can_remove = draft.len() > 1;
+                egui::ScrollArea::vertical()
+                    .max_height(330.0_f32)
+                    .show(ui, |ui| {
+                        let mut duplicate_index: Option<usize> = None;
+                        let mut remove_index: Option<usize> = None;
+                        for (index, element) in draft.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("Element {}", index + 1));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut element.name)
+                                        .desired_width(190.0_f32)
+                                        .hint_text("Element name"),
+                                );
+                                ui.label(ui_kit::text_muted(
+                                    &pal,
+                                    format!("{:.0} × {:.0} pt", element.width, element.height),
+                                ));
+                                if ui_kit::secondary_button(
+                                    ui,
+                                    &pal,
+                                    Some(icons::PLUS),
+                                    "Duplicate",
+                                )
+                                .clicked()
+                                {
+                                    duplicate_index = Some(index);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        can_remove,
+                                        egui::Button::new(format!("{}  Remove", icons::TRASH)),
+                                    )
+                                    .clicked()
+                                {
+                                    remove_index = Some(index);
+                                }
+                            });
+                            ui.separator();
+                        }
+                        if let Some(index) = duplicate_index {
+                            let mut copy = draft[index].clone();
+                            copy.id = 0;
+                            copy.x += 8.0_f32;
+                            copy.y += 8.0_f32;
+                            draft.push(copy);
+                        }
+                        if let Some(index) = remove_index {
+                            if draft.len() > 1 {
+                                draft.remove(index);
+                            }
+                        }
+                    });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::primary_button(ui, &pal, Some(icons::CHECK), "Apply Template").clicked()
+                {
+                    apply = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_symbol_template_dialog = open;
+    app.symbol_template_draft = draft;
+    if apply {
+        if let Some(id) = symbol_id {
+            if app.replace_symbol_template(id, app.symbol_template_draft.clone()) {
+                app.show_symbol_template_dialog = false;
+                app.symbol_template_id = None;
+                app.symbol_template_draft.clear();
+            }
+        }
+    } else if cancel || !open {
+        app.show_symbol_template_dialog = false;
+        app.symbol_template_id = None;
+        app.symbol_template_draft.clear();
     }
 }
 

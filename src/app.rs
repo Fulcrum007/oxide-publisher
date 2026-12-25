@@ -1610,6 +1610,9 @@ pub struct OxidePublisherApp {
     pub curve_channel: usize,
     pub show_symbol_rename_dialog: bool,
     pub show_symbol_manager_dialog: bool,
+    pub show_symbol_template_dialog: bool,
+    pub symbol_template_id: Option<u64>,
+    pub symbol_template_draft: Vec<LayoutElement>,
     pub symbol_rename_id: Option<u64>,
     pub symbol_rename_buffer: String,
     pub snippet_name_buffer: String,
@@ -2614,6 +2617,9 @@ impl OxidePublisherApp {
             curve_channel: 0,
             show_symbol_rename_dialog: false,
             show_symbol_manager_dialog: false,
+            show_symbol_template_dialog: false,
+            symbol_template_id: None,
+            symbol_template_draft: Vec::new(),
             symbol_rename_id: None,
             symbol_rename_buffer: String::new(),
             snippet_name_buffer: String::new(),
@@ -14389,6 +14395,22 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Open the template editor for an existing symbol definition.
+    pub fn open_symbol_template_dialog(&mut self, symbol_id: u64) -> bool {
+        let Some(symbol) = self.doc.symbols.get(&symbol_id) else {
+            self.notify("Symbol not found");
+            return false;
+        };
+        if symbol.elements.is_empty() {
+            self.notify("Symbol has no template elements");
+            return false;
+        }
+        self.symbol_template_id = Some(symbol_id);
+        self.symbol_template_draft = symbol.elements.clone();
+        self.show_symbol_template_dialog = true;
+        true
+    }
+
     /// Rename a symbol definition while preserving its ID and all instance associations.
     pub fn rename_symbol(&mut self, symbol_id: u64, raw_name: &str) -> bool {
         let trimmed = raw_name.trim();
@@ -14662,13 +14684,44 @@ impl OxidePublisherApp {
             self.notify("The selected Symbol has no elements to capture");
             return false;
         }
+        self.replace_symbol_template_inner(symbol_id, template, Some(source_group_id))
+    }
+
+    /// Replace a symbol definition and rebuild every linked instance from a template.
+    pub fn replace_symbol_template(
+        &mut self,
+        symbol_id: u64,
+        template: Vec<LayoutElement>,
+    ) -> bool {
+        let template = symbols::capture_template(&template);
+        if template.is_empty() {
+            self.notify("The Symbol template cannot be empty");
+            return false;
+        }
+        let updated = self.replace_symbol_template_inner(symbol_id, template, None);
+        if updated {
+            self.select_single(None);
+        }
+        updated
+    }
+
+    fn replace_symbol_template_inner(
+        &mut self,
+        symbol_id: u64,
+        template: Vec<LayoutElement>,
+        skip_group: Option<u64>,
+    ) -> bool {
+        if !self.doc.symbols.contains_key(&symbol_id) {
+            self.notify("Symbol not found");
+            return false;
+        }
         let instance_groups: Vec<u64> = self
             .doc
             .symbol_groups
             .iter()
             .filter(|(_, sid)| **sid == symbol_id)
             .map(|(gid, _)| *gid)
-            .filter(|gid| *gid != source_group_id)
+            .filter(|gid| Some(*gid) != skip_group)
             .collect();
         self.snapshot_for_undo();
         if let Some(symbol) = self.doc.symbols.get_mut(&symbol_id) {
@@ -14776,7 +14829,7 @@ impl OxidePublisherApp {
         self.preflight_dirty = true;
         self.print_preview_tex = None;
         self.notify(format!(
-            "Updated Symbol template ({} other instance(s) refreshed)",
+            "Updated Symbol template ({} instance(s) refreshed)",
             updated
         ));
         true
@@ -22684,6 +22737,26 @@ mod app_tests {
             .map(|symbol| symbol.name.clone())
             .collect();
         assert_eq!(names.len(), 2);
+    }
+
+    #[test]
+    fn replacing_symbol_template_rebuilds_linked_instances() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        app.insert_shape_direct(ShapeKind::Ellipse, "Ellipse");
+        let ids: Vec<ElementId> = app.doc.pages[0].elements.keys().copied().collect();
+        app.selected_ids = ids.iter().copied().collect();
+        app.selected_id = Some(ids[0]);
+        assert!(app.create_symbol_from_selection());
+        let symbol_id = *app.doc.symbols.keys().next().expect("symbol");
+        let first = app.doc.symbols[&symbol_id].elements[0].clone();
+        assert!(app.replace_symbol_template(symbol_id, vec![first]));
+        assert_eq!(app.doc.symbols[&symbol_id].elements.len(), 1);
+        assert_eq!(app.doc.pages[0].elements.len(), 1);
+        assert_eq!(app.doc.symbol_groups.len(), 1);
     }
 
     #[test]
