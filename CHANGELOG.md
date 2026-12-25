@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.156.0] — Keystone perspective image controls (2026-12-26)
+
+- Image Adjustments now has **Perspective Vertical** and **Perspective
+  Horizontal** sliders from -100 to 100. Positive values enlarge the bottom/right
+  edge; negative values enlarge the top/left edge.
+- The controls use a keystone homography that keeps every sample inside the source
+  frame, so the picture covers the frame without transparent corners. Both sliders
+  can be combined and are stored non-destructively in `ImageAdjustments`.
+- Added a vertical-perspective helper test. 873 tests pass; fmt/clippy clean.
+- This is not a four-corner perspective crop, lens distortion correction, or
+  perspective-aware image warping.
+
 ## [1.155.0] — ICC soft-proof preview (2026-12-26)
 
 - Print Setup now offers **Soft Proof Preview (ICC)**. Load a valid RGB or CMYK

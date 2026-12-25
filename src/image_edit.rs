@@ -576,6 +576,15 @@ pub fn apply_image_adjustments_to_pixels(
     if adjustments.straighten_deg.abs() > 0.01_f32 {
         apply_straighten_rgba(rgba, width, height, adjustments.straighten_deg);
     }
+    if adjustments.perspective_h.abs() > 0.01_f32 || adjustments.perspective_v.abs() > 0.01_f32 {
+        apply_perspective_rgba(
+            rgba,
+            width,
+            height,
+            adjustments.perspective_h,
+            adjustments.perspective_v,
+        );
+    }
     if adjustments.mask_shape != PictureMaskShape::None {
         apply_picture_mask_rgba(
             rgba,
@@ -616,6 +625,105 @@ fn apply_straighten_rgba(rgba: &mut [u8], width: usize, height: usize, angle_deg
             let dx = x as f32 - cx;
             let sx = cx + (dx * cos + dy * sin) / scale;
             let sy = cy + (-dx * sin + dy * cos) / scale;
+            let x0 = sx.floor() as i32;
+            let y0 = sy.floor() as i32;
+            let fx = (sx - sx.floor()).clamp(0.0_f32, 1.0_f32);
+            let fy = (sy - sy.floor()).clamp(0.0_f32, 1.0_f32);
+            let clamp_x = |x: i32| x.clamp(0, width as i32 - 1) as usize;
+            let clamp_y = |y: i32| y.clamp(0, height as i32 - 1) as usize;
+            let x0i = clamp_x(x0);
+            let x1i = clamp_x(x0 + 1);
+            let y0i = clamp_y(y0);
+            let y1i = clamp_y(y0 + 1);
+            let sample =
+                |x: usize, y: usize, channel: usize| rgba[(y * width + x) * 4 + channel] as f32;
+            let offset = (y * width + x) * 4;
+            for channel in 0..4 {
+                let top =
+                    sample(x0i, y0i, channel) * (1.0_f32 - fx) + sample(x1i, y0i, channel) * fx;
+                let bottom =
+                    sample(x0i, y1i, channel) * (1.0_f32 - fx) + sample(x1i, y1i, channel) * fx;
+                out[offset + channel] = (top * (1.0_f32 - fy) + bottom * fy)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    rgba.copy_from_slice(&out);
+}
+
+fn perspective_homography(h_start: f32, h_end: f32) -> (f32, f32) {
+    let sum = (h_start + h_end).max(1.0e-6_f32);
+    let a = (h_start - h_end) / sum;
+    let c = 2.0_f32 * h_start * h_end / sum;
+    (a, c)
+}
+
+/// Keystone perspective mapping that keeps every sample inside the source frame.
+fn apply_perspective_rgba(
+    rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    horizontal: f32,
+    vertical: f32,
+) {
+    if width == 0
+        || height == 0
+        || !horizontal.is_finite()
+        || !vertical.is_finite()
+        || (horizontal.abs() < 0.01_f32 && vertical.abs() < 0.01_f32)
+    {
+        return;
+    }
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return;
+    };
+    if rgba.len() < pixel_count.saturating_mul(4) {
+        return;
+    }
+    let strength = 0.35_f32;
+    let (av, cv) = if vertical.abs() >= 0.01_f32 {
+        let k = (vertical.clamp(-100.0_f32, 100.0_f32) / 100.0_f32) * strength;
+        let (h_top, h_bottom) = if k >= 0.0_f32 {
+            (1.0_f32, 1.0_f32 / (1.0_f32 + k))
+        } else {
+            (1.0_f32 / (1.0_f32 - k), 1.0_f32)
+        };
+        perspective_homography(h_top, h_bottom)
+    } else {
+        (0.0_f32, 1.0_f32)
+    };
+    let (ah, ch) = if horizontal.abs() >= 0.01_f32 {
+        let k = (horizontal.clamp(-100.0_f32, 100.0_f32) / 100.0_f32) * strength;
+        let (h_left, h_right) = if k >= 0.0_f32 {
+            (1.0_f32, 1.0_f32 / (1.0_f32 + k))
+        } else {
+            (1.0_f32 / (1.0_f32 - k), 1.0_f32)
+        };
+        perspective_homography(h_left, h_right)
+    } else {
+        (0.0_f32, 1.0_f32)
+    };
+    let w_den = (width.saturating_sub(1)).max(1) as f32;
+    let h_den = (height.saturating_sub(1)).max(1) as f32;
+    let mut out = vec![0u8; pixel_count.saturating_mul(4)];
+    for y in 0..height {
+        let v = if height > 1 {
+            (y as f32 / h_den) * 2.0_f32 - 1.0_f32
+        } else {
+            0.0_f32
+        };
+        for x in 0..width {
+            let u = if width > 1 {
+                (x as f32 / w_den) * 2.0_f32 - 1.0_f32
+            } else {
+                0.0_f32
+            };
+            let u1 = u * cv / (1.0_f32 + av * v);
+            let v1 = v;
+            let v2 = v1 * ch / (1.0_f32 + ah * u1);
+            let sx = (u1 * 0.5_f32 + 0.5_f32) * w_den;
+            let sy = (v2 * 0.5_f32 + 0.5_f32) * h_den;
             let x0 = sx.floor() as i32;
             let y0 = sy.floor() as i32;
             let fx = (sx - sx.floor()).clamp(0.0_f32, 1.0_f32);
@@ -1636,6 +1744,27 @@ mod tests {
         assert_eq!(&pixels[4..8], &[255, 0, 0, 255]);
         assert_eq!(&pixels[8..12], &[255, 255, 255, 255]);
         assert_eq!(&pixels[12..16], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn vertical_perspective_keeps_top_and_narrows_bottom_source_region() {
+        let mut pixels = vec![0u8; 4 * 4 * 4];
+        for y in 0..4 {
+            for x in 0..4 {
+                let index = (y * 4 + x) * 4;
+                pixels[index] = (x * 60) as u8;
+                pixels[index + 1] = (y * 60) as u8;
+                pixels[index + 2] = 0;
+                pixels[index + 3] = 255;
+            }
+        }
+        let original = pixels.clone();
+        apply_perspective_rgba(&mut pixels, 4, 4, 0.0_f32, 100.0_f32);
+        assert_eq!(&pixels[0..16], &original[0..16]);
+        assert_ne!(&pixels[48..64], &original[48..64]);
+        for alpha_index in (3..pixels.len()).step_by(4) {
+            assert_eq!(pixels[alpha_index], 255);
+        }
     }
 
     #[test]

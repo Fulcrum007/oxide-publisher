@@ -1713,6 +1713,10 @@ pub struct ImageAdjustments {
     pub bevel_width: f32,
     /// -45..=45 straighten angle in degrees; positive rotates the picture clockwise.
     pub straighten_deg: f32,
+    /// -100..=100 vertical keystone perspective; positive enlarges the bottom edge.
+    pub perspective_v: f32,
+    /// -100..=100 horizontal keystone perspective; positive enlarges the right edge.
+    pub perspective_h: f32,
     /// 0..=100 deterministic film-grain strength.
     pub grain: f32,
     /// RGB color for the non-destructive color-overlay effect.
@@ -1793,6 +1797,8 @@ impl Default for ImageAdjustments {
             bevel_angle_deg: 45.0_f32,
             bevel_width: 0.0_f32,
             straighten_deg: 0.0_f32,
+            perspective_v: 0.0_f32,
+            perspective_h: 0.0_f32,
             grain: 0.0_f32,
             overlay_color: [0, 0, 0, 255],
             overlay_opacity: 0.0_f32,
@@ -1851,6 +1857,8 @@ impl ImageAdjustments {
             && self.bevel_angle_deg.is_finite()
             && self.bevel_width.is_finite()
             && self.straighten_deg.is_finite()
+            && self.perspective_v.is_finite()
+            && self.perspective_h.is_finite()
             && self.grain.is_finite()
             && self.overlay_opacity.is_finite()
             && self.duotone_amount.is_finite()
@@ -1892,6 +1900,8 @@ impl ImageAdjustments {
             && (0.0..=360.0).contains(&self.bevel_angle_deg)
             && (0.0..=100.0).contains(&self.bevel_width)
             && (-45.0..=45.0).contains(&self.straighten_deg)
+            && (-100.0..=100.0).contains(&self.perspective_v)
+            && (-100.0..=100.0).contains(&self.perspective_h)
             && (0.0..=100.0).contains(&self.grain)
             && (0.0..=100.0).contains(&self.overlay_opacity)
             && (0.0..=100.0).contains(&self.duotone_amount)
@@ -1951,6 +1961,8 @@ impl ImageAdjustments {
         self.bevel_angle_deg = clamp_or(self.bevel_angle_deg, 0.0, 360.0, 45.0);
         self.bevel_width = clamp_or(self.bevel_width, 0.0, 100.0, 0.0);
         self.straighten_deg = clamp_or(self.straighten_deg, -45.0, 45.0, 0.0);
+        self.perspective_v = clamp_or(self.perspective_v, -100.0, 100.0, 0.0);
+        self.perspective_h = clamp_or(self.perspective_h, -100.0, 100.0, 0.0);
         self.grain = clamp_or(self.grain, 0.0, 100.0, 0.0);
         self.overlay_opacity = clamp_or(self.overlay_opacity, 0.0, 100.0, 0.0);
         self.duotone_amount = clamp_or(self.duotone_amount, 0.0, 100.0, 0.0);
@@ -2002,6 +2014,8 @@ impl ImageAdjustments {
         self.bevel_angle_deg.to_bits().hash(&mut hasher);
         self.bevel_width.to_bits().hash(&mut hasher);
         self.straighten_deg.to_bits().hash(&mut hasher);
+        self.perspective_v.to_bits().hash(&mut hasher);
+        self.perspective_h.to_bits().hash(&mut hasher);
         self.grain.to_bits().hash(&mut hasher);
         self.overlay_color.hash(&mut hasher);
         self.overlay_opacity.to_bits().hash(&mut hasher);
