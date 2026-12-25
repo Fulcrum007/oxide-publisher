@@ -1656,6 +1656,10 @@ pub struct OxidePublisherApp {
     pub(crate) dirty_cache: std::cell::RefCell<ContentCache>,
     pub print_preview_tex: Option<(u64, egui::TextureHandle)>,
     pub soft_proof_grayscale: bool,
+    pub soft_proof_icc_enabled: bool,
+    pub soft_proof_icc: Option<Vec<u8>>,
+    pub soft_proof_icc_name: Option<String>,
+    pub soft_proof_icc_kind: Option<&'static str>,
     pub page_thumbnail_cache: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
     pub(crate) preflight_issues: Vec<PreflightIssue>,
     pub(crate) preflight_dirty: bool,
@@ -2644,6 +2648,10 @@ impl OxidePublisherApp {
             dirty_cache: std::cell::RefCell::new(ContentCache::default()),
             print_preview_tex: None,
             soft_proof_grayscale: false,
+            soft_proof_icc_enabled: false,
+            soft_proof_icc: None,
+            soft_proof_icc_name: None,
+            soft_proof_icc_kind: None,
             page_thumbnail_cache: std::collections::HashMap::new(),
             preflight_issues: issues,
             preflight_dirty: false,
@@ -9618,6 +9626,48 @@ impl OxidePublisherApp {
         self.export_studio_custom_icc = None;
         self.export_studio_custom_icc_name = None;
         self.notify("Removed custom RGB ICC OutputIntent");
+        true
+    }
+
+    /// Load an RGB or CMYK ICC profile for the print-preview soft proof.
+    pub fn load_soft_proof_icc(&mut self) -> bool {
+        let Some(path) = crate::win32_media::open_soft_proof_icc_file_dialog() else {
+            return false;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.notify(format!("Could not read proof ICC profile: {}", error));
+                return false;
+            }
+        };
+        let Some(kind) = crate::pdf_export::soft_proof_icc_profile_kind(&bytes) else {
+            self.notify("Proof ICC profile must be a valid RGB or CMYK profile");
+            return false;
+        };
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Soft Proof ICC")
+            .to_string();
+        self.soft_proof_icc = Some(bytes);
+        self.soft_proof_icc_name = Some(name.clone());
+        self.soft_proof_icc_kind = Some(kind);
+        self.soft_proof_icc_enabled = true;
+        self.notify(format!("Loaded {} soft-proof ICC profile: {}", kind, name));
+        true
+    }
+
+    /// Remove the print-preview soft-proof ICC profile.
+    pub fn clear_soft_proof_icc(&mut self) -> bool {
+        if self.soft_proof_icc.is_none() {
+            return false;
+        }
+        self.soft_proof_icc = None;
+        self.soft_proof_icc_name = None;
+        self.soft_proof_icc_kind = None;
+        self.soft_proof_icc_enabled = false;
+        self.notify("Removed soft-proof ICC profile");
         true
     }
 

@@ -3468,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-studio-publisher"
-version = "1.154.0"
+version = "1.155.0"
 dependencies = [
  "ab_glyph",
  "eframe",
@@ -3479,6 +3479,7 @@ dependencies = [
  "hyphenation",
  "image 0.25.10",
  "irradiance",
+ "moxcms",
  "ort",
  "psd",
  "quick-xml",

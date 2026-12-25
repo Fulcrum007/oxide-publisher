@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.155.0] — ICC soft-proof preview (2026-12-26)
+
+- Print Setup now offers **Soft Proof Preview (ICC)**. Load a valid RGB or CMYK
+  `.icc`/`.icm` profile; the on-screen preview sheet is converted through that profile
+  and back to sRGB with relative colorimetric intent.
+- Added **Load Proof ICC...** / **Clear Proof ICC** controls and a profile label
+  showing the file name and detected RGB/CMYK kind. The loaded proof profile is
+  session-only.
+- The transform uses `moxcms`; print/PDF output bytes are unchanged and no gamut
+  warning is drawn.
+- Added a transform test and verified a real CMYK profile locally. 872 tests pass;
+  fmt/clippy clean.
+
 ## [1.154.0] — Clickable PDF note lines (2026-12-26)
 
 - Generated **Endnotes** and **Page Footnotes** frames now emit PDF link

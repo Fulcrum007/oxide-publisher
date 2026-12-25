@@ -8368,6 +8368,35 @@ impl OxidePublisherApp {
                             });
 
                             ui.add_space(SPACE_1);
+                            ui.horizontal_wrapped(|ui| {
+                                let has_proof = self.soft_proof_icc.is_some();
+                                let proof_name = self.soft_proof_icc_name.clone();
+                                let proof_kind = self.soft_proof_icc_kind;
+                                ui.add_enabled(
+                                    has_proof,
+                                    egui::Checkbox::new(
+                                        &mut self.soft_proof_icc_enabled,
+                                        "Soft Proof Preview (ICC)",
+                                    ),
+                                )
+                                .on_hover_text(
+                                    "Preview sheets through an RGB or CMYK ICC profile and back to sRGB. Preview-only; print/PDF bytes are unchanged and no gamut warning is drawn.",
+                                );
+                                if ui.button("Load Proof ICC...").clicked() {
+                                    self.load_soft_proof_icc();
+                                }
+                                if has_proof && ui.button("Clear Proof ICC").clicked() {
+                                    self.clear_soft_proof_icc();
+                                }
+                                if let Some(name) = proof_name {
+                                    let kind = proof_kind.unwrap_or("ICC");
+                                    ui.label(ui_kit::text_caption(format!("{} ({})", name, kind)));
+                                } else {
+                                    ui.label(ui_kit::text_caption("No proof ICC loaded"));
+                                }
+                            });
+
+                            ui.add_space(SPACE_1);
                             let _ = ui_kit::card(ui, &pal, |ui| {
                                 ui.set_width(left_w - 38.0_f32);
                                 ui.label(
@@ -8914,6 +8943,8 @@ impl OxidePublisherApp {
                                 (grid.page_dim.x.to_bits()).hash(&mut hasher);
                                 (grid.page_dim.y.to_bits()).hash(&mut hasher);
                                 self.soft_proof_grayscale.hash(&mut hasher);
+                                self.soft_proof_icc_enabled.hash(&mut hasher);
+                                self.soft_proof_icc.hash(&mut hasher);
                                 let preview_key = hasher.finish();
 
                                 let needs_render = self.print_preview_tex.as_ref().map(|(k, _)| *k != preview_key).unwrap_or(true);
@@ -8921,6 +8952,13 @@ impl OxidePublisherApp {
                                     if let Some((w_px, h_px, mut rgb)) = NativePageRasterizer::render_sheet_layout_to_rgb(&self.doc, &self.print_setup_settings, cur_sheet, 96.0_f32, true) {
                                         if self.soft_proof_grayscale {
                                             crate::pdf_export::grayscale_soft_proof_rgb(&mut rgb);
+                                        }
+                                        if self.soft_proof_icc_enabled {
+                                            if let Some(bytes) = &self.soft_proof_icc {
+                                                let _ = crate::pdf_export::soft_proof_rgb_with_icc(
+                                                    &mut rgb, bytes,
+                                                );
+                                            }
                                         }
                                         let color_img = egui::ColorImage::from_rgb([w_px as usize, h_px as usize], &rgb);
                                         let tex = ctx.load_texture("oxide_wysiwyg_print_preview", color_img, egui::TextureOptions::LINEAR);
@@ -12063,9 +12101,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.154.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.155.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles.",
                         ));
                                     });
                                 });
@@ -12438,7 +12476,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.154.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.155.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12613,9 +12651,10 @@ impl OxidePublisherApp {
                                         ui.label("• Live Index Page Numbers (v1.81.0): generated Index Pages cells store {#refpage:<element-id>} tokens for one matched element per page, so page numbers update when targets move. Terms and entry rows remain static; regenerate after term/content changes.");
                                         ui.label("• N-up PDF Bookmarks (v1.74.0): N-up and booklet PDF exports now emit Heading 1..6 bookmarks targeting their sheet page objects. Repeated copies map to the first matching sheet; sRGB OutputIntent also applies to N-up/booklet exports.");
                                         ui.label("• Clickable N-up/Booklet Links (v1.95.0): N-up, copies, and booklet PDFs now emit link annotations for cross-reference text frames/table cells and external element URLs, with sheet-tile and mirror-image rectangles. Rotated external-link elements and per-cell URLs remain unsupported.");
-                                        ui.label("• sRGB OutputIntent (v1.72.0): Export Studio can embed the system sRGB ICC profile and declare an sRGB PDF OutputIntent for raster and vector PDFs, including N-up/booklet. It declares RGB content without converting pixels. Press Ready and Flattened Archival enable it; no CMYK conversion, ICC color-managed soft proofing, or PDF/A certification is included.");
-                                        ui.label("• Custom RGB ICC OutputIntent (v1.105.0): Export Studio → Load Custom RGB ICC... embeds a validated RGB .icc/.icm profile as the PDF OutputIntent, overriding the sRGB checkbox in single-page and N-up/booklet raster/vector PDFs. Pixel data is not converted; CMYK/Gray profiles are rejected and there is no ICC color-managed soft proof.");
-                                        ui.label("• Grayscale Soft Proof Preview (v1.102.0): Print Setup → Soft Proof Preview (grayscale) converts only the on-screen print-preview sheet using the same luminance formula as Grayscale Proof export. Print/PDF output is unchanged; no ICC/CMYK soft proofing or gamut warning.");
+                                        ui.label("• sRGB OutputIntent (v1.72.0): Export Studio can embed the system sRGB ICC profile and declare an sRGB PDF OutputIntent for raster and vector PDFs, including N-up/booklet. It declares RGB content without converting pixels. Press Ready and Flattened Archival enable it; no CMYK export conversion or PDF/A certification is included, while Print Setup has a separate ICC soft-proof preview.");
+                                        ui.label("• Custom RGB ICC OutputIntent (v1.105.0): Export Studio → Load Custom RGB ICC... embeds a validated RGB .icc/.icm profile as the PDF OutputIntent, overriding the sRGB checkbox in single-page and N-up/booklet raster/vector PDFs. Pixel data is not converted; CMYK/Gray profiles are rejected for OutputIntent embedding, while Print Setup has a separate RGB/CMYK ICC soft-proof preview.");
+                                        ui.label("• Grayscale Soft Proof Preview (v1.102.0): Print Setup → Soft Proof Preview (grayscale) converts only the on-screen print-preview sheet using the same luminance formula as Grayscale Proof export. Print/PDF output is unchanged; no gamut warning.");
+                                        ui.label("• ICC Soft Proof Preview (v1.155.0): Print Setup → Soft Proof Preview (ICC) with Load Proof ICC... and Clear Proof ICC converts only the on-screen preview sheet from sRGB through a valid RGB or CMYK ICC profile and back to sRGB using relative colorimetric intent. The loaded profile is session-only; print/PDF output bytes are unchanged and no gamut warning is drawn.");
                                         ui.label("• Supports Solid fills, 2-color Linear Gradients with angle control, 8 dash/dot border styles, and shape-accurate drop shadows.");
                                         ui.label("• New shapes use neutral defaults: fill #F2F4F7, border #374151 at 1.25 pt; lines and arrows use no fill with the same stroke. Empty picture frames use fill #F7F8FA and border #9CA3AF.");
                                         ui.label("• Tables: Double-click any cell (or press F2) to edit, press Tab to advance cells, and add/remove rows or columns from the toolbar, inspector, or right-click menu.");
@@ -12774,7 +12813,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("Typography and color").strong());
                                         ui.label("• Kerning/ligature toggles, tracking, word spacing, baseline shift, and character styles are available; full OpenType feature selection (stylistic sets, small caps, tabular figures) is not.");
                                         ui.label("• LUTs are 3D .cube files, size 2–64, one active LUT per picture. LUTs are not ICC/CMYK color management.");
-                                        ui.label("• CMYK conversion, ICC soft proofing with gamut warnings, and PDF/A output are not implemented.");
+                                        ui.label("• CMYK export conversion, gamut warnings, and PDF/A output are not implemented. ICC soft-proof preview (RGB/CMYK profiles) is available in Print Setup and is preview-only.");
                                         ui.add_space(4.0_f32);
                                         ui.label(egui::RichText::new("Effects, gradients, and shapes").strong());
                                         ui.label("• Overlays, blend modes, masks, image adjustments, and shape shadows exist; a full reorderable effects stack, shape glow/bevel, mesh gradients, and an interactive Shape Builder are not.");

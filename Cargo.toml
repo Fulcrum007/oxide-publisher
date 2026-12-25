@@ -1,6 +1,6 @@
 [package]
 name = "oxide-studio-publisher"
-version = "1.154.0"
+version = "1.155.0"
 edition = "2021"
 # `cargo run --release` should launch the GUI; the console diagnostics tool is
 # available via `cargo run --release --bin oxide-diag -- ...`.
@@ -30,6 +30,8 @@ quick-xml = "0.41"
 ureq = "3.6.0"
 sha2 = "0.10"
 geo = "0.29"
+# ICC proof previews: convert sRGB preview pixels through a user-selected RGB/CMYK profile.
+moxcms = "0.8.1"
 
 [target.'cfg(windows)'.dependencies]
 # Offline Windows Spell Checking API wrapper (ISpellChecker); no bundled dictionary.

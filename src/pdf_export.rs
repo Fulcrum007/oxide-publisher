@@ -8,6 +8,10 @@ use crate::text_layout::{
 use crate::text_story::{renders_with_rich_path, StoryFrameLayout};
 use crate::*;
 use eframe::egui;
+use moxcms::{
+    ColorProfile as MoxColorProfile, DataColorSpace as MoxDataColorSpace, Layout as MoxLayout,
+    RenderingIntent as MoxRenderingIntent, TransformOptions as MoxTransformOptions,
+};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -4725,6 +4729,58 @@ pub fn rgb_icc_profile_valid(bytes: &[u8]) -> bool {
     }
     let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
     declared == 0 || declared <= bytes.len()
+}
+
+/// Identify a supported soft-proof ICC profile colour space (RGB or CMYK).
+pub fn soft_proof_icc_profile_kind(bytes: &[u8]) -> Option<&'static str> {
+    let profile = MoxColorProfile::new_from_slice(bytes).ok()?;
+    match profile.color_space {
+        MoxDataColorSpace::Rgb => Some("RGB"),
+        MoxDataColorSpace::Cmyk => Some("CMYK"),
+        _ => None,
+    }
+}
+
+fn soft_proof_rgb_with_profile(rgb: &mut [u8], proof: &MoxColorProfile) -> bool {
+    if rgb.is_empty() || !rgb.len().is_multiple_of(3) {
+        return false;
+    }
+    let (proof_layout, proof_channels) = match proof.color_space {
+        MoxDataColorSpace::Rgb => (MoxLayout::Rgb, 3usize),
+        MoxDataColorSpace::Cmyk => (MoxLayout::Rgba, 4usize),
+        _ => return false,
+    };
+    let srgb = MoxColorProfile::new_srgb();
+    let options = MoxTransformOptions {
+        rendering_intent: MoxRenderingIntent::RelativeColorimetric,
+        ..Default::default()
+    };
+    let Ok(to_proof) = srgb.create_transform_8bit(MoxLayout::Rgb, proof, proof_layout, options)
+    else {
+        return false;
+    };
+    let Ok(to_srgb) = proof.create_transform_8bit(proof_layout, &srgb, MoxLayout::Rgb, options)
+    else {
+        return false;
+    };
+    let pixel_count = rgb.len() / 3;
+    let Some(proof_len) = pixel_count.checked_mul(proof_channels) else {
+        return false;
+    };
+    let mut proof_buffer = vec![0u8; proof_len];
+    if to_proof.transform(rgb, &mut proof_buffer).is_err() {
+        return false;
+    }
+    to_srgb.transform(&proof_buffer, rgb).is_ok()
+}
+
+/// Convert preview RGB pixels through a proof ICC profile and back to sRGB for simulation.
+/// Returns false when the profile is invalid/unsupported or a transform cannot be built.
+pub fn soft_proof_rgb_with_icc(rgb: &mut [u8], bytes: &[u8]) -> bool {
+    let Ok(profile) = MoxColorProfile::new_from_slice(bytes) else {
+        return false;
+    };
+    soft_proof_rgb_with_profile(rgb, &profile)
 }
 
 fn append_pdf_output_intent(
@@ -12918,6 +12974,19 @@ mod tests {
             PdfMetadata::from_options(&opts).output_intent_icc,
             Some(vec![1, 2, 3, 4])
         );
+    }
+
+    #[test]
+    fn soft_proof_transform_accepts_srgb_and_rejects_invalid_bytes() {
+        let proof = MoxColorProfile::new_srgb();
+        let mut pixels = vec![64, 128, 192, 240, 32, 8];
+        assert!(soft_proof_rgb_with_profile(&mut pixels, &proof));
+        assert_eq!(pixels.len(), 6);
+        for (actual, expected) in pixels.iter().zip([64u8, 128, 192, 240, 32, 8]) {
+            assert!((*actual as i32 - expected as i32).abs() <= 3);
+        }
+        let mut invalid = vec![1, 2, 3];
+        assert!(!soft_proof_rgb_with_icc(&mut invalid, &[1, 2, 3]));
     }
 
     #[test]

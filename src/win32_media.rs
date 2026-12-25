@@ -1917,11 +1917,11 @@ pub fn open_lut_file_dialog() -> Option<String> {
     }
 }
 
-pub fn open_icc_file_dialog() -> Option<String> {
+fn open_icc_profile_file_dialog(title_text: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         let mut file_buf = vec![0u16; DIALOG_FILE_BUF_LEN];
-        let title = to_wide_nul("Load RGB ICC Profile");
+        let title = to_wide_nul(title_text);
         let filter: Vec<u16> = "ICC Profiles (*.icc;*.icm)\0*.icc;*.icm\0All Files (*.*)\0*.*\0\0"
             .encode_utf16()
             .collect();
@@ -1953,6 +1953,14 @@ pub fn open_icc_file_dialog() -> Option<String> {
     {
         None
     }
+}
+
+pub fn open_icc_file_dialog() -> Option<String> {
+    open_icc_profile_file_dialog("Load RGB ICC Profile")
+}
+
+pub fn open_soft_proof_icc_file_dialog() -> Option<String> {
+    open_icc_profile_file_dialog("Load Soft Proof ICC Profile")
 }
 
 pub fn save_pdf_file_dialog(default_name: &str) -> Option<String> {
