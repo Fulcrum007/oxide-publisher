@@ -3998,20 +3998,25 @@ fn pdf_bookmarks_for_nup_sheets(
 
 fn first_cross_reference_page(doc: &PublisherDocument, text: &str) -> Option<usize> {
     let mut rest = text;
-    while let Some(start) = rest.find("{#refpage:") {
-        let after_open = &rest[start + "{#refpage:".len()..];
+    while let Some(start) = rest.find("{#ref") {
+        let after_open = &rest[start + "{#".len()..];
         let Some(close) = after_open.find('}') else {
             break;
         };
         let token = after_open[..close].trim();
-        let target = if let Some(name) = token.strip_prefix("anchor:") {
-            doc.anchor_page_index(name.trim())
-        } else {
-            token
-                .parse::<ElementId>()
-                .ok()
-                .and_then(|id| doc.element_page_index(id))
-        };
+        let target_token = token
+            .strip_prefix("refpage:")
+            .or_else(|| token.strip_prefix("reftitle:"));
+        let target = target_token.and_then(|target| {
+            if let Some(name) = target.strip_prefix("anchor:") {
+                doc.anchor_page_index(name.trim())
+            } else {
+                target
+                    .parse::<ElementId>()
+                    .ok()
+                    .and_then(|id| doc.element_page_index(id))
+            }
+        });
         if target.is_some() {
             return target;
         }
@@ -12847,6 +12852,23 @@ mod tests {
         );
         assert!(text.contains("/Names << /Dests"));
         assert!(text.contains("(Target Anchor) [4 0 R /Fit]"));
+    }
+
+    #[test]
+    fn vector_pdf_adds_clickable_link_for_title_reference_frame() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, simple_text_frame(1, "See {#reftitle:99}"));
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1]
+            .elements
+            .insert(99, simple_text_frame(99, "Target"));
+        let pdf = build_vector_pdf(&doc);
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Link"), "link annotation missing");
+        assert!(text.contains("/Annots"), "page annots missing");
     }
 
     #[test]

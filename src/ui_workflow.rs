@@ -3716,6 +3716,7 @@ fn render_xref_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
     let mut open = app.show_xref_dialog;
     let mut chosen: Option<(ElementId, String)> = None;
     let mut chosen_anchor: Option<String> = None;
+    let mut insert_title = false;
     let mut cancel = false;
     let _ = ui_kit::dialog_window(
         ctx,
@@ -3729,7 +3730,7 @@ fn render_xref_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
             ui.label(
                 ui_kit::text_muted(
                     &pal,
-                    "Pick a Heading 1..6 target or named anchor. The reference is a live page-number token: if the target page changes, the text updates.",
+                    "Pick a Heading 1..6 target or named anchor. The reference is a live page-number or title token: if the target page or title changes, the text updates.",
                 ),
             );
             ui.add_space(SPACE_1);
@@ -3763,6 +3764,10 @@ fn render_xref_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
                         }
                     });
             }
+            ui.checkbox(
+                &mut insert_title,
+                "Insert target title instead of page number",
+            );
             ui.add_space(SPACE_1);
             ui.label(ui_kit::text_caption(
                 "Appends to the selected text frame, or creates a new text frame when no text frame is selected.",
@@ -3777,11 +3782,21 @@ fn render_xref_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
     );
     app.show_xref_dialog = open;
     if let Some((target_id, title)) = chosen {
-        if app.insert_cross_reference(target_id, &title) {
+        let inserted = if insert_title {
+            app.insert_cross_reference_title(target_id)
+        } else {
+            app.insert_cross_reference(target_id, &title)
+        };
+        if inserted {
             app.show_xref_dialog = false;
         }
     } else if let Some(anchor) = chosen_anchor {
-        if app.insert_cross_reference_anchor(&anchor, &anchor) {
+        let inserted = if insert_title {
+            app.insert_cross_reference_title_anchor(&anchor)
+        } else {
+            app.insert_cross_reference_anchor(&anchor, &anchor)
+        };
+        if inserted {
             app.show_xref_dialog = false;
         }
     } else if cancel || !open {

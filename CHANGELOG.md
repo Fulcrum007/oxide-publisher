@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.129.0] — Live title cross-references (2026-12-24)
+
+- Cross-Reference dialog now has **Insert target title instead of page number**.
+  It inserts a live `{#reftitle:<element-id>}` or `{#reftitle:anchor:<name>}` token
+  that resolves to the target's first non-empty text line (or element name for
+  non-text targets). Title references participate in the same PDF link annotations as
+  page references.
+- Added title-reference resolution and PDF link tests. 850 tests pass; fmt/clippy clean.
+- Still no section-number fields or arbitrary cross-reference numbering.
+
 ## [1.128.0] — Image white-balance presets (2026-12-24)
 
 - Image Adjustments now has **White Balance** preset buttons: Daylight, Cloudy, Shade,

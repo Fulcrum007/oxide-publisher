@@ -15110,6 +15110,22 @@ impl OxidePublisherApp {
         self.insert_live_label(label, "Inserted live page cross-reference")
     }
 
+    /// Insert a live cross-reference that resolves to the target heading/title text.
+    pub fn insert_cross_reference_title(&mut self, target_id: ElementId) -> bool {
+        let token = format!("{{#reftitle:{}}}", target_id);
+        self.insert_live_label(token, "Inserted live title cross-reference")
+    }
+
+    /// Insert a live title cross-reference targeting a user-named anchor.
+    pub fn insert_cross_reference_title_anchor(&mut self, anchor: &str) -> bool {
+        let anchor = anchor.trim();
+        if anchor.is_empty() {
+            return false;
+        }
+        let token = format!("{{#reftitle:anchor:{}}}", anchor);
+        self.insert_live_label(token, "Inserted live title cross-reference")
+    }
+
     fn insert_live_label(&mut self, label: String, notice: &str) -> bool {
         let selected_text = self.selected_id.and_then(|id| {
             self.current_page_map().and_then(|page| {

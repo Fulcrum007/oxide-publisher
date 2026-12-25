@@ -8249,6 +8249,31 @@ impl PublisherDocument {
             .and_then(|id| self.element_page_reference(id))
     }
 
+    /// First non-empty text line (or element name) for an element, used by title references.
+    pub fn element_title_reference(&self, element_id: ElementId) -> Option<String> {
+        for page in &self.pages {
+            let Some(elem) = page.elements.get(&element_id) else {
+                continue;
+            };
+            if let ElementPayload::TextFrame { text, .. } = &elem.payload {
+                if let Some(title) = text.lines().map(str::trim).find(|line| !line.is_empty()) {
+                    return Some(title.to_string());
+                }
+            }
+            return Some(elem.name.clone());
+        }
+        None
+    }
+
+    /// Resolve a named anchor to its element title, falling back to the anchor name.
+    pub fn anchor_title_reference(&self, name: &str) -> Option<String> {
+        let id = self.element_id_for_anchor(name)?;
+        Some(
+            self.element_title_reference(id)
+                .unwrap_or_else(|| name.trim().to_string()),
+        )
+    }
+
     /// Zero-based page index for a user-named anchor target.
     pub fn anchor_page_index(&self, name: &str) -> Option<usize> {
         self.element_id_for_anchor(name)
@@ -8380,6 +8405,19 @@ impl PublisherDocument {
             });
             if replacement.is_none() {
                 replacement = reference_label.as_deref();
+            }
+            let title_label = token.strip_prefix("reftitle:").and_then(|raw| {
+                let raw = raw.trim();
+                if let Some(name) = raw.strip_prefix("anchor:") {
+                    self.anchor_title_reference(name.trim())
+                } else {
+                    raw.parse::<ElementId>()
+                        .ok()
+                        .and_then(|id| self.element_title_reference(id))
+                }
+            });
+            if replacement.is_none() {
+                replacement = title_label.as_deref();
             }
             let endnote_label = token
                 .strip_prefix("endnote:")
@@ -10820,6 +10858,14 @@ mod tests {
         assert_eq!(
             doc.format_text_for_page("{#refpage:anchor:Missing}", 0),
             "{#refpage:anchor:Missing}"
+        );
+        assert_eq!(
+            doc.format_text_for_page("Title: {#reftitle:42}", 0),
+            "Title: Target heading"
+        );
+        assert_eq!(
+            doc.format_text_for_page("Anchor title: {#reftitle:anchor:Intro}", 0),
+            "Anchor title: Target heading"
         );
         doc.endnotes.insert(1, "First note".to_string());
         assert_eq!(doc.format_text_for_page("Body{#endnote:1}", 0), "Body[1]");
