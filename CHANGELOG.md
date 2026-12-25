@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.154.0] — Clickable PDF note lines (2026-12-26)
+
+- Generated **Endnotes** and **Page Footnotes** frames now emit PDF link
+  annotations on numbered note lines. Clicking a line jumps to the first page
+  containing that note's marker in single-page, N-up, and booklet exports when the
+  reference page is part of the exported selection.
+- Page-local and document-wide numbering both resolve correctly; the line parser
+  skips wrapped continuation lines and only links numbered note lines.
+- Added a PDF-link test. 871 tests pass; fmt/clippy clean.
+- Inline note markers remain non-clickable, and there are still no backlinks.
+
 ## [1.153.0] — Symbol template element editor (2026-12-26)
 
 - Symbol Manager now has **Template...** for each symbol. The editor lists template

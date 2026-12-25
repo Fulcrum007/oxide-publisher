@@ -8447,6 +8447,30 @@ impl PublisherDocument {
             .collect()
     }
 
+    /// First document page containing a marker for `note_id`, ignoring generated note frames.
+    pub fn endnote_reference_page(&self, note_id: u64) -> Option<usize> {
+        for (page_index, page) in self.pages.iter().enumerate() {
+            for elem in page.elements.values() {
+                if elem.name == "Page Footnotes" || elem.name == "Endnotes" {
+                    continue;
+                }
+                let contains = match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        crate::publication::endnote_ids_in_text(text).contains(&note_id)
+                    }
+                    ElementPayload::Table { cells, .. } => cells.iter().flatten().any(|cell| {
+                        crate::publication::endnote_ids_in_text(cell).contains(&note_id)
+                    }),
+                    _ => false,
+                };
+                if contains {
+                    return Some(page_index);
+                }
+            }
+        }
+        None
+    }
+
     pub fn format_text_for_page(&self, text: &str, page_idx: usize) -> String {
         if !text.contains("{#") {
             return text.to_string();

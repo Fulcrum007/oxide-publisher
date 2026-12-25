@@ -4108,6 +4108,93 @@ fn rotated_rect_aabb_for_element(elem: &LayoutElement, rect: egui::Rect) -> egui
     egui::Rect::from_min_max(egui::pos2(min_x, min_y), egui::pos2(max_x, max_y))
 }
 
+fn note_line_number(line: &str) -> Option<u64> {
+    let trimmed = line.trim_start();
+    let digits = trimmed.chars().take_while(|ch| ch.is_ascii_digit()).count();
+    if digits == 0 || !trimmed[digits..].starts_with(". ") {
+        return None;
+    }
+    trimmed[..digits].parse::<u64>().ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pdf_note_frame_links(
+    doc: &PublisherDocument,
+    elem: &LayoutElement,
+    page_index: usize,
+    output_page: usize,
+    text: &str,
+    style: &TextStyle,
+    padding_pt: [f32; 4],
+    vertical_align: VerticalAlign,
+    context: &PdfLinkPageContext<'_>,
+) -> Vec<PdfLinkAnnotation> {
+    if elem.name != "Endnotes" && elem.name != "Page Footnotes" {
+        return Vec::new();
+    }
+    if elem.rotation_deg.abs() > 0.001_f32 {
+        return Vec::new();
+    }
+    let order = if elem.name == "Endnotes" {
+        doc.endnote_display_order()
+    } else {
+        doc.endnote_display_order_for_page(page_index)
+    };
+    if order.is_empty() {
+        return Vec::new();
+    }
+    let number_to_id: HashMap<u64, u64> = order
+        .into_iter()
+        .map(|(note_id, number)| (number, note_id))
+        .collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let line_height = style.font_size.max(1.0_f32) * style.line_height_factor.max(0.5_f32);
+    let content_height = (elem.height - padding_pt[0] - padding_pt[2]).max(0.0_f32);
+    let total_height = lines.len() as f32 * line_height;
+    let vertical_offset = match vertical_align {
+        VerticalAlign::Top => 0.0_f32,
+        VerticalAlign::Center => ((content_height - total_height) * 0.5_f32).max(0.0_f32),
+        VerticalAlign::Bottom => (content_height - total_height).max(0.0_f32),
+    };
+    let mut links = Vec::new();
+    for (line_index, line) in lines.iter().enumerate() {
+        let Some(number) = note_line_number(line) else {
+            continue;
+        };
+        let Some(note_id) = number_to_id.get(&number).copied() else {
+            continue;
+        };
+        let Some(target_doc_page) = doc.endnote_reference_page(note_id) else {
+            continue;
+        };
+        let Some(target_page_index) = context.target_pages.get(&target_doc_page).copied() else {
+            continue;
+        };
+        let top = elem.y + padding_pt[0] + vertical_offset + line_index as f32 * line_height;
+        let bottom = top + line_height;
+        let x0 = elem.x + padding_pt[3];
+        let x1 = elem.x + elem.width - padding_pt[1];
+        let pdf_x0 = context.origin_x + x0;
+        let pdf_x1 = context.origin_x + x1;
+        let pdf_y0 = context.origin_y + context.page_dim.y - bottom;
+        let pdf_y1 = context.origin_y + context.page_dim.y - top;
+        if pdf_x1 <= pdf_x0 || pdf_y1 <= pdf_y0 {
+            continue;
+        }
+        let rect = if let Some(width) = context.mirror_sheet_width {
+            [width - pdf_x1, pdf_y0, width - pdf_x0, pdf_y1]
+        } else {
+            [pdf_x0, pdf_y0, pdf_x1, pdf_y1]
+        };
+        links.push(PdfLinkAnnotation {
+            page_index: output_page,
+            rect,
+            target: PdfLinkTarget::Page(target_page_index),
+        });
+    }
+    links
+}
+
 fn pdf_links_for_page(
     doc: &PublisherDocument,
     page_index: usize,
@@ -4150,7 +4237,27 @@ fn pdf_links_for_page(
             }
         }
         match &elem.payload {
-            ElementPayload::TextFrame { text, .. } => {
+            ElementPayload::TextFrame {
+                text,
+                style,
+                padding_pt,
+                vertical_align,
+                ..
+            } => {
+                if elem.name == "Endnotes" || elem.name == "Page Footnotes" {
+                    links.extend(pdf_note_frame_links(
+                        doc,
+                        elem,
+                        page_index,
+                        output_page,
+                        text,
+                        style,
+                        *padding_pt,
+                        *vertical_align,
+                        context,
+                    ));
+                    continue;
+                }
                 let Some(target_doc_page) = first_cross_reference_page(doc, text) else {
                     continue;
                 };
@@ -8704,6 +8811,31 @@ mod tests {
         assert!(text.contains("/Subtype /Link"));
         assert!(text.contains("/Annots"));
         assert!(text.contains("/Dest [4 0 R /Fit]"));
+    }
+
+    #[test]
+    fn endnote_note_lines_create_clickable_pdf_links() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.endnotes.insert(2, "Second note".to_string());
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1]
+            .elements
+            .insert(2, simple_text_frame(2, "See{#endnote:2}"));
+        let mut note_frame = simple_text_frame(10, "Footnotes\n1. Second note");
+        note_frame.name = "Page Footnotes".to_string();
+        doc.pages[0].elements.insert(10, note_frame);
+        let page_dim = doc.format.dimensions_pt();
+        let links = pdf_links_for_pages(
+            &doc,
+            &[0, 1],
+            page_dim,
+            PdfPageBoxes::full(page_dim.x, page_dim.y),
+        );
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].page_index, 0);
+        assert!(matches!(links[0].target, PdfLinkTarget::Page(1)));
+        assert!(links[0].rect[2] > links[0].rect[0]);
+        assert!(links[0].rect[3] > links[0].rect[1]);
     }
 
     #[test]
