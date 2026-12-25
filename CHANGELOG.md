@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.128.0] — Image white-balance presets (2026-12-24)
+
+- Image Adjustments now has **White Balance** preset buttons: Daylight, Cloudy, Shade,
+  Tungsten, and Fluorescent. Each sets the existing Temperature/Tint sliders to a
+  bounded suggested value.
+- Added a bounded/neutral-preset test. 849 tests pass; fmt/clippy clean.
+- Presets are fixed suggestions, not scene analysis, camera-profile matching, or RAW
+  white-balance metadata handling.
+
 ## [1.127.0] — Image median denoise (2026-12-24)
 
 - Image Adjustments now includes **Denoise** (0–100%), a 3×3 per-channel median

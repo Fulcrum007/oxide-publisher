@@ -80,6 +80,46 @@ impl ImagePreset {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhiteBalancePreset {
+    Daylight,
+    Cloudy,
+    Shade,
+    Tungsten,
+    Fluorescent,
+}
+
+impl WhiteBalancePreset {
+    pub const ALL: [Self; 5] = [
+        Self::Daylight,
+        Self::Cloudy,
+        Self::Shade,
+        Self::Tungsten,
+        Self::Fluorescent,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Daylight => "Daylight",
+            Self::Cloudy => "Cloudy",
+            Self::Shade => "Shade",
+            Self::Tungsten => "Tungsten",
+            Self::Fluorescent => "Fluorescent",
+        }
+    }
+
+    /// Suggested `(temperature, tint)` slider values in -100..=100 space.
+    pub fn temperature_tint(self) -> (f32, f32) {
+        match self {
+            Self::Daylight => (0.0_f32, 0.0_f32),
+            Self::Cloudy => (20.0_f32, 2.0_f32),
+            Self::Shade => (28.0_f32, 4.0_f32),
+            Self::Tungsten => (-30.0_f32, 0.0_f32),
+            Self::Fluorescent => (5.0_f32, -15.0_f32),
+        }
+    }
+}
+
 fn clamp01(value: f32) -> f32 {
     value.clamp(0.0_f32, 1.0_f32)
 }
@@ -1476,5 +1516,18 @@ mod tests {
         apply_image_adjustments_to_pixels(&mut pixels, 3, 3, &adjustments);
         assert_eq!(&pixels[center..center + 3], &[255, 255, 255]);
         assert_eq!(pixels[center + 3], 200);
+    }
+
+    #[test]
+    fn white_balance_presets_are_bounded_and_daylight_is_neutral() {
+        assert_eq!(
+            WhiteBalancePreset::Daylight.temperature_tint(),
+            (0.0_f32, 0.0_f32)
+        );
+        for preset in WhiteBalancePreset::ALL {
+            let (temperature, tint) = preset.temperature_tint();
+            assert!((-100.0_f32..=100.0_f32).contains(&temperature));
+            assert!((-100.0_f32..=100.0_f32).contains(&tint));
+        }
     }
 }
