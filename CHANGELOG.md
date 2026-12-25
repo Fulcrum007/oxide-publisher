@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.135.0] — Delete symbols (2026-12-24)
+
+- Added **Insert → Symbols → Delete Selected Symbol**. It removes the symbol
+  definition and detaches all linked instances into normal groups; existing elements
+  remain on their pages. Undo restores the definition and associations.
+- Added an app-level delete-symbol test. 856 tests pass; fmt/clippy clean.
+- Still no dedicated symbol template editor or symbol-manager dialog (rename/delete
+  are available from the Symbols menu).
+
 ## [1.134.0] — Image split toning (2026-12-24)
 
 - Image Adjustments now includes **Split Toning** with shadow tint color, highlight

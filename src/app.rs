@@ -14396,6 +14396,34 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Delete a symbol definition and detach all linked instances into normal groups.
+    pub fn delete_symbol(&mut self, symbol_id: u64) -> bool {
+        let Some(name) = self
+            .doc
+            .symbols
+            .get(&symbol_id)
+            .map(|symbol| symbol.name.clone())
+        else {
+            self.notify("Symbol not found");
+            return false;
+        };
+        self.snapshot_for_undo();
+        self.doc.symbols.remove(&symbol_id);
+        let before = self.doc.symbol_groups.len();
+        self.doc
+            .symbol_groups
+            .retain(|_, linked_symbol| *linked_symbol != symbol_id);
+        let detached = before.saturating_sub(self.doc.symbol_groups.len());
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!(
+            "Deleted {} ({} instance(s) detached)",
+            name, detached
+        ));
+        true
+    }
+
     /// Turn the selected elements (or the primary group) into a linked symbol definition.
     pub fn create_symbol_from_selection(&mut self) -> bool {
         let selected = self.active_selected_unlocked_ids();
@@ -22339,6 +22367,27 @@ mod app_tests {
             .elements
             .values()
             .any(|elem| elem.name == "Page Footnotes"));
+    }
+
+    #[test]
+    fn deleting_symbol_detaches_instances_and_keeps_elements() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        app.insert_shape_direct(ShapeKind::Ellipse, "Ellipse");
+        let ids: Vec<ElementId> = app.doc.pages[0].elements.keys().copied().collect();
+        app.selected_ids = ids.iter().copied().collect();
+        app.selected_id = Some(ids[0]);
+        assert!(app.create_symbol_from_selection());
+        let symbol_id = *app.doc.symbols.keys().next().expect("symbol");
+        let element_count = app.doc.pages[0].elements.len();
+        assert!(app.delete_symbol(symbol_id));
+        assert!(app.doc.symbols.is_empty());
+        assert!(app.doc.symbol_groups.is_empty());
+        assert_eq!(app.doc.pages[0].elements.len(), element_count);
+        assert!(!app.delete_symbol(symbol_id));
     }
 }
 
