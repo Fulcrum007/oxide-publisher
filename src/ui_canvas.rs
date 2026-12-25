@@ -15913,6 +15913,7 @@ mod tests {
             CharacterStyleOverrides {
                 font_family: Some("Georgia".to_string()),
                 font_size: Some(20.0),
+                font_scale: None,
                 tracking_pt: None,
                 word_spacing_pt: None,
                 baseline_shift_pt: None,

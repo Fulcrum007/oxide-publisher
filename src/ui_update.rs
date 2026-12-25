@@ -452,6 +452,9 @@ fn character_style_summary(overrides: &CharacterStyleOverrides) -> String {
     if let Some(size) = overrides.font_size {
         parts.push(format!("{} pt", size));
     }
+    if let Some(scale) = overrides.font_scale {
+        parts.push(format!("{}x scale", scale));
+    }
     if let Some(tracking) = overrides.tracking_pt {
         parts.push(format!("{} pt tracking", tracking));
     }
@@ -5459,7 +5462,9 @@ impl OxidePublisherApp {
                                                         if sb_character_style_rows.len() < 5 {
                                                             ui.horizontal(|ui| {
                                                                 if ui_kit::ghost_button(ui, &pal, Some(icons::MAGIC), "Add Starter Styles")
-                                                                    .on_hover_text("Add starter character styles: Strong, Emphasis, Underline, Accent, Strong Accent")
+                                    .on_hover_text(
+                                        "Add starter character styles: Strong, Emphasis, Underline, Accent, Strong Accent, Superscript, Subscript",
+                                    )
                                                                     .clicked()
                                                                 {
                                                                     sb_add_starter_character_styles = true;
@@ -11175,6 +11180,34 @@ impl OxidePublisherApp {
                                             }
                                         });
                                         ui.horizontal(|ui| {
+                                            let mut enabled = overrides.font_scale.is_some();
+                                            if ui
+                                                .checkbox(&mut enabled, "Font scale")
+                                                .on_hover_text(
+                                                    "Multiply the effective font size; useful for superscript/subscript and optical sizing",
+                                                )
+                                                .changed()
+                                            {
+                                                if enabled {
+                                                    if overrides.font_scale.is_none() {
+                                                        overrides.font_scale = Some(1.0_f32);
+                                                    }
+                                                } else {
+                                                    overrides.font_scale = None;
+                                                }
+                                            }
+                                            if let Some(scale) = &mut overrides.font_scale {
+                                                ui.add(
+                                                    egui::DragValue::new(scale)
+                                                        .speed(0.05_f32)
+                                                        .clamp_range(0.1_f32..=10.0_f32)
+                                                        .suffix("x"),
+                                                );
+                                            } else {
+                                                ui.label(ui_kit::text_muted(&pal, "Inherit"));
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
                                             let mut enabled = overrides.tracking_pt.is_some();
                                             if ui
                                                 .checkbox(&mut enabled, "Tracking")
@@ -11715,7 +11748,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.124.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.125.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -12041,7 +12074,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.124.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.125.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12158,7 +12191,8 @@ impl OxidePublisherApp {
                                         ui.label("• Paragraph spacing (Inspector -> Text & Typography and the Style Manager): Space before and Space after add a vertical gap of after + before at every paragraph transition in a story. The gap counts toward line/frame/column flow, overflow and auto-size, but is suppressed before the story's first paragraph, after its last paragraph and at the top of a new frame/column; it is not extra lines and does not change caret source offsets.");
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
                                         ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography (including Space before/Space after), choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override) and a Next style, duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next style is stored on the paragraph style and used by Insert -> Next-Style Paragraph (or the Text & Typography / Text Flow button), which creates a new independent frame after the story with that style; true per-paragraph styles and Enter-based next-style inside one frame are not implemented because the app has no paragraph model. Keep/widow/tab controls are not implemented yet.");
-                                        ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the seven tri-state override fields (Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, keep/widow/tabs and table/object styles are not implemented yet.");
+                                        ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the tri-state override fields (font family, size, font scale, tracking, word spacing, baseline shift, color, bold, italic, underline, strikethrough; Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, keep/widow/tabs and table/object styles are not implemented yet.");
+                                        ui.label("• Character Style Font Scale & Superscript/Subscript (v1.125.0): Character styles add a relative Font scale override (0.1x..10x) multiplying the effective font size. Add Starter Character Styles creates Superscript and Subscript presets (0.65x scale with fixed +4pt / -3pt baseline shifts); apply them from Character Style Manager. These are baseline-shift presets, not OpenType superscript/subscript features.");
                                         ui.label("• While inline editing, eligible standalone text frames (including multi-column) and threaded stories (including per-frame multi-column, mixed 1→3/2→3 chains; stored FitHeight/FitBoth modes are ignored as fixed on linked frames) now show the committed rich layout while typing: hyphenation, wrap obstacles, first-line/hanging indent, paragraph spacing, left/center/right/justified alignment, Top/Center/Bottom vertical alignment, character runs, shadow/outline, auto-shrink-to-fit, auto-size/artistic (with right/bottom overflow handled by the scroll viewport), and empty frames, with caret/selection/click geometry following the same line breaks; literal tabs remain raw characters and use the committed engine's tab advance. Multi-column standalone/threaded anchor columns get column-aware click/drag selection and visual Up/Down/Home/End navigation, with keyboard anchor switching across linked frames. Standalone single-column vertical or right-side horizontal overflow keeps the content-box clip and uses an internal two-axis scroll viewport that follows the caret (vertical wheel for y; horizontal wheel/trackpad or Shift+wheel for x) without changing frame geometry; left-side spill (such as centered/right-aligned over-wide lines), tokens, rotation, hanging indents, multi-column overflow, and threaded overflow still use the previous egui wrapping. Auto-size growth and underlay can lag one repaint.");
                                         ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; eligible standalone and threaded frames (including per-frame columns) preview the wrap while editing in the WYSIWYG rich underlay; fallback (tokens, rotation, left-spilling/multi-column/threaded overflow, or empty-with-obstacles) editor overlays do not — the committed page and exports always show it.");
@@ -12902,6 +12936,7 @@ mod ui_helper_tests {
         let overrides = CharacterStyleOverrides {
             font_family: Some("Inter".to_string()),
             font_size: Some(14.5),
+            font_scale: None,
             tracking_pt: None,
             word_spacing_pt: None,
             baseline_shift_pt: None,

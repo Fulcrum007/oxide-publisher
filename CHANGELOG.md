@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.125.0] — Character-style font scale and superscript/subscript presets (2026-12-24)
+
+- Character styles now support a relative **Font scale** override (0.1x–10x),
+  multiplying the effective font size. Starter character styles now include
+  **Superscript** and **Subscript** presets (0.65x font scale with positive/negative
+  baseline shift).
+- Added font-scale resolution and starter-preset tests. 846 tests pass; fmt/clippy
+  clean.
+- Superscript/subscript presets use fixed baseline shifts (4 pt / -3 pt), not
+  automatically scaled OpenType superscript/subscript features.
+
 ## [1.124.0] — Kerning and ligature toggle (2026-12-24)
 
 - Added a **Kerning & Ligatures** checkbox to the text inspector. It is enabled by

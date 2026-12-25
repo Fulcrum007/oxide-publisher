@@ -859,6 +859,7 @@ pub struct NextStyleParagraphInsertion {
 pub struct CharacterStyleOverrides {
     pub font_family: Option<String>,
     pub font_size: Option<f32>,
+    pub font_scale: Option<f32>,
     pub tracking_pt: Option<f32>,
     pub word_spacing_pt: Option<f32>,
     pub baseline_shift_pt: Option<f32>,
@@ -6333,6 +6334,14 @@ fn validate_character_overrides(
             ));
         }
     }
+    if let Some(scale) = overrides.font_scale {
+        if !scale.is_finite() || !(0.1_f32..=10.0_f32).contains(&scale) {
+            return Err(format!(
+                "{}: font_scale override {} is outside 0.1..=10.0.",
+                context, scale
+            ));
+        }
+    }
     if let Some(tracking) = overrides.tracking_pt {
         if !tracking.is_finite() || !(-20.0_f32..=100.0_f32).contains(&tracking) {
             return Err(format!(
@@ -6962,6 +6971,13 @@ fn sanitize_character_overrides(overrides: &CharacterStyleOverrides) -> Characte
             None
         }
     });
+    let font_scale = overrides.font_scale.and_then(|scale| {
+        if scale.is_finite() {
+            Some(scale.clamp(0.1_f32, 10.0_f32))
+        } else {
+            None
+        }
+    });
     let tracking_pt = overrides.tracking_pt.and_then(|tracking| {
         if tracking.is_finite() {
             Some(tracking.clamp(-20.0_f32, 100.0_f32))
@@ -6986,6 +7002,7 @@ fn sanitize_character_overrides(overrides: &CharacterStyleOverrides) -> Characte
     CharacterStyleOverrides {
         font_family,
         font_size,
+        font_scale,
         tracking_pt,
         word_spacing_pt,
         baseline_shift_pt,
@@ -7014,6 +7031,9 @@ pub fn resolve_character_style(base: &TextStyle, overrides: &CharacterStyleOverr
     }
     if let Some(size) = clean.font_size {
         resolved.font_size = size;
+    }
+    if let Some(scale) = clean.font_scale {
+        resolved.font_size = (resolved.font_size * scale).clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
     }
     if let Some(tracking) = clean.tracking_pt {
         resolved.tracking_pt = tracking;
@@ -16705,6 +16725,7 @@ mod tests {
             &CharacterStyleOverrides {
                 font_family: Some("Georgia".to_string()),
                 font_size: Some(14.0),
+                font_scale: None,
                 tracking_pt: None,
                 word_spacing_pt: None,
                 baseline_shift_pt: None,
@@ -16803,6 +16824,7 @@ mod tests {
         let sanitized = CharacterStyleOverrides {
             font_family: Some("   ".to_string()),
             font_size: Some(f32::NAN),
+            font_scale: None,
             tracking_pt: None,
             word_spacing_pt: None,
             baseline_shift_pt: None,
@@ -17447,6 +17469,7 @@ mod tests {
         let overrides = CharacterStyleOverrides {
             font_family: Some("Georgia".to_string()),
             font_size: Some(20.0),
+            font_scale: None,
             tracking_pt: Some(3.0),
             word_spacing_pt: Some(5.0),
             baseline_shift_pt: Some(-4.0),
@@ -17495,6 +17518,14 @@ mod tests {
             serde_json::to_value(&inherited).unwrap(),
             serde_json::to_value(&base).unwrap()
         );
+        let scaled = resolve_character_style(
+            &base,
+            &CharacterStyleOverrides {
+                font_scale: Some(0.5),
+                ..Default::default()
+            },
+        );
+        assert_eq!(scaled.font_size, base.font_size * 0.5);
 
         // Sanitization: blank family ignored, out-of-range clamped, non-finite override ignored,
         // dirty base values clamped.

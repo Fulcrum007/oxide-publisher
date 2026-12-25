@@ -193,6 +193,10 @@ fn hash_document_character_style_content<H: Hasher>(h: &mut H, style: &DocumentC
     let overrides = &style.overrides;
     hash_opt_string(h, &overrides.font_family);
     overrides.font_size.map(f32::to_bits).hash(h);
+    overrides.font_scale.map(f32::to_bits).hash(h);
+    overrides.tracking_pt.map(f32::to_bits).hash(h);
+    overrides.word_spacing_pt.map(f32::to_bits).hash(h);
+    overrides.baseline_shift_pt.map(f32::to_bits).hash(h);
     overrides.color.hash(h);
     overrides.bold.hash(h);
     overrides.italic.hash(h);
@@ -17065,6 +17069,7 @@ impl OxidePublisherApp {
             font_family: (effective.font_family != base.font_family)
                 .then(|| effective.font_family.clone()),
             font_size: (effective.font_size != base.font_size).then_some(effective.font_size),
+            font_scale: None,
             tracking_pt: (effective.tracking_pt != base.tracking_pt)
                 .then_some(effective.tracking_pt),
             word_spacing_pt: (effective.word_spacing_pt != base.word_spacing_pt)
@@ -17126,9 +17131,9 @@ impl OxidePublisherApp {
     }
 
     /// Add a small set of starter character styles (Strong, Emphasis, Underline, Accent,
-    /// Strong Accent) without overwriting existing styles of the same name.
+    /// Strong Accent, Superscript, Subscript) without overwriting existing styles of the same name.
     pub fn add_starter_character_styles(&mut self) -> usize {
-        let starters: [(&str, CharacterStyleOverrides); 5] = [
+        let starters: [(&str, CharacterStyleOverrides); 7] = [
             (
                 "Strong",
                 CharacterStyleOverrides {
@@ -17162,6 +17167,22 @@ impl OxidePublisherApp {
                 CharacterStyleOverrides {
                     bold: Some(true),
                     color: Some([204, 43, 43, 255]),
+                    ..Default::default()
+                },
+            ),
+            (
+                "Superscript",
+                CharacterStyleOverrides {
+                    font_scale: Some(0.65_f32),
+                    baseline_shift_pt: Some(4.0_f32),
+                    ..Default::default()
+                },
+            ),
+            (
+                "Subscript",
+                CharacterStyleOverrides {
+                    font_scale: Some(0.65_f32),
+                    baseline_shift_pt: Some(-3.0_f32),
                     ..Default::default()
                 },
             ),
@@ -22036,6 +22057,31 @@ mod app_tests {
             .nodes
             .iter()
             .all(|node| (0.0..=1.0).contains(&node.x) && (0.0..=1.0).contains(&node.y)));
+    }
+
+    #[test]
+    fn starter_character_styles_include_superscript_and_subscript() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        assert_eq!(app.add_starter_character_styles(), 7);
+        let superscript = app
+            .doc
+            .character_styles
+            .iter()
+            .find(|style| style.name == "Superscript")
+            .expect("Superscript starter");
+        let subscript = app
+            .doc
+            .character_styles
+            .iter()
+            .find(|style| style.name == "Subscript")
+            .expect("Subscript starter");
+        assert_eq!(superscript.overrides.font_scale, Some(0.65_f32));
+        assert_eq!(subscript.overrides.font_scale, Some(0.65_f32));
+        assert!(superscript.overrides.baseline_shift_pt.unwrap_or(0.0) > 0.0);
+        assert!(subscript.overrides.baseline_shift_pt.unwrap_or(0.0) < 0.0);
     }
 }
 

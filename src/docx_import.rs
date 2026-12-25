@@ -2915,6 +2915,7 @@ fn overrides_between(base: &ResolvedRun, target: &ResolvedRun) -> CharacterStyle
     CharacterStyleOverrides {
         font_family: (target.font_family != base.font_family).then(|| target.font_family.clone()),
         font_size: ((target.font_size - base.font_size).abs() > 0.001).then_some(target.font_size),
+        font_scale: None,
         tracking_pt: None,
         word_spacing_pt: None,
         baseline_shift_pt: None,
