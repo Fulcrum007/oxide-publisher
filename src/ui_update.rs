@@ -12043,9 +12043,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.150.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.151.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering and Go to Reference; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering and Go to Reference; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default.",
                         ));
                                     });
                                 });
@@ -12418,7 +12418,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.150.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.151.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12715,6 +12715,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("General").strong());
                                         ui.label("• Prompt before closing with unsaved documents.");
                                         ui.label("• Check for updates on startup (manual Help → Check for Updates still works).");
+                                        ui.label("• Refresh generated TOC/Index and note frames before saving (default on; no undo snapshot).");
                                         ui.label("• Replay the Welcome Tour.");
                                         ui.add_space(4.0_f32);
                                         ui.label(egui::RichText::new("Units & Editing").strong());
@@ -12737,7 +12738,7 @@ impl OxidePublisherApp {
                                         ui.label("• Recovery snapshots include all tabs with unsaved edits.");
                                         ui.add_space(4.0_f32);
                                         ui.label(egui::RichText::new("Document-specific settings").strong());
-                                        ui.label("Page size, margins, bleed, guides, paragraph styles, Print Setup, and PDF export options stay with the document. Use Page Setup, Layout Guides, and Print Setup for those.");
+                                        ui.label("Page size, margins, bleed, guides, paragraph styles, Print Setup, and PDF export options stay with the document. Use Page Setup, Layout Guides, and Print Setup for those. Generated TOC/Index and note frames refresh before saving by default (Preferences → General).");
                                     }
                                     10 => {
                                         ui.heading(egui::RichText::new("Limits & Troubleshooting").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -12745,7 +12746,7 @@ impl OxidePublisherApp {
                                         ui.add_space(8.0_f32);
                                         ui.label(egui::RichText::new("Long-document publishing").strong());
                                         ui.label("• TOC entries come from Heading 1..6 paragraph styles. One heading per text frame; the first non-empty line is the title.");
-                                        ui.label("• Use Insert → Update Generated Tables after editing headings or index terms. PDF export/print also refreshes generated tables before validation.");
+                                        ui.label("• Use Insert → Update Generated Tables after editing headings or index terms. PDF export/print also refreshes generated tables before validation, and Save/Save As refreshes generated content by default.");
                                         ui.label("• Index terms are static; there are no inline index markers, subentries, or see/see-also references.");
                                         ui.label("• Clickable PDF note navigation/backlinks and cross-references to section numbers are not implemented yet.");
                                         ui.add_space(4.0_f32);

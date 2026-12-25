@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.151.0] — Refresh generated content before saving (2026-12-26)
+
+- Added the **General** preference **Refresh generated TOC/Index and note frames
+  before saving**, default on.
+- Saving now refreshes existing Table of Contents / Index tables and Endnotes/Page
+  Footnotes frames without adding an undo snapshot. Missing Page Footnotes frames are
+  still created only by explicit commands/export options.
+- Added a test verifying the save-time refresh updates TOC rows without growing the
+  undo stack. 868 tests pass; fmt/clippy clean.
+- Live refresh during editing remains unimplemented.
+
 ## [1.150.0] — More picture mask shapes (2026-12-26)
 
 - Picture Masks now include **Triangle**, **Diamond**, and **Star** in addition to

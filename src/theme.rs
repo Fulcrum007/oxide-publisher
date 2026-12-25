@@ -274,6 +274,9 @@ pub struct StudioSettings {
     /// Prompt before closing a window with unsaved documents.
     #[serde(default = "default_setting_true")]
     pub confirm_unsaved_on_exit: bool,
+    /// Refresh generated TOC/Index tables and note frames before writing a project.
+    #[serde(default = "default_setting_true")]
+    pub refresh_generated_before_save: bool,
     #[serde(default)]
     pub recent_files: Vec<String>,
     #[serde(default)]
@@ -370,6 +373,7 @@ impl Default for StudioSettings {
             autosave_enabled: true,
             autosave_interval_seconds: default_autosave_interval(),
             confirm_unsaved_on_exit: true,
+            refresh_generated_before_save: true,
             recent_files: Vec::new(),
             dark_mode: false,
             magnetic_snapping: true,
@@ -1890,10 +1894,12 @@ mod tests {
         assert!(settings.autosave_enabled);
         assert_eq!(settings.effective_autosave_interval_secs(), 120);
         assert!(settings.confirm_unsaved_on_exit);
+        assert!(settings.refresh_generated_before_save);
         let parsed: StudioSettings =
             serde_json::from_str("{}").expect("missing preferences default");
         assert!(parsed.autosave_enabled);
         assert_eq!(parsed.autosave_interval_seconds, 120);
+        assert!(parsed.refresh_generated_before_save);
     }
 
     #[test]

@@ -3153,6 +3153,18 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                                 {
                                     dirty = true;
                                 }
+                                if ui
+                                    .checkbox(
+                                        &mut settings.refresh_generated_before_save,
+                                        "Refresh generated TOC/Index and note frames before saving",
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.label(ui_kit::text_caption(
+                                    "Uses the current document content and does not add an undo step. Existing Page Footnotes frames are refreshed; missing frames are not auto-created by save.",
+                                ));
                                 ui.add_space(10.0_f32);
                                 ui.label(egui::RichText::new("Help & tours").strong());
                                 if ui_kit::secondary_button(

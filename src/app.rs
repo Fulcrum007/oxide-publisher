@@ -7575,6 +7575,9 @@ impl OxidePublisherApp {
         path: &str,
         title_override: Option<&str>,
     ) -> bool {
+        if self.studio_settings.refresh_generated_before_save {
+            let _ = self.refresh_generated_content_before_save();
+        }
         let mut doc_for_write = self.build_save_document(title_override);
         // Default mode embeds images in the compressed project; link mode collects app-data
         // working copies and keeps ordinary external paths as links.
@@ -15357,6 +15360,10 @@ impl OxidePublisherApp {
     /// Rebuild all generated Table of Contents / Index tables from current document content,
     /// preserving table position, column widths, and row-height pattern.
     pub fn refresh_generated_tables(&mut self) -> bool {
+        self.refresh_generated_tables_inner(true)
+    }
+
+    fn refresh_generated_tables_inner(&mut self, snapshot: bool) -> bool {
         struct GeneratedTableUpdate {
             page_index: usize,
             element_id: ElementId,
@@ -15460,7 +15467,9 @@ impl OxidePublisherApp {
             self.notify("No generated TOC/Index tables need updating");
             return false;
         }
-        self.snapshot_for_undo();
+        if snapshot {
+            self.snapshot_for_undo();
+        }
         let mut toc_count = 0usize;
         let mut index_count = 0usize;
         for update in updates {
@@ -15516,6 +15525,19 @@ impl OxidePublisherApp {
         let tables_updated = self.refresh_generated_tables();
         let notes_updated = self.refresh_note_frames();
         let updated = footnotes_updated || tables_updated || notes_updated;
+        if !updated {
+            self.status_notification = previous_notification;
+        }
+        updated
+    }
+
+    /// Refresh generated TOC/Index tables and existing note frames without adding an undo
+    /// snapshot. Used when the user opts into save-time generated-content refresh.
+    fn refresh_generated_content_before_save(&mut self) -> bool {
+        let previous_notification = self.status_notification.clone();
+        let tables_updated = self.refresh_generated_tables_inner(false);
+        let notes_updated = self.refresh_note_frames_inner(false);
+        let updated = tables_updated || notes_updated;
         if !updated {
             self.status_notification = previous_notification;
         }
@@ -22141,6 +22163,59 @@ mod app_tests {
         };
         assert_eq!(*rows, 3);
         assert_eq!(cells[1][0], "First Heading");
+        assert_eq!(cells[2][0], "Second Heading");
+    }
+
+    #[test]
+    fn refresh_generated_content_before_save_updates_toc_without_undo_snapshot() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.text_styles.push(DocumentTextStyle {
+            id: 1,
+            name: "Heading 1".to_string(),
+            style: TextStyle {
+                font_size: 24.0_f32,
+                bold: true,
+                ..TextStyle::default()
+            },
+            based_on: None,
+            overrides: TextStyleOverrides::default(),
+            next_style_id: None,
+        });
+        let mut first_heading = text_element_for_test(1, "First Heading");
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut first_heading.payload
+        {
+            *paragraph_style_id = Some(1);
+        }
+        doc.pages[0].elements.insert(1, first_heading);
+        doc.next_element_id = 2;
+        app.doc = doc;
+        assert!(app.insert_table_of_contents());
+        let mut second_heading = text_element_for_test(3, "Second Heading");
+        if let ElementPayload::TextFrame {
+            paragraph_style_id, ..
+        } = &mut second_heading.payload
+        {
+            *paragraph_style_id = Some(1);
+        }
+        app.doc.pages[0].elements.insert(3, second_heading);
+        app.doc.next_element_id = 4;
+        let undo_before = app.undo_stack.len();
+        assert!(app.refresh_generated_content_before_save());
+        assert_eq!(app.undo_stack.len(), undo_before);
+        let table = app.doc.pages[0]
+            .elements
+            .values()
+            .find(|elem| elem.name == "Table of Contents")
+            .expect("generated TOC");
+        let ElementPayload::Table { rows, cells, .. } = &table.payload else {
+            panic!("expected table");
+        };
+        assert_eq!(*rows, 3);
         assert_eq!(cells[2][0], "Second Heading");
     }
 
