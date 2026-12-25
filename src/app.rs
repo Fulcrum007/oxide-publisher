@@ -15840,6 +15840,30 @@ impl OxidePublisherApp {
     }
 
     /// Build an editable index table by searching all pages for user-supplied terms.
+    /// Append the first non-empty line of the selected text frame as an index term.
+    pub fn append_selected_text_to_index_terms(&self, terms: &mut String) -> bool {
+        let Some(id) = self.selected_id else {
+            return false;
+        };
+        let Some(page) = self.current_page_map() else {
+            return false;
+        };
+        let Some(elem) = page.get(&id) else {
+            return false;
+        };
+        let ElementPayload::TextFrame { text, .. } = &elem.payload else {
+            return false;
+        };
+        let Some(term) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+            return false;
+        };
+        if !terms.trim().is_empty() && !terms.ends_with('\n') {
+            terms.push('\n');
+        }
+        terms.push_str(term);
+        true
+    }
+
     pub fn insert_index_from_terms(&mut self, terms_text: &str) -> bool {
         if self.doc.editing_master_page {
             self.notify("Insert Index from a document page, not the master page");
@@ -22465,6 +22489,22 @@ mod app_tests {
             .map(|symbol| symbol.name.clone())
             .collect();
         assert_eq!(names.len(), 2);
+    }
+
+    #[test]
+    fn append_selected_text_to_index_terms_uses_first_nonempty_line() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "\n  Alpha  \nBeta"));
+        app.doc = doc;
+        app.selected_id = Some(1);
+        let mut terms = "Existing".to_string();
+        assert!(app.append_selected_text_to_index_terms(&mut terms));
+        assert_eq!(terms, "Existing\nAlpha");
     }
 }
 

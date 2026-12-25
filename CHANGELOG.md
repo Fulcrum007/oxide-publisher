@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.139.0] — Append selected text as an index term (2026-12-24)
+
+- Build Index dialog now has **Append Selected Text**, which appends the first
+  non-empty line of the selected text frame to the index term list. No visible
+  document mutation occurs until Build Index is clicked.
+- Added an app-level term-append test. 859 tests pass; fmt/clippy clean.
+- Index terms are still manual/static; there are no inline index markers,
+  subentries, or see/see-also references.
+
 ## [1.138.0] — Duplicate symbols from Symbol Manager (2026-12-24)
 
 - Symbol Manager now has **Duplicate** per symbol. It creates a new symbol definition

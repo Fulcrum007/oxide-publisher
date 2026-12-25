@@ -2904,12 +2904,20 @@ fn render_index_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
             );
             ui.add_space(SPACE_1);
             ui.label(ui_kit::text_caption(
-                "The generated index is an editable table inserted at the current page's top margin. Remove unmatched terms or regenerate after text changes.",
+                "The generated index is an editable table inserted at the current page's top margin. Remove unmatched terms or regenerate after text changes. Append Selected Text reads the first non-empty line of the selected text frame.",
             ));
             ui.separator();
             ui.horizontal(|ui| {
                 if ui_kit::primary_button(ui, &pal, Some(icons::TABLE), "Build Index").clicked() {
                     build = true;
+                }
+                if ui_kit::secondary_button(ui, &pal, None, "Append Selected Text")
+                    .on_hover_text(
+                        "Append the first non-empty line of the selected text frame as an index term",
+                    )
+                    .clicked()
+                {
+                    app.append_selected_text_to_index_terms(&mut terms);
                 }
                 if ui_kit::secondary_button(ui, &pal, None, "Cancel").clicked() {
                     cancel = true;
