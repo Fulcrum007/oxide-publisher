@@ -1520,6 +1520,8 @@ pub struct OxidePublisherApp {
     pub show_exit_confirmation_dialog: bool,
     pub show_about_dialog: bool,
     pub show_help_guide_dialog: bool,
+    pub show_preferences_dialog: bool,
+    pub preferences_tab: usize,
     pub show_onboarding_dialog: bool,
     pub onboarding_step: usize,
     pub(crate) restore_window_maximized: bool,
@@ -1527,6 +1529,7 @@ pub struct OxidePublisherApp {
     pub(crate) support_qr_tab: usize,
     pub(crate) support_qr_textures: [Option<egui::TextureHandle>; 3],
     pub help_guide_tab: usize,
+    pub help_search_query: String,
     pub author_name: String,
     pub(crate) active_tool: ToolKind,
     pub(crate) selected_id: Option<ElementId>,
@@ -2521,6 +2524,8 @@ impl OxidePublisherApp {
             show_exit_confirmation_dialog: false,
             show_about_dialog: false,
             show_help_guide_dialog: false,
+            show_preferences_dialog: false,
+            preferences_tab: 0,
             show_onboarding_dialog: false,
             onboarding_step: 0,
             restore_window_maximized: false,
@@ -2528,6 +2533,7 @@ impl OxidePublisherApp {
             support_qr_tab: 0,
             support_qr_textures: [None, None, None],
             help_guide_tab: 0,
+            help_search_query: String::new(),
             author_name: "Dan Borja".to_string(),
             active_tool: ToolKind::Pointer,
             selected_id: None,
@@ -3961,6 +3967,15 @@ impl OxidePublisherApp {
         self.first_frame_fit = true;
         self.preflight_issues = PreflightEngine::audit(&self.doc);
         self.notify(msg);
+    }
+
+    /// Create a blank document using preference defaults (measurement unit).
+    pub fn new_blank_document_with_preferences(&mut self) {
+        let doc = PublisherDocument {
+            unit_system: self.studio_settings.default_unit_system,
+            ..PublisherDocument::default()
+        };
+        self.new_document_tab(doc, "Created New Blank Document");
     }
 
     pub fn request_close_tab(&mut self, idx: usize) {
@@ -8748,7 +8763,7 @@ impl OxidePublisherApp {
                     color_mode: ImageColorMode::Original,
                     flip_h: false,
                     flip_v: false,
-                    lock_aspect_ratio: true,
+                    lock_aspect_ratio: self.studio_settings.lock_picture_aspect_ratio_on_insert,
                     adjustments: Default::default(),
                 },
                 smart_connector: None,
@@ -11246,7 +11261,7 @@ impl OxidePublisherApp {
                 color_mode: ImageColorMode::Original,
                 flip_h: false,
                 flip_v: false,
-                lock_aspect_ratio: true,
+                lock_aspect_ratio: self.studio_settings.lock_picture_aspect_ratio_on_insert,
                 adjustments: Default::default(),
             },
             smart_connector: None,
@@ -12159,7 +12174,7 @@ impl OxidePublisherApp {
                 color_mode: ImageColorMode::WashoutWatermark,
                 flip_h: false,
                 flip_v: false,
-                lock_aspect_ratio: true,
+                lock_aspect_ratio: self.studio_settings.lock_picture_aspect_ratio_on_insert,
                 adjustments: Default::default(),
             },
             smart_connector: None,
@@ -12312,7 +12327,7 @@ impl OxidePublisherApp {
                 color_mode: ImageColorMode::Original,
                 flip_h: false,
                 flip_v: false,
-                lock_aspect_ratio: true,
+                lock_aspect_ratio: self.studio_settings.lock_picture_aspect_ratio_on_insert,
                 adjustments: Default::default(),
             },
             smart_connector: None,
@@ -22505,6 +22520,16 @@ mod app_tests {
         let mut terms = "Existing".to_string();
         assert!(app.append_selected_text_to_index_terms(&mut terms));
         assert_eq!(terms, "Existing\nAlpha");
+    }
+
+    #[test]
+    fn new_blank_document_uses_preferred_measurement_unit() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.studio_settings.default_unit_system = crate::units::UnitSystem::Millimeters;
+        app.new_blank_document_with_preferences();
+        assert_eq!(app.doc.unit_system, crate::units::UnitSystem::Millimeters);
     }
 }
 

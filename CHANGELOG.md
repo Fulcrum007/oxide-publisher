@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.140.0] — Preferences, menu categories, and searchable Help (2026-12-25)
+
+- Added **Edit → Preferences...** (Ctrl+,) with General, Units & Editing, Appearance,
+  Guides & Snapping, Images & Assets, Autosave & Recovery, and Advanced sections.
+  Preferences apply immediately and persist separately from project files.
+- Added preference-backed defaults for new blank-document measurement units, picture
+  aspect-ratio locking on insert, autosave enable/interval, and unsaved-close prompts.
+- Reorganized menus without removing commands:
+  - **View** now groups Display & Panels, Snapping, and Managers; UI Scale moved to
+    Preferences.
+  - **Page** now groups Pages and Setup & Output.
+  - **Arrange** now groups Align & Distribute and Order.
+  - **Help** now exposes Help Center search, Preferences & Customization, Limits &
+    Troubleshooting, Keyboard Shortcuts, and Replay Welcome Tour.
+- The Help Center is now searchable by chapter title and feature keywords and includes
+  two new chapters: **Preferences & Customization** and **Limits & Troubleshooting**.
+- Added preference serialization/clamping tests and a new-document measurement-unit
+  test. 862 tests pass; fmt/clippy clean.
+- Document-specific page size, margins, guides, styles, Print Setup, and PDF options
+  remain document settings rather than app preferences.
+
 ## [1.139.0] — Append selected text as an index term (2026-12-24)
 
 - Build Index dialog now has **Append Selected Text**, which appends the first

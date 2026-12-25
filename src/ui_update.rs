@@ -281,6 +281,7 @@ struct DialogFlags {
     about: bool,
     support: bool,
     help: bool,
+    preferences: bool,
     pending_close: bool,
     page_rename: bool,
     data_merge: bool,
@@ -320,6 +321,7 @@ fn any_dialog_flag(flags: &DialogFlags) -> bool {
         || flags.about
         || flags.support
         || flags.help
+        || flags.preferences
         || flags.pending_close
         || flags.page_rename
         || flags.data_merge
@@ -844,6 +846,7 @@ impl OxidePublisherApp {
             library: self.show_library_dialog,
             style_gallery: self.show_style_gallery,
             chart: self.show_chart_dialog,
+            preferences: self.show_preferences_dialog,
             path_nodes: self.show_path_node_dialog,
             export_studio: self.show_export_studio,
             index: self.show_index_dialog,
@@ -951,6 +954,9 @@ impl OxidePublisherApp {
         } else if self.show_help_guide_dialog {
             self.show_help_guide_dialog = false;
             true
+        } else if self.show_preferences_dialog {
+            self.show_preferences_dialog = false;
+            true
         } else if self.show_onboarding_dialog {
             self.complete_onboarding(false);
             true
@@ -1045,7 +1051,7 @@ impl OxidePublisherApp {
 
     /// Opens the crash log when present (written by the crash telemetry hook), otherwise
     /// opens the app-data folder. Always reports the path that was opened.
-    fn open_crash_log_or_app_data(&mut self) {
+    pub(crate) fn open_crash_log_or_app_data(&mut self) {
         let log_path = app_data_path("oxide_publisher_crash.log");
         let (target, is_log) = if log_path.is_file() {
             (log_path.clone(), true)
@@ -1484,9 +1490,13 @@ impl OxidePublisherApp {
             self.optimize_memory();
         }
 
-        // 1b. Background Auto-Save every 120 seconds when any tab has unsaved edits.
-        // autosave_now() atomically writes the whole multi-tab session; failures are surfaced.
-        if self.last_autosave.elapsed().as_secs() >= 120 {
+        // 1b. Background Auto-Save at the interval configured in Preferences when any tab has
+        // unsaved edits. autosave_now() atomically writes the whole multi-tab session; failures
+        // are surfaced.
+        if self.studio_settings.autosave_enabled
+            && self.last_autosave.elapsed().as_secs()
+                >= self.studio_settings.effective_autosave_interval_secs()
+        {
             self.last_autosave = Instant::now();
             if self.has_any_unsaved_changes() && !self.autosave_now() {
                 self.notify("Auto-save failed — could not write recovery data");
@@ -1498,10 +1508,15 @@ impl OxidePublisherApp {
         if ctx.input(|i| i.viewport().close_requested()) {
             if modal_open {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            } else if self.has_any_unsaved_changes() {
+            } else if self.studio_settings.confirm_unsaved_on_exit && self.has_any_unsaved_changes()
+            {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.show_exit_confirmation_dialog = true;
                 modal_open = true;
+            } else if self.has_any_unsaved_changes() {
+                // Explicitly opted out of the close prompt: keep recovery data so the next
+                // launch can still recover unsaved work, then allow the window to close.
+                let _ = self.autosave_now();
             } else {
                 // Clean exit: discard the recovery snapshot so a stale auto-save is not offered
                 // on the next launch.
@@ -1585,6 +1600,9 @@ impl OxidePublisherApp {
             if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
                 self.show_help_guide_dialog = true;
             }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Comma)) {
+                self.show_preferences_dialog = true;
+            }
 
             // Keyboard Shortcuts
             if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::S)) {
@@ -1598,7 +1616,7 @@ impl OxidePublisherApp {
                 self.open_project();
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::N)) {
-                self.new_document_tab(PublisherDocument::default(), "Created New Blank Document");
+                self.new_blank_document_with_preferences();
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::W)) {
                 self.request_close_tab(self.active_tab_idx);
@@ -2171,7 +2189,7 @@ impl OxidePublisherApp {
                     }
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::NEW, "New Blank Document", Some("Ctrl+N")).clicked() {
-                        self.new_document_tab(PublisherDocument::default(), "Created New Blank Document");
+                        self.new_blank_document_with_preferences();
                         ui.close_menu();
                     }
                     let custom_templates = library::list_templates();
@@ -2410,6 +2428,16 @@ impl OxidePublisherApp {
                             ui.close_menu();
                         }
                     });
+                    ui.separator();
+                    if ui_kit::menu_item(ui, icons::SETTINGS, "Preferences...", Some("Ctrl+,"))
+                        .on_hover_text(
+                            "Defaults for measurement, picture ratio locking, appearance, snapping, autosave and updates",
+                        )
+                        .clicked()
+                    {
+                        self.show_preferences_dialog = true;
+                        ui.close_menu();
+                    }
                 });
 
                 scrollable_menu_button(ui, "Insert", "top_insert_menu_scroll", |ui| {
@@ -2889,6 +2917,7 @@ impl OxidePublisherApp {
                 });
 
                 scrollable_menu_button(ui, "View", "top_view_menu_scroll", |ui| {
+                    ui.menu_button(format!("Display & Panels {}", icons::CHEVRON_DOWN), |ui| {
                     ui.checkbox(&mut self.show_right_sidebar, "Studio Inspector (Right)");
                     ui.checkbox(&mut self.show_rulers, "Drafting Rulers");
                     ui.checkbox(&mut self.show_grid, "Alignment Grid");
@@ -2947,7 +2976,9 @@ impl OxidePublisherApp {
                     }
                     ui.checkbox(&mut self.show_formatting_marks, "Show Formatting Marks (¶)")
                         .on_hover_text("Show paragraph marks and space dots on the pasteboard (view only; not printed)");
+                    });
                     ui.separator();
+                    ui.menu_button(format!("Managers {}", icons::CHEVRON_DOWN), |ui| {
                     if ui_kit::menu_item(ui, icons::SEARCH, "Navigation...", None)
                         .on_hover_text("List headings from paragraph styles and jump to them")
                         .clicked()
@@ -2996,6 +3027,7 @@ impl OxidePublisherApp {
                         self.show_assets_fonts_window = true;
                         ui.close_menu();
                     }
+                    });
                     ui.separator();
                     let is_master = self.doc.editing_master_page;
                     if ui_kit::menu_item(
@@ -3039,27 +3071,10 @@ impl OxidePublisherApp {
                         self.notify("Zoom 100%");
                         ui.close_menu();
                     }
-                    ui.separator();
-                    ui.menu_button(format!("{}  UI Scale (DPI) {}", icons::SETTINGS, icons::CHEVRON_DOWN), |ui| {
-                        for &(scl, lbl) in &[
-                            (1.0_f32, "100% (Compact)"),
-                            (1.15_f32, "115% (Comfortable)"),
-                            (1.25_f32, "125% (High-DPI)"),
-                            (1.5_f32, "150% (Largest)"),
-                        ] {
-                            if ui.selectable_label((self.scale_factor - scl).abs() < 0.02, lbl).clicked() {
-                                self.scale_factor = scl;
-                                self.studio_settings.ui_scale = scl;
-                                self.studio_settings.save();
-                                ctx.set_pixels_per_point(scl);
-                                self.notify(format!("UI Scale set to {:.0}%", scl * 100.0));
-                                ui.close_menu();
-                            }
-                        }
-                    });
                 });
 
                 scrollable_menu_button(ui, "Page", "top_page_menu_scroll", |ui| {
+                    ui.menu_button(format!("Pages {}", icons::CHEVRON_DOWN), |ui| {
                     if ui_kit::menu_item(ui, icons::ADD_PAGE, "Insert Pages...", None).on_hover_text("Add, duplicate, or position multiple pages").clicked() {
                         self.insert_page_target_idx = self.doc.active_page_idx;
                         self.insert_page_count = 1;
@@ -3092,6 +3107,7 @@ impl OxidePublisherApp {
                         self.page_delete(self.doc.active_page_idx);
                         ui.close_menu();
                     }
+                    });
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::SETTINGS, "Format Page Numbers & Sections...", None)
                         .on_hover_text("Format page/serial numbers and manage page-numbering sections")
@@ -3108,6 +3124,7 @@ impl OxidePublisherApp {
                         ui.close_menu();
                     }
                     ui.separator();
+                    ui.menu_button(format!("Setup & Output {}", icons::CHEVRON_DOWN), |ui| {
                     if ui_kit::menu_item(ui, icons::PAGE_SETUP, "Page Setup & Margins...", None).clicked() {
                         self.show_page_setup_dialog = true;
                         ui.close_menu();
@@ -3120,6 +3137,7 @@ impl OxidePublisherApp {
                         self.show_layout_guides_dialog = true;
                         ui.close_menu();
                     }
+                    });
                     ui.menu_button(format!("{}  Color Scheme {}", icons::PALETTE, icons::CHEVRON_DOWN), |ui| {
                         let schemes = [
                             ColorSchemeKind::Office,
@@ -3143,6 +3161,7 @@ impl OxidePublisherApp {
                 });
 
                 scrollable_menu_button(ui, "Arrange", "top_arrange_menu_scroll", |ui| {
+                    ui.menu_button(format!("Align & Distribute {}", icons::CHEVRON_DOWN), |ui| {
                     ui.label(ui_kit::text_muted(&pal, "Object & Margin Alignment:"));
                     ui.radio_value(&mut self.align_mode, AlignTargetMode::RelativeToMargins, "Relative to Margin Guides");
                     ui.radio_value(&mut self.align_mode, AlignTargetMode::RelativeToObjects, "Relative to Other Objects");
@@ -3156,11 +3175,14 @@ impl OxidePublisherApp {
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::ALIGN_HCENTER, "Distribute Horizontally", None).clicked() { self.distribute_elements_horizontal(); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::ALIGN_VCENTER, "Distribute Vertically", None).clicked() { self.distribute_elements_vertical(); ui.close_menu(); }
+                    });
                     ui.separator();
+                    ui.menu_button(format!("Order {}", icons::CHEVRON_DOWN), |ui| {
                     if ui_kit::menu_item(ui, icons::FRONT, "Bring to Front", Some("Home / Ctrl+Shift+]")).clicked() { self.bring_to_front(); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::FRONT, "Bring Forward", Some("Alt+]")).clicked() { self.bring_forward(); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::BACK, "Send Backward", Some("Alt+[")).clicked() { self.send_backward(); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::BACK, "Send to Back", Some("End / Ctrl+Shift+[")).clicked() { self.send_to_back(); ui.close_menu(); }
+                    });
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::GROUP, "Group Selected", Some("Ctrl+G")).clicked() { self.group_selected(); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::UNGROUP, "Ungroup Selected", Some("Ctrl+Shift+G")).clicked() { self.ungroup_selected(); ui.close_menu(); }
@@ -3173,27 +3195,58 @@ impl OxidePublisherApp {
                 });
 
                 ui.menu_button("Help", |ui| {
-                    if ui_kit::menu_item(ui, icons::INFO, "Quick Start & User Guide", Some("F1")).clicked() {
+                    if ui_kit::menu_item(ui, icons::INFO, "Help Center & Search...", Some("F1")).clicked() {
+                        self.help_search_query.clear();
+                        self.help_guide_tab = 0;
                         self.show_help_guide_dialog = true;
                         ui.close_menu();
                     }
+                    if ui_kit::menu_item(ui, icons::SETTINGS, "Preferences & Customization", None)
+                        .on_hover_text("Open the help chapter for Preferences, defaults, and workspace setup")
+                        .clicked()
+                    {
+                        self.help_search_query.clear();
+                        self.help_guide_tab = 9;
+                        self.show_help_guide_dialog = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::INFO, "Limits & Troubleshooting", None)
+                        .on_hover_text("Known limitations, common fixes, and where to find diagnostics")
+                        .clicked()
+                    {
+                        self.help_search_query.clear();
+                        self.help_guide_tab = 10;
+                        self.show_help_guide_dialog = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::SETTINGS, "Keyboard Shortcuts", None).clicked() {
+                        self.help_search_query.clear();
+                        self.help_guide_tab = 8;
+                        self.show_help_guide_dialog = true;
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::STAR, "Replay Welcome Tour...", None).clicked() {
+                        self.replay_onboarding();
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     if ui_kit::menu_item(ui, icons::ROTATE_180, "Check for Updates...", None).on_hover_text("Check GitHub Releases for a newer version").clicked() {
                         self.check_for_updates();
                         ui.close_menu();
                     }
-                    if ui_kit::menu_item(ui, icons::INFO, "About Oxide Studio Publisher...", None).clicked() {
-                        // Show the active document's byline rather than a stale value from another tab.
-                        self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
-                        self.show_about_dialog = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
                     if ui_kit::menu_item(ui, icons::DIAGNOSTICS, "Print Diagnostics...", None).on_hover_text("Save printer/driver/DEVMODE/runtime diagnostics to print_diagnostics.txt and open the report").clicked() {
                         self.run_print_diagnostics();
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::FOLDER, "Open Crash Log / App Data", None).on_hover_text("Open the crash log if present, otherwise the app-data folder").clicked() {
                         self.open_crash_log_or_app_data();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui_kit::menu_item(ui, icons::INFO, "About Oxide Studio Publisher...", None).clicked() {
+                        // Show the active document's byline rather than a stale value from another tab.
+                        self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
+                        self.show_about_dialog = true;
                         ui.close_menu();
                     }
                 });
@@ -3354,7 +3407,7 @@ impl OxidePublisherApp {
             } else if let Some(idx) = tab_to_close {
                 self.request_close_tab(idx);
             } else if add_new_blank_tab {
-                self.new_document_tab(PublisherDocument::default(), "Created New Blank Document");
+                self.new_blank_document_with_preferences();
             }
         }
 
@@ -11901,7 +11954,10 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.139.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.140.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_caption(
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center.",
+                        ));
                                     });
                                 });
                             });
@@ -12172,7 +12228,7 @@ impl OxidePublisherApp {
         // ====================================================================
         if self.show_help_guide_dialog {
             let mut open = true;
-            const HELP_CHAPTERS: [(&str, &str); 9] = [
+            const HELP_CHAPTERS: [(&str, &str); 11] = [
                 (icons::INFO, "1. Start Here"),
                 (icons::INSPECTOR, "2. Workspace & Tools"),
                 (icons::PAGES, "3. Pages & Master Pages"),
@@ -12182,6 +12238,21 @@ impl OxidePublisherApp {
                 (icons::PAGE, "7. Serial Numbers & Decals"),
                 (icons::PRINT, "8. Print, PDF & Preflight"),
                 (icons::SETTINGS, "9. Keyboard Shortcuts"),
+                (icons::SETTINGS, "10. Preferences & Customization"),
+                (icons::INFO, "11. Limits & Troubleshooting"),
+            ];
+            const HELP_KEYWORDS: [&str; 11] = [
+                "start first document new open save print export pages text images guides pages master preflight",
+                "workspace tools inspector panels layers pages master guides snapping rulers zoom",
+                "pages master page insert duplicate rename move delete page numbers sections",
+                "text heading paragraph style character style table cell image picture caption alt text shapes",
+                "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
+                "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
+                "serial numbers decals csv data merge auto page numbers",
+                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent",
+                "shortcuts keyboard hotkeys ctrl f1",
+                "preferences settings defaults measurement units aspect ratio theme appearance autosave recovery update",
+                "limits limitations troubleshooting known issues missing fonts toc headings index footnotes endnotes open type color management mesh gradient shape builder diagnostics support",
             ];
             if self.help_guide_tab >= HELP_CHAPTERS.len() {
                 self.help_guide_tab = 0;
@@ -12205,7 +12276,39 @@ impl OxidePublisherApp {
                             ui.set_min_width(240.0_f32);
                             ui.label(egui::RichText::new("CONTENTS").font(semibold_font(10.5_f32)).color(pal.text_muted));
                             ui.add_space(4.0_f32);
-                            for (idx, (icon, title)) in HELP_CHAPTERS.iter().enumerate() {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.help_search_query)
+                                    .desired_width(232.0_f32)
+                                    .hint_text("Search help topics..."),
+                            );
+                            if !self.help_search_query.trim().is_empty()
+                                && ui_kit::ghost_button(ui, &pal, Some(icons::CLOSE), "Clear Search")
+                                    .clicked()
+                            {
+                                self.help_search_query.clear();
+                            }
+                            ui.add_space(6.0_f32);
+                            let query = self.help_search_query.trim().to_lowercase();
+                            let matching: Vec<usize> = (0..HELP_CHAPTERS.len())
+                                .filter(|&idx| {
+                                    query.is_empty()
+                                        || HELP_CHAPTERS[idx].1.to_lowercase().contains(&query)
+                                        || HELP_KEYWORDS[idx].to_lowercase().contains(&query)
+                                })
+                                .collect();
+                            if !query.is_empty()
+                                && !matching.is_empty()
+                                && !matching.contains(&self.help_guide_tab)
+                            {
+                                self.help_guide_tab = matching[0];
+                            }
+                            if matching.is_empty() {
+                                ui.label(ui_kit::text_caption(
+                                    "No chapters match that search. Try a feature name such as “footnote”, “TOC”, “PDF”, “LUT”, or “preferences”.",
+                                ));
+                            }
+                            for idx in matching {
+                                let (icon, title) = HELP_CHAPTERS[idx];
                                 let is_sel = self.help_guide_tab == idx;
                                 let btn_text = format!("{}  {}", icon, title);
                                 let resp = ui.add(
@@ -12227,7 +12330,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.139.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.140.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12264,7 +12367,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Your first document").strong());
                                         ui.label("1. Start with File -> New Blank Document (Ctrl+N).");
-                                        ui.label("2. Set page size, margins, bleed, and units in Page -> Page Setup & Margins.");
+                                        ui.label("2. Set page size, margins, bleed, and units in Page -> Setup & Output -> Page Setup & Margins.");
                                         ui.label("3. Add text frames, images, tables, and shapes from the left tool rail or the Insert menu.");
                                         ui.label("4. Use the right inspector to fine-tune position, size, typography, colors, and image handling.");
                                         ui.label("5. Check the Print deck's preflight summary for overset text, low-resolution images, bleed issues, and missing assets.");
@@ -12317,7 +12420,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Page Setup & Units").font(semibold_font(12.5_f32)));
-                                        ui.label("• Open Page -> Page Setup & Margins to pick standard presets (Letter, A4, A3, Tabloid, US Calling Card, Vehicle Decal, 3.5×3.5, 4×6, 5×7) or enter custom Width/Height.");
+                                        ui.label("• Open Page -> Setup & Output -> Page Setup & Margins to pick standard presets (Letter, A4, A3, Tabloid, US Calling Card, Vehicle Decal, 3.5×3.5, 4×6, 5×7) or enter custom Width/Height.");
                                         ui.label("• Click 'Swap W↔H' to flip orientation, or click the top-left ruler corner to cycle between Inches (in), Millimeters (mm), Centimeters (cm), and Points (pt).");
                                         ui.add_space(6.0_f32);
 
@@ -12342,12 +12445,12 @@ impl OxidePublisherApp {
                                         ui.label("• Curved text: Insert -> Curved Text (Arc) adds text on an arc/circle, or enable Arc / circular text in Inspector -> Curved Text for an existing frame. Use the Top arc, Bottom arc and Full circle presets (or edit Start, Sweep, Baseline offset, Tracking, Align and Fit text to path); the path center is the frame center and radius is half the smaller frame dimension. Negative sweep reverses orientation for bottom arcs. Curved text is single-line; click inside or press F2 to use inline editing, which temporarily shows a flat editing preview and returns to the curve when the edit finishes. The frame's base style, outline/shadow and token formatting still apply, while inline character runs and underline/strikethrough are not applied to curved glyphs.");
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
                                         ui.label("• Paragraph spacing (Inspector -> Text & Typography and the Style Manager): Space before and Space after add a vertical gap of after + before at every paragraph transition in a story. The gap counts toward line/frame/column flow, overflow and auto-size, but is suppressed before the story's first paragraph, after its last paragraph and at the top of a new frame/column; it is not extra lines and does not change caret source offsets.");
-                                        ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Show Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
-                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography (including Space before/Space after), choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override) and a Next style, duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next style is stored on the paragraph style and used by Insert -> Next-Style Paragraph (or the Text & Typography / Text Flow button), which creates a new independent frame after the story with that style; true per-paragraph styles and Enter-based next-style inside one frame are not implemented because the app has no paragraph model. Keep/widow/tab controls are not implemented yet.");
-                                        ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the tri-state override fields (font family, size, font scale, tracking, word spacing, baseline shift, color, bold, italic, underline, strikethrough; Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, keep/widow/tabs and table/object styles are not implemented yet.");
+                                        ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Display & Panels -> Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
+                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Managers -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography (including Space before/Space after), choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override) and a Next style, duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next style is stored on the paragraph style and used by Insert -> Next-Style Paragraph (or the Text & Typography / Text Flow button), which creates a new independent frame after the story with that style; true per-paragraph styles and Enter-based next-style inside one frame are not implemented because the app has no paragraph model. Keep/widow/tab controls are not implemented yet.");
+                                        ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Managers -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the tri-state override fields (font family, size, font scale, tracking, word spacing, baseline shift, color, bold, italic, underline, strikethrough; Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, keep/widow/tabs and table/object styles are not implemented yet.");
                                         ui.label("• Character Style Font Scale & Superscript/Subscript (v1.125.0): Character styles add a relative Font scale override (0.1x..10x) multiplying the effective font size. Add Starter Character Styles creates Superscript and Subscript presets (0.65x scale with fixed +4pt / -3pt baseline shifts); apply them from Character Style Manager. These are baseline-shift presets, not OpenType superscript/subscript features.");
                                         ui.label("• While inline editing, eligible standalone text frames (including multi-column) and threaded stories (including per-frame multi-column, mixed 1→3/2→3 chains; stored FitHeight/FitBoth modes are ignored as fixed on linked frames) now show the committed rich layout while typing: hyphenation, wrap obstacles, first-line/hanging indent, paragraph spacing, left/center/right/justified alignment, Top/Center/Bottom vertical alignment, character runs, shadow/outline, auto-shrink-to-fit, auto-size/artistic (with right/bottom overflow handled by the scroll viewport), and empty frames, with caret/selection/click geometry following the same line breaks; literal tabs remain raw characters and use the committed engine's tab advance. Multi-column standalone/threaded anchor columns get column-aware click/drag selection and visual Up/Down/Home/End navigation, with keyboard anchor switching across linked frames. Standalone single-column vertical or right-side horizontal overflow keeps the content-box clip and uses an internal two-axis scroll viewport that follows the caret (vertical wheel for y; horizontal wheel/trackpad or Shift+wheel for x) without changing frame geometry; left-side spill (such as centered/right-aligned over-wide lines), tokens, rotation, hanging indents, multi-column overflow, and threaded overflow still use the previous egui wrapping. Auto-size growth and underlay can lag one repaint.");
-                                        ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Interaction & Snapping...");
+                                        ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Snapping -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; eligible standalone and threaded frames (including per-frame columns) preview the wrap while editing in the WYSIWYG rich underlay; fallback (tokens, rotation, left-spilling/multi-column/threaded overflow, or empty-with-obstacles) editor overlays do not — the committed page and exports always show it.");
                                         ui.label("• Two-Tone Typography: Add a Text Outline (rendered cleanly behind glyph fills with rounded joints) and Text Drop Shadow.");
                                         ui.label("• System fonts are indexed in oxide_font_cache.json and lazy-loaded on demand. Use File -> Rebuild Font Cache after installing new Windows fonts.");
@@ -12435,11 +12538,11 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Layout Grid Guides & Magnetic Snapping").font(semibold_font(12.5_f32)));
-                                        ui.label("• Open Page -> Layout Guides to configure column/row grids with gutters and center dividers, or convert them into draggable ruler guidelines.");
+                                        ui.label("• Open Page -> Setup & Output -> Layout Guides to configure column/row grids with gutters and center dividers, or convert them into draggable ruler guidelines.");
                                         ui.label("• Magnetic Snapping aligns dragged objects and new guides to page edges, margins, page/object centres, ruler/layout guides, grid ticks, and neighboring objects.");
-                                        ui.label("• Open View -> Interaction & Snapping... to toggle the master switch and each candidate (page edges/centres, margins, column/row guides, ruler guides, alignment grid, object edges/centres) and adjust the screen-pixel threshold. Guide candidates require the guide layer to be visible; grid snapping can be enabled even when the grid is hidden.");
-                                        ui.label("• View -> Navigation... lists headings inferred from Heading 1-6/Title/Subtitle paragraph styles (or bold large text) and jumps to the page/frame on click. View -> Document Statistics... reports pages, objects, words and characters for normal pages.");
-                                        ui.label("• View -> Assets & Fonts... lists missing image links and missing font families; Auto-Relink uses unique same-name matches, Locate changes one image, and Apply Replacement rewrites every use of a missing family (one undo). View -> History... shows earlier/current/later undo states and jumps to one (up to 40 states, session-level, no action names).");
+                                        ui.label("• Open View -> Snapping -> Interaction & Snapping... to toggle the master switch and each candidate (page edges/centres, margins, column/row guides, ruler guides, alignment grid, object edges/centres) and adjust the screen-pixel threshold. Guide candidates require the guide layer to be visible; grid snapping can be enabled even when the grid is hidden.");
+                                        ui.label("• View -> Managers -> Navigation... lists headings inferred from Heading 1-6/Title/Subtitle paragraph styles (or bold large text) and jumps to the page/frame on click. View -> Managers -> Document Statistics... reports pages, objects, words and characters for normal pages.");
+                                        ui.label("• View -> Managers -> Assets & Fonts... lists missing image links and missing font families; Auto-Relink uses unique same-name matches, Locate changes one image, and Apply Replacement rewrites every use of a missing family (one undo). View -> Managers -> History... shows earlier/current/later undo states and jumps to one (up to 40 states, session-level, no action names).");
                                         ui.label("• Use the Arrange menu or top toolbar to align relative to Margin Guides or Other Objects, and to distribute 3+ objects evenly.");
                                         ui.add_space(6.0_f32);
 
@@ -12480,7 +12583,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Step-by-Step Serialized Decal Production").font(semibold_font(12.5_f32)));
-                                        ui.label("1. Open Page -> Page Setup and set your decal size (e.g., 3.5 × 3.5 in or 4.5 × 4.0 in) with 0.125 in (9 pt) bleed.");
+                                        ui.label("1. Open Page -> Setup & Output -> Page Setup and set your decal size (e.g., 3.5 × 3.5 in or 4.5 × 4.0 in) with 0.125 in (9 pt) bleed.");
                                         ui.label("2. Design your single decal artwork and insert a serial box via Insert -> # Auto Page / Serial Numbers -> Serial Number Decal ({#serial}).");
                                         ui.label("3. Open Insert -> Format Page Numbers..., pick 'Zero-Padded 5-Digit (00001)', and set your starting number (e.g., 841).");
                                         ui.label("4. Press Ctrl+P, select A4 paper, choose 'Multiple copies per sheet', and enter the total tiles needed.");
@@ -12511,6 +12614,69 @@ impl OxidePublisherApp {
                                         ui.label("• The Windows print dialog preserves the application's Copies of print job value when you switch printers or apply a driver preset. The driver's own Printing Preferences window may still show the preset's saved copy count while open, but the native Print dialog and the job use the app value.");
                                         ui.label("• The final printer dialog prefers the modern Windows Print property sheet (PrintDlgEx). The legacy PrintDlg dialog is only the last-resort fallback if both modern attempts fail.");
                                     }
+                                    9 => {
+                                        ui.heading(egui::RichText::new("Preferences & Customization").font(semibold_font(16.0_f32)).color(pal.accent));
+                                        ui.label(egui::RichText::new("Defaults that affect new actions, not existing content").size(11.5_f32).color(pal.text_muted));
+                                        ui.add_space(8.0_f32);
+                                        ui.label("Open Preferences with Edit → Preferences... or Ctrl+,");
+                                        ui.label("Changes apply immediately and are saved to the per-user app-data folder.");
+                                        ui.add_space(6.0_f32);
+                                        ui.label(egui::RichText::new("General").strong());
+                                        ui.label("• Prompt before closing with unsaved documents.");
+                                        ui.label("• Check for updates on startup (manual Help → Check for Updates still works).");
+                                        ui.label("• Replay the Welcome Tour.");
+                                        ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Units & Editing").strong());
+                                        ui.label("• Default measurement unit for new blank documents. Existing documents keep their own units.");
+                                        ui.label("• Click inside a group to select a member; dragging a member still moves the whole group.");
+                                        ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Appearance").strong());
+                                        ui.label("• Light or Dark theme.");
+                                        ui.label("• Interface scale: 100%, 115%, 125%, or 150%. The theme and scale also have quick controls in the main toolbar.");
+                                        ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Guides & Snapping").strong());
+                                        ui.label("• Magnetic snapping master switch, page/margin/column/guide/grid/object candidates, and snap threshold in pixels.");
+                                        ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Images & Assets").strong());
+                                        ui.label("• Lock aspect ratio on newly inserted pictures. Per-picture locking still works in the inspector.");
+                                        ui.label("• Copy external images into the project, or keep linked source paths.");
+                                        ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Autosave & Recovery").strong());
+                                        ui.label("• Enable/disable background autosave and set the interval (15–1800 seconds).");
+                                        ui.label("• Recovery snapshots include all tabs with unsaved edits.");
+                                        ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Document-specific settings").strong());
+                                        ui.label("Page size, margins, bleed, guides, paragraph styles, Print Setup, and PDF export options stay with the document. Use Page Setup, Layout Guides, and Print Setup for those.");
+                                    }
+                                    10 => {
+                                        ui.heading(egui::RichText::new("Limits & Troubleshooting").font(semibold_font(16.0_f32)).color(pal.accent));
+                                        ui.label(egui::RichText::new("What is intentionally out of scope today, and where to look when something does not behave as expected").size(11.5_f32).color(pal.text_muted));
+                                        ui.add_space(8.0_f32);
+                                        ui.label(egui::RichText::new("Long-document publishing").strong());
+                                        ui.label("• TOC entries come from Heading 1..6 paragraph styles. One heading per text frame; the first non-empty line is the title.");
+                                        ui.label("• Use Insert → Update Generated Tables after editing headings or index terms. PDF export/print also refreshes generated tables before validation.");
+                                        ui.label("• Index terms are static; there are no inline index markers, subentries, or see/see-also references.");
+                                        ui.label("• Page-local footnote numbering, clickable note navigation/backlinks, and cross-references to section numbers are not implemented yet.");
+                                        ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Typography and color").strong());
+                                        ui.label("• Kerning/ligature toggles, tracking, word spacing, baseline shift, and character styles are available; full OpenType feature selection (stylistic sets, small caps, tabular figures) is not.");
+                                        ui.label("• LUTs are 3D .cube files, size 2–64, one active LUT per picture. LUTs are not ICC/CMYK color management.");
+                                        ui.label("• CMYK conversion, ICC soft proofing with gamut warnings, and PDF/A output are not implemented.");
+                                        ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Effects, gradients, and shapes").strong());
+                                        ui.label("• Overlays, blend modes, masks, image adjustments, and shape shadows exist; a full reorderable effects stack, shape glow/bevel, mesh gradients, and an interactive Shape Builder are not.");
+                                        ui.label("• Vector PDF support is improving, but some gradients/effects still fall back to simpler flat output.");
+                                        ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Troubleshooting").strong());
+                                        ui.label("• TOC empty or missing headings: apply a Heading 1..6 paragraph style to the frame, then refresh generated tables.");
+                                        ui.label("• Missing fonts/images: open View → Managers → Assets & Fonts... and relink or replace them before export.");
+                                        ui.label("• LUT rejected: verify it is a 3D .cube file and its size is 2–64.");
+                                        ui.label("• Export blocked: check the Print deck's preflight summary for overset text, missing assets, or page-range/grid errors.");
+                                        ui.label("• Printer issues: use Help → Print Diagnostics...; startup/recovery issues: Help → Open Crash Log / App Data.");
+                                        ui.label("• Search this Help Center from the left pane. Try “TOC”, “footnote”, “LUT”, “PDF”, “preferences”, or “missing fonts”.");
+                                        ui.add_space(6.0_f32);
+                                        ui.label("Oxide Studio Publisher is developed openly; release notes are in the GitHub Releases page and the repository CHANGELOG.");
+                                    }
                                     _ => {
                                         ui.heading(egui::RichText::new("Keyboard Shortcuts Reference").font(semibold_font(16.0_f32)).color(pal.accent));
                                         ui.add_space(6.0_f32);
@@ -12522,6 +12688,7 @@ impl OxidePublisherApp {
                                             ("T / P / G", "Text Frame / Picture Frame / Table Grid"),
                                             ("R / O / L", "Rectangle / Ellipse / Line Tool"),
                                             ("F1", "Open Help Center"),
+                                            ("Ctrl + ,", "Open Preferences"),
                                             ("F2", "Edit Selected Text Frame or Table Cell"),
                                             ("Ctrl + [ / Ctrl + ]", "Decrease / Increase Font Size by 1 pt"),
                                             ("Ctrl + M", "Toggle Master Page Editing View"),

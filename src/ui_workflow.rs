@@ -775,6 +775,9 @@ impl OxidePublisherApp {
         if self.show_symbol_manager_dialog {
             render_symbol_manager_dialog(self, ctx, pal);
         }
+        if self.show_preferences_dialog {
+            render_preferences_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -3043,6 +3046,394 @@ fn render_shape_overlay_dialog(
         }
     } else if cancel || !open {
         app.show_shape_overlay_dialog = false;
+    }
+}
+
+fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
+    const TABS: [(&str, &str); 7] = [
+        (icons::SETTINGS, "General"),
+        (icons::TRIM, "Units & Editing"),
+        (icons::PALETTE, "Appearance"),
+        (icons::MARGINS, "Guides & Snapping"),
+        (icons::IMAGE, "Images & Assets"),
+        (icons::CLOCK, "Autosave & Recovery"),
+        (icons::DIAGNOSTICS, "Advanced"),
+    ];
+    let mut open = app.show_preferences_dialog;
+    let mut settings = app.studio_settings.clone();
+    let old_scale = settings.ui_scale;
+    let old_dark = settings.dark_mode;
+    let mut dirty = false;
+    let mut close_clicked = false;
+    let mut open_app_data = false;
+    let mut replay_tour = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_preferences_dialog",
+        icons::SETTINGS,
+        "Preferences",
+        760.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(ui_kit::text_caption(
+                "Changes apply immediately and save automatically. Preferences govern new actions and workspace behavior; page size, margins, and print/PDF setup remain document-specific.",
+            ));
+            ui.separator();
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(175.0_f32);
+                    ui.set_min_width(175.0_f32);
+                    for (idx, (icon, label)) in TABS.iter().enumerate() {
+                        let selected = app.preferences_tab == idx;
+                        let response = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(format!("{}  {}", icon, label)).font(
+                                    if selected {
+                                        semibold_font(TYPE_LABEL)
+                                    } else {
+                                        egui::FontId::proportional(TYPE_LABEL)
+                                    },
+                                ),
+                            )
+                            .min_size(egui::vec2(167.0_f32, 30.0_f32))
+                            .selected(selected)
+                            .wrap(true),
+                        );
+                        if response.clicked() {
+                            app.preferences_tab = idx;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 8.0_f32).max(360.0_f32));
+                    egui::ScrollArea::vertical()
+                        .max_height(455.0_f32)
+                        .show(ui, |ui| match app.preferences_tab {
+                            0 => {
+                                ui.heading("General");
+                                ui.label(ui_kit::text_caption(
+                                    "Startup, exit, and update behavior.",
+                                ));
+                                ui.add_space(6.0_f32);
+                                if ui
+                                    .checkbox(
+                                        &mut settings.confirm_unsaved_on_exit,
+                                        "Prompt before closing with unsaved documents",
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.label(ui_kit::text_caption(
+                                    "When off, unsaved work is written to recovery data before the window closes when possible.",
+                                ));
+                                if ui
+                                    .checkbox(
+                                        &mut settings.check_updates_on_startup,
+                                        "Check for updates on startup",
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.add_space(10.0_f32);
+                                ui.label(egui::RichText::new("Help & tours").strong());
+                                if ui_kit::secondary_button(
+                                    ui,
+                                    &pal,
+                                    Some(icons::INFO),
+                                    "Replay Welcome Tour...",
+                                )
+                                .clicked()
+                                {
+                                    replay_tour = true;
+                                }
+                                ui.label(ui_kit::text_caption(
+                                    "The tour explains the workspace, pages, guides, and basic print flow.",
+                                ));
+                            }
+                            1 => {
+                                ui.heading("Units & Editing");
+                                ui.label(ui_kit::text_caption(
+                                    "Defaults for newly created documents and interactions.",
+                                ));
+                                ui.add_space(6.0_f32);
+                                ui.label("Default measurement unit for new blank documents");
+                                egui::ComboBox::from_id_source("preferences_default_unit")
+                                    .selected_text(settings.default_unit_system.label())
+                                    .show_ui(ui, |ui| {
+                                        for (unit, label) in [
+                                            (crate::units::UnitSystem::Inches, "Inches (in)"),
+                                            (
+                                                crate::units::UnitSystem::Millimeters,
+                                                "Millimeters (mm)",
+                                            ),
+                                            (
+                                                crate::units::UnitSystem::Centimeters,
+                                                "Centimeters (cm)",
+                                            ),
+                                            (crate::units::UnitSystem::Points, "Points (pt)"),
+                                        ] {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut settings.default_unit_system,
+                                                    unit,
+                                                    label,
+                                                )
+                                                .changed()
+                                            {
+                                                dirty = true;
+                                            }
+                                        }
+                                    });
+                                ui.label(ui_kit::text_caption(
+                                    "Existing documents keep their own units; change them in Page Setup or the inspector.",
+                                ));
+                                ui.add_space(8.0_f32);
+                                if ui
+                                    .checkbox(
+                                        &mut settings.auto_select_inside_groups,
+                                        "Click inside a group to select its member",
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.label(ui_kit::text_caption(
+                                    "Ctrl+click still selects a member; dragging a member still moves the whole group.",
+                                ));
+                            }
+                            2 => {
+                                ui.heading("Appearance");
+                                ui.label(ui_kit::text_caption(
+                                    "Workspace theme and interface scale.",
+                                ));
+                                ui.add_space(6.0_f32);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_value(
+                                            &mut settings.dark_mode,
+                                            false,
+                                            "Light theme",
+                                        )
+                                        .changed()
+                                    {
+                                        dirty = true;
+                                    }
+                                    if ui
+                                        .selectable_value(
+                                            &mut settings.dark_mode,
+                                            true,
+                                            "Dark theme",
+                                        )
+                                        .changed()
+                                    {
+                                        dirty = true;
+                                    }
+                                });
+                                ui.add_space(8.0_f32);
+                                ui.label("Interface scale");
+                                for (scale, label) in [
+                                    (1.0_f32, "100% — Compact"),
+                                    (1.15_f32, "115% — Comfortable"),
+                                    (1.25_f32, "125% — High-DPI"),
+                                    (1.5_f32, "150% — Largest"),
+                                ] {
+                                    if ui
+                                        .selectable_value(&mut settings.ui_scale, scale, label)
+                                        .changed()
+                                    {
+                                        dirty = true;
+                                    }
+                                }
+                                ui.add_space(8.0_f32);
+                                ui.label(ui_kit::text_caption(
+                                    "The theme and scale also have quick controls in the main toolbar.",
+                                ));
+                            }
+                            3 => {
+                                ui.heading("Guides & Snapping");
+                                ui.label(ui_kit::text_caption(
+                                    "Default magnetic snapping behavior. Per-candidate controls are also available in Interaction & Snapping.",
+                                ));
+                                ui.add_space(6.0_f32);
+                                let magnetic = settings.magnetic_snapping;
+                                for (value, label) in [
+                                    (&mut settings.magnetic_snapping, "Magnetic snapping"),
+                                    (&mut settings.snap_to_page_edges, "Page edges"),
+                                    (&mut settings.snap_to_page_centers, "Page centers"),
+                                    (&mut settings.snap_to_margins, "Margin guides"),
+                                    (&mut settings.snap_to_column_guides, "Column guides"),
+                                    (&mut settings.snap_to_guides, "Ruler guides"),
+                                    (&mut settings.snap_to_grid, "Alignment grid"),
+                                    (&mut settings.snap_to_object_edges, "Object edges"),
+                                    (&mut settings.snap_to_object_centers, "Object centers"),
+                                ] {
+                                    if ui
+                                        .add_enabled(
+                                            magnetic,
+                                            egui::Checkbox::new(value, label),
+                                        )
+                                        .changed()
+                                    {
+                                        dirty = true;
+                                    }
+                                }
+                                ui.add_space(8.0_f32);
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut settings.snap_threshold_px,
+                                            2.0_f32..=24.0_f32,
+                                        )
+                                        .text("Snap threshold")
+                                        .suffix(" px"),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                            }
+                            4 => {
+                                ui.heading("Images & Assets");
+                                ui.label(ui_kit::text_caption(
+                                    "Defaults for imported images and external asset handling.",
+                                ));
+                                ui.add_space(6.0_f32);
+                                if ui
+                                    .checkbox(
+                                        &mut settings.lock_picture_aspect_ratio_on_insert,
+                                        "Lock aspect ratio on newly inserted pictures",
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.label(ui_kit::text_caption(
+                                    "The lock can still be toggled per picture in the inspector after insertion.",
+                                ));
+                                ui.add_space(8.0_f32);
+                                if ui
+                                    .checkbox(
+                                        &mut settings.copy_external_images_to_project,
+                                        "Copy external images into the project",
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.label(ui_kit::text_caption(
+                                    "When off, file imports remain linked to their original path; raster clipboard data still needs a managed file.",
+                                ));
+                            }
+                            5 => {
+                                ui.heading("Autosave & Recovery");
+                                ui.label(ui_kit::text_caption(
+                                    "Background recovery snapshots for tabs with unsaved edits.",
+                                ));
+                                ui.add_space(6.0_f32);
+                                if ui
+                                    .checkbox(
+                                        &mut settings.autosave_enabled,
+                                        "Enable background autosave",
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.add_space(8.0_f32);
+                                if ui
+                                    .add_enabled(
+                                        settings.autosave_enabled,
+                                        egui::Slider::new(
+                                            &mut settings.autosave_interval_seconds,
+                                            15..=1800,
+                                        )
+                                        .text("Autosave every")
+                                        .suffix(" seconds"),
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.label(ui_kit::text_caption(
+                                    "Recovery files are written to the per-user app-data folder. If autosave is off, normal save is still available at any time.",
+                                ));
+                                ui.add_space(8.0_f32);
+                                if ui_kit::secondary_button(
+                                    ui,
+                                    &pal,
+                                    Some(icons::FOLDER),
+                                    "Open App Data Folder",
+                                )
+                                .clicked()
+                                {
+                                    open_app_data = true;
+                                }
+                            }
+                            _ => {
+                                ui.heading("Advanced");
+                                ui.label(ui_kit::text_caption(
+                                    "Diagnostics, preferences storage, and maintenance.",
+                                ));
+                                ui.add_space(6.0_f32);
+                                ui.label(format!(
+                                    "Settings file: {}",
+                                    crate::theme::app_data_path(crate::theme::SETTINGS_FILE).display()
+                                ));
+                                ui.add_space(8.0_f32);
+                                if ui_kit::secondary_button(
+                                    ui,
+                                    &pal,
+                                    Some(icons::FOLDER),
+                                    "Open App Data Folder",
+                                )
+                                .clicked()
+                                {
+                                    open_app_data = true;
+                                }
+                                ui.label(ui_kit::text_caption(
+                                    "Use Help → Print Diagnostics for printer/driver reports. Preferences are stored separately from project files.",
+                                ));
+                            }
+                        });
+                });
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close").clicked() {
+                    close_clicked = true;
+                }
+            });
+        },
+    );
+    let dark_changed = settings.dark_mode != old_dark;
+    let scale_changed = (settings.ui_scale - old_scale).abs() > 0.001_f32;
+    app.studio_settings = settings;
+    if dirty {
+        app.studio_settings.save();
+    }
+    if dark_changed {
+        app.dark_mode = app.studio_settings.dark_mode;
+        crate::theme::apply_studio_theme(ctx, app.dark_mode);
+        ctx.request_repaint();
+    }
+    if scale_changed {
+        app.scale_factor = app.studio_settings.ui_scale;
+        ctx.set_pixels_per_point(app.scale_factor);
+    }
+    if close_clicked {
+        open = false;
+    }
+    app.show_preferences_dialog = open;
+    if open_app_data {
+        app.open_crash_log_or_app_data();
+    }
+    if replay_tour {
+        app.show_preferences_dialog = false;
+        app.replay_onboarding();
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::units::UnitSystem;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -259,6 +260,20 @@ pub(crate) fn sanitize_ui_scale(value: f32) -> f32 {
 pub struct StudioSettings {
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
+    /// Default measurement unit applied to newly created blank documents.
+    #[serde(default = "default_unit_system")]
+    pub default_unit_system: UnitSystem,
+    /// New picture frames start with aspect-ratio locking enabled unless disabled here.
+    #[serde(default = "default_setting_true")]
+    pub lock_picture_aspect_ratio_on_insert: bool,
+    /// Background recovery snapshots for tabs with unsaved edits.
+    #[serde(default = "default_setting_true")]
+    pub autosave_enabled: bool,
+    #[serde(default = "default_autosave_interval")]
+    pub autosave_interval_seconds: u32,
+    /// Prompt before closing a window with unsaved documents.
+    #[serde(default = "default_setting_true")]
+    pub confirm_unsaved_on_exit: bool,
     #[serde(default)]
     pub recent_files: Vec<String>,
     #[serde(default)]
@@ -322,6 +337,14 @@ fn default_ui_scale() -> f32 {
     1.0_f32
 }
 
+fn default_autosave_interval() -> u32 {
+    120
+}
+
+fn default_unit_system() -> UnitSystem {
+    UnitSystem::Inches
+}
+
 fn default_setting_true() -> bool {
     true
 }
@@ -342,6 +365,11 @@ impl Default for StudioSettings {
     fn default() -> Self {
         Self {
             ui_scale: 1.0_f32,
+            default_unit_system: UnitSystem::Inches,
+            lock_picture_aspect_ratio_on_insert: true,
+            autosave_enabled: true,
+            autosave_interval_seconds: default_autosave_interval(),
+            confirm_unsaved_on_exit: true,
             recent_files: Vec::new(),
             dark_mode: false,
             magnetic_snapping: true,
@@ -415,6 +443,8 @@ impl StudioSettings {
         } else {
             8.5_f32
         };
+        settings.autosave_interval_seconds =
+            sanitize_autosave_interval(settings.autosave_interval_seconds);
         settings.recent_files.retain(|p| !p.trim().is_empty());
         settings.recent_files.truncate(10);
         settings
@@ -429,6 +459,8 @@ impl StudioSettings {
     pub fn save(&self) {
         let mut clean = self.clone();
         clean.ui_scale = sanitize_ui_scale(clean.ui_scale);
+        clean.autosave_interval_seconds =
+            sanitize_autosave_interval(clean.autosave_interval_seconds);
         clean.recent_files.truncate(10);
         if let Ok(json) = serde_json::to_string_pretty(&clean) {
             let _ = atomic_write_settings_file(&app_data_path(SETTINGS_FILE), json.as_bytes());
@@ -444,6 +476,14 @@ impl StudioSettings {
         self.recent_files.truncate(10);
         self.save();
     }
+
+    pub fn effective_autosave_interval_secs(&self) -> u64 {
+        sanitize_autosave_interval(self.autosave_interval_seconds) as u64
+    }
+}
+
+fn sanitize_autosave_interval(value: u32) -> u32 {
+    value.clamp(15, 1800)
 }
 
 fn csv_finish_field(field: &mut String, was_quoted: bool) -> String {
@@ -1840,6 +1880,31 @@ mod tests {
             bold_italic_file: None,
             bold_italic_index: 0,
         }
+    }
+
+    #[test]
+    fn studio_settings_defaults_include_safe_preferences() {
+        let settings = StudioSettings::default();
+        assert_eq!(settings.default_unit_system, UnitSystem::Inches);
+        assert!(settings.lock_picture_aspect_ratio_on_insert);
+        assert!(settings.autosave_enabled);
+        assert_eq!(settings.effective_autosave_interval_secs(), 120);
+        assert!(settings.confirm_unsaved_on_exit);
+        let parsed: StudioSettings =
+            serde_json::from_str("{}").expect("missing preferences default");
+        assert!(parsed.autosave_enabled);
+        assert_eq!(parsed.autosave_interval_seconds, 120);
+    }
+
+    #[test]
+    fn autosave_interval_is_clamped() {
+        let mut settings = StudioSettings {
+            autosave_interval_seconds: 1,
+            ..StudioSettings::default()
+        };
+        assert_eq!(settings.effective_autosave_interval_secs(), 15);
+        settings.autosave_interval_seconds = 99_999;
+        assert_eq!(settings.effective_autosave_interval_secs(), 1800);
     }
 
     #[test]
