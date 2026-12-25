@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.136.0] — Symbol Manager dialog (2026-12-24)
+
+- Added **Insert → Symbols → Manage Symbols...**. The dialog lists symbol
+  definitions with linked instance counts and provides Insert, Rename, and Delete
+  actions. Delete detaches instances into normal groups; Rename opens the existing
+  rename dialog.
+- 856 tests pass; fmt/clippy clean.
+- Still no dedicated symbol template editor or cross-document symbol-definition merge.
+
 ## [1.135.0] — Delete symbols (2026-12-24)
 
 - Added **Insert → Symbols → Delete Selected Symbol**. It removes the symbol

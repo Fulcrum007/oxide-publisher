@@ -772,6 +772,9 @@ impl OxidePublisherApp {
         if self.show_symbol_rename_dialog {
             render_symbol_rename_dialog(self, ctx, pal);
         }
+        if self.show_symbol_manager_dialog {
+            render_symbol_manager_dialog(self, ctx, pal);
+        }
         // 7) Spellcheck dialog (v1.6).
         if self.show_spellcheck_dialog {
             render_spellcheck_dialog(self, ctx, pal);
@@ -3032,6 +3035,120 @@ fn render_shape_overlay_dialog(
         }
     } else if cancel || !open {
         app.show_shape_overlay_dialog = false;
+    }
+}
+
+fn render_symbol_manager_dialog(
+    app: &mut OxidePublisherApp,
+    ctx: &egui::Context,
+    pal: StudioPalette,
+) {
+    let mut open = app.show_symbol_manager_dialog;
+    let symbols: Vec<(u64, String, usize)> = app
+        .doc
+        .symbols
+        .iter()
+        .map(|(id, symbol)| {
+            let instances = app
+                .doc
+                .symbol_groups
+                .values()
+                .filter(|linked| **linked == *id)
+                .count();
+            (*id, symbol.name.clone(), instances)
+        })
+        .collect();
+    let mut insert_id: Option<u64> = None;
+    let mut rename_id: Option<u64> = None;
+    let mut delete_id: Option<u64> = None;
+    let mut cancel = false;
+    let _ = ui_kit::dialog_window(
+        ctx,
+        "oxide_symbol_manager_dialog",
+        icons::FADERS,
+        "Symbol Manager",
+        620.0_f32,
+        true,
+        &mut open,
+        |ui| {
+            ui.label(ui_kit::text_muted(
+                &pal,
+                "Symbol definitions and linked instance counts. Insert keeps this manager open; Rename opens the rename dialog; Delete detaches instances into normal groups.",
+            ));
+            ui.add_space(SPACE_1);
+            if symbols.is_empty() {
+                ui.label(ui_kit::text_caption("No symbols yet."));
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(300.0_f32)
+                    .show(ui, |ui| {
+                        for (id, name, instances) in &symbols {
+                            ui.horizontal(|ui| {
+                                ui.label(ui_kit::text_label(name));
+                                ui.label(ui_kit::text_muted(
+                                    &pal,
+                                    format!("{} instance(s)", instances),
+                                ));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui_kit::secondary_button(
+                                            ui,
+                                            &pal,
+                                            Some(icons::TRASH),
+                                            "Delete",
+                                        )
+                                        .clicked()
+                                        {
+                                            delete_id = Some(*id);
+                                        }
+                                        if ui_kit::secondary_button(
+                                            ui,
+                                            &pal,
+                                            Some(icons::RENAME),
+                                            "Rename...",
+                                        )
+                                        .clicked()
+                                        {
+                                            rename_id = Some(*id);
+                                        }
+                                        if ui_kit::secondary_button(
+                                            ui,
+                                            &pal,
+                                            Some(icons::GROUP),
+                                            "Insert",
+                                        )
+                                        .clicked()
+                                        {
+                                            insert_id = Some(*id);
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                        }
+                    });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui_kit::secondary_button(ui, &pal, None, "Close").clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    app.show_symbol_manager_dialog = open;
+    if let Some(id) = insert_id {
+        app.insert_symbol_instance(id);
+    }
+    if let Some(id) = delete_id {
+        app.delete_symbol(id);
+    }
+    if let Some(id) = rename_id {
+        app.show_symbol_manager_dialog = false;
+        app.open_symbol_rename_dialog(id);
+    } else if cancel || !open {
+        app.show_symbol_manager_dialog = false;
     }
 }
 
