@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.141.0] — Uniform, proportional dialogs (2026-12-25)
+
+- Added a shared sized-dialog frame with viewport-clamped width/height, consistent title
+  bar, padding, and centered placement.
+- Preferences now uses a fixed proportional 800×560 window with a framed navigation
+  rail, a body-height-aware scrolling content pane, and a right-aligned footer. It no
+  longer stretches to the full screen or leaves a large blank canvas.
+- Help Center now uses the same shared dialog frame at 900×640, keeping its sidebar,
+  searchable chapter list, and content pane aligned with other child windows.
+- 862 tests pass; fmt/clippy clean.
+
 ## [1.140.0] — Preferences, menu categories, and searchable Help (2026-12-25)
 
 - Added **Edit → Preferences...** (Ctrl+,) with General, Units & Editing, Appearance,

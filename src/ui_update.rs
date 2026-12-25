@@ -11954,9 +11954,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.140.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.141.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Child windows use consistent, viewport-aware proportions.",
                         ));
                                     });
                                 });
@@ -12258,17 +12258,16 @@ impl OxidePublisherApp {
                 self.help_guide_tab = 0;
             }
 
-            egui::Window::new(format!("{}  Oxide Studio Publisher — Help Center", icons::INFO))
-                .id(egui::Id::new("Oxide Studio Publisher — Help Center"))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(820.0_f32)
-                .default_height(600.0_f32)
-                .min_width(680.0_f32)
-                .min_height(460.0_f32)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
-                .show(ctx, |ui| {
+            let _ = ui_kit::dialog_window_sized(
+                ctx,
+                "Oxide Studio Publisher — Help Center",
+                icons::INFO,
+                "Oxide Studio Publisher — Help Center",
+                900.0_f32,
+                640.0_f32,
+                true,
+                &mut open,
+                |ui| {
                     ui.horizontal(|ui| {
                         // LEFT PANE: Table of Contents (Standard DTP Help Sidebar)
                         ui.vertical(|ui| {
@@ -12330,7 +12329,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.140.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.141.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12620,6 +12619,7 @@ impl OxidePublisherApp {
                                         ui.add_space(8.0_f32);
                                         ui.label("Open Preferences with Edit → Preferences... or Ctrl+,");
                                         ui.label("Changes apply immediately and are saved to the per-user app-data folder.");
+                                        ui.label("Dialogs and multi-section windows use consistent sized frames; long content scrolls inside the window.");
                                         ui.add_space(6.0_f32);
                                         ui.label(egui::RichText::new("General").strong());
                                         ui.label("• Prompt before closing with unsaved documents.");
@@ -12792,7 +12792,8 @@ impl OxidePublisherApp {
                             });
                         });
                     });
-                });
+                },
+            );
             if !open {
                 self.show_help_guide_dialog = false;
             }

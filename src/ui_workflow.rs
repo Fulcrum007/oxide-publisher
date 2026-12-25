@@ -3067,12 +3067,13 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
     let mut close_clicked = false;
     let mut open_app_data = false;
     let mut replay_tour = false;
-    let _ = ui_kit::dialog_window(
+    let _ = ui_kit::dialog_window_sized(
         ctx,
         "oxide_preferences_dialog",
         icons::SETTINGS,
         "Preferences",
-        760.0_f32,
+        800.0_f32,
+        560.0_f32,
         true,
         &mut open,
         |ui| {
@@ -3080,10 +3081,17 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                 "Changes apply immediately and save automatically. Preferences govern new actions and workspace behavior; page size, margins, and print/PDF setup remain document-specific.",
             ));
             ui.separator();
+            let body_height = (ui.available_height() - 52.0_f32).max(260.0_f32);
             ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
+                egui::Frame::none()
+                    .fill(pal.deck_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                    .rounding(egui::Rounding::same(RADIUS_MD))
+                    .inner_margin(egui::Margin::same(SPACE_2))
+                    .show(ui, |ui| {
                     ui.set_width(175.0_f32);
                     ui.set_min_width(175.0_f32);
+                    ui.set_min_height((body_height - SPACE_2 * 2.0_f32).max(240.0_f32));
                     for (idx, (icon, label)) in TABS.iter().enumerate() {
                         let selected = app.preferences_tab == idx;
                         let response = ui.add(
@@ -3109,7 +3117,7 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 8.0_f32).max(360.0_f32));
                     egui::ScrollArea::vertical()
-                        .max_height(455.0_f32)
+                        .max_height(body_height)
                         .show(ui, |ui| match app.preferences_tab {
                             0 => {
                                 ui.heading("General");
@@ -3401,8 +3409,7 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                         });
                 });
             });
-            ui.separator();
-            ui.horizontal(|ui| {
+            ui_kit::dialog_footer(ui, |ui| {
                 if ui_kit::secondary_button(ui, &pal, Some(icons::CLOSE), "Close").clicked() {
                     close_clicked = true;
                 }

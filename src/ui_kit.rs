@@ -521,6 +521,35 @@ pub fn dialog_window<R>(
         width,
         resizable,
         Some(open),
+        None,
+        add_contents,
+    )
+}
+
+/// Dialog with a consistent preferred height as well as width. Use this for multi-section
+/// dialogs (Preferences, Help Center) so they do not stretch to fill the screen or jump height
+/// when switching tabs. Dimensions are clamped to the current viewport.
+#[allow(clippy::too_many_arguments)]
+pub fn dialog_window_sized<R>(
+    ctx: &egui::Context,
+    id: &str,
+    icon: &str,
+    title: &str,
+    width: f32,
+    height: f32,
+    resizable: bool,
+    open: &mut bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    dialog_window_impl(
+        ctx,
+        id,
+        icon,
+        title,
+        width,
+        resizable,
+        Some(open),
+        Some(height),
         add_contents,
     )
 }
@@ -539,7 +568,17 @@ pub fn dialog_window_modal<R>(
     resizable: bool,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
-    dialog_window_impl(ctx, id, icon, title, width, resizable, None, add_contents)
+    dialog_window_impl(
+        ctx,
+        id,
+        icon,
+        title,
+        width,
+        resizable,
+        None,
+        None,
+        add_contents,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -551,8 +590,13 @@ fn dialog_window_impl<R>(
     width: f32,
     resizable: bool,
     open: Option<&mut bool>,
+    height: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
+    let screen = ctx.input(|input| input.screen_rect());
+    let width = width.clamp(320.0_f32, (screen.width() - 32.0_f32).max(320.0_f32));
+    let height =
+        height.map(|height| height.clamp(200.0_f32, (screen.height() - 80.0_f32).max(200.0_f32)));
     let title = egui::RichText::new(format!("{icon}  {title}"))
         .size(TYPE_TITLE)
         .font(semibold_font(TYPE_TITLE));
@@ -564,7 +608,13 @@ fn dialog_window_impl<R>(
         .collapsible(false)
         .resizable(resizable)
         .default_width(width)
-        .min_width(width)
+        .min_width(width);
+    if let Some(height) = height {
+        window = window
+            .default_height(height)
+            .min_height((height * 0.8_f32).max(200.0_f32));
+    }
+    window = window
         .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
         .frame(frame);
     if let Some(open) = open {
