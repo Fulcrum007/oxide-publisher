@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.144.0] — Reset persisted dialog sizes (2026-12-25)
+
+- Fixed stale window geometry inherited from the eframe app-state file. Preferences
+  and Help Center now use fresh window IDs, so older saved dimensions no longer keep
+  the new proportional layout oversized.
+- Preferences now uses an explicit content viewport height instead of deriving it from
+  `available_height`, which was feeding the parent's screen-sized rect back into the
+  window and stretching the window vertically.
+- Sized dialogs now clamp `max_height` to their preference height, so an old persisted
+  window rect cannot stretch them taller than intended.
+- Preferences keeps the compact navigation card with no forced vertical stretch.
+- 862 tests pass; fmt/clippy clean.
+
+## [1.143.0] — Compact Preferences frame (2026-12-25)
+
+- Removed the forced minimum height from the Preferences navigation card so the card
+  hugs its tab list instead of stretching from top to bottom of the window.
+- Reduced the Preferences window height from 560 to 540 while keeping the fixed width
+  and body-height-aware content scrolling.
+- 862 tests pass; fmt/clippy clean.
+
 ## [1.142.0] — Fix Preferences navigation layout (2026-12-25)
 
 - Fixed the Preferences navigation rail: the framed section list now explicitly

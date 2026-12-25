@@ -612,7 +612,8 @@ fn dialog_window_impl<R>(
     if let Some(height) = height {
         window = window
             .default_height(height)
-            .min_height((height * 0.8_f32).max(200.0_f32));
+            .min_height((height * 0.8_f32).max(200.0_f32))
+            .max_height(height);
     }
     window = window
         .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])

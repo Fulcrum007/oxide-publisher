@@ -3069,11 +3069,11 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
     let mut replay_tour = false;
     let _ = ui_kit::dialog_window_sized(
         ctx,
-        "oxide_preferences_dialog",
+        "oxide_preferences_dialog_v3",
         icons::SETTINGS,
         "Preferences",
         800.0_f32,
-        560.0_f32,
+        540.0_f32,
         true,
         &mut open,
         |ui| {
@@ -3081,7 +3081,10 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                 "Changes apply immediately and save automatically. Preferences govern new actions and workspace behavior; page size, margins, and print/PDF setup remain document-specific.",
             ));
             ui.separator();
-            let body_height = (ui.available_height() - 52.0_f32).max(260.0_f32);
+            // Keep the content viewport explicit. Deriving this from `available_height`
+            // lets the window grow to the parent's screen-sized rect, which then feeds back
+            // into the window's remembered height.
+            let body_height = 340.0_f32;
             ui.horizontal_top(|ui| {
                 egui::Frame::none()
                     .fill(pal.deck_bg)
@@ -3092,7 +3095,6 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                     ui.vertical(|ui| {
                     ui.set_width(175.0_f32);
                     ui.set_min_width(175.0_f32);
-                    ui.set_min_height((body_height - SPACE_2 * 2.0_f32).max(240.0_f32));
                     for (idx, (icon, label)) in TABS.iter().enumerate() {
                         let selected = app.preferences_tab == idx;
                         let response = ui.add(
