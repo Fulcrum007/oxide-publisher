@@ -15389,6 +15389,131 @@ impl OxidePublisherApp {
         self.refresh_note_frames_inner(true)
     }
 
+    /// Create missing per-page Page Footnotes frames for every page that has reference markers.
+    pub fn generate_page_footnote_frames_all_pages(&mut self) -> bool {
+        let display_order = self.doc.endnote_display_order();
+        let mut needed: Vec<(usize, String)> = Vec::new();
+        for (page_index, page) in self.doc.pages.iter().enumerate() {
+            if page.elements.values().any(|elem| {
+                elem.name == "Page Footnotes"
+                    && matches!(elem.payload, ElementPayload::TextFrame { .. })
+            }) {
+                continue;
+            }
+            let mut ids = std::collections::BTreeSet::new();
+            for elem in page.elements.values() {
+                if elem.name == "Page Footnotes" || elem.name == "Endnotes" {
+                    continue;
+                }
+                match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        for id in publication::endnote_ids_in_text(text) {
+                            ids.insert(id);
+                        }
+                    }
+                    ElementPayload::Table { cells, .. } => {
+                        for row in cells {
+                            for cell in row {
+                                for id in publication::endnote_ids_in_text(cell) {
+                                    ids.insert(id);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut entries: Vec<(u64, &str)> =
+                ids.into_iter()
+                    .filter_map(|id| {
+                        self.doc.endnotes.get(&id).map(|text| {
+                            (display_order.get(&id).copied().unwrap_or(id), text.as_str())
+                        })
+                    })
+                    .collect();
+            if entries.is_empty() {
+                continue;
+            }
+            entries.sort_by_key(|(number, _)| *number);
+            let mut body = String::from("Footnotes\n");
+            for (number, text) in entries {
+                body.push_str(&format!("{}. {}\n", number, text.trim()));
+            }
+            needed.push((page_index, body));
+        }
+        if needed.is_empty() {
+            self.notify("No pages need new Page Footnotes frames");
+            return false;
+        }
+        self.snapshot_for_undo();
+        let page_dim = self.doc.format.dimensions_pt();
+        let left = self.doc.margins.inside_left.max(0.0_f32);
+        let right = self.doc.margins.outside_right.max(0.0_f32);
+        let bottom = self.doc.margins.bottom.max(0.0_f32);
+        let width = (page_dim.x - left - right).max(220.0_f32);
+        let height = (page_dim.y * 0.2_f32).clamp(80.0_f32, 220.0_f32);
+        let y = (page_dim.y - bottom - height).max(0.0_f32);
+        let mut created = 0usize;
+        for (page_index, body) in needed {
+            let new_id = self.allocate_next_id();
+            let elem = LayoutElement {
+                id: new_id,
+                name: "Page Footnotes".to_string(),
+                x: left,
+                y,
+                width,
+                height,
+                rotation_deg: 0.0_f32,
+                opacity: 1.0_f32,
+                locked: false,
+                visible: true,
+                layer_id: self.doc.active_layer_id,
+                text_wrap: Default::default(),
+                smart_connector: None,
+                vector_path: None,
+                payload: ElementPayload::TextFrame {
+                    text: body,
+                    style: TextStyle {
+                        font_family: "Segoe UI".to_string(),
+                        font_size: 13.0_f32,
+                        bold: false,
+                        align: HorizontalAlign::Left,
+                        color: [40, 45, 55, 255],
+                        ..Default::default()
+                    },
+                    columns: 1,
+                    column_gutter_pt: 0.0_f32,
+                    padding_pt: [2.0_f32; 4],
+                    vertical_align: VerticalAlign::Top,
+                    is_overset: false,
+                    paragraph_style_id: None,
+                    runs: Vec::new(),
+                    hyphenate: false,
+                    flow_prev: None,
+                    flow_next: None,
+                    artistic: false,
+                    auto_size: crate::model::TextAutoSize::Fixed,
+                    first_line_indent_pt: 0.0,
+                    text_path: None,
+                },
+            };
+            if let Some(page) = self.doc.pages.get_mut(page_index) {
+                page.elements.insert(new_id, elem);
+                created += 1;
+            }
+        }
+        let _ = self.refresh_note_frames_inner(false);
+        self.clear_transient_modes();
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!(
+            "Created {} Page Footnotes frame(s) and refreshed existing note frames",
+            created
+        ));
+        created > 0
+    }
+
     fn refresh_note_frames_inner(&mut self, snapshot: bool) -> bool {
         struct NoteFrameUpdate {
             page_index: usize,
@@ -22150,6 +22275,44 @@ mod app_tests {
         let entries = publication::heading_entries(&app.doc);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title, "Intro");
+    }
+
+    #[test]
+    fn generate_all_page_footnotes_creates_missing_frames() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.endnotes.insert(1, "First note".to_string());
+        doc.endnotes.insert(2, "Second note".to_string());
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "See{#endnote:1}"));
+        let mut second_page = DocumentPage::new(2, "Page 2".to_string());
+        second_page
+            .elements
+            .insert(2, text_element_for_test(2, "See{#endnote:2}"));
+        doc.pages.push(second_page);
+        doc.next_element_id = 3;
+        app.doc = doc;
+
+        assert!(app.generate_page_footnote_frames_all_pages());
+        for page_index in 0..2 {
+            let frame = app.doc.pages[page_index]
+                .elements
+                .values()
+                .find(|elem| elem.name == "Page Footnotes")
+                .expect("generated page footnote frame");
+            let ElementPayload::TextFrame { text, .. } = &frame.payload else {
+                panic!("page footnote text frame");
+            };
+            assert!(text.contains(if page_index == 0 {
+                "1. First note"
+            } else {
+                "2. Second note"
+            }));
+        }
+        assert!(!app.generate_page_footnote_frames_all_pages());
     }
 }
 

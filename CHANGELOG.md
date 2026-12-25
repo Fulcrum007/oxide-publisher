@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.131.0] — Create page footnotes across all pages (2026-12-24)
+
+- Endnotes dialog now has **All Pages Footnotes**, which creates missing
+  `Page Footnotes` frames for every document page that references endnotes, then
+  refreshes existing note frames. Existing page-footnote frames are left in place.
+- Added an app-level multi-page generation test. 852 tests pass; fmt/clippy clean.
+- Still an explicit command: no automatic per-page footnote creation/reflow or
+  page-local numbering.
+
 ## [1.130.0] — Insert Heading links Heading 1 for TOC (2026-12-24)
 
 - **Insert → Heading (32 pt)** now creates or reuses a `Heading 1` paragraph style

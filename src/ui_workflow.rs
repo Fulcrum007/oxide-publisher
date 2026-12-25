@@ -3465,6 +3465,7 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     let mut insert_page_footnotes = false;
     let mut refresh_notes = false;
     let mut renumber_notes = false;
+    let mut generate_all_page_footnotes = false;
     let mut cancel = false;
     let _ = ui_kit::dialog_window(
         ctx,
@@ -3516,7 +3517,7 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                     .desired_width(590.0_f32)
                     .hint_text("Endnote text"),
             );
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if !draft.trim().is_empty()
                     && ui_kit::primary_button(ui, &pal, Some(icons::PLUS), "Add & Insert Marker")
                         .clicked()
@@ -3542,6 +3543,11 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                 {
                     insert_page_footnotes = true;
                 }
+                if ui_kit::secondary_button(ui, &pal, Some(icons::TABLE), "All Pages Footnotes")
+                    .clicked()
+                {
+                    generate_all_page_footnotes = true;
+                }
                 if ui_kit::secondary_button(
                     ui,
                     &pal,
@@ -3564,7 +3570,7 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                 }
             });
             ui.label(ui_kit::text_caption(
-                "Insert Marker appends to the selected text frame or creates a new text frame. Insert Endnotes List places all notes on the active page; Page Footnotes places only notes referenced on that page at the bottom. Refresh Note Frames updates existing Endnotes/Page Footnotes frames in place. Renumber by Reference Order rewrites note keys and markers in first-appearance order.",
+                "Insert Marker appends to the selected text frame or creates a new text frame. Insert Endnotes List places all notes on the active page; Page Footnotes places only notes referenced on that page at the bottom; All Pages Footnotes creates missing page-footnote frames across the document. Refresh Note Frames updates existing Endnotes/Page Footnotes frames in place. Renumber by Reference Order rewrites note keys and markers in first-appearance order.",
             ));
             ui.separator();
             ui.horizontal(|ui| {
@@ -3605,6 +3611,9 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     }
     if insert_page_footnotes {
         app.insert_page_footnotes();
+    }
+    if generate_all_page_footnotes {
+        app.generate_page_footnote_frames_all_pages();
     }
     if refresh_notes {
         app.refresh_note_frames();
