@@ -3286,6 +3286,9 @@ pub struct PrintSetupSettings {
     /// structure, linked paragraph styles produce heading roles, and shapes remain artifacts.
     #[serde(default)]
     pub pdf_tagged: bool,
+    /// Auto-create missing Page Footnotes frames for pages with note markers before export/print.
+    #[serde(default)]
+    pub auto_create_page_footnotes: bool,
     /// Document language written to the PDF catalog `/Lang` entry (and used by
     /// tagged PDF exports). Blank values fall back to `en-US` at export time.
     #[serde(default = "default_pdf_language")]
@@ -3341,6 +3344,7 @@ impl Default for PrintSetupSettings {
             pdf_jpeg_quality: PdfJpegQuality::Auto,
             pdf_vector: false,
             pdf_tagged: false,
+            auto_create_page_footnotes: false,
             pdf_language: default_pdf_language(),
             booklet_creep_pt: 0.0_f32,
             back_side_offset_enabled: false,

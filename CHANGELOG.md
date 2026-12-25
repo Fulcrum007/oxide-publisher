@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.132.0] — Auto-create page footnotes on export (2026-12-24)
+
+- Print Setup now has **Auto-create Page Footnotes on export/print**. When enabled,
+  export/print preparation creates missing Page Footnotes frames for pages that contain
+  endnote markers, then refreshes note frames as before. Default is off.
+- Added an app-level test for the export-preparation path. 853 tests pass; fmt/clippy
+  clean.
+- Page-local footnote numbering/reflow and clickable note navigation remain
+  unimplemented.
+
 ## [1.131.0] — Create page footnotes across all pages (2026-12-24)
 
 - Endnotes dialog now has **All Pages Footnotes**, which creates missing

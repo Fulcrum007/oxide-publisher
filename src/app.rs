@@ -15374,9 +15374,14 @@ impl OxidePublisherApp {
     /// status message when there is nothing to update.
     fn refresh_generated_tables_for_export(&mut self) -> bool {
         let previous_notification = self.status_notification.clone();
+        let footnotes_updated = if self.print_setup_settings.auto_create_page_footnotes {
+            self.generate_page_footnote_frames_all_pages()
+        } else {
+            false
+        };
         let tables_updated = self.refresh_generated_tables();
         let notes_updated = self.refresh_note_frames();
-        let updated = tables_updated || notes_updated;
+        let updated = footnotes_updated || tables_updated || notes_updated;
         if !updated {
             self.status_notification = previous_notification;
         }
@@ -22313,6 +22318,26 @@ mod app_tests {
             }));
         }
         assert!(!app.generate_page_footnote_frames_all_pages());
+    }
+
+    #[test]
+    fn export_refresh_auto_creates_page_footnotes_when_enabled() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.endnotes.insert(1, "First note".to_string());
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "See{#endnote:1}"));
+        doc.next_element_id = 2;
+        app.doc = doc;
+        app.print_setup_settings.auto_create_page_footnotes = true;
+        assert!(app.refresh_generated_tables_for_export());
+        assert!(app.doc.pages[0]
+            .elements
+            .values()
+            .any(|elem| elem.name == "Page Footnotes"));
     }
 }
 
