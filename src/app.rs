@@ -13961,7 +13961,9 @@ impl OxidePublisherApp {
             crate::vector_warp::warp_path(&path, mode, amount, frequency, subdivisions);
         if matches!(
             mode,
-            crate::vector_warp::WarpMode::Bulge | crate::vector_warp::WarpMode::Pinch
+            crate::vector_warp::WarpMode::Bulge
+                | crate::vector_warp::WarpMode::Pinch
+                | crate::vector_warp::WarpMode::Twist
         ) {
             let min_x = warped
                 .nodes

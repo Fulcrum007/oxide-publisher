@@ -10,6 +10,7 @@ pub enum WarpMode {
     Arc,
     Bulge,
     Pinch,
+    Twist,
 }
 
 fn subdivide(path: &VectorPath, subdivisions: usize) -> Vec<PathNode> {
@@ -83,8 +84,18 @@ pub fn warp_path(
                     };
                     (0.5_f32 + dx * scale, 0.5_f32 + dy * scale)
                 }
+                WarpMode::Twist => {
+                    let dx = point.x - 0.5_f32;
+                    let dy = point.y - 0.5_f32;
+                    let radius = (dx * dx + dy * dy).sqrt();
+                    let max_radius = std::f32::consts::FRAC_1_SQRT_2;
+                    let falloff = (1.0_f32 - (radius / max_radius).powi(2)).max(0.0_f32);
+                    let angle = amount * falloff * std::f32::consts::PI;
+                    let (sin, cos) = angle.sin_cos();
+                    (0.5_f32 + dx * cos - dy * sin, 0.5_f32 + dx * sin + dy * cos)
+                }
             };
-            let (x, y) = if matches!(mode, WarpMode::Bulge | WarpMode::Pinch) {
+            let (x, y) = if matches!(mode, WarpMode::Bulge | WarpMode::Pinch | WarpMode::Twist) {
                 (x.clamp(-0.5_f32, 1.5_f32), y.clamp(-0.5_f32, 1.5_f32))
             } else {
                 (x.clamp(0.0_f32, 1.0_f32), y.clamp(0.0_f32, 1.0_f32))
@@ -177,5 +188,13 @@ mod tests {
             .nodes
             .iter()
             .any(|node| node.x > 1.0_f32 || node.y > 1.0_f32));
+    }
+
+    #[test]
+    fn twist_rotates_interior_nodes_around_center() {
+        let twisted = warp_path(&small_rectangle(), WarpMode::Twist, 0.5, 1.0, 4);
+        let node = twisted.nodes[1];
+        assert!((node.x - 0.375_f32).abs() > 0.1_f32);
+        assert!((node.y - 0.25_f32).abs() > 0.05_f32);
     }
 }

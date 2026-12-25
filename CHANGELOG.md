@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.123.0] — Vector warp Twist mode (2026-12-24)
+
+- Vector **Warp Path...** now offers **Twist** in addition to Wave, Arc, Bulge, and
+  Pinch. Twist rotates nodes around the path center with radial falloff and may expand
+  element bounds when needed.
+- Added a twist rotation test. 844 tests pass; fmt/clippy clean.
+- Remains destructive/polygon-only; no live warp envelope, mesh warp, or Bezier warp.
+
 ## [1.122.0] — Automatic endnote numbering by reference order (2026-12-24)
 
 - Endnote markers now display sequential `[N]` numbers automatically in first-reference
