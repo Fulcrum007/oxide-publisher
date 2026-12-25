@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.130.0] — Insert Heading links Heading 1 for TOC (2026-12-24)
+
+- **Insert → Heading (32 pt)** now creates or reuses a `Heading 1` paragraph style
+  and links the new frame to it. Heading frames therefore immediately qualify for
+  Table of Contents, PDF bookmarks, navigation, and heading cross-references.
+- Added an app-level test that inserts a heading, types text, and verifies it appears
+  in `heading_entries`. 851 tests pass; fmt/clippy clean.
+- Multi-heading paragraphs inside one frame remain unsupported because paragraph
+  styles are frame-level.
+
 ## [1.129.0] — Live title cross-references (2026-12-24)
 
 - Cross-Reference dialog now has **Insert target title instead of page number**.

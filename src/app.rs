@@ -5900,7 +5900,31 @@ impl OxidePublisherApp {
     }
 
     pub fn insert_heading(&mut self) {
+        let existing = self
+            .doc
+            .text_styles
+            .iter()
+            .find(|style| style.name.eq_ignore_ascii_case("Heading 1"))
+            .map(|style| (style.id, style.style.clone()));
+        let (existing_id, heading_style) = match existing {
+            Some((id, style)) => (Some(id), style),
+            None => (
+                None,
+                TextStyle {
+                    font_family: "Segoe UI".to_string(),
+                    font_size: 32.0_f32,
+                    bold: true,
+                    align: HorizontalAlign::Center,
+                    color: [20, 25, 35, 255],
+                    ..Default::default()
+                },
+            ),
+        };
         self.snapshot_for_undo();
+        let heading_style_id = existing_id.or_else(|| {
+            let id = self.doc.upsert_text_style("Heading 1", &heading_style);
+            (id != 0).then_some(id)
+        });
         let new_id = self.allocate_next_id();
         let page_dim = self.doc.format.dimensions_pt();
         let w = 400.0_f32;
@@ -5920,20 +5944,13 @@ impl OxidePublisherApp {
             text_wrap: Default::default(),
             payload: ElementPayload::TextFrame {
                 text: String::new(),
-                style: TextStyle {
-                    font_family: "Segoe UI".to_string(),
-                    font_size: 32.0_f32,
-                    bold: true,
-                    align: HorizontalAlign::Center,
-                    color: [20, 25, 35, 255],
-                    ..Default::default()
-                },
+                style: heading_style,
                 columns: 1,
                 column_gutter_pt: 0.0_f32,
                 padding_pt: [2.0_f32; 4],
                 vertical_align: VerticalAlign::Center,
                 is_overset: false,
-                paragraph_style_id: None,
+                paragraph_style_id: heading_style_id,
                 runs: Vec::new(),
                 hyphenate: false,
                 flow_prev: None,
@@ -22098,6 +22115,41 @@ mod app_tests {
         assert_eq!(subscript.overrides.font_scale, Some(0.65_f32));
         assert!(superscript.overrides.baseline_shift_pt.unwrap_or(0.0) > 0.0);
         assert!(subscript.overrides.baseline_shift_pt.unwrap_or(0.0) < 0.0);
+    }
+
+    #[test]
+    fn inserted_heading_links_heading_1_paragraph_style_for_toc() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_heading();
+        let id = app.selected_id.expect("selected heading frame");
+        let style_id = {
+            let ElementPayload::TextFrame {
+                paragraph_style_id,
+                text,
+                ..
+            } = &mut app.doc.pages[0]
+                .elements
+                .get_mut(&id)
+                .expect("heading")
+                .payload
+            else {
+                panic!("heading text frame");
+            };
+            *text = "Intro".to_string();
+            paragraph_style_id.expect("heading style link")
+        };
+        assert_eq!(
+            app.doc
+                .text_style_by_id(style_id)
+                .map(|style| style.name.as_str()),
+            Some("Heading 1")
+        );
+        let entries = publication::heading_entries(&app.doc);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title, "Intro");
     }
 }
 
