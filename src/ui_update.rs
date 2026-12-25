@@ -5918,6 +5918,51 @@ impl OxidePublisherApp {
                                                             .suffix("%"),
                                                         );
                                                     });
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.label("Split Toning");
+                                                        let mut shadow = egui::Color32::from_rgb(
+                                                            adjustments.split_shadow[0],
+                                                            adjustments.split_shadow[1],
+                                                            adjustments.split_shadow[2],
+                                                        );
+                                                        if egui::color_picker::color_edit_button_srgba(
+                                                            ui,
+                                                            &mut shadow,
+                                                            egui::color_picker::Alpha::Opaque,
+                                                        )
+                                                        .on_hover_text("Shadow tint color")
+                                                        .changed()
+                                                        {
+                                                            adjustments.split_shadow =
+                                                                shadow.to_array();
+                                                            adjustments.split_shadow[3] = 255;
+                                                        }
+                                                        let mut highlight = egui::Color32::from_rgb(
+                                                            adjustments.split_highlight[0],
+                                                            adjustments.split_highlight[1],
+                                                            adjustments.split_highlight[2],
+                                                        );
+                                                        if egui::color_picker::color_edit_button_srgba(
+                                                            ui,
+                                                            &mut highlight,
+                                                            egui::color_picker::Alpha::Opaque,
+                                                        )
+                                                        .on_hover_text("Highlight tint color")
+                                                        .changed()
+                                                        {
+                                                            adjustments.split_highlight =
+                                                                highlight.to_array();
+                                                            adjustments.split_highlight[3] = 255;
+                                                        }
+                                                        ui.add(
+                                                            egui::Slider::new(
+                                                                &mut adjustments.split_amount,
+                                                                0.0_f32..=100.0_f32,
+                                                            )
+                                                            .text("Amount")
+                                                            .suffix("%"),
+                                                        );
+                                                    });
                                                     ui.label(ui_kit::text_caption("Non-destructive. Applied live on the canvas and in print, PDF, and copied images."));
                                                 });
 
@@ -11781,7 +11826,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.133.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.134.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -12107,7 +12152,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.133.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.134.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12298,8 +12343,9 @@ impl OxidePublisherApp {
                                         ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
-                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Vibrance, Clarity, Hue, Lightness, Exposure, Levels (black/white/gamma), Temperature, Tint, Highlights, Shadows, Sharpen, Denoise, Bevel, Blur, Grain, Color Overlay, Duotone Gradient, Posterize, Threshold, Glow, Vignette, and Picture Mask, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; White Balance preset buttons set suggested Temperature/Tint values; auto tools preserve the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Duotone Gradient maps luma between chosen shadow/highlight colors with an Amount slider; Posterize quantizes RGB to 2..32 levels; Threshold produces pure black/white at a chosen luma cutoff; Denoise blends a 3x3 median filter with the original pixels; Glow extracts highlights, blurs them, and screen-blends them back; Levels remap black/white/gamma; Hue/Lightness use a global HSL transform. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate or crop aspect presets; auto tools are simple estimates, not scene analysis or RAW development.");
+                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Vibrance, Clarity, Hue, Lightness, Exposure, Levels (black/white/gamma), Temperature, Tint, Highlights, Shadows, Sharpen, Denoise, Bevel, Blur, Grain, Color Overlay, Duotone Gradient, Split Toning, Posterize, Threshold, Glow, Vignette, and Picture Mask, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; White Balance preset buttons set suggested Temperature/Tint values; auto tools preserve the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Duotone Gradient maps luma between chosen shadow/highlight colors with an Amount slider; Split Toning applies luma-weighted shadow/highlight tints; Posterize quantizes RGB to 2..32 levels; Threshold produces pure black/white at a chosen luma cutoff; Denoise blends a 3x3 median filter with the original pixels; Glow extracts highlights, blurs them, and screen-blends them back; Levels remap black/white/gamma; Hue/Lightness use a global HSL transform. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate or crop aspect presets; auto tools are simple estimates, not scene analysis or RAW development.");
                                         ui.label("• Image Duotone Gradient (v1.121.0): Image Adjustments includes Duotone Gradient with shadow/highlight color pickers and Amount 0..100%. It maps pixel luma between the two colors, blends with the original RGB, and preserves alpha. Stored in ImageAdjustments and the adjustment fingerprint; applied on canvas, print, PDF, and displayed-image copy. It is a two-color luma map, not a multi-stop gradient editor.");
+                                        ui.label("• Image Split Toning (v1.134.0): Image Adjustments includes Split Toning with shadow tint color, highlight tint color, and Amount 0..100%. It applies luma-weighted tints to shadows and highlights and preserves alpha. Stored in ImageAdjustments and the adjustment fingerprint.");
                                         ui.label("• Image Posterize & Threshold (v1.126.0): Image Adjustments includes Posterize (0 off; 2..32 RGB levels) and Threshold (0 off; 1..100% luma cutoff). Posterize quantizes each RGB channel; Threshold produces black/white using Rec.709 luma. Both preserve alpha and are stored in ImageAdjustments and the adjustment fingerprint.");
                                         ui.label("• Image Median Denoise (v1.127.0): Image Adjustments includes Denoise (0..100%), a 3x3 per-channel median filter blended with the original pixels by strength. It runs after clarity and before sharpen, preserves alpha, and is stored in ImageAdjustments and the adjustment fingerprint. It is a simple median filter, not a detail-preserving or neural denoiser.");
                                     }

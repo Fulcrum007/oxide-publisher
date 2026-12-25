@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.134.0] — Image split toning (2026-12-24)
+
+- Image Adjustments now includes **Split Toning** with shadow tint color, highlight
+  tint color, and Amount (0–100%). It applies luma-weighted tints to shadows and
+  highlights, preserves alpha, and is stored in the adjustment fingerprint.
+- Added a split-toning/alpha test. 855 tests pass; fmt/clippy clean.
+- Split toning is a simple two-range luma-weighted tint, not a three-way color-balance
+  wheel or ICC color-managed grading tool.
+
 ## [1.133.0] — Named anchors as PDF bookmarks (2026-12-24)
 
 - Print Setup now includes **Include Named Anchors as PDF Bookmarks**. When enabled,
