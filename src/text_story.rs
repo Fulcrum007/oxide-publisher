@@ -77,6 +77,7 @@ pub fn renders_with_rich_path(elem: &LayoutElement) -> bool {
                 // Character tracking requires per-character span placement in the rich engine.
                 || style.tracking_pt != 0.0
                 || style.word_spacing_pt != 0.0
+                || !style.kerning_enabled
                 // Baseline shift is painted per rich span.
                 || style.baseline_shift_pt != 0.0
                 // Paragraph spacing needs the rich flow engine so legacy `text_layout` (which has
@@ -3531,6 +3532,14 @@ mod tests {
             };
             style.baseline_shift_pt = 0.0_f32;
             style.word_spacing_pt = 1.0_f32;
+        }
+        assert!(renders_with_rich_path(&frame));
+        {
+            let ElementPayload::TextFrame { style, .. } = &mut frame.payload else {
+                panic!("expected text frame");
+            };
+            style.word_spacing_pt = 0.0_f32;
+            style.kerning_enabled = false;
         }
         assert!(renders_with_rich_path(&frame));
     }

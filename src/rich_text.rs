@@ -1401,6 +1401,20 @@ fn sanitized_measure(measurer: &dyn RichTextMeasurer, text: &str, style: &TextSt
     }
 }
 
+fn kerning_aware_measure(measurer: &dyn RichTextMeasurer, text: &str, style: &TextStyle) -> f32 {
+    if style.kerning_enabled {
+        sanitized_measure(measurer, text, style)
+    } else {
+        text.chars()
+            .map(|ch| {
+                let mut buffer = [0u8; 4];
+                let single = ch.encode_utf8(&mut buffer);
+                sanitized_measure(measurer, single, style)
+            })
+            .sum()
+    }
+}
+
 /// First byte of a non-soft-hyphen character in `start..end`.
 fn first_visible_byte(text: &str, start: usize, end: usize) -> Option<usize> {
     let slice = text.get(start..end)?;
@@ -1526,10 +1540,10 @@ fn word_spacing_extra(text: &str, spacing: f32) -> f32 {
 /// Measure one span text in `style` at the context's current scale.
 fn measure_at_scale(ctx: &StyleCtx<'_>, text: &str, style: &TextStyle) -> f32 {
     let base = if ctx.scale == 1.0 {
-        sanitized_measure(ctx.measurer, text, style)
+        kerning_aware_measure(ctx.measurer, text, style)
     } else {
         let scaled = ctx.scaled_style(style);
-        sanitized_measure(ctx.measurer, text, &scaled)
+        kerning_aware_measure(ctx.measurer, text, &scaled)
     };
     let tracking = if ctx.scale == 1.0 {
         style.tracking_pt
@@ -2298,7 +2312,9 @@ fn build_rich_line(
                 return;
             }
             let scaled = ctx.scaled_style(style);
-            if scaled.tracking_pt.abs() > f32::EPSILON && visible.chars().count() > 1 {
+            if (scaled.tracking_pt.abs() > f32::EPSILON && visible.chars().count() > 1)
+                || !scaled.kerning_enabled
+            {
                 let chars: Vec<char> = visible.chars().collect();
                 for (index, ch) in chars.iter().enumerate() {
                     let text = ch.to_string();
@@ -4416,6 +4432,14 @@ mod tests {
         let spaced = layout_with_base("a b", &spaced_style, &[], &[frame(120.0, 60.0)]);
         let spaced_width = spaced[0].lines[0].width;
         assert!((spaced_width - normal_width - 4.0_f32).abs() < 0.01_f32);
+    }
+
+    #[test]
+    fn disabling_kerning_splits_spans_per_character() {
+        let mut style = base_style();
+        style.kerning_enabled = false;
+        let layouts = layout_with_base("abc", &style, &[], &[frame(120.0, 60.0)]);
+        assert_eq!(span_labels(&layouts[0].lines[0]), vec!["a", "b", "c"]);
     }
 
     #[test]

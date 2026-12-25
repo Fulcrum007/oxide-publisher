@@ -4961,6 +4961,21 @@ impl OxidePublisherApp {
                                                         }
                                                     });
                                                     ui.horizontal(|ui| {
+                                                        if ui
+                                                            .checkbox(
+                                                                &mut style.kerning_enabled,
+                                                                "Kerning & Ligatures",
+                                                            )
+                                                            .on_hover_text(
+                                                                "Preserve font kerning and ligatures; disable to measure and paint characters independently",
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            clear_editing_text_id = true;
+                                                            ui.ctx().request_repaint();
+                                                        }
+                                                    });
+                                                    ui.horizontal(|ui| {
                                                         ui.label(ui_kit::text_label("Baseline Shift:"));
                                                         if ui
                                                             .add(
@@ -11700,7 +11715,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.123.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.124.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -12026,7 +12041,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.123.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.124.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12161,6 +12176,7 @@ impl OxidePublisherApp {
                                         ui.label("• Change Case (v1.92.0): Insert → Change Case offers UPPERCASE, lowercase, and Title Case for the selected unlocked text frame. Text is rewritten and character runs are shifted. Token-containing text, continuations, and multi-frame selections are refused; Title Case uses simple whitespace word starts.");
                                         ui.label("• Text Tracking (v1.104.0): the text inspector Tracking control (-20..100 pt) adds or removes advance after each character except the last. Tracking is stored in TextStyle and paragraph-style inheritance; tracked frames use rich per-character spans. Character styles can override tracking per run (Character Style Manager); curved text uses its path tracking separately. Tracked text may not preserve kerning/ligatures.");
                                         ui.label("• Text Word Spacing (v1.120.0): the text inspector Word Spacing control (-20..100 pt) adds extra advance after each space character; Character Style Manager can override it per run. Stored in TextStyle and paragraph-style inheritance, it participates in rich layout, wrapping, and justification. Curved text uses its path Tracking control instead, and DOCX import does not synthesize word-spacing overrides.");
+                                        ui.label("• Kerning & Ligatures Toggle (v1.124.0): the text inspector has a Kerning & Ligatures checkbox, enabled by default. Disabling it measures and lays out text per character, turning off kerning and ligature shaping for technical/display text. It is stored in TextStyle and TextStyleOverrides and inherited through paragraph styles. This is not a full OpenType feature system: no stylistic sets, discretionary ligatures, or small caps.");
                                         ui.label("• Text Baseline Shift (v1.109.0): the text inspector Baseline Shift control (-200..200 pt) raises/lowers text; Character Style Manager can override it per run. Pair with a smaller font size for manual superscript/subscript. Glyphs are not auto-resized, line height is unchanged, and curved text uses its path baseline.");
                                         ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Warp Path... subdivides edges and bends a path/shape with Wave, Arc, Bulge, Pinch, or Twist modes (amplitude, frequency, subdivisions). Select two closed shapes/paths for Shape Operations → Unite, Intersect, Subtract, or Divide; Divide creates left-only, intersection, and right-only paths. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
                                         ui.label("• Vector Warp (v1.83.0, bulge/pinch v1.119.0): right-click a vector path or supported shape and choose Warp Path.... Wave/Arc/Bulge/Pinch/Twist modes subdivide straight edges and bend normalized nodes with amplitude/frequency controls. Wave/Arc clamp to element bounds; Bulge/Pinch/Twist expand the element bounds when needed and renormalize the path. The operation is destructive (Undo reverts); no live warp envelope, mesh grid, or Bezier warp yet.");

@@ -276,6 +276,7 @@ fn hash_element_content<H: Hasher>(h: &mut H, elem: &LayoutElement) {
             style.italic.hash(h);
             style.underline.hash(h);
             style.strikethrough.hash(h);
+            style.kerning_enabled.hash(h);
             style.outline_width.to_bits().hash(h);
             style.outline_color.hash(h);
             hash_shadow_content(h, &style.shadow);
@@ -20933,6 +20934,7 @@ mod app_tests {
             line_height_factor: 1.4,
             tracking_pt: 0.0,
             word_spacing_pt: 0.0,
+            kerning_enabled: true,
             baseline_shift_pt: 0.0,
             space_after_pt: 18.0,
             space_before_pt: 9.0,

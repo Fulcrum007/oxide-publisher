@@ -404,6 +404,9 @@ pub struct TextStyle {
     /// Extra advance in points added after each space character (negative tightens).
     #[serde(default)]
     pub word_spacing_pt: f32,
+    /// Preserve kerning/ligature shaping when measuring and painting text.
+    #[serde(default = "default_true")]
+    pub kerning_enabled: bool,
     /// Vertical baseline shift in points (positive raises the text).
     #[serde(default)]
     pub baseline_shift_pt: f32,
@@ -444,6 +447,7 @@ impl Default for TextStyle {
             line_height_factor: 1.25_f32,
             tracking_pt: 0.0_f32,
             word_spacing_pt: 0.0_f32,
+            kerning_enabled: true,
             baseline_shift_pt: 0.0_f32,
             space_after_pt: 0.0_f32,
             space_before_pt: 0.0_f32,
@@ -481,6 +485,7 @@ pub struct TextStyleOverrides {
     pub line_height_factor: bool,
     pub tracking_pt: bool,
     pub word_spacing_pt: bool,
+    pub kerning_enabled: bool,
     pub baseline_shift_pt: bool,
     pub space_after_pt: bool,
     pub space_before_pt: bool,
@@ -509,6 +514,7 @@ impl TextStyleOverrides {
             line_height_factor: parent.line_height_factor != child.line_height_factor,
             tracking_pt: parent.tracking_pt != child.tracking_pt,
             word_spacing_pt: parent.word_spacing_pt != child.word_spacing_pt,
+            kerning_enabled: parent.kerning_enabled != child.kerning_enabled,
             baseline_shift_pt: parent.baseline_shift_pt != child.baseline_shift_pt,
             space_after_pt: parent.space_after_pt != child.space_after_pt,
             space_before_pt: parent.space_before_pt != child.space_before_pt,
@@ -533,6 +539,7 @@ impl TextStyleOverrides {
             self.line_height_factor,
             self.tracking_pt,
             self.word_spacing_pt,
+            self.kerning_enabled,
             self.baseline_shift_pt,
             self.space_after_pt,
             self.space_before_pt,
@@ -592,6 +599,11 @@ fn overlay_text_style(
             child.word_spacing_pt
         } else {
             parent.word_spacing_pt
+        },
+        kerning_enabled: if overrides.kerning_enabled {
+            child.kerning_enabled
+        } else {
+            parent.kerning_enabled
         },
         baseline_shift_pt: if overrides.baseline_shift_pt {
             child.baseline_shift_pt
@@ -13873,6 +13885,7 @@ mod tests {
             line_height_factor: 1.15,
             tracking_pt: 0.0,
             word_spacing_pt: 0.0,
+            kerning_enabled: true,
             baseline_shift_pt: 0.0,
             space_after_pt: 0.0,
             space_before_pt: 0.0,
@@ -17410,6 +17423,7 @@ mod tests {
             line_height_factor: 1.5,
             tracking_pt: 0.0,
             word_spacing_pt: 0.0,
+            kerning_enabled: true,
             baseline_shift_pt: 0.0,
             space_after_pt: 5.0,
             space_before_pt: 7.0,

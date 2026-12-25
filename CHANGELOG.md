@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.124.0] — Kerning and ligature toggle (2026-12-24)
+
+- Added a **Kerning & Ligatures** checkbox to the text inspector. It is enabled by
+  default; disabling it measures and lays out text per character, allowing kerning and
+  ligature shaping to be turned off for technical/display text.
+- Stored in `TextStyle` and `TextStyleOverrides`; paragraph-style inheritance and
+  rich-path routing cover the disabled state. Added layout and routing tests. 845 tests
+  pass; fmt/clippy clean.
+- This is a kerning/ligature preservation control, not a full OpenType feature system:
+  no discretionary ligatures, stylistic sets, small caps, or feature-specific shaping
+  switches.
+
 ## [1.123.0] — Vector warp Twist mode (2026-12-24)
 
 - Vector **Warp Path...** now offers **Twist** in addition to Wave, Arc, Bulge, and
