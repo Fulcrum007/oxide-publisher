@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.149.0] — Go to endnote reference (2026-12-26)
+
+- Endnotes dialog now has **Go to Reference** for each note. It jumps to the first
+  page and text frame/table containing that note's marker, selects the element, and
+  scrolls to its page.
+- The action is navigation-only: it does not modify the document or create an undo
+  state. If no marker exists it reports that instead of closing the dialog.
+- Added an app-level navigation test. 866 tests pass; fmt/clippy clean.
+- Still no clickable PDF note navigation, backlinks, or automatic reflow.
+
 ## [1.148.0] — Image crop aspect-ratio presets (2026-12-26)
 
 - Added **Inspector → Trim → Aspect Ratio** for picture frames. Presets include Original,

@@ -15140,6 +15140,45 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Jump to the first page/element containing the given endnote marker.
+    pub fn go_to_endnote_reference(&mut self, note_id: u64) -> bool {
+        let mut found: Option<(usize, ElementId)> = None;
+        'pages: for (page_index, page) in self.doc.pages.iter().enumerate() {
+            for (element_id, elem) in &page.elements {
+                if elem.name == "Page Footnotes" || elem.name == "Endnotes" {
+                    continue;
+                }
+                let contains = match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        publication::endnote_ids_in_text(text).contains(&note_id)
+                    }
+                    ElementPayload::Table { cells, .. } => cells
+                        .iter()
+                        .flatten()
+                        .any(|cell| publication::endnote_ids_in_text(cell).contains(&note_id)),
+                    _ => false,
+                };
+                if contains {
+                    found = Some((page_index, *element_id));
+                    break 'pages;
+                }
+            }
+        }
+        let Some((page_index, element_id)) = found else {
+            self.notify(format!("No reference marker found for note {}", note_id));
+            return false;
+        };
+        self.select_page_with_modifiers(page_index, false, false);
+        self.select_single(Some(element_id));
+        self.scroll_to_page_idx = Some(page_index);
+        self.notify(format!(
+            "Jumped to reference for note {} on page {}",
+            note_id,
+            page_index + 1
+        ));
+        true
+    }
+
     /// Create or retarget a user-named anchor at the selected element on the active page.
     pub fn create_or_update_anchor_from_selection(&mut self, name: &str) -> bool {
         let name = name.trim();
@@ -22196,6 +22235,26 @@ mod app_tests {
                 text
             );
         }
+    }
+
+    #[test]
+    fn go_to_endnote_reference_selects_marker_page_and_element() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.endnotes.insert(2, "Second note".to_string());
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1]
+            .elements
+            .insert(3, text_element_for_test(3, "See{#endnote:2}"));
+        doc.next_element_id = 4;
+        app.doc = doc;
+        assert!(app.go_to_endnote_reference(2));
+        assert_eq!(app.doc.active_page_idx, 1);
+        assert_eq!(app.selected_id, Some(3));
+        assert_eq!(app.scroll_to_page_idx, Some(1));
+        assert!(!app.go_to_endnote_reference(99));
     }
 
     #[test]

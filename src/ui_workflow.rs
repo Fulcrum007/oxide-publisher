@@ -4005,6 +4005,7 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     let mut page_local_numbering = app.doc.endnote_page_local_numbering;
     let mut draft = app.endnote_draft_buffer.clone();
     let mut delete: Option<u64> = None;
+    let mut go_to_reference: Option<u64> = None;
     let mut insert_marker: Option<u64> = None;
     let mut insert_list = false;
     let mut insert_page_footnotes = false;
@@ -4048,6 +4049,19 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                     for (id, text) in notes.iter_mut() {
                         ui.horizontal(|ui| {
                             ui.label(format!("Note {}", id));
+                            if ui_kit::secondary_button(
+                                ui,
+                                &pal,
+                                Some(icons::SEARCH),
+                                "Go to Reference",
+                            )
+                            .on_hover_text(
+                                "Jump to the first page and element containing this note's marker",
+                            )
+                            .clicked()
+                            {
+                                go_to_reference = Some(*id);
+                            }
                             if ui_kit::secondary_button(ui, &pal, None, "Insert Marker").clicked() {
                                 insert_marker = Some(*id);
                             }
@@ -4172,6 +4186,12 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     }
     if let Some(id) = insert_marker {
         app.insert_endnote_marker(id);
+    }
+    if let Some(id) = go_to_reference {
+        if app.go_to_endnote_reference(id) {
+            app.show_endnote_dialog = false;
+            app.endnote_snapshot_taken = false;
+        }
     }
     if insert_list {
         app.insert_endnotes_list();
