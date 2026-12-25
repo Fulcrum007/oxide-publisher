@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.147.0] — Page-local endnote numbering (2026-12-26)
+
+- Added **Page-local numbering for Page Footnotes** to the Endnotes dialog. When
+  enabled, markers and Page Footnotes frames restart at 1 on each page using that
+  page's first-reference order. The global Endnotes list keeps document-wide numbers.
+- `Refresh Note Frames`, All Pages Footnotes, and PDF export/print rebuild existing
+  Page Footnotes frames with the active numbering mode.
+- Added model and app-level page-local numbering tests. 864 tests pass; fmt/clippy
+  clean.
+- Still no automatic page reflow, backlinks, or clickable note navigation.
+
 ## [1.146.0] — Images menu and centered blocking prompts (2026-12-26)
 
 - Added a top-level **Images** menu for Picture Frame, Image as Watermark, Image

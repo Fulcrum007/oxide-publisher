@@ -3832,6 +3832,10 @@ pub struct PublisherDocument {
     /// Endnote text keyed by the numeric marker used in `{#endnote:N}` tokens.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub endnotes: BTreeMap<u64, String>,
+    /// When enabled, endnote markers and Page Footnotes resolve by first reference on each page
+    /// instead of one document-wide order. The Endnotes list remains document-wide.
+    #[serde(default)]
+    pub endnote_page_local_numbering: bool,
     /// External URL hyperlinks keyed by the clickable element they cover.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hyperlinks: BTreeMap<ElementId, String>,
@@ -3921,6 +3925,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            endnote_page_local_numbering: false,
             hyperlinks: BTreeMap::new(),
             cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
@@ -8379,6 +8384,53 @@ impl PublisherDocument {
             .collect()
     }
 
+    /// Endnote numbers as displayed on one page. In page-local mode, numbering restarts at 1
+    /// for the notes first referenced on that page; the marker on each page and its Page
+    /// Footnotes frame therefore agree. The Endnotes list continues to use document-wide order.
+    pub fn endnote_display_order_for_page(
+        &self,
+        page_idx: usize,
+    ) -> std::collections::BTreeMap<u64, u64> {
+        if !self.endnote_page_local_numbering {
+            return self.endnote_display_order();
+        }
+        let mut order: Vec<u64> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(page) = self.pages.get(page_idx) {
+            for elem in page.elements.values() {
+                if elem.name == "Page Footnotes" || elem.name == "Endnotes" {
+                    continue;
+                }
+                match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        for id in crate::publication::endnote_ids_in_text(text) {
+                            if self.endnotes.contains_key(&id) && seen.insert(id) {
+                                order.push(id);
+                            }
+                        }
+                    }
+                    ElementPayload::Table { cells, .. } => {
+                        for row in cells {
+                            for cell in row {
+                                for id in crate::publication::endnote_ids_in_text(cell) {
+                                    if self.endnotes.contains_key(&id) && seen.insert(id) {
+                                        order.push(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        order
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index as u64 + 1))
+            .collect()
+    }
+
     pub fn format_text_for_page(&self, text: &str, page_idx: usize) -> String {
         if !text.contains("{#") {
             return text.to_string();
@@ -8392,7 +8444,11 @@ impl PublisherDocument {
         };
         let total_str = self.pages.len().to_string();
         let endnote_order = if text.contains("{#endnote:") {
-            Some(self.endnote_display_order())
+            Some(if self.endnote_page_local_numbering {
+                self.endnote_display_order_for_page(page_idx)
+            } else {
+                self.endnote_display_order()
+            })
         } else {
             None
         };
@@ -9083,6 +9139,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            endnote_page_local_numbering: false,
             hyperlinks: BTreeMap::new(),
             cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
@@ -9381,6 +9438,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            endnote_page_local_numbering: false,
             hyperlinks: BTreeMap::new(),
             cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
@@ -9570,6 +9628,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            endnote_page_local_numbering: false,
             hyperlinks: BTreeMap::new(),
             cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
@@ -10054,6 +10113,7 @@ impl PublisherDocument {
             symbol_groups: BTreeMap::new(),
             anchors: BTreeMap::new(),
             endnotes: BTreeMap::new(),
+            endnote_page_local_numbering: false,
             hyperlinks: BTreeMap::new(),
             cell_hyperlinks: BTreeMap::new(),
             shape_overlays: BTreeMap::new(),
@@ -10930,6 +10990,26 @@ mod tests {
         assert_eq!(order.get(&2), Some(&2));
         assert_eq!(doc.format_text_for_page("A{#endnote:5}", 0), "A[1]");
         assert_eq!(doc.format_text_for_page("B{#endnote:2}", 1), "B[2]");
+    }
+
+    #[test]
+    fn page_local_endnote_markers_restart_on_each_page() {
+        let mut doc = doc_with_pages(2);
+        doc.endnote_page_local_numbering = true;
+        doc.endnotes.insert(2, "Second note".to_string());
+        doc.endnotes.insert(5, "Fifth note".to_string());
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "A{#endnote:5}", 120.0_f32, 60.0_f32));
+        doc.pages[1]
+            .elements
+            .insert(2, text_element(2, "B{#endnote:2}", 120.0_f32, 60.0_f32));
+        assert_eq!(doc.endnote_display_order_for_page(0).get(&5), Some(&1));
+        assert_eq!(doc.endnote_display_order_for_page(1).get(&2), Some(&1));
+        assert_eq!(doc.format_text_for_page("A{#endnote:5}", 0), "A[1]");
+        assert_eq!(doc.format_text_for_page("B{#endnote:2}", 1), "B[1]");
+        assert_eq!(doc.endnote_display_order().get(&5), Some(&1));
+        assert_eq!(doc.endnote_display_order().get(&2), Some(&2));
     }
 
     #[test]

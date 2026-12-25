@@ -15082,7 +15082,9 @@ impl OxidePublisherApp {
         }
         let mut body = String::from("Footnotes\n");
         let mut count = 0usize;
-        let display_order = self.doc.endnote_display_order();
+        let display_order = self
+            .doc
+            .endnote_display_order_for_page(self.doc.active_page_idx);
         let mut entries: Vec<(u64, &str)> = Vec::new();
         for id in ids {
             if let Some(text) = self.doc.endnotes.get(&id) {
@@ -15489,7 +15491,6 @@ impl OxidePublisherApp {
 
     /// Create missing per-page Page Footnotes frames for every page that has reference markers.
     pub fn generate_page_footnote_frames_all_pages(&mut self) -> bool {
-        let display_order = self.doc.endnote_display_order();
         let mut needed: Vec<(usize, String)> = Vec::new();
         for (page_index, page) in self.doc.pages.iter().enumerate() {
             if page.elements.values().any(|elem| {
@@ -15521,6 +15522,7 @@ impl OxidePublisherApp {
                     _ => {}
                 }
             }
+            let display_order = self.doc.endnote_display_order_for_page(page_index);
             let mut entries: Vec<(u64, &str)> =
                 ids.into_iter()
                     .filter_map(|id| {
@@ -15658,11 +15660,12 @@ impl OxidePublisherApp {
                     _ => {}
                 }
             }
+            let page_order = self.doc.endnote_display_order_for_page(page_index);
             let mut footnotes_body = String::from("Footnotes\n");
             let mut note_entries: Vec<(u64, &String)> = Vec::new();
             for id in ids {
                 if let Some(text) = self.doc.endnotes.get(&id) {
-                    note_entries.push((display_order.get(&id).copied().unwrap_or(id), text));
+                    note_entries.push((page_order.get(&id).copied().unwrap_or(id), text));
                 }
             }
             note_entries.sort_by_key(|(number, _)| *number);
@@ -22150,6 +22153,49 @@ mod app_tests {
         assert!(endnotes_text.contains("1. Second note"));
         assert!(endnotes_text.contains("2. First note"));
         assert!(!app.refresh_note_frames());
+    }
+
+    #[test]
+    fn page_local_note_frames_restart_numbers_per_page() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.endnote_page_local_numbering = true;
+        doc.endnotes.insert(2, "Second note".to_string());
+        doc.endnotes.insert(5, "Fifth note".to_string());
+        doc.pages.push(DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[0]
+            .elements
+            .insert(1, text_element_for_test(1, "A{#endnote:5}"));
+        let mut page_notes = text_element_for_test(2, "Footnotes\n2. Old");
+        page_notes.name = "Page Footnotes".to_string();
+        doc.pages[0].elements.insert(2, page_notes);
+        doc.pages[1]
+            .elements
+            .insert(3, text_element_for_test(3, "B{#endnote:2}"));
+        let mut page_notes = text_element_for_test(4, "Footnotes\n2. Old");
+        page_notes.name = "Page Footnotes".to_string();
+        doc.pages[1].elements.insert(4, page_notes);
+        doc.next_element_id = 6;
+        app.doc = doc;
+
+        assert!(app.refresh_note_frames());
+        for (page_index, frame_id, expected) in [
+            (0usize, 2u64, "1. Fifth note"),
+            (1usize, 4u64, "1. Second note"),
+        ] {
+            let text = match &app.doc.pages[page_index].elements[&frame_id].payload {
+                ElementPayload::TextFrame { text, .. } => text,
+                _ => panic!("page footnote frame"),
+            };
+            assert!(
+                text.contains(expected),
+                "page {} text: {}",
+                page_index,
+                text
+            );
+        }
     }
 
     #[test]

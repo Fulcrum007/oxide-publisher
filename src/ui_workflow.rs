@@ -4002,6 +4002,7 @@ fn render_warp_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
 fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: StudioPalette) {
     let mut open = app.show_endnote_dialog;
     let mut notes = app.doc.endnotes.clone();
+    let mut page_local_numbering = app.doc.endnote_page_local_numbering;
     let mut draft = app.endnote_draft_buffer.clone();
     let mut delete: Option<u64> = None;
     let mut insert_marker: Option<u64> = None;
@@ -4026,6 +4027,17 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                     "Markers use {#endnote:N} and resolve to [N] in the text flow. Endnote text is stored in the document; the generated Endnotes list is an editable text frame.",
                 ),
             );
+            ui.add_space(SPACE_1);
+            ui.checkbox(
+                &mut page_local_numbering,
+                "Page-local numbering for Page Footnotes",
+            )
+            .on_hover_text(
+                "Restart note numbers at 1 on each page for the notes referenced on that page. The Endnotes list keeps document-wide order.",
+            );
+            ui.label(ui_kit::text_caption(
+                "When enabled, each page's markers and Page Footnotes frame use that page's first-reference order. Refresh Note Frames or PDF export/print updates existing frames.",
+            ));
             ui.add_space(SPACE_1);
             egui::ScrollArea::vertical()
                 .max_height(260.0_f32)
@@ -4126,6 +4138,17 @@ fn render_endnote_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
     );
     app.show_endnote_dialog = open;
     app.endnote_draft_buffer = draft;
+    if page_local_numbering != app.doc.endnote_page_local_numbering {
+        if !app.endnote_snapshot_taken {
+            app.snapshot_for_undo();
+            app.endnote_snapshot_taken = true;
+        }
+        app.doc.endnote_page_local_numbering = page_local_numbering;
+        app.invalidate_dirty_cache();
+        app.preflight_dirty = true;
+        app.print_preview_tex = None;
+        refresh_notes = true;
+    }
     if notes != app.doc.endnotes {
         if !app.endnote_snapshot_taken {
             app.snapshot_for_undo();
