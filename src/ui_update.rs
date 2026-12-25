@@ -1057,7 +1057,7 @@ impl OxidePublisherApp {
 
     /// Collects printer/driver/DEVMODE/ONNX diagnostics, writes them to the app-data folder,
     /// notifies the path, and opens the report with the default text viewer.
-    fn run_print_diagnostics(&mut self) {
+    pub(crate) fn run_print_diagnostics(&mut self) {
         let report = print_diag::collect_print_diagnostics();
         let path = app_data_path("print_diagnostics.txt");
         match atomic_write_file(&path, report.as_bytes()) {
@@ -1110,6 +1110,22 @@ impl OxidePublisherApp {
                 target.display()
             ));
         }
+    }
+
+    /// Rebuild the on-disk system-font index and make it available immediately.
+    pub(crate) fn rebuild_font_cache(&mut self) -> bool {
+        let cache = FontCache::build_and_save();
+        let count = cache.fonts.len();
+        let mut names: Vec<String> = cache.fonts.iter().map(|f| f.family.clone()).collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        self.font_cache = cache;
+        self.system_font_list = names;
+        self.notify(format!(
+            "Rebuilt font cache ({} fonts) - available immediately",
+            count
+        ));
+        true
     }
 
     /// Propagates a settled inspector edit to the rest of an independent multi-selection
@@ -2208,84 +2224,44 @@ impl OxidePublisherApp {
                     visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
 
                 scrollable_menu_button(ui, "File", "top_file_menu_scroll", |ui| {
-                    if ui_kit::menu_item(ui, icons::SETTINGS, "Rebuild Font Cache (oxide_font_cache.json)...", None).clicked() {
-                        let cache = FontCache::build_and_save();
-                        let count = cache.fonts.len();
-                        let mut names: Vec<String> = cache.fonts.iter().map(|f| f.family.clone()).collect();
-                        names.sort_by_key(|a| a.to_lowercase());
-                        names.dedup();
-                        self.font_cache = cache;
-                        self.system_font_list = names;
-                        self.notify(format!("Rebuilt font cache ({} fonts) — available immediately", count));
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui_kit::menu_item(ui, icons::NEW, "New Blank Document", Some("Ctrl+N")).clicked() {
-                        self.new_blank_document_with_preferences();
-                        ui.close_menu();
-                    }
-                    let custom_templates = library::list_templates();
-                    if !custom_templates.is_empty() {
-                        ui.menu_button(
-                            format!(
-                                "{}  New from Custom Template {}",
-                                icons::PAGE,
-                                icons::CHEVRON_DOWN
-                            ),
-                            |ui| {
-                                for entry in custom_templates {
-                                    let name = entry.name.clone();
-                                    let label = format!(
-                                        "{}  ({} page{})",
-                                        name,
-                                        entry.page_count,
-                                        if entry.page_count == 1 { "" } else { "s" }
-                                    );
-                                    if ui_kit::menu_item(ui, icons::PAGE, &label, None).clicked()
-                                        && self.open_custom_template(&name).is_ok()
-                                    {
-                                        ui.close_menu();
-                                    }
+                    ui.menu_button(format!("{}  New {}", icons::NEW, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::NEW, "New Blank Document", Some("Ctrl+N")).clicked() {
+                            self.new_blank_document_with_preferences();
+                            ui.close_menu();
+                        }
+                        let custom_templates = library::list_templates();
+                        if !custom_templates.is_empty() {
+                            ui.separator();
+                            for entry in custom_templates {
+                                let name = entry.name.clone();
+                                let label = format!(
+                                    "{}  ({} page{})",
+                                    name,
+                                    entry.page_count,
+                                    if entry.page_count == 1 { "" } else { "s" }
+                                );
+                                if ui_kit::menu_item(ui, icons::PAGE, &label, None).clicked()
+                                    && self.open_custom_template(&name).is_ok()
+                                {
+                                    ui.close_menu();
                                 }
-                            },
-                        );
-                    }
-                    if ui_kit::menu_item(ui, icons::STAR, "Templates & Snippets...", None).clicked() {
-                        self.show_library_dialog = true;
-                        self.library_status.clear();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::OPEN, "Open Project...", Some("Ctrl+O")).clicked() {
-                        self.open_project();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(
-                        ui,
-                        icons::OPEN,
-                        "Import Word Document (.docx)...",
-                        None,
-                    )
-                    .on_hover_text("Convert Word paragraphs, styles, tables, images and page setup into editable Publisher pages")
-                    .clicked()
-                    {
-                        self.import_docx();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(
-                        ui,
-                        icons::PDF,
-                        "Import PDF Pages...",
-                        None,
-                    )
-                    .on_hover_text("Render selected pages at 150/300/600 DPI into a new document or the current page")
-                    .clicked()
-                    {
-                        self.import_pdf_pages();
-                        ui.close_menu();
-                    }
-                    if !self.studio_settings.recent_files.is_empty() {
+                            }
+                        }
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::STAR, "Templates & Snippets...", None).clicked() {
+                            self.show_library_dialog = true;
+                            self.library_status.clear();
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(format!("{}  Open {}", icons::OPEN, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::OPEN, "Open Project...", Some("Ctrl+O")).clicked() {
+                            self.open_project();
+                            ui.close_menu();
+                        }
                         let recents = self.studio_settings.recent_files.clone();
-                        ui.menu_button(format!("{}  Recent Projects {}", icons::CLOCK, icons::CHEVRON_DOWN), |ui| {
+                        if !recents.is_empty() {
+                            ui.separator();
                             for rp in &recents {
                                 let label = std::path::Path::new(rp).file_name().and_then(|n| n.to_str()).unwrap_or(rp.as_str());
                                 if ui.button(label).on_hover_text(rp).clicked() {
@@ -2293,106 +2269,130 @@ impl OxidePublisherApp {
                                     ui.close_menu();
                                 }
                             }
-                        });
-                    }
-                    if self.autosave_available()
-                        && ui_kit::menu_item(ui, icons::ROTATE_CCW, "Recover Auto-Save", None)
-                            .on_hover_text("Restore the auto-saved multi-tab session or legacy auto-save")
+                        }
+                        if self.autosave_available() {
+                            ui.separator();
+                            if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Recover Auto-Save", None)
+                                .on_hover_text("Restore the auto-saved multi-tab session or legacy auto-save")
+                                .clicked()
+                            {
+                                // recover_autosave() notifies when recovery is refused (e.g. unsaved work).
+                                let _ = self.recover_autosave();
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    ui.menu_button(format!("{}  Save {}", icons::SAVE, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::SAVE, "Save Project", Some("Ctrl+S")).clicked() {
+                            self.save_project();
+                            self.clear_autosave_if_workspace_clean();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::SAVE, "Save Project As...", Some("Ctrl+Shift+S")).clicked() {
+                            self.save_project_as();
+                            self.clear_autosave_if_workspace_clean();
+                            ui.close_menu();
+                        }
+                    });
+                    ui.separator();
+                    ui.menu_button(format!("{}  Import {}", icons::OPEN, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::OPEN, "Import Word Document (.docx)...", None)
+                            .on_hover_text("Convert Word paragraphs, styles, tables, images and page setup into editable Publisher pages")
                             .clicked()
                         {
-                            // recover_autosave() notifies when recovery is refused (e.g. unsaved work).
-                            let _ = self.recover_autosave();
+                            self.import_docx();
                             ui.close_menu();
                         }
-                    ui.separator();
-                    if ui_kit::menu_item(ui, icons::SAVE, "Save Project", Some("Ctrl+S")).clicked() {
-                        self.save_project();
-                        self.clear_autosave_if_workspace_clean();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::SAVE, "Save Project As...", Some("Ctrl+Shift+S")).clicked() {
-                        self.save_project_as();
-                        self.clear_autosave_if_workspace_clean();
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui_kit::menu_item(ui, icons::EXPORT, "Export Page Proof (300 DPI PNG / JPG)...", None).on_hover_text("Export current page at 300 DPI for client approval").clicked() {
-                        self.export_page_proof_image();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::CSV, "Load CSV Data Merge ({#column})...", None).on_hover_text("Load a .csv file to populate {#column_name} tokens across pages and N-Up tiles").clicked() {
-                        self.load_csv_data_merge();
-                        ui.close_menu();
-                    }
-                    if !self.doc.csv_rows.is_empty() {
-                        let clear_label = format!("Clear CSV Data ({} rows)", self.doc.csv_rows.len());
-                        if ui_kit::menu_item(ui, icons::CLOSE, &clear_label, None).clicked() {
-                            self.snapshot_for_undo();
-                            self.doc.csv_headers.clear();
-                            self.doc.csv_rows.clear();
-                            self.print_preview_tex = None;
-                            self.preflight_dirty = true;
-                            self.notify("Cleared CSV Data Merge");
+                        if ui_kit::menu_item(ui, icons::PDF, "Import PDF Pages...", None)
+                            .on_hover_text("Render selected pages at 150/300/600 DPI into a new document or the current page")
+                            .clicked()
+                        {
+                            self.import_pdf_pages();
                             ui.close_menu();
                         }
-                    }
-                    if ui_kit::menu_item(ui, icons::FOLDER, "Data Merge & Batch Export...", None).on_hover_text("Preview CSV rows and export one PDF per row into an output folder").clicked() {
-                        self.show_data_merge_dialog = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui_kit::menu_item(ui, icons::PDF, "Export Studio...", None)
-                        .on_hover_text(
-                            "Choose a screen, office print, press, grayscale, or flattened archival profile",
-                        )
-                        .clicked()
-                    {
-                        self.show_export_studio = true;
-                        ui.close_menu();
-                    }
-                    let export_label = match self.print_setup_settings.layout_mode {
-                        PrintLayoutMode::OnePagePerSheet => "Export PDF (Single Page)",
-                        PrintLayoutMode::Booklet => "Export Booklet PDF",
-                        PrintLayoutMode::MultipleCopiesPerSheet | PrintLayoutMode::MultiplePagesPerSheet => {
-                            "Export PDF (Multi-Up Tiled Layout)"
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::CSV, "Load CSV Data Merge ({#column})...", None)
+                            .on_hover_text("Load a .csv file to populate {#column_name} tokens across pages and N-Up tiles")
+                            .clicked()
+                        {
+                            self.load_csv_data_merge();
+                            ui.close_menu();
                         }
-                    };
-                    if ui
-                        .add_enabled_ui(!job_active, |ui| {
-                            ui_kit::menu_item(ui, icons::PDF, export_label, Some("Ctrl+E"))
-                        })
-                        .inner
-                        .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
-                        .clicked()
-                    {
-                        self.export_pdf_to_file(true);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::PRINT, "Print & Multi-Up Layout Setup...", Some("Ctrl+P")).clicked() {
-                        self.open_print_setup_dialog();
-                        ui.close_menu();
-                    }
-                    if ui
-                        .add_enabled_ui(!job_active, |ui| {
-                            ui_kit::menu_item(ui, icons::PDF, "Export Single Pages PDF (1:1 per page)...", None)
-                        })
-                        .inner
-                        .on_hover_text("Exports every document page 1:1, ignoring multi-up/booklet layout. In One Page per Sheet layout, the print range applies; otherwise all pages are exported.")
-                        .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
-                        .clicked()
-                    {
-                        self.export_single_pages_pdf_to_file(true);
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui_kit::menu_item(ui, icons::DIAGNOSTICS, "Print Diagnostics...", None).on_hover_text("Collect printer, driver, DEVMODE and runtime diagnostics into print_diagnostics.txt and open the report").clicked() {
-                        self.run_print_diagnostics();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::FOLDER, "Open Crash Log / App Data", None).on_hover_text("Open the crash log if present, otherwise the Oxide Studio Publisher app-data folder").clicked() {
-                        self.open_crash_log_or_app_data();
-                        ui.close_menu();
-                    }
+                        if !self.doc.csv_rows.is_empty() {
+                            let clear_label = format!("Clear CSV Data ({} rows)", self.doc.csv_rows.len());
+                            if ui_kit::menu_item(ui, icons::CLOSE, &clear_label, None).clicked() {
+                                self.snapshot_for_undo();
+                                self.doc.csv_headers.clear();
+                                self.doc.csv_rows.clear();
+                                self.print_preview_tex = None;
+                                self.preflight_dirty = true;
+                                self.notify("Cleared CSV Data Merge");
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    ui.menu_button(format!("{}  Export {}", icons::EXPORT, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::EXPORT, "Export Page Proof (300 DPI PNG / JPG)...", None)
+                            .on_hover_text("Export current page at 300 DPI for client approval")
+                            .clicked()
+                        {
+                            self.export_page_proof_image();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::FOLDER, "Data Merge & Batch Export...", None)
+                            .on_hover_text("Preview CSV rows and export one PDF per row into an output folder")
+                            .clicked()
+                        {
+                            self.show_data_merge_dialog = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::PDF, "Export Studio...", None)
+                            .on_hover_text("Choose a screen, office print, press, grayscale, or flattened archival profile")
+                            .clicked()
+                        {
+                            self.show_export_studio = true;
+                            ui.close_menu();
+                        }
+                        let export_label = match self.print_setup_settings.layout_mode {
+                            PrintLayoutMode::OnePagePerSheet => "Export PDF (Single Page)",
+                            PrintLayoutMode::Booklet => "Export Booklet PDF",
+                            PrintLayoutMode::MultipleCopiesPerSheet | PrintLayoutMode::MultiplePagesPerSheet => "Export PDF (Multi-Up Tiled Layout)",
+                        };
+                        if ui
+                            .add_enabled_ui(!job_active, |ui| {
+                                ui_kit::menu_item(ui, icons::PDF, export_label, Some("Ctrl+E"))
+                            })
+                            .inner
+                            .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
+                            .clicked()
+                        {
+                            self.export_pdf_to_file(true);
+                            ui.close_menu();
+                        }
+                        if ui
+                            .add_enabled_ui(!job_active, |ui| {
+                                ui_kit::menu_item(ui, icons::PDF, "Export Single Pages PDF (1:1 per page)...", None)
+                            })
+                            .inner
+                            .on_hover_text("Exports every document page 1:1, ignoring multi-up/booklet layout. In One Page per Sheet layout, the print range applies; otherwise all pages are exported.")
+                            .on_disabled_hover_text("A background job is already running — wait for it or cancel it in the job window")
+                            .clicked()
+                        {
+                            self.export_single_pages_pdf_to_file(true);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(format!("{}  Print {}", icons::PRINT, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::PRINT, "Print...", Some("Ctrl+P")).clicked() {
+                            self.print_document();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::PRINT, "Print & Multi-Up Layout Setup...", None).clicked() {
+                            self.open_print_setup_dialog();
+                            ui.close_menu();
+                        }
+                    });
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::CLOSE, "Close", Some("Ctrl+W")).clicked() {
                         self.request_close_tab(self.active_tab_idx);
@@ -2473,206 +2473,25 @@ impl OxidePublisherApp {
                 });
 
                 scrollable_menu_button(ui, "Insert", "top_insert_menu_scroll", |ui| {
-                    if ui_kit::menu_item(ui, icons::FILL, "Shape Color Overlay...", None)
-                        .on_hover_text(
-                            "Apply a non-destructive color overlay to the selected shape's fill and stroke",
-                        )
-                        .clicked()
-                    {
-                        let overlay = self.selected_shape_overlay().unwrap_or_default();
-                        self.shape_overlay_color = overlay.color;
-                        self.shape_overlay_color[3] = 255;
-                        self.shape_overlay_opacity = overlay.opacity * 100.0_f32;
-                        self.shape_overlay_blend = overlay.blend;
-                        self.show_shape_overlay_dialog = true;
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::TABLE, "Table Grid (3 × 3)", None).clicked() {
-                        self.insert_table_direct(3, 3);
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::TABLE, "Chart...", None)
-                        .on_hover_text("Insert a native grouped bar, stacked bar, or line chart")
-                        .clicked()
-                    {
-                        self.open_new_chart_dialog();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::TABLE, "Table of Contents", None)
-                        .on_hover_text(
-                            "Generate an editable contents table from Heading 1..6 paragraph styles",
-                        )
-                        .clicked()
-                    {
-                        self.insert_table_of_contents();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::TABLE, "Index...", None)
-                        .on_hover_text(
-                            "Build an index table for terms you choose from the document text",
-                        )
-                        .clicked()
-                    {
-                        self.show_index_dialog = true;
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::ROTATE_CW, "Update Generated Tables", None)
-                        .on_hover_text(
-                            "Refresh Table of Contents and Index rows from current document content",
-                        )
-                        .clicked()
-                    {
-                        self.refresh_generated_tables();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::LINK, "Cross-Reference...", None)
-                        .on_hover_text(
-                            "Insert a live page reference to a heading (Heading 1..6)",
-                        )
-                        .clicked()
-                    {
-                        self.show_xref_dialog = true;
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::LINK, "Hyperlink...", None)
-                        .on_hover_text("Attach or remove an external URL on the selected object")
-                        .clicked()
-                    {
-                        self.hyperlink_buffer = self.selected_hyperlink_url().unwrap_or_default();
-                        self.show_hyperlink_dialog = true;
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::LINK, "Table Cell Hyperlink...", None)
-                        .on_hover_text(
-                            "Attach or remove an external URL on exactly one selected table cell",
-                        )
-                        .clicked()
-                    {
-                        if self.selected_table_cell_address().is_some() {
-                            self.cell_hyperlink_buffer =
-                                self.selected_cell_hyperlink_url().unwrap_or_default();
-                            self.show_cell_hyperlink_dialog = true;
-                        } else {
-                            self.notify("Select exactly one table cell first");
+                    ui.menu_button(format!("{}  Tables & Charts {}", icons::TABLE, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::TABLE, "Table Grid (3 × 3)", None).clicked() {
+                            self.insert_table_direct(3, 3);
+                            ui.close_menu();
                         }
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::LINK, "Anchors...", None)
-                        .on_hover_text("Create, retarget, or remove user-named anchors")
-                        .clicked()
-                    {
-                        self.show_anchor_dialog = true;
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::TABLE, "Endnotes...", None)
-                        .on_hover_text("Manage endnote text, markers, and the endnotes list")
-                        .clicked()
-                    {
-                        self.show_endnote_dialog = true;
-                        self.endnote_snapshot_taken = false;
-                        ui.close_menu();
-                    }
-                    let symbol_items: Vec<(u64, String)> = self
-                        .doc
-                        .symbols
-                        .iter()
-                        .map(|(id, symbol)| (*id, symbol.name.clone()))
-                        .collect();
-                    let selected_symbol = self.selected_symbol_instance().map(|(_, id)| id);
-                    ui.menu_button(
-                        format!("{}  Symbols {}", icons::GROUP, icons::CHEVRON_DOWN),
-                        |ui| {
-                            if ui_kit::menu_item(ui, icons::FADERS, "Manage Symbols...", None)
-                                .on_hover_text(
-                                    "List symbol definitions, instance counts, insert/rename/delete actions",
-                                )
-                                .clicked()
-                            {
-                                self.show_symbol_manager_dialog = true;
-                                ui.close_menu();
-                            }
-                            if ui_kit::menu_item(
-                                ui,
-                                icons::GROUP,
-                                "Create Symbol from Selection",
-                                None,
-                            )
-                            .on_hover_text(
-                                "Capture the selected group as a linked reusable Symbol",
-                            )
+                        if ui_kit::menu_item(ui, icons::TABLE, "Chart...", None)
+                            .on_hover_text("Insert a native grouped bar, stacked bar, or line chart")
                             .clicked()
-                            {
-                                self.create_symbol_from_selection();
-                                ui.close_menu();
-                            }
-                            if selected_symbol.is_some() {
-                                if ui_kit::menu_item(
-                                    ui,
-                                    icons::GROUP,
-                                    "Update Symbol from Selection",
-                                    None,
-                                )
-                                .on_hover_text(
-                                    "Use this instance's current layout as the Symbol template and refresh the other instances",
-                                )
-                                .clicked()
-                                {
-                                    self.update_selected_symbol();
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(ui, icons::UNGROUP, "Detach Symbol", None)
-                                    .clicked()
-                                {
-                                    self.detach_selected_symbol();
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(
-                                    ui,
-                                    icons::RENAME,
-                                    "Rename Selected Symbol...",
-                                    None,
-                                )
-                                .on_hover_text("Rename the selected symbol definition")
-                                .clicked()
-                                {
-                                    self.open_symbol_rename_dialog(selected_symbol.unwrap_or(0));
-                                    ui.close_menu();
-                                }
-                                if ui_kit::menu_item(
-                                    ui,
-                                    icons::TRASH,
-                                    "Delete Selected Symbol",
-                                    None,
-                                )
-                                .on_hover_text(
-                                    "Delete the selected symbol definition and detach its instances into normal groups (Undo restores)",
-                                )
-                                .clicked()
-                                {
-                                    self.delete_symbol(selected_symbol.unwrap_or(0));
-                                    ui.close_menu();
-                                }
-                            }
-                            if symbol_items.is_empty() {
-                                ui.label(ui_kit::text_caption("No symbols yet"));
-                            } else {
-                                ui.separator();
-                                for (id, name) in &symbol_items {
-                                    if ui_kit::menu_item(ui, icons::GROUP, name, None).clicked() {
-                                        self.insert_symbol_instance(*id);
-                                        ui.close_menu();
-                                    }
-                                }
-                            }
-                        },
-                    );
-                    if self.selected_chart_group().is_some()
-                        && ui_kit::menu_item(ui, icons::TABLE, "Edit Selected Chart...", None)
-                            .clicked()
-                    {
-                        self.open_edit_chart_dialog();
-                        ui.close_menu();
-                    }
+                        {
+                            self.open_new_chart_dialog();
+                            ui.close_menu();
+                        }
+                        if self.selected_chart_group().is_some()
+                            && ui_kit::menu_item(ui, icons::TABLE, "Edit Selected Chart...", None).clicked()
+                        {
+                            self.open_edit_chart_dialog();
+                            ui.close_menu();
+                        }
+                    });
                     ui.menu_button(format!("{}  Shapes {}", icons::RECTANGLE, icons::CHEVRON_DOWN), |ui| {
                         if ui_kit::menu_item(ui, icons::RECTANGLE, "Rectangle", None).clicked() { self.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle"); ui.close_menu(); }
                         if ui_kit::menu_item(ui, icons::ROUNDED_RECT, "Rounded Rectangle", None).clicked() { self.insert_shape_direct(ShapeKind::RoundedRect { corner_radius: 16.0 }, "Rounded Rectangle"); ui.close_menu(); }
@@ -2699,9 +2518,88 @@ impl OxidePublisherApp {
                         if ui_kit::menu_item(ui, icons::DIMENSION, "Double-Headed Arrow", None).clicked() { self.insert_shape_direct(ShapeKind::DoubleArrow, "Double Arrow"); ui.close_menu(); }
                         if ui_kit::menu_item(ui, icons::DIMENSION, "Dimension Line", None).clicked() { self.insert_shape_direct(ShapeKind::DimensionLine, "Dimension Line"); ui.close_menu(); }
                         if ui_kit::menu_item(ui, icons::LINK, "Orthogonal Connector", None).clicked() { self.insert_shape_direct(ShapeKind::OrthogonalConnector, "Orthogonal Connector"); ui.close_menu(); }
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::FILL, "Shape Color Overlay...", None)
+                            .on_hover_text("Apply a non-destructive color overlay to the selected shape's fill and stroke")
+                            .clicked()
+                        {
+                            let overlay = self.selected_shape_overlay().unwrap_or_default();
+                            self.shape_overlay_color = overlay.color;
+                            self.shape_overlay_color[3] = 255;
+                            self.shape_overlay_opacity = overlay.opacity * 100.0_f32;
+                            self.shape_overlay_blend = overlay.blend;
+                            self.show_shape_overlay_dialog = true;
+                            ui.close_menu();
+                        }
                     });
-                    ui.separator();
-                    ui.menu_button(format!("{}  Auto Page / Serial Numbers {}", icons::PAGE, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  References & Notes {}", icons::LINK, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::TABLE, "Table of Contents", None)
+                            .on_hover_text("Generate an editable contents table from Heading 1..6 paragraph styles")
+                            .clicked()
+                        {
+                            self.insert_table_of_contents();
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::TABLE, "Index...", None)
+                            .on_hover_text("Build an index table for terms you choose from the document text")
+                            .clicked()
+                        {
+                            self.show_index_dialog = true;
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::ROTATE_CW, "Update Generated Tables", None)
+                            .on_hover_text("Refresh Table of Contents and Index rows from current document content")
+                            .clicked()
+                        {
+                            self.refresh_generated_tables();
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::LINK, "Cross-Reference...", None)
+                            .on_hover_text("Insert a live page reference to a heading (Heading 1..6)")
+                            .clicked()
+                        {
+                            self.show_xref_dialog = true;
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::LINK, "Hyperlink...", None)
+                            .on_hover_text("Attach or remove an external URL on the selected object")
+                            .clicked()
+                        {
+                            self.hyperlink_buffer = self.selected_hyperlink_url().unwrap_or_default();
+                            self.show_hyperlink_dialog = true;
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::LINK, "Table Cell Hyperlink...", None)
+                            .on_hover_text("Attach or remove an external URL on exactly one selected table cell")
+                            .clicked()
+                        {
+                            if self.selected_table_cell_address().is_some() {
+                                self.cell_hyperlink_buffer = self.selected_cell_hyperlink_url().unwrap_or_default();
+                                self.show_cell_hyperlink_dialog = true;
+                            } else {
+                                self.notify("Select exactly one table cell first");
+                            }
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::LINK, "Anchors...", None)
+                            .on_hover_text("Create, retarget, or remove user-named anchors")
+                            .clicked()
+                        {
+                            self.show_anchor_dialog = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::TABLE, "Endnotes...", None)
+                            .on_hover_text("Manage endnote text, markers, and the endnotes list")
+                            .clicked()
+                        {
+                            self.show_endnote_dialog = true;
+                            self.endnote_snapshot_taken = false;
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(format!("{}  Page Numbers & Serial Numbers {}", icons::PAGE, icons::CHEVRON_DOWN), |ui| {
                         if ui_kit::menu_item(ui, icons::TEXT_LEFT, "Top Left ({#page})", None).clicked() { self.insert_page_number_box(egui::Align2::LEFT_TOP); ui.close_menu(); }
                         if ui_kit::menu_item(ui, icons::TEXT_CENTER, "Top Center ({#page})", None).clicked() { self.insert_page_number_box(egui::Align2::CENTER_TOP); ui.close_menu(); }
                         if ui_kit::menu_item(ui, icons::TEXT_RIGHT, "Top Right ({#page})", None).clicked() { self.insert_page_number_box(egui::Align2::RIGHT_TOP); ui.close_menu(); }
@@ -2711,14 +2609,76 @@ impl OxidePublisherApp {
                         if ui_kit::menu_item(ui, icons::TEXT_RIGHT, "Bottom Right ({#page})", None).clicked() { self.insert_page_number_box(egui::Align2::RIGHT_BOTTOM); ui.close_menu(); }
                         ui.separator();
                         if ui_kit::menu_item(ui, icons::PAGE, "Serial Number Decal ({#serial})", None).clicked() { self.insert_serial_decal_box(); ui.close_menu(); }
+                        ui.separator();
+                        if ui_kit::menu_item(ui, icons::SETTINGS, "Format Page Numbers...", None).clicked() {
+                            self.show_page_number_dialog = true;
+                            ui.close_menu();
+                        }
                     });
-                    if ui_kit::menu_item(ui, icons::SETTINGS, "Format Page Numbers...", None).clicked() {
-                        self.show_page_number_dialog = true;
-                        ui.close_menu();
-                    }
+                    let symbol_items: Vec<(u64, String)> = self
+                        .doc
+                        .symbols
+                        .iter()
+                        .map(|(id, symbol)| (*id, symbol.name.clone()))
+                        .collect();
+                    let selected_symbol = self.selected_symbol_instance().map(|(_, id)| id);
+                    ui.menu_button(format!("{}  Symbols {}", icons::GROUP, icons::CHEVRON_DOWN), |ui| {
+                        if ui_kit::menu_item(ui, icons::FADERS, "Manage Symbols...", None)
+                            .on_hover_text("List symbol definitions, instance counts, insert/rename/delete actions")
+                            .clicked()
+                        {
+                            self.show_symbol_manager_dialog = true;
+                            ui.close_menu();
+                        }
+                        if ui_kit::menu_item(ui, icons::GROUP, "Create Symbol from Selection", None)
+                            .on_hover_text("Capture the selected group as a linked reusable Symbol")
+                            .clicked()
+                        {
+                            self.create_symbol_from_selection();
+                            ui.close_menu();
+                        }
+                        if selected_symbol.is_some() {
+                            if ui_kit::menu_item(ui, icons::GROUP, "Update Symbol from Selection", None)
+                                .on_hover_text("Use this instance's current layout as the Symbol template and refresh the other instances")
+                                .clicked()
+                            {
+                                self.update_selected_symbol();
+                                ui.close_menu();
+                            }
+                            if ui_kit::menu_item(ui, icons::UNGROUP, "Detach Symbol", None).clicked() {
+                                self.detach_selected_symbol();
+                                ui.close_menu();
+                            }
+                            if ui_kit::menu_item(ui, icons::RENAME, "Rename Selected Symbol...", None)
+                                .on_hover_text("Rename the selected symbol definition")
+                                .clicked()
+                            {
+                                self.open_symbol_rename_dialog(selected_symbol.unwrap_or(0));
+                                ui.close_menu();
+                            }
+                            if ui_kit::menu_item(ui, icons::TRASH, "Delete Selected Symbol", None)
+                                .on_hover_text("Delete the selected symbol definition and detach its instances into normal groups (Undo restores)")
+                                .clicked()
+                            {
+                                self.delete_symbol(selected_symbol.unwrap_or(0));
+                                ui.close_menu();
+                            }
+                        }
+                        if symbol_items.is_empty() {
+                            ui.label(ui_kit::text_caption("No symbols yet"));
+                        } else {
+                            ui.separator();
+                            for (id, name) in &symbol_items {
+                                if ui_kit::menu_item(ui, icons::GROUP, name, None).clicked() {
+                                    self.insert_symbol_instance(*id);
+                                    ui.close_menu();
+                                }
+                            }
+                        }
+                    });
                     if !self.doc.csv_headers.is_empty() {
                         let headers = self.doc.csv_headers.clone();
-                        ui.menu_button(format!("{}  Insert CSV Field {}", icons::CSV, icons::CHEVRON_DOWN), |ui| {
+                        ui.menu_button(format!("{}  CSV Field {}", icons::CSV, icons::CHEVRON_DOWN), |ui| {
                             for hdr in &headers {
                                 let token = format!("{{#{}}}", hdr);
                                 let field_label = format!("{}  ({})", hdr, token);
@@ -2771,7 +2731,6 @@ impl OxidePublisherApp {
                                                 text_path: None,
                                             },
                                             smart_connector: None,
-
                                             vector_path: None,
                                         };
                                         let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
@@ -3282,14 +3241,6 @@ impl OxidePublisherApp {
                     ui.separator();
                     if ui_kit::menu_item(ui, icons::ROTATE_180, "Check for Updates...", None).on_hover_text("Check GitHub Releases for a newer version").clicked() {
                         self.check_for_updates();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::DIAGNOSTICS, "Print Diagnostics...", None).on_hover_text("Save printer/driver/DEVMODE/runtime diagnostics to print_diagnostics.txt and open the report").clicked() {
-                        self.run_print_diagnostics();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::FOLDER, "Open Crash Log / App Data", None).on_hover_text("Open the crash log if present, otherwise the app-data folder").clicked() {
-                        self.open_crash_log_or_app_data();
                         ui.close_menu();
                     }
                     ui.separator();
@@ -12134,9 +12085,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.157.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.158.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced.",
                         ));
                                     });
                                 });
@@ -12509,7 +12460,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.157.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.158.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12545,12 +12496,12 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Your first document").strong());
-                                        ui.label("1. Start with File -> New Blank Document (Ctrl+N).");
+                                        ui.label("1. Start with File -> New -> New Blank Document (Ctrl+N).");
                                         ui.label("2. Set page size, margins, bleed, and units in Page -> Setup & Output -> Page Setup & Margins.");
                                         ui.label("3. Add text frames, images, tables, and shapes from the left tool rail or the Text, Images, and Insert menus.");
                                         ui.label("4. Use the right inspector to fine-tune position, size, typography, colors, and image handling.");
                                         ui.label("5. Check the Print deck's preflight summary for overset text, low-resolution images, bleed issues, and missing assets.");
-                                        ui.label("6. Save your project with Ctrl+S. Use File -> Print & Multi-Up Layout Setup (Ctrl+P) to print or export PDF; Ctrl+E exports a PDF.");
+                                        ui.label("6. Save your project with Ctrl+S. Use File -> Print for Print (Ctrl+P) or Print & Multi-Up Layout Setup; Ctrl+E exports a PDF (or use File -> Export).");
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What makes the workspace different").strong());
@@ -12561,7 +12512,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Custom templates").strong());
-                                        ui.label("Save any document as a reusable template in Templates & Snippets... (also available from File). Custom templates appear under File -> New from Custom Template.");
+                                        ui.label("Save any document as a reusable template in Templates & Snippets... (File -> New or Insert). Custom templates appear in File -> New.");
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Worth knowing").strong());
@@ -12632,7 +12583,7 @@ impl OxidePublisherApp {
                                         ui.label("• Overlap selection: Alt+click cycles objects under the pointer (groups count as one unless Auto-select inside groups is on). Ctrl+click a grouped object selects that member for property editing; dragging it still moves the whole group. Configure selection/snapping in View -> Snapping -> Interaction & Snapping...");
                                         ui.label("• Text wrap: select a picture, shape, text frame or table and open Inspector -> Text Wrap. Modes Square/Tight/Contour/Jump plus side and distances make text on the same page flow around it; eligible standalone and threaded frames (including per-frame columns) preview the wrap while editing in the WYSIWYG rich underlay; fallback (tokens, rotation, left-spilling/multi-column/threaded overflow, or empty-with-obstacles) editor overlays do not — the committed page and exports always show it.");
                                         ui.label("• Two-Tone Typography: Add a Text Outline (rendered cleanly behind glyph fills with rounded joints) and Text Drop Shadow.");
-                                        ui.label("• System fonts are indexed in oxide_font_cache.json and lazy-loaded on demand. Use File -> Rebuild Font Cache after installing new Windows fonts.");
+                                        ui.label("• System fonts are indexed in oxide_font_cache.json and lazy-loaded on demand. Use Edit -> Preferences -> Advanced -> Rebuild Font Cache after installing new Windows fonts.");
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Vector Shapes, Lines & Tables").font(semibold_font(12.5_f32)));
@@ -12694,7 +12645,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Picture Frames & Non-Destructive Cropping").font(semibold_font(12.5_f32)));
-                                        ui.label("• Drag & drop image files (PNG, JPG, WebP, SVG, HEIC/HEIF, TIFF, BMP, GIF, flattened PSD, PDF page 1, and camera RAW) directly onto the canvas, or double-click a Picture Frame to browse. For a multi-page PDF, use File → Import PDF Pages to choose a page range and render it into a new document or the current page.");
+                                        ui.label("• Drag & drop image files (PNG, JPG, WebP, SVG, HEIC/HEIF, TIFF, BMP, GIF, flattened PSD, PDF page 1, and camera RAW) directly onto the canvas, or double-click a Picture Frame to browse. For a multi-page PDF, use File → Import → Import PDF Pages to choose a page range and render it into a new document or the current page.");
                                         ui.label("• Flattened imports: PSD uses the merged composite (8-bit RGB/grayscale, optional alpha); the image picker renders PDF page 1 at 300 DPI; camera RAW uses the bundled FlashRaw decoder. PSD layers, PDF text/vectors, and RAW development controls are not editable.");
                                         ui.label("• Clip to shape: select a picture and one closed shape above it, then right-click → Clip Image to Shape. All closed shapes work; lines, arrows, dimension lines, and connectors are rejected. The shape is removed and Undo restores the original picture and shape; the clipped result is baked into a transparent PNG (crop, flips, and color mode are applied first).");
                                         ui.label("• File → Import PDF Pages supports ranges such as 1, 1-5, 2,4,7-9, or all at 150/300/600 DPI. New-document mode creates one page per selected PDF page; current-page mode places a single selected page as a picture (or fills a selected empty picture frame). Rendering is synchronous, so large ranges at 600 DPI may take time.");
@@ -12768,9 +12719,9 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Step-by-Step Serialized Decal Production").font(semibold_font(12.5_f32)));
                                         ui.label("1. Open Page -> Setup & Output -> Page Setup and set your decal size (e.g., 3.5 × 3.5 in or 4.5 × 4.0 in) with 0.125 in (9 pt) bleed.");
-                                        ui.label("2. Design your single decal artwork and insert a serial box via Insert -> # Auto Page / Serial Numbers -> Serial Number Decal ({#serial}).");
-                                        ui.label("3. Open Insert -> Format Page Numbers..., pick 'Zero-Padded 5-Digit (00001)', and set your starting number (e.g., 841).");
-                                        ui.label("4. Press Ctrl+P, select A4 paper, choose 'Multiple copies per sheet', and enter the total tiles needed.");
+                                        ui.label("2. Design your single decal artwork and insert a serial box via Insert -> Page Numbers & Serial Numbers -> Serial Number Decal ({#serial}).");
+                                        ui.label("3. Open Insert -> Page Numbers & Serial Numbers -> Format Page Numbers..., pick 'Zero-Padded 5-Digit (00001)', and set your starting number (e.g., 841).");
+                                        ui.label("4. Open File -> Print -> Print & Multi-Up Layout Setup, select A4 paper, choose 'Multiple copies per sheet', and enter the total tiles needed.");
                                         ui.label("5. Export PDF or Print — every tile across every sheet automatically increments (#00841, #00842, #00843...).");
                                     }
                                     7 => {
@@ -12787,7 +12738,7 @@ impl OxidePublisherApp {
                                         ui.label("• Open the 'Print' deck in the right inspector to check for Overset Text, Low Image DPI (< 200 / 300 DPI), Hairline Strokes (< 0.35 pt), and Bleed Boundary Alerts. Click any issue to jump straight to the element.");
                                         ui.add_space(6.0_f32);
 
-                                        ui.label(egui::RichText::new("Print & Multi-Up Layout Setup (Ctrl+P)").font(semibold_font(12.5_f32)));
+                                        ui.label(egui::RichText::new("Print & Multi-Up Layout Setup").font(semibold_font(12.5_f32)));
                                         ui.label("• Modes: One page per sheet (1:1), Multiple copies per sheet (Step & Repeat), or Multiple pages per sheet (Sequential N-Up).");
                                         ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste.");
                                         ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cut borders, and crop marks.");
@@ -12831,6 +12782,9 @@ impl OxidePublisherApp {
                                         ui.label("• Enable/disable background autosave and set the interval (15–1800 seconds).");
                                         ui.label("• Recovery snapshots include all tabs with unsaved edits.");
                                         ui.add_space(4.0_f32);
+                                        ui.label(egui::RichText::new("Advanced").strong());
+                                        ui.label("• Print Diagnostics, Open Crash Log / App Data, and Rebuild Font Cache live here.");
+                                        ui.add_space(4.0_f32);
                                         ui.label(egui::RichText::new("Document-specific settings").strong());
                                         ui.label("Page size, margins, bleed, guides, paragraph styles, Print Setup, and PDF export options stay with the document. Use Page Setup, Layout Guides, and Print Setup for those. Generated TOC/Index and note frames refresh before saving by default (Preferences → General).");
                                     }
@@ -12858,7 +12812,7 @@ impl OxidePublisherApp {
                                         ui.label("• Missing fonts/images: open View → Managers → Assets & Fonts... and relink or replace them before export.");
                                         ui.label("• LUT rejected: verify it is a 3D .cube file and its size is 2–64.");
                                         ui.label("• Export blocked: check the Print deck's preflight summary for overset text, missing assets, or page-range/grid errors.");
-                                        ui.label("• Printer issues: use Help → Print Diagnostics...; startup/recovery issues: Help → Open Crash Log / App Data.");
+                                        ui.label("• Printer issues: use Edit → Preferences → Advanced → Print Diagnostics...; startup/recovery issues: Edit → Preferences → Advanced → Open Crash Log / App Data.");
                                         ui.label("• Search this Help Center from the left pane. Try “TOC”, “footnote”, “LUT”, “PDF”, “preferences”, or “missing fonts”.");
                                         ui.add_space(6.0_f32);
                                         ui.label("Oxide Studio Publisher is developed openly; release notes are in the GitHub Releases page and the repository CHANGELOG.");
@@ -12883,7 +12837,7 @@ impl OxidePublisherApp {
                                             ("Ctrl + 0 / Ctrl + 1", "Fit Page or Fit Spread to Window / 100% Zoom"),
                                             ("Ctrl + N / O", "New Blank Document / Open Project"),
                                             ("Ctrl + S / Ctrl + Shift + S", "Save Project / Save Project As (.oxpub)"),
-                                            ("Ctrl + E / Ctrl + P", "Export PDF / Print & Multi-Up Setup"),
+                                        ("Ctrl + E / Ctrl + P", "Export PDF / Print"),
                                             ("Ctrl + Z / Ctrl + Y", "Undo / Redo"),
                                             ("Ctrl + C / X / V / D", "Copy / Cut / Paste / Duplicate"),
                                             ("Arrow / Shift + Arrow", "Nudge Selected Object 1 pt / 10 pt"),

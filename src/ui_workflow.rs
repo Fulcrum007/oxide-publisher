@@ -3072,6 +3072,8 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
     let mut dirty = false;
     let mut close_clicked = false;
     let mut open_app_data = false;
+    let mut run_print_diagnostics = false;
+    let mut rebuild_font_cache = false;
     let mut replay_tour = false;
     let _ = ui_kit::dialog_window_sized(
         ctx,
@@ -3414,18 +3416,40 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                                     crate::theme::app_data_path(crate::theme::SETTINGS_FILE).display()
                                 ));
                                 ui.add_space(8.0_f32);
-                                if ui_kit::secondary_button(
-                                    ui,
-                                    &pal,
-                                    Some(icons::FOLDER),
-                                    "Open App Data Folder",
-                                )
-                                .clicked()
-                                {
-                                    open_app_data = true;
-                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui_kit::secondary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::DIAGNOSTICS),
+                                        "Print Diagnostics...",
+                                    )
+                                    .clicked()
+                                    {
+                                        run_print_diagnostics = true;
+                                    }
+                                    if ui_kit::secondary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::FOLDER),
+                                        "Open Crash Log / App Data",
+                                    )
+                                    .clicked()
+                                    {
+                                        open_app_data = true;
+                                    }
+                                    if ui_kit::secondary_button(
+                                        ui,
+                                        &pal,
+                                        Some(icons::ROTATE_CW),
+                                        "Rebuild Font Cache",
+                                    )
+                                    .clicked()
+                                    {
+                                        rebuild_font_cache = true;
+                                    }
+                                });
                                 ui.label(ui_kit::text_caption(
-                                    "Use Help → Print Diagnostics for printer/driver reports. Preferences are stored separately from project files.",
+                                    "Print Diagnostics writes print_diagnostics.txt to the app-data folder. Open Crash Log / App Data opens the crash log if present, otherwise the app-data folder. Rebuild Font Cache reindexes installed system fonts for immediate use. Preferences are stored separately from project files.",
                                 ));
                             }
                         });
@@ -3459,6 +3483,12 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
     app.show_preferences_dialog = open;
     if open_app_data {
         app.open_crash_log_or_app_data();
+    }
+    if run_print_diagnostics {
+        app.run_print_diagnostics();
+    }
+    if rebuild_font_cache {
+        app.rebuild_font_cache();
     }
     if replay_tour {
         app.show_preferences_dialog = false;

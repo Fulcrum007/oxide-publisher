@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.158.0] — Workflow-based File and Insert menus (2026-12-26)
+
+- Reorganized the **File** menu into **New**, **Open**, **Save**, **Import**,
+  **Export**, and **Print** submenus. Word/PDF/CSV imports are in Import; page
+  proof, Data Merge, Export Studio, and both PDF export commands are in Export;
+  Print (Ctrl+P) and Print & Multi-Up Layout Setup are in Print.
+- Reorganized the **Insert** menu into **Tables & Charts**, **Shapes**,
+  **References & Notes**, **Page Numbers & Serial Numbers**, **Symbols**,
+  **CSV Field**, and Templates & Snippets. Format Page Numbers and all automatic
+  page/serial commands now share the Page Numbers & Serial Numbers submenu.
+- Moved **Print Diagnostics**, **Open Crash Log / App Data**, and **Rebuild Font
+  Cache** into **Edit → Preferences → Advanced**. Removed their File/Help menu
+  duplicates.
+- Updated README, About/Help Center text, and in-app menu paths. Full test suite
+  and clippy remain green.
+
 ## [1.157.0] — Approximate gamut warning for ICC soft proof (2026-12-26)
 
 - Print Setup's **Soft Proof Preview (ICC)** now has a **Gamut warning**
