@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.152.0] — Image straighten (2026-12-26)
+
+- Image Adjustments now has a **Straighten** angle from -45° to 45°. Positive angles
+  rotate clockwise; the image is zoomed to cover the frame with no transparent corners.
+- Straighten is a non-destructive image adjustment stored with the picture frame and
+  applied by the shared pipeline on canvas, print, PDF, and copied images.
+- Added a 90° helper rotation test (the UI range remains ±45°). 869 tests pass;
+  fmt/clippy clean.
+- This is not perspective correction or content-aware cropping.
+
 ## [1.151.0] — Refresh generated content before saving (2026-12-26)
 
 - Added the **General** preference **Refresh generated TOC/Index and note frames

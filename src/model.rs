@@ -1711,6 +1711,8 @@ pub struct ImageAdjustments {
     pub bevel_angle_deg: f32,
     /// 0..=100 sampling width for the picture bevel.
     pub bevel_width: f32,
+    /// -45..=45 straighten angle in degrees; positive rotates the picture clockwise.
+    pub straighten_deg: f32,
     /// 0..=100 deterministic film-grain strength.
     pub grain: f32,
     /// RGB color for the non-destructive color-overlay effect.
@@ -1790,6 +1792,7 @@ impl Default for ImageAdjustments {
             bevel: 0.0_f32,
             bevel_angle_deg: 45.0_f32,
             bevel_width: 0.0_f32,
+            straighten_deg: 0.0_f32,
             grain: 0.0_f32,
             overlay_color: [0, 0, 0, 255],
             overlay_opacity: 0.0_f32,
@@ -1847,6 +1850,7 @@ impl ImageAdjustments {
             && self.bevel.is_finite()
             && self.bevel_angle_deg.is_finite()
             && self.bevel_width.is_finite()
+            && self.straighten_deg.is_finite()
             && self.grain.is_finite()
             && self.overlay_opacity.is_finite()
             && self.duotone_amount.is_finite()
@@ -1887,6 +1891,7 @@ impl ImageAdjustments {
             && (0.0..=100.0).contains(&self.bevel)
             && (0.0..=360.0).contains(&self.bevel_angle_deg)
             && (0.0..=100.0).contains(&self.bevel_width)
+            && (-45.0..=45.0).contains(&self.straighten_deg)
             && (0.0..=100.0).contains(&self.grain)
             && (0.0..=100.0).contains(&self.overlay_opacity)
             && (0.0..=100.0).contains(&self.duotone_amount)
@@ -1945,6 +1950,7 @@ impl ImageAdjustments {
         self.bevel = clamp_or(self.bevel, 0.0, 100.0, 0.0);
         self.bevel_angle_deg = clamp_or(self.bevel_angle_deg, 0.0, 360.0, 45.0);
         self.bevel_width = clamp_or(self.bevel_width, 0.0, 100.0, 0.0);
+        self.straighten_deg = clamp_or(self.straighten_deg, -45.0, 45.0, 0.0);
         self.grain = clamp_or(self.grain, 0.0, 100.0, 0.0);
         self.overlay_opacity = clamp_or(self.overlay_opacity, 0.0, 100.0, 0.0);
         self.duotone_amount = clamp_or(self.duotone_amount, 0.0, 100.0, 0.0);
@@ -1995,6 +2001,7 @@ impl ImageAdjustments {
         self.bevel.to_bits().hash(&mut hasher);
         self.bevel_angle_deg.to_bits().hash(&mut hasher);
         self.bevel_width.to_bits().hash(&mut hasher);
+        self.straighten_deg.to_bits().hash(&mut hasher);
         self.grain.to_bits().hash(&mut hasher);
         self.overlay_color.hash(&mut hasher);
         self.overlay_opacity.to_bits().hash(&mut hasher);

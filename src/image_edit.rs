@@ -573,6 +573,9 @@ pub fn apply_image_adjustments_to_pixels(
     if adjustments.grain > 0.0_f32 {
         apply_grain_rgba(rgba, width, height, adjustments.grain / 100.0_f32);
     }
+    if adjustments.straighten_deg.abs() > 0.01_f32 {
+        apply_straighten_rgba(rgba, width, height, adjustments.straighten_deg);
+    }
     if adjustments.mask_shape != PictureMaskShape::None {
         apply_picture_mask_rgba(
             rgba,
@@ -583,6 +586,61 @@ pub fn apply_image_adjustments_to_pixels(
             adjustments.mask_invert,
         );
     }
+}
+
+/// Rotate the picture around its center and zoom to cover the original frame without
+/// transparent corners. Positive angles rotate clockwise on screen.
+fn apply_straighten_rgba(rgba: &mut [u8], width: usize, height: usize, angle_deg: f32) {
+    if width == 0 || height == 0 || !angle_deg.is_finite() || angle_deg.abs() < 0.01_f32 {
+        return;
+    }
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return;
+    };
+    if rgba.len() < pixel_count.saturating_mul(4) {
+        return;
+    }
+    let angle = angle_deg.to_radians();
+    let (sin, cos) = (angle.sin(), angle.cos());
+    let w = width as f32;
+    let h = height as f32;
+    let cover_w = w * cos.abs() + h * sin.abs();
+    let cover_h = w * sin.abs() + h * cos.abs();
+    let scale = (cover_w / w).max(cover_h / h).max(1.0_f32);
+    let cx = (w - 1.0_f32) * 0.5_f32;
+    let cy = (h - 1.0_f32) * 0.5_f32;
+    let mut out = vec![0u8; pixel_count.saturating_mul(4)];
+    for y in 0..height {
+        let dy = y as f32 - cy;
+        for x in 0..width {
+            let dx = x as f32 - cx;
+            let sx = cx + (dx * cos + dy * sin) / scale;
+            let sy = cy + (-dx * sin + dy * cos) / scale;
+            let x0 = sx.floor() as i32;
+            let y0 = sy.floor() as i32;
+            let fx = (sx - sx.floor()).clamp(0.0_f32, 1.0_f32);
+            let fy = (sy - sy.floor()).clamp(0.0_f32, 1.0_f32);
+            let clamp_x = |x: i32| x.clamp(0, width as i32 - 1) as usize;
+            let clamp_y = |y: i32| y.clamp(0, height as i32 - 1) as usize;
+            let x0i = clamp_x(x0);
+            let x1i = clamp_x(x0 + 1);
+            let y0i = clamp_y(y0);
+            let y1i = clamp_y(y0 + 1);
+            let sample =
+                |x: usize, y: usize, channel: usize| rgba[(y * width + x) * 4 + channel] as f32;
+            let offset = (y * width + x) * 4;
+            for channel in 0..4 {
+                let top =
+                    sample(x0i, y0i, channel) * (1.0_f32 - fx) + sample(x1i, y0i, channel) * fx;
+                let bottom =
+                    sample(x0i, y1i, channel) * (1.0_f32 - fx) + sample(x1i, y1i, channel) * fx;
+                out[offset + channel] = (top * (1.0_f32 - fy) + bottom * fy)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    rgba.copy_from_slice(&out);
 }
 
 fn apply_glow_rgba(rgba: &mut [u8], width: usize, height: usize, strength: f32) {
@@ -1563,6 +1621,21 @@ mod tests {
             assert_eq!(pixels[center], 255, "{shape:?} center");
             assert_eq!(pixels[corner], 0, "{shape:?} corner");
         }
+    }
+
+    #[test]
+    fn straighten_rotates_clockwise_and_covers_frame() {
+        let mut pixels = vec![
+            255, 0, 0, 255, // red
+            0, 255, 0, 255, // green
+            0, 0, 255, 255, // blue
+            255, 255, 255, 255, // white
+        ];
+        apply_straighten_rgba(&mut pixels, 2, 2, 90.0_f32);
+        assert_eq!(&pixels[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&pixels[4..8], &[255, 0, 0, 255]);
+        assert_eq!(&pixels[8..12], &[255, 255, 255, 255]);
+        assert_eq!(&pixels[12..16], &[0, 255, 0, 255]);
     }
 
     #[test]
