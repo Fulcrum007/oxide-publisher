@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.148.0] — Image crop aspect-ratio presets (2026-12-26)
+
+- Added **Inspector → Trim → Aspect Ratio** for picture frames. Presets include Original,
+  Square 1:1, Landscape 4:3 / 3:2 / 16:9 / 5:4, and Portrait 3:4 / 2:3 / 9:16.
+- Presets compute a centered crop from the source image dimensions and update the
+  picture frame with the existing pin-the-full-image trim behavior.
+- Added a pure crop-preset test. 865 tests pass; fmt/clippy clean.
+- Crop presets are non-destructive trim changes; they are not straighten, 90° rotate,
+  or automatic subject-aware cropping.
+
 ## [1.147.0] — Page-local endnote numbering (2026-12-26)
 
 - Added **Page-local numbering for Page Footnotes** to the Endnotes dialog. When
