@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.146.0] — Images menu and centered blocking prompts (2026-12-26)
+
+- Added a top-level **Images** menu for Picture Frame, Image as Watermark, Image
+  as Polaroid, LUT import/clear, and Image Curves. Those commands were removed from
+  Insert, leaving that menu focused on tables, charts, long-document tools, shapes,
+  page numbering, and templates.
+- Blocking Save/Exit prompts and the mandatory recovery prompt are centered and fixed
+  again. Non-blocking utility windows (Preferences, Help Center, About, Layout Options,
+  Rename Page, Import PDF Pages, Batch/ID Sheet Imposition, Check for Updates, support,
+  and background jobs) remain movable to the screen edges.
+- 862 tests pass; fmt/clippy clean.
+
 ## [1.145.0] — Draggable child windows and Text menu (2026-12-25)
 
 - Removed fixed anchors from compact dialogs and utility windows. Preferences, Help

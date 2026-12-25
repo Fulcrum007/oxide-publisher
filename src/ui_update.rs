@@ -2455,33 +2455,6 @@ impl OxidePublisherApp {
                         self.show_shape_overlay_dialog = true;
                         ui.close_menu();
                     }
-                    if ui_kit::menu_item(ui, icons::IMAGE, "Load LUT for Selected Picture...", None)
-                        .on_hover_text("Import a .cube 3D LUT and apply it to the selected picture")
-                        .clicked()
-                    {
-                        self.import_lut_for_selected_picture();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::FADERS, "Clear LUT from Selected Picture", None)
-                        .clicked()
-                    {
-                        self.clear_lut_from_selected_picture();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::FADERS, "Image Curves...", None)
-                        .on_hover_text(
-                            "Edit RGB or per-channel five-point tone curves for the selected picture",
-                        )
-                        .clicked()
-                    {
-                        let identity = ImageAdjustments::default().curve;
-                        self.curve_drafts = self
-                            .selected_picture_curves()
-                            .unwrap_or([identity; 4]);
-                        self.curve_channel = 0;
-                        self.show_curve_dialog = true;
-                        ui.close_menu();
-                    }
                     if ui_kit::menu_item(ui, icons::TABLE, "Table Grid (3 × 3)", None).clicked() {
                         self.insert_table_direct(3, 3);
                         ui.close_menu();
@@ -2780,6 +2753,17 @@ impl OxidePublisherApp {
                         });
                     }
                     ui.separator();
+                    if ui_kit::menu_item(ui, icons::STAR, "Templates & Snippets...", None)
+                        .on_hover_text("Open the saved templates and reusable snippets library")
+                        .clicked()
+                    {
+                        self.show_library_dialog = true;
+                        self.library_status.clear();
+                        ui.close_menu();
+                    }
+                });
+
+                scrollable_menu_button(ui, "Images", "top_images_menu_scroll", |ui| {
                     if ui_kit::menu_item(ui, icons::IMAGE, "Picture Frame...", None).clicked() {
                         self.snapshot_for_undo();
                         let new_id = self.doc.next_element_id;
@@ -2807,7 +2791,13 @@ impl OxidePublisherApp {
                                 caption: "Image Asset".into(),
                                 alt_text: String::new(),
                                 decorative: false,
-                                stroke: StrokeStyle { color: crate::app::DEFAULT_PICTURE_STROKE, width: 1.5_f32, dashed: false, dotted: false, dash_pattern: DashPattern::Solid },
+                                stroke: StrokeStyle {
+                                    color: crate::app::DEFAULT_PICTURE_STROKE,
+                                    width: 1.5_f32,
+                                    dashed: false,
+                                    dotted: false,
+                                    dash_pattern: DashPattern::Solid,
+                                },
                                 fill: FillStyle::Solid(crate::app::DEFAULT_PICTURE_FILL),
                                 corner_radius: 0.0_f32,
                                 shadow: ShadowEffect::default(),
@@ -2815,40 +2805,68 @@ impl OxidePublisherApp {
                                 color_mode: ImageColorMode::Original,
                                 flip_h: false,
                                 flip_v: false,
-                                lock_aspect_ratio: true,
+                                lock_aspect_ratio: self
+                                    .studio_settings
+                                    .lock_picture_aspect_ratio_on_insert,
                                 adjustments: Default::default(),
                             },
                             smart_connector: None,
-
                             vector_path: None,
                         };
-                        let page = if self.doc.editing_master_page { &mut self.doc.master_page } else { &mut self.doc.pages[self.doc.active_page_idx] };
+                        let page = if self.doc.editing_master_page {
+                            &mut self.doc.master_page
+                        } else {
+                            &mut self.doc.pages[self.doc.active_page_idx]
+                        };
                         page.elements.insert(new_id, elem);
                         self.select_single(Some(new_id));
                         self.notify("Inserted Picture Frame");
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::IMAGE, "Image as Watermark...", None)
-                        .on_hover_text("Insert an image centered in Washout watermark mode behind page content")
+                        .on_hover_text(
+                            "Insert an image centered in Washout watermark mode behind page content",
+                        )
                         .clicked()
                     {
                         self.insert_image_watermark();
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::IMAGE_FILE, "Image as Polaroid...", None)
-                        .on_hover_text("Insert an image styled as a grouped Polaroid photo card with drop shadow & editable caption")
+                        .on_hover_text(
+                            "Insert an image styled as a grouped Polaroid photo card with drop shadow & editable caption",
+                        )
                         .clicked()
                     {
                         self.insert_image_polaroid();
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui_kit::menu_item(ui, icons::STAR, "Templates & Snippets...", None)
-                        .on_hover_text("Open the saved templates and reusable snippets library")
+                    if ui_kit::menu_item(ui, icons::IMAGE, "Load LUT for Selected Picture...", None)
+                        .on_hover_text("Import a .cube 3D LUT and apply it to the selected picture")
                         .clicked()
                     {
-                        self.show_library_dialog = true;
-                        self.library_status.clear();
+                        self.import_lut_for_selected_picture();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::FADERS, "Clear LUT from Selected Picture", None)
+                        .clicked()
+                    {
+                        self.clear_lut_from_selected_picture();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::FADERS, "Image Curves...", None)
+                        .on_hover_text(
+                            "Edit RGB or per-channel five-point tone curves for the selected picture",
+                        )
+                        .clicked()
+                    {
+                        let identity = ImageAdjustments::default().curve;
+                        self.curve_drafts = self
+                            .selected_picture_curves()
+                            .unwrap_or([identity; 4]);
+                        self.curve_channel = 0;
+                        self.show_curve_dialog = true;
                         ui.close_menu();
                     }
                 });
@@ -9847,7 +9865,7 @@ impl OxidePublisherApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .default_pos(ui_kit::centered_window_pos(ctx, egui::vec2(400.0_f32, 220.0_f32)))
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
                 .default_width(400.0_f32)
                 .show(ctx, |ui| {
                     ui.add_space(SPACE_2);
@@ -10136,7 +10154,7 @@ impl OxidePublisherApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .default_pos(ui_kit::centered_window_pos(ctx, egui::vec2(400.0_f32, 220.0_f32)))
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
                 .default_width(400.0_f32)
                 .show(ctx, |ui| {
                     ui.add_space(SPACE_2);
@@ -11963,9 +11981,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.145.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.146.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text is a top-level menu, and compact windows can be dragged anywhere on screen.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered.",
                         ));
                                     });
                                 });
@@ -12338,7 +12356,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.145.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.146.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12376,7 +12394,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("Your first document").strong());
                                         ui.label("1. Start with File -> New Blank Document (Ctrl+N).");
                                         ui.label("2. Set page size, margins, bleed, and units in Page -> Setup & Output -> Page Setup & Margins.");
-                                        ui.label("3. Add text frames, images, tables, and shapes from the left tool rail, the Text menu, or the Insert menu.");
+                                        ui.label("3. Add text frames, images, tables, and shapes from the left tool rail or the Text, Images, and Insert menus.");
                                         ui.label("4. Use the right inspector to fine-tune position, size, typography, colors, and image handling.");
                                         ui.label("5. Check the Print deck's preflight summary for overset text, low-resolution images, bleed issues, and missing assets.");
                                         ui.label("6. Save your project with Ctrl+S. Use File -> Print & Multi-Up Layout Setup (Ctrl+P) to print or export PDF; Ctrl+E exports a PDF.");
@@ -12490,8 +12508,8 @@ impl OxidePublisherApp {
                                         ui.label("• Shape Color Overlay (v1.90.0, blend modes v1.100.0): Insert → Shape Color Overlay... applies a non-destructive fill/stroke color blend to the selected shape on canvas, raster/print, and vector PDF, with Normal, Multiply, Screen, or Overlay blending and an opacity slider. Alpha and shadow stay intact. Shape-only; no general effects list, vector bevel, masks, or layer compositing yet.");
                                         ui.label("• Image Levels and Gamma (v1.89.0): Image Adjustments adds black/white input Levels and midtone Gamma (0.1x–5.0x). These remap RGB channels in the shared pipeline; no tonal-curve editor or general element effects stack.");
                                         ui.label("• Image Hue and Lightness (v1.91.0): Image Adjustments adds Hue rotation (-180..180°) and Lightness (-100..100%) through a global HSL round-trip after saturation. No selective color ranges, curves, or masks.");
-                                        ui.label("• 3D LUTs (v1.93.0): Insert → Load LUT for Selected Picture... imports a .cube 3D LUT, embeds the profile in the document, and applies it through the image pipeline with a LUT Amount slider and Clear LUT control. 1D LUTs, non-0..1 input ranges, and multiple LUTs per picture are not supported.");
-                                        ui.label("• Image Curves (v1.97.0): Insert → Image Curves... opens a five-point RGB tone-curve editor for the selected picture. Drag evenly spaced control points on a monotone-cubic graph; Reset Curve returns to identity and Apply Curve stores it on the frame. The curve runs after Levels and before shadow/highlight recovery, with alpha preserved. No per-channel curves or arbitrary-point editor yet.");
+                                        ui.label("• 3D LUTs (v1.93.0): Images → Load LUT for Selected Picture... imports a .cube 3D LUT, embeds the profile in the document, and applies it through the image pipeline with a LUT Amount slider and Clear LUT control. 1D LUTs, non-0..1 input ranges, and multiple LUTs per picture are not supported.");
+                                        ui.label("• Image Curves (v1.97.0): Images → Image Curves... opens a five-point RGB tone-curve editor for the selected picture. Drag evenly spaced control points on a monotone-cubic graph; Reset Curve returns to identity and Apply Curve stores it on the frame. The curve runs after Levels and before shadow/highlight recovery, with alpha preserved. No per-channel curves or arbitrary-point editor yet.");
                                         ui.label("• Per-Channel Image Curves (v1.108.0): Image Curves adds a Channel selector for master RGB, Red, Green, and Blue. The master curve runs first, then the channel curves, after Levels and before shadow/highlight recovery. Each channel has five evenly spaced monotone-cubic control points; no arbitrary-point editor or parametric shadow/highlight curves.");
                                         ui.label("• Image Bevel (v1.98.0, angle/width v1.110.0): Image Adjustments adds Bevel (0..100%), Bevel Light Angle (0..360°), and Bevel Width (0..100%). It applies a luminance-gradient emboss after Sharpen and before Grain, preserving alpha. It is a picture filter, not a general vector bevel, layer style, or effects-list entry.");
                                         ui.label("• Image Vibrance and Clarity (v1.103.0): Image Adjustments adds ±100% Vibrance (low-saturation-weighted color boost/reduction) and 0..100% Clarity (large-radius local-contrast unsharp before Sharpen). Both are non-destructive, picture-only, alpha-preserving, and included in image cache fingerprints. No masks or selective color ranges.");
@@ -12628,7 +12646,7 @@ impl OxidePublisherApp {
                                         ui.add_space(8.0_f32);
                                         ui.label("Open Preferences with Edit → Preferences... or Ctrl+,");
                                         ui.label("Changes apply immediately and are saved to the per-user app-data folder.");
-                                        ui.label("Dialogs and multi-section windows use consistent sized frames; long content scrolls inside the window. Compact windows have title bars and can be dragged to any screen edge.");
+                                        ui.label("Dialogs and multi-section windows use consistent sized frames; long content scrolls inside the window. Utility compact windows have title bars and can be dragged to any screen edge; blocking save/exit and recovery prompts stay centered and fixed.");
                                         ui.add_space(6.0_f32);
                                         ui.label(egui::RichText::new("General").strong());
                                         ui.label("• Prompt before closing with unsaved documents.");

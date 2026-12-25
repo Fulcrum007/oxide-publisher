@@ -530,6 +530,7 @@ pub fn dialog_window<R>(
         resizable,
         Some(open),
         None,
+        false,
         add_contents,
     )
 }
@@ -558,6 +559,7 @@ pub fn dialog_window_sized<R>(
         resizable,
         Some(open),
         Some(height),
+        false,
         add_contents,
     )
 }
@@ -585,6 +587,7 @@ pub fn dialog_window_modal<R>(
         resizable,
         None,
         None,
+        true,
         add_contents,
     )
 }
@@ -599,6 +602,7 @@ fn dialog_window_impl<R>(
     resizable: bool,
     open: Option<&mut bool>,
     height: Option<f32>,
+    center_locked: bool,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
     let screen = ctx.input(|input| input.screen_rect());
@@ -624,7 +628,13 @@ fn dialog_window_impl<R>(
             .min_height((height * 0.8_f32).max(200.0_f32))
             .max_height(height);
     }
-    window = window.default_pos(default_pos).movable(true).frame(frame);
+    window = if center_locked {
+        window
+            .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
+            .frame(frame)
+    } else {
+        window.default_pos(default_pos).movable(true).frame(frame)
+    };
     if let Some(open) = open {
         window = window.open(open);
     }
