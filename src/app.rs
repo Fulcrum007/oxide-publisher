@@ -22297,8 +22297,8 @@ mod app_tests {
         app.doc = doc;
 
         assert!(app.generate_page_footnote_frames_all_pages());
-        for page_index in 0..2 {
-            let frame = app.doc.pages[page_index]
+        for (page_index, page) in app.doc.pages.iter().enumerate().take(2) {
+            let frame = page
                 .elements
                 .values()
                 .find(|elem| elem.name == "Page Footnotes")
