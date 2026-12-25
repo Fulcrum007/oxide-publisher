@@ -8217,6 +8217,49 @@ impl PublisherDocument {
     /// - `{#serial}` is the same formatted number as `{#page}` but is never suppressed;
     ///   `{#total}` is always the total number of pages in the document (sections do not change
     ///   it); CSV rows wrap around by `page_idx % csv_rows.len()`.
+    pub fn endnote_display_order(&self) -> std::collections::BTreeMap<u64, u64> {
+        let mut order: Vec<u64> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for page in &self.pages {
+            for elem in page.elements.values() {
+                if elem.name == "Page Footnotes" || elem.name == "Endnotes" {
+                    continue;
+                }
+                match &elem.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        for id in crate::publication::endnote_ids_in_text(text) {
+                            if self.endnotes.contains_key(&id) && seen.insert(id) {
+                                order.push(id);
+                            }
+                        }
+                    }
+                    ElementPayload::Table { cells, .. } => {
+                        for row in cells {
+                            for cell in row {
+                                for id in crate::publication::endnote_ids_in_text(cell) {
+                                    if self.endnotes.contains_key(&id) && seen.insert(id) {
+                                        order.push(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for id in self.endnotes.keys().copied() {
+            if seen.insert(id) {
+                order.push(id);
+            }
+        }
+        order
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index as u64 + 1))
+            .collect()
+    }
+
     pub fn format_text_for_page(&self, text: &str, page_idx: usize) -> String {
         if !text.contains("{#") {
             return text.to_string();
@@ -8229,6 +8272,11 @@ impl PublisherDocument {
             num_str.as_str()
         };
         let total_str = self.pages.len().to_string();
+        let endnote_order = if text.contains("{#endnote:") {
+            Some(self.endnote_display_order())
+        } else {
+            None
+        };
         let csv_row: Option<&Vec<String>> =
             if !self.csv_headers.is_empty() && !self.csv_rows.is_empty() {
                 Some(&self.csv_rows[page_idx % self.csv_rows.len()])
@@ -8285,7 +8333,13 @@ impl PublisherDocument {
                 .strip_prefix("endnote:")
                 .and_then(|raw| raw.trim().parse::<u64>().ok())
                 .filter(|id| self.endnotes.contains_key(id))
-                .map(|id| format!("[{}]", id));
+                .map(|id| {
+                    let number = endnote_order
+                        .as_ref()
+                        .and_then(|order| order.get(&id).copied())
+                        .unwrap_or(id);
+                    format!("[{}]", number)
+                });
             if replacement.is_none() {
                 replacement = endnote_label.as_deref();
             }
@@ -10718,6 +10772,24 @@ mod tests {
         doc.endnotes.insert(1, "First note".to_string());
         assert_eq!(doc.format_text_for_page("Body{#endnote:1}", 0), "Body[1]");
         assert_eq!(doc.format_text_for_page("{#endnote:2}", 0), "{#endnote:2}");
+    }
+
+    #[test]
+    fn endnote_markers_display_in_first_reference_order() {
+        let mut doc = doc_with_pages(2);
+        doc.endnotes.insert(2, "Second note".to_string());
+        doc.endnotes.insert(5, "Fifth note".to_string());
+        doc.pages[0]
+            .elements
+            .insert(1, text_element(1, "A{#endnote:5}", 120.0_f32, 60.0_f32));
+        doc.pages[1]
+            .elements
+            .insert(2, text_element(2, "B{#endnote:2}", 120.0_f32, 60.0_f32));
+        let order = doc.endnote_display_order();
+        assert_eq!(order.get(&5), Some(&1));
+        assert_eq!(order.get(&2), Some(&2));
+        assert_eq!(doc.format_text_for_page("A{#endnote:5}", 0), "A[1]");
+        assert_eq!(doc.format_text_for_page("B{#endnote:2}", 1), "B[2]");
     }
 
     #[test]

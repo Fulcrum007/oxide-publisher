@@ -14888,8 +14888,16 @@ impl OxidePublisherApp {
             return false;
         }
         let mut body = String::from("Endnotes\n");
-        for (id, text) in &self.doc.endnotes {
-            body.push_str(&format!("{}. {}\n", id, text.trim()));
+        let display_order = self.doc.endnote_display_order();
+        let mut entries: Vec<(u64, &String)> = self
+            .doc
+            .endnotes
+            .iter()
+            .map(|(id, text)| (display_order.get(id).copied().unwrap_or(*id), text))
+            .collect();
+        entries.sort_by_key(|(number, _)| *number);
+        for (number, text) in entries {
+            body.push_str(&format!("{}. {}\n", number, text.trim()));
         }
         let page_dim = self.doc.format.dimensions_pt();
         self.insert_body_text();
@@ -14957,11 +14965,17 @@ impl OxidePublisherApp {
         }
         let mut body = String::from("Footnotes\n");
         let mut count = 0usize;
+        let display_order = self.doc.endnote_display_order();
+        let mut entries: Vec<(u64, &str)> = Vec::new();
         for id in ids {
             if let Some(text) = self.doc.endnotes.get(&id) {
-                body.push_str(&format!("{}. {}\n", id, text.trim()));
+                entries.push((display_order.get(&id).copied().unwrap_or(id), text.as_str()));
                 count += 1;
             }
+        }
+        entries.sort_by_key(|(number, _)| *number);
+        for (number, text) in entries {
+            body.push_str(&format!("{}. {}\n", number, text.trim()));
         }
         if count == 0 {
             self.notify("No endnote markers with note text on this page");
@@ -15341,10 +15355,18 @@ impl OxidePublisherApp {
             element_id: ElementId,
             text: String,
         }
+        let display_order = self.doc.endnote_display_order();
         let endnotes_body = {
             let mut body = String::from("Endnotes\n");
-            for (id, text) in &self.doc.endnotes {
-                body.push_str(&format!("{}. {}\n", id, text.trim()));
+            let mut entries: Vec<(u64, &String)> = self
+                .doc
+                .endnotes
+                .iter()
+                .map(|(id, text)| (display_order.get(id).copied().unwrap_or(*id), text))
+                .collect();
+            entries.sort_by_key(|(number, _)| *number);
+            for (number, text) in entries {
+                body.push_str(&format!("{}. {}\n", number, text.trim()));
             }
             body
         };
@@ -15374,10 +15396,15 @@ impl OxidePublisherApp {
                 }
             }
             let mut footnotes_body = String::from("Footnotes\n");
+            let mut note_entries: Vec<(u64, &String)> = Vec::new();
             for id in ids {
                 if let Some(text) = self.doc.endnotes.get(&id) {
-                    footnotes_body.push_str(&format!("{}. {}\n", id, text.trim()));
+                    note_entries.push((display_order.get(&id).copied().unwrap_or(id), text));
                 }
+            }
+            note_entries.sort_by_key(|(number, _)| *number);
+            for (number, text) in note_entries {
+                footnotes_body.push_str(&format!("{}. {}\n", number, text.trim()));
             }
             for (element_id, elem) in &page.elements {
                 let desired = if elem.name == "Endnotes" {
@@ -15435,46 +15462,7 @@ impl OxidePublisherApp {
             self.notify("No endnotes to renumber");
             return false;
         }
-        let mut order: Vec<u64> = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        for page in &self.doc.pages {
-            for elem in page.elements.values() {
-                if elem.name == "Page Footnotes" || elem.name == "Endnotes" {
-                    continue;
-                }
-                match &elem.payload {
-                    ElementPayload::TextFrame { text, .. } => {
-                        for id in publication::endnote_ids_in_text(text) {
-                            if self.doc.endnotes.contains_key(&id) && seen.insert(id) {
-                                order.push(id);
-                            }
-                        }
-                    }
-                    ElementPayload::Table { cells, .. } => {
-                        for row in cells {
-                            for cell in row {
-                                for id in publication::endnote_ids_in_text(cell) {
-                                    if self.doc.endnotes.contains_key(&id) && seen.insert(id) {
-                                        order.push(id);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        for id in self.doc.endnotes.keys().copied() {
-            if seen.insert(id) {
-                order.push(id);
-            }
-        }
-        let mapping: std::collections::BTreeMap<u64, u64> = order
-            .iter()
-            .enumerate()
-            .map(|(index, id)| (*id, index as u64 + 1))
-            .collect();
+        let mapping = self.doc.endnote_display_order();
         if mapping.iter().all(|(old, new)| old == new) {
             self.notify("Endnotes are already numbered in reference order");
             return false;
@@ -21848,14 +21836,14 @@ mod app_tests {
             ElementPayload::TextFrame { text, .. } => text,
             _ => panic!("page footnote frame"),
         };
-        assert!(page_text.contains("2. Second note"));
+        assert!(page_text.contains("1. Second note"));
         assert!(!page_text.contains("Old"));
         let endnotes_text = match &app.doc.pages[0].elements[&3].payload {
             ElementPayload::TextFrame { text, .. } => text,
             _ => panic!("endnotes frame"),
         };
-        assert!(endnotes_text.contains("1. First note"));
-        assert!(endnotes_text.contains("2. Second note"));
+        assert!(endnotes_text.contains("1. Second note"));
+        assert!(endnotes_text.contains("2. First note"));
         assert!(!app.refresh_note_frames());
     }
 

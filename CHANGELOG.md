@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.122.0] — Automatic endnote numbering by reference order (2026-12-24)
+
+- Endnote markers now display sequential `[N]` numbers automatically in first-reference
+  order across document pages/text frames/table cells, while stored note keys remain
+  stable internally. Generated Endnotes and Page Footnotes frames use the same display
+  numbers; unreferenced notes follow in stored-key order.
+- Manual **Renumber by Reference Order** now uses the same shared display-order mapping
+  to canonicalize stored keys/markers when desired.
+- Added a model-level display-order test and updated note-frame expectations. 843 tests
+  pass; fmt/clippy clean.
+- Still global numbering only: no page-local footnote numbering, automatic note
+  reflow/per-page placement, backlinks, or clickable note navigation.
+
 ## [1.121.0] — Image duotone gradient map (2026-12-24)
 
 - Image Adjustments now includes a **Duotone Gradient** control with shadow color,
