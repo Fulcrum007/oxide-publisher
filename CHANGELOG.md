@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.127.0] — Image median denoise (2026-12-24)
+
+- Image Adjustments now includes **Denoise** (0–100%), a 3×3 per-channel median
+  filter blended with the original pixels by strength. It runs after clarity and before
+  sharpen, preserves alpha, and is stored in the adjustment fingerprint.
+- Added an isolated-noise removal/alpha-preservation test. 848 tests pass; fmt/clippy
+  clean.
+- Denoise is a simple median filter, not a detail-preserving neural/edge-aware denoiser
+  or a RAW-development stage.
+
 ## [1.126.0] — Image posterize and threshold (2026-12-24)
 
 - Image Adjustments now includes **Posterize** (0 off; 2..32 RGB levels) and

@@ -1720,6 +1720,8 @@ pub struct ImageAdjustments {
     pub posterize_levels: u32,
     /// 0 disables; 1..=100 luma threshold percentage for black/white output.
     pub threshold: f32,
+    /// 0..=100 median-filter noise reduction strength.
+    pub denoise: f32,
     /// 0..=100 highlight bloom/glow strength.
     pub glow: f32,
     /// 0..=100 vignette strength.
@@ -1774,6 +1776,7 @@ impl Default for ImageAdjustments {
             duotone_amount: 0.0_f32,
             posterize_levels: 0,
             threshold: 0.0_f32,
+            denoise: 0.0_f32,
             glow: 0.0_f32,
             vignette: 0.0_f32,
             curve: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
@@ -1818,6 +1821,7 @@ impl ImageAdjustments {
             && self.overlay_opacity.is_finite()
             && self.duotone_amount.is_finite()
             && self.threshold.is_finite()
+            && self.denoise.is_finite()
             && self.glow.is_finite()
             && self.vignette.is_finite()
             && self.curve.iter().all(|value| value.is_finite())
@@ -1856,6 +1860,7 @@ impl ImageAdjustments {
             && (0.0..=100.0).contains(&self.duotone_amount)
             && self.posterize_levels <= 32
             && (0.0..=100.0).contains(&self.threshold)
+            && (0.0..=100.0).contains(&self.denoise)
             && (0.0..=100.0).contains(&self.glow)
             && (0.0..=100.0).contains(&self.vignette)
             && self.curve.iter().all(|value| (0.0..=1.0).contains(value))
@@ -1911,6 +1916,7 @@ impl ImageAdjustments {
         self.duotone_amount = clamp_or(self.duotone_amount, 0.0, 100.0, 0.0);
         self.posterize_levels = self.posterize_levels.min(32);
         self.threshold = clamp_or(self.threshold, 0.0, 100.0, 0.0);
+        self.denoise = clamp_or(self.denoise, 0.0, 100.0, 0.0);
         self.glow = clamp_or(self.glow, 0.0, 100.0, 0.0);
         self.vignette = clamp_or(self.vignette, 0.0, 100.0, 0.0);
         for value in &mut self.curve {
@@ -1962,6 +1968,7 @@ impl ImageAdjustments {
         self.duotone_amount.to_bits().hash(&mut hasher);
         self.posterize_levels.hash(&mut hasher);
         self.threshold.to_bits().hash(&mut hasher);
+        self.denoise.to_bits().hash(&mut hasher);
         self.glow.to_bits().hash(&mut hasher);
         self.vignette.to_bits().hash(&mut hasher);
         for value in self.curve {

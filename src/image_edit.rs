@@ -438,6 +438,9 @@ pub fn apply_image_adjustments_to_pixels(
     if adjustments.clarity > 0.0_f32 && width > 2 && height > 2 {
         apply_clarity_rgb(rgba, width, height, adjustments.clarity / 100.0_f32);
     }
+    if adjustments.denoise > 0.0_f32 {
+        apply_denoise_rgba(rgba, width, height, adjustments.denoise / 100.0_f32);
+    }
     if adjustments.sharpen > 0.0_f32 {
         sharpen_rgb(rgba, width, height, adjustments.sharpen / 100.0_f32);
     }
@@ -789,6 +792,51 @@ fn sharpen_rgb(rgba: &mut [u8], width: usize, height: usize, amount: f32) {
                 let blurred = *sum / count;
                 let value = clamp01(original + (original - blurred) * amount);
                 rgba[idx + channel] = (value * 255.0_f32).round() as u8;
+            }
+        }
+    }
+}
+
+fn apply_denoise_rgba(rgba: &mut [u8], width: usize, height: usize, strength: f32) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return;
+    };
+    if rgba.len() < pixel_count.saturating_mul(4) {
+        return;
+    }
+    let strength = if strength.is_finite() {
+        strength.clamp(0.0_f32, 1.0_f32)
+    } else {
+        0.0_f32
+    };
+    if strength <= 0.0_f32 {
+        return;
+    }
+    let source = rgba.to_vec();
+    for y in 0..height {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(height - 1);
+        for x in 0..width {
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(width - 1);
+            let target = (y * width + x) * 4;
+            for channel in 0..3 {
+                let mut values = [0u8; 9];
+                let mut count = 0usize;
+                for ny in y0..=y1 {
+                    for nx in x0..=x1 {
+                        values[count] = source[(ny * width + nx) * 4 + channel];
+                        count += 1;
+                    }
+                }
+                values[..count].sort_unstable();
+                let median = values[count / 2] as f32;
+                let original = source[target + channel] as f32;
+                let blended = original + (median - original) * strength;
+                rgba[target + channel] = blended.round().clamp(0.0_f32, 255.0_f32) as u8;
             }
         }
     }
@@ -1409,5 +1457,24 @@ mod tests {
         };
         apply_image_adjustments_to_pixels(&mut dark_threshold, 1, 1, &adjustments);
         assert_eq!(&dark_threshold[0..3], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn median_denoise_removes_isolated_noise_and_preserves_alpha() {
+        let mut pixels = vec![255u8; 3 * 3 * 4];
+        for pixel in pixels.chunks_mut(4) {
+            pixel[3] = 200;
+        }
+        let center = (3 + 1) * 4;
+        pixels[center] = 0;
+        pixels[center + 1] = 0;
+        pixels[center + 2] = 0;
+        let adjustments = ImageAdjustments {
+            denoise: 100.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 3, 3, &adjustments);
+        assert_eq!(&pixels[center..center + 3], &[255, 255, 255]);
+        assert_eq!(pixels[center + 3], 200);
     }
 }
