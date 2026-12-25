@@ -3061,6 +3061,7 @@ fn render_symbol_manager_dialog(
     let mut insert_id: Option<u64> = None;
     let mut rename_id: Option<u64> = None;
     let mut delete_id: Option<u64> = None;
+    let mut duplicate_id: Option<u64> = None;
     let mut cancel = false;
     let _ = ui_kit::dialog_window(
         ctx,
@@ -3073,7 +3074,7 @@ fn render_symbol_manager_dialog(
         |ui| {
             ui.label(ui_kit::text_muted(
                 &pal,
-                "Symbol definitions and linked instance counts. Insert keeps this manager open; Rename opens the rename dialog; Delete detaches instances into normal groups.",
+                "Symbol definitions and linked instance counts. Insert keeps this manager open; Rename opens the rename dialog; Duplicate creates a new definition; Delete detaches instances into normal groups.",
             ));
             ui.add_space(SPACE_1);
             if symbols.is_empty() {
@@ -3115,6 +3116,16 @@ fn render_symbol_manager_dialog(
                                         if ui_kit::secondary_button(
                                             ui,
                                             &pal,
+                                            Some(icons::PLUS),
+                                            "Duplicate",
+                                        )
+                                        .clicked()
+                                        {
+                                            duplicate_id = Some(*id);
+                                        }
+                                        if ui_kit::secondary_button(
+                                            ui,
+                                            &pal,
                                             Some(icons::GROUP),
                                             "Insert",
                                         )
@@ -3143,6 +3154,9 @@ fn render_symbol_manager_dialog(
     }
     if let Some(id) = delete_id {
         app.delete_symbol(id);
+    }
+    if let Some(id) = duplicate_id {
+        app.duplicate_symbol(id);
     }
     if let Some(id) = rename_id {
         app.show_symbol_manager_dialog = false;

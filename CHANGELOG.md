@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.138.0] — Duplicate symbols from Symbol Manager (2026-12-24)
+
+- Symbol Manager now has **Duplicate** per symbol. It creates a new symbol definition
+  with a unique name and the same template elements, without creating new instances.
+- Added an app-level duplication test. 858 tests pass; fmt/clippy clean.
+- Still no dedicated symbol template editor or cross-document symbol-definition merge.
+
 ## [1.137.0] — Image color balance (2026-12-24)
 
 - Image Adjustments now includes **Color Balance** with shadow, midtone, and highlight

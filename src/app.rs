@@ -14426,6 +14426,53 @@ impl OxidePublisherApp {
         true
     }
 
+    /// Duplicate a symbol definition under a new ID and unique name.
+    pub fn duplicate_symbol(&mut self, symbol_id: u64) -> Option<u64> {
+        let symbol = self.doc.symbols.get(&symbol_id).cloned()?;
+        let new_id = self
+            .doc
+            .symbols
+            .keys()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        if new_id == u64::MAX {
+            self.notify("Symbol ID limit reached");
+            return None;
+        }
+        let base: String = format!("{} Copy", symbol.name.trim())
+            .chars()
+            .take(110)
+            .collect();
+        let mut name = base.clone();
+        let mut suffix = 2u32;
+        while self
+            .doc
+            .symbols
+            .values()
+            .any(|existing| existing.name == name)
+        {
+            name = format!("{} {}", base, suffix);
+            suffix = suffix.saturating_add(1);
+        }
+        self.snapshot_for_undo();
+        self.doc.symbols.insert(
+            new_id,
+            DocumentSymbol {
+                id: new_id,
+                name: name.clone(),
+                elements: symbol.elements,
+            },
+        );
+        self.invalidate_dirty_cache();
+        self.preflight_dirty = true;
+        self.print_preview_tex = None;
+        self.notify(format!("Duplicated Symbol as {}", name));
+        Some(new_id)
+    }
+
     /// Turn the selected elements (or the primary group) into a linked symbol definition.
     pub fn create_symbol_from_selection(&mut self) -> bool {
         let selected = self.active_selected_unlocked_ids();
@@ -22390,6 +22437,34 @@ mod app_tests {
         assert!(app.doc.symbol_groups.is_empty());
         assert_eq!(app.doc.pages[0].elements.len(), element_count);
         assert!(!app.delete_symbol(symbol_id));
+    }
+
+    #[test]
+    fn duplicating_symbol_creates_unique_definition() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        app.insert_shape_direct(ShapeKind::Ellipse, "Ellipse");
+        let ids: Vec<ElementId> = app.doc.pages[0].elements.keys().copied().collect();
+        app.selected_ids = ids.iter().copied().collect();
+        app.selected_id = Some(ids[0]);
+        assert!(app.create_symbol_from_selection());
+        let symbol_id = *app.doc.symbols.keys().next().expect("symbol");
+        let template_len = app.doc.symbols[&symbol_id].elements.len();
+        let new_id = app.duplicate_symbol(symbol_id).expect("duplicated symbol");
+        assert_ne!(new_id, symbol_id);
+        assert_eq!(app.doc.symbols.len(), 2);
+        assert_eq!(app.doc.symbols[&new_id].elements.len(), template_len);
+        assert_eq!(app.doc.symbol_groups.len(), 1);
+        let names: std::collections::BTreeSet<_> = app
+            .doc
+            .symbols
+            .values()
+            .map(|symbol| symbol.name.clone())
+            .collect();
+        assert_eq!(names.len(), 2);
     }
 }
 
