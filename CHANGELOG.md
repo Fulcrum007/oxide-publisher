@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.142.0] — Fix Preferences navigation layout (2026-12-25)
+
+- Fixed the Preferences navigation rail: the framed section list now explicitly
+  stacks its buttons vertically. The previous frame inherited the horizontal parent
+  layout and wrapped tab labels character-by-character into overlapping columns.
+- The left rail is now a fixed-width card again, with the content pane to its right.
+- 862 tests pass; fmt/clippy clean.
+
 ## [1.141.0] — Uniform, proportional dialogs (2026-12-25)
 
 - Added a shared sized-dialog frame with viewport-clamped width/height, consistent title

@@ -3089,6 +3089,7 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                     .rounding(egui::Rounding::same(RADIUS_MD))
                     .inner_margin(egui::Margin::same(SPACE_2))
                     .show(ui, |ui| {
+                    ui.vertical(|ui| {
                     ui.set_width(175.0_f32);
                     ui.set_min_width(175.0_f32);
                     ui.set_min_height((body_height - SPACE_2 * 2.0_f32).max(240.0_f32));
@@ -3112,6 +3113,7 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                             app.preferences_tab = idx;
                         }
                     }
+                    });
                 });
                 ui.separator();
                 ui.vertical(|ui| {
