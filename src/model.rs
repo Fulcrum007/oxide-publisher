@@ -401,6 +401,9 @@ pub struct TextStyle {
     /// Extra advance in points added after each character except the last (negative tightens).
     #[serde(default)]
     pub tracking_pt: f32,
+    /// Extra advance in points added after each space character (negative tightens).
+    #[serde(default)]
+    pub word_spacing_pt: f32,
     /// Vertical baseline shift in points (positive raises the text).
     #[serde(default)]
     pub baseline_shift_pt: f32,
@@ -440,6 +443,7 @@ impl Default for TextStyle {
             font_size: 14.0_f32,
             line_height_factor: 1.25_f32,
             tracking_pt: 0.0_f32,
+            word_spacing_pt: 0.0_f32,
             baseline_shift_pt: 0.0_f32,
             space_after_pt: 0.0_f32,
             space_before_pt: 0.0_f32,
@@ -476,6 +480,7 @@ pub struct TextStyleOverrides {
     pub font_size: bool,
     pub line_height_factor: bool,
     pub tracking_pt: bool,
+    pub word_spacing_pt: bool,
     pub baseline_shift_pt: bool,
     pub space_after_pt: bool,
     pub space_before_pt: bool,
@@ -503,6 +508,7 @@ impl TextStyleOverrides {
             font_size: parent.font_size != child.font_size,
             line_height_factor: parent.line_height_factor != child.line_height_factor,
             tracking_pt: parent.tracking_pt != child.tracking_pt,
+            word_spacing_pt: parent.word_spacing_pt != child.word_spacing_pt,
             baseline_shift_pt: parent.baseline_shift_pt != child.baseline_shift_pt,
             space_after_pt: parent.space_after_pt != child.space_after_pt,
             space_before_pt: parent.space_before_pt != child.space_before_pt,
@@ -526,6 +532,7 @@ impl TextStyleOverrides {
             self.font_size,
             self.line_height_factor,
             self.tracking_pt,
+            self.word_spacing_pt,
             self.baseline_shift_pt,
             self.space_after_pt,
             self.space_before_pt,
@@ -580,6 +587,11 @@ fn overlay_text_style(
             child.tracking_pt
         } else {
             parent.tracking_pt
+        },
+        word_spacing_pt: if overrides.word_spacing_pt {
+            child.word_spacing_pt
+        } else {
+            parent.word_spacing_pt
         },
         baseline_shift_pt: if overrides.baseline_shift_pt {
             child.baseline_shift_pt
@@ -836,6 +848,7 @@ pub struct CharacterStyleOverrides {
     pub font_family: Option<String>,
     pub font_size: Option<f32>,
     pub tracking_pt: Option<f32>,
+    pub word_spacing_pt: Option<f32>,
     pub baseline_shift_pt: Option<f32>,
     pub color: Option<[u8; 4]>,
     pub bold: Option<bool>,
@@ -6263,6 +6276,7 @@ fn check_text_style_finite(style: &TextStyle, context: &str) -> Result<(), Strin
     require_finite(style.font_size, context, "text font_size")?;
     require_finite(style.line_height_factor, context, "text line_height_factor")?;
     require_finite(style.tracking_pt, context, "text tracking_pt")?;
+    require_finite(style.word_spacing_pt, context, "text word_spacing_pt")?;
     require_finite(style.baseline_shift_pt, context, "text baseline_shift_pt")?;
     require_finite(style.space_after_pt, context, "text space_after_pt")?;
     require_finite(style.space_before_pt, context, "text space_before_pt")?;
@@ -6297,6 +6311,14 @@ fn validate_character_overrides(
             return Err(format!(
                 "{}: tracking_pt override {} is outside -20..=100 pt.",
                 context, tracking
+            ));
+        }
+    }
+    if let Some(spacing) = overrides.word_spacing_pt {
+        if !spacing.is_finite() || !(-20.0_f32..=100.0_f32).contains(&spacing) {
+            return Err(format!(
+                "{}: word_spacing_pt override {} is outside -20..=100 pt.",
+                context, spacing
             ));
         }
     }
@@ -6809,6 +6831,7 @@ fn clamp_text_style(style: &mut TextStyle) {
         MAX_LINE_HEIGHT_FACTOR,
     );
     style.tracking_pt = clamp_num(style.tracking_pt, -20.0_f32, 100.0_f32);
+    style.word_spacing_pt = clamp_num(style.word_spacing_pt, -20.0_f32, 100.0_f32);
     style.baseline_shift_pt = clamp_num(style.baseline_shift_pt, -200.0_f32, 200.0_f32);
     style.space_after_pt = clamp_num(style.space_after_pt, 0.0, MAX_TEXT_PARAGRAPH_SPACE_PT);
     style.space_before_pt = clamp_num(style.space_before_pt, 0.0, MAX_TEXT_PARAGRAPH_SPACE_PT);
@@ -6919,6 +6942,13 @@ fn sanitize_character_overrides(overrides: &CharacterStyleOverrides) -> Characte
             None
         }
     });
+    let word_spacing_pt = overrides.word_spacing_pt.and_then(|spacing| {
+        if spacing.is_finite() {
+            Some(spacing.clamp(-20.0_f32, 100.0_f32))
+        } else {
+            None
+        }
+    });
     let baseline_shift_pt = overrides.baseline_shift_pt.and_then(|shift| {
         if shift.is_finite() {
             Some(shift.clamp(-200.0_f32, 200.0_f32))
@@ -6930,6 +6960,7 @@ fn sanitize_character_overrides(overrides: &CharacterStyleOverrides) -> Characte
         font_family,
         font_size,
         tracking_pt,
+        word_spacing_pt,
         baseline_shift_pt,
         color: overrides.color,
         bold: overrides.bold,
@@ -6959,6 +6990,9 @@ pub fn resolve_character_style(base: &TextStyle, overrides: &CharacterStyleOverr
     }
     if let Some(tracking) = clean.tracking_pt {
         resolved.tracking_pt = tracking;
+    }
+    if let Some(spacing) = clean.word_spacing_pt {
+        resolved.word_spacing_pt = spacing;
     }
     if let Some(shift) = clean.baseline_shift_pt {
         resolved.baseline_shift_pt = shift;
@@ -13751,6 +13785,7 @@ mod tests {
             font_size: 24.0,
             line_height_factor: 1.15,
             tracking_pt: 0.0,
+            word_spacing_pt: 0.0,
             baseline_shift_pt: 0.0,
             space_after_pt: 0.0,
             space_before_pt: 0.0,
@@ -16571,6 +16606,7 @@ mod tests {
                 font_family: Some("Georgia".to_string()),
                 font_size: Some(14.0),
                 tracking_pt: None,
+                word_spacing_pt: None,
                 baseline_shift_pt: None,
                 color: Some([10, 20, 30, 255]),
                 bold: Some(true),
@@ -16668,6 +16704,7 @@ mod tests {
             font_family: Some("   ".to_string()),
             font_size: Some(f32::NAN),
             tracking_pt: None,
+            word_spacing_pt: None,
             baseline_shift_pt: None,
             color: Some([1, 2, 3, 255]),
             bold: Some(true),
@@ -17285,6 +17322,7 @@ mod tests {
             font_size: 14.0,
             line_height_factor: 1.5,
             tracking_pt: 0.0,
+            word_spacing_pt: 0.0,
             baseline_shift_pt: 0.0,
             space_after_pt: 5.0,
             space_before_pt: 7.0,
@@ -17309,6 +17347,7 @@ mod tests {
             font_family: Some("Georgia".to_string()),
             font_size: Some(20.0),
             tracking_pt: Some(3.0),
+            word_spacing_pt: Some(5.0),
             baseline_shift_pt: Some(-4.0),
             color: Some([200, 10, 10, 255]),
             bold: Some(true),
@@ -17320,6 +17359,7 @@ mod tests {
         assert_eq!(resolved.font_family, "Georgia");
         assert_eq!(resolved.font_size, 20.0);
         assert_eq!(resolved.tracking_pt, 3.0);
+        assert_eq!(resolved.word_spacing_pt, 5.0);
         assert_eq!(resolved.baseline_shift_pt, -4.0);
         assert_eq!(resolved.color, [200, 10, 10, 255]);
         assert!(resolved.bold && resolved.italic && resolved.underline && resolved.strikethrough);

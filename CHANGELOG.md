@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.120.0] — Text word spacing (2026-12-24)
+
+- Added **Word Spacing** to the text inspector (-20..100 pt), stored in `TextStyle` and
+  overridable per run in Character Style Manager. Word spacing adds extra advance after
+  each space character; negative values tighten word gaps.
+- Rich text measures and lays out spaces with the extra advance, and frames with nonzero
+  word spacing route through the rich engine. Added measurement, override, and rich-path
+  tests. 841 tests pass; fmt/clippy clean.
+- Applies to ordinary rich text only; curved text uses its path Tracking control. DOCX
+  import does not synthesize word-spacing overrides.
+
 ## [1.119.0] — Vector warp Bulge and Pinch modes (2026-12-24)
 
 - Vector **Warp Path...** now offers **Bulge** and **Pinch** modes in addition to Wave

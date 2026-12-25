@@ -1502,6 +1502,7 @@ impl StyleCtx<'_> {
         let mut scaled = style.clone();
         scaled.font_size *= self.scale;
         scaled.tracking_pt *= self.scale;
+        scaled.word_spacing_pt *= self.scale;
         scaled.baseline_shift_pt *= self.scale;
         scaled
     }
@@ -1513,6 +1514,13 @@ fn tracking_extra(text: &str, tracking: f32) -> f32 {
     }
     let count = text.chars().count();
     tracking * count.saturating_sub(1) as f32
+}
+
+fn word_spacing_extra(text: &str, spacing: f32) -> f32 {
+    if !spacing.is_finite() || spacing == 0.0_f32 {
+        return 0.0_f32;
+    }
+    spacing * text.chars().filter(|ch| *ch == ' ').count() as f32
 }
 
 /// Measure one span text in `style` at the context's current scale.
@@ -1528,7 +1536,12 @@ fn measure_at_scale(ctx: &StyleCtx<'_>, text: &str, style: &TextStyle) -> f32 {
     } else {
         style.tracking_pt * ctx.scale
     };
-    base + tracking_extra(text, tracking)
+    let word_spacing = if ctx.scale == 1.0 {
+        style.word_spacing_pt
+    } else {
+        style.word_spacing_pt * ctx.scale
+    };
+    base + tracking_extra(text, tracking) + word_spacing_extra(text, word_spacing)
 }
 
 /// Measure the visible content of a source range, summing per atom (style/word/whitespace segment).
@@ -2293,6 +2306,9 @@ fn build_rich_line(
                     if index + 1 < chars.len() {
                         width += scaled.tracking_pt;
                     }
+                    if *ch == ' ' {
+                        width += scaled.word_spacing_pt;
+                    }
                     atoms.push((
                         RichSpan {
                             text,
@@ -2305,7 +2321,8 @@ fn build_rich_line(
                 }
             } else {
                 let width = sanitized_measure(ctx.measurer, &visible, &scaled)
-                    + tracking_extra(&visible, scaled.tracking_pt);
+                    + tracking_extra(&visible, scaled.tracking_pt)
+                    + word_spacing_extra(&visible, scaled.word_spacing_pt);
                 atoms.push((
                     RichSpan {
                         text: visible,
@@ -4388,6 +4405,17 @@ mod tests {
         assert_eq!(span_widths(line), vec![7.0, 7.0, 7.0, 5.0]);
         assert_eq!(span_xs(line), vec![0.0, 7.0, 14.0, 21.0]);
         close(line.width, 26.0);
+    }
+
+    #[test]
+    fn word_spacing_adds_advance_after_each_space() {
+        let normal = layout_with_base("a b", &base_style(), &[], &[frame(120.0, 60.0)]);
+        let normal_width = normal[0].lines[0].width;
+        let mut spaced_style = base_style();
+        spaced_style.word_spacing_pt = 4.0_f32;
+        let spaced = layout_with_base("a b", &spaced_style, &[], &[frame(120.0, 60.0)]);
+        let spaced_width = spaced[0].lines[0].width;
+        assert!((spaced_width - normal_width - 4.0_f32).abs() < 0.01_f32);
     }
 
     #[test]
