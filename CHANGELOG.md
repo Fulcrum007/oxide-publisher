@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.121.0] — Image duotone gradient map (2026-12-24)
+
+- Image Adjustments now includes a **Duotone Gradient** control with shadow color,
+  highlight color, and Amount (0..100%). It maps each pixel's luma between the two
+  colors and blends with the original image; alpha is preserved.
+- Stored in `ImageAdjustments` and the adjustment fingerprint; applied live on canvas,
+  print, PDF, and copied images. Added a luma-mapping test. 842 tests pass; fmt/clippy
+  clean.
+- It is a two-color luma map, not a multi-stop gradient editor, shape fill, or general
+  effects-stack entry.
+
 ## [1.120.0] — Text word spacing (2026-12-24)
 
 - Added **Word Spacing** to the text inspector (-20..100 pt), stored in `TextStyle` and

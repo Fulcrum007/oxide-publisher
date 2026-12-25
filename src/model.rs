@@ -1697,6 +1697,12 @@ pub struct ImageAdjustments {
     pub overlay_opacity: f32,
     /// Blend mode used when applying the color overlay.
     pub overlay_blend: OverlayBlendMode,
+    /// Gradient-map shadow color.
+    pub duotone_shadow: [u8; 4],
+    /// Gradient-map highlight color.
+    pub duotone_highlight: [u8; 4],
+    /// 0..=100 gradient-map blend strength.
+    pub duotone_amount: f32,
     /// 0..=100 highlight bloom/glow strength.
     pub glow: f32,
     /// 0..=100 vignette strength.
@@ -1746,6 +1752,9 @@ impl Default for ImageAdjustments {
             overlay_color: [0, 0, 0, 255],
             overlay_opacity: 0.0_f32,
             overlay_blend: OverlayBlendMode::Normal,
+            duotone_shadow: [0, 0, 0, 255],
+            duotone_highlight: [255, 255, 255, 255],
+            duotone_amount: 0.0_f32,
             glow: 0.0_f32,
             vignette: 0.0_f32,
             curve: [0.0_f32, 0.25_f32, 0.5_f32, 0.75_f32, 1.0_f32],
@@ -1788,6 +1797,7 @@ impl ImageAdjustments {
             && self.bevel_width.is_finite()
             && self.grain.is_finite()
             && self.overlay_opacity.is_finite()
+            && self.duotone_amount.is_finite()
             && self.glow.is_finite()
             && self.vignette.is_finite()
             && self.curve.iter().all(|value| value.is_finite())
@@ -1823,6 +1833,7 @@ impl ImageAdjustments {
             && (0.0..=100.0).contains(&self.bevel_width)
             && (0.0..=100.0).contains(&self.grain)
             && (0.0..=100.0).contains(&self.overlay_opacity)
+            && (0.0..=100.0).contains(&self.duotone_amount)
             && (0.0..=100.0).contains(&self.glow)
             && (0.0..=100.0).contains(&self.vignette)
             && self.curve.iter().all(|value| (0.0..=1.0).contains(value))
@@ -1875,6 +1886,7 @@ impl ImageAdjustments {
         self.bevel_width = clamp_or(self.bevel_width, 0.0, 100.0, 0.0);
         self.grain = clamp_or(self.grain, 0.0, 100.0, 0.0);
         self.overlay_opacity = clamp_or(self.overlay_opacity, 0.0, 100.0, 0.0);
+        self.duotone_amount = clamp_or(self.duotone_amount, 0.0, 100.0, 0.0);
         self.glow = clamp_or(self.glow, 0.0, 100.0, 0.0);
         self.vignette = clamp_or(self.vignette, 0.0, 100.0, 0.0);
         for value in &mut self.curve {
@@ -1921,6 +1933,9 @@ impl ImageAdjustments {
         self.overlay_color.hash(&mut hasher);
         self.overlay_opacity.to_bits().hash(&mut hasher);
         self.overlay_blend.hash(&mut hasher);
+        self.duotone_shadow.hash(&mut hasher);
+        self.duotone_highlight.hash(&mut hasher);
+        self.duotone_amount.to_bits().hash(&mut hasher);
         self.glow.to_bits().hash(&mut hasher);
         self.vignette.to_bits().hash(&mut hasher);
         for value in self.curve {

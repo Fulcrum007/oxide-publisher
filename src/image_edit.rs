@@ -406,6 +406,26 @@ pub fn apply_image_adjustments_to_pixels(
         }
     }
 
+    if adjustments.duotone_amount > 0.0_f32 {
+        let amount = (adjustments.duotone_amount / 100.0_f32).clamp(0.0_f32, 1.0_f32);
+        let shadow = adjustments.duotone_shadow;
+        let highlight = adjustments.duotone_highlight;
+        for index in (0..pixel_count.saturating_mul(4)).step_by(4) {
+            let r = rgba[index] as f32 / 255.0_f32;
+            let g = rgba[index + 1] as f32 / 255.0_f32;
+            let b = rgba[index + 2] as f32 / 255.0_f32;
+            let luma = (0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b).clamp(0.0_f32, 1.0_f32);
+            for channel in 0..3 {
+                let base = rgba[index + channel] as f32 / 255.0_f32;
+                let mapped = shadow[channel] as f32
+                    + (highlight[channel] as f32 - shadow[channel] as f32) * luma;
+                let mapped = mapped / 255.0_f32;
+                let out = base * (1.0_f32 - amount) + mapped * amount;
+                rgba[index + channel] = (out.clamp(0.0_f32, 1.0_f32) * 255.0_f32).round() as u8;
+            }
+        }
+    }
+
     if adjustments.glow > 0.0_f32 && width > 2 && height > 2 {
         apply_glow_rgba(rgba, width, height, adjustments.glow / 100.0_f32);
     }
@@ -1317,5 +1337,24 @@ mod tests {
         apply_image_adjustments_to_pixels(&mut inverted, 21, 21, &adjustments);
         assert_eq!(inverted[corner], 255, "inverted corner becomes visible");
         assert_eq!(inverted[center], 0, "inverted center becomes transparent");
+    }
+
+    #[test]
+    fn duotone_gradient_maps_luma_between_shadow_and_highlight() {
+        let mut pixels = vec![128u8, 128, 128, 255];
+        let adjustments = ImageAdjustments {
+            duotone_shadow: [0, 0, 0, 255],
+            duotone_highlight: [255, 0, 0, 255],
+            duotone_amount: 100.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 1, 1, &adjustments);
+        assert_eq!(pixels[1], 0);
+        assert_eq!(pixels[2], 0);
+        assert!(
+            pixels[0].abs_diff(128) <= 1,
+            "mid gray should map near half red"
+        );
+        assert_eq!(pixels[3], 255);
     }
 }

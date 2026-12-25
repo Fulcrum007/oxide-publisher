@@ -5834,6 +5834,51 @@ impl OxidePublisherApp {
                                                             }
                                                         });
                                                     }
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.label("Duotone Gradient");
+                                                        let mut shadow = egui::Color32::from_rgb(
+                                                            adjustments.duotone_shadow[0],
+                                                            adjustments.duotone_shadow[1],
+                                                            adjustments.duotone_shadow[2],
+                                                        );
+                                                        if egui::color_picker::color_edit_button_srgba(
+                                                            ui,
+                                                            &mut shadow,
+                                                            egui::color_picker::Alpha::Opaque,
+                                                        )
+                                                        .on_hover_text("Gradient-map shadow color")
+                                                        .changed()
+                                                        {
+                                                            adjustments.duotone_shadow =
+                                                                shadow.to_array();
+                                                            adjustments.duotone_shadow[3] = 255;
+                                                        }
+                                                        let mut highlight = egui::Color32::from_rgb(
+                                                            adjustments.duotone_highlight[0],
+                                                            adjustments.duotone_highlight[1],
+                                                            adjustments.duotone_highlight[2],
+                                                        );
+                                                        if egui::color_picker::color_edit_button_srgba(
+                                                            ui,
+                                                            &mut highlight,
+                                                            egui::color_picker::Alpha::Opaque,
+                                                        )
+                                                        .on_hover_text("Gradient-map highlight color")
+                                                        .changed()
+                                                        {
+                                                            adjustments.duotone_highlight =
+                                                                highlight.to_array();
+                                                            adjustments.duotone_highlight[3] = 255;
+                                                        }
+                                                        ui.add(
+                                                            egui::Slider::new(
+                                                                &mut adjustments.duotone_amount,
+                                                                0.0_f32..=100.0_f32,
+                                                            )
+                                                            .text("Amount")
+                                                            .suffix("%"),
+                                                        );
+                                                    });
                                                     ui.label(ui_kit::text_caption("Non-destructive. Applied live on the canvas and in print, PDF, and copied images."));
                                                 });
 
@@ -11655,7 +11700,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.120.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.121.0  •  Local desktop application  •  No account required"));
                                     });
                                 });
                             });
@@ -11981,7 +12026,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.120.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.121.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12169,7 +12214,8 @@ impl OxidePublisherApp {
                                         ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
-                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Vibrance, Clarity, Hue, Lightness, Exposure, Levels (black/white/gamma), Temperature, Tint, Highlights, Shadows, Sharpen, Bevel, Blur, Grain, Color Overlay, Glow, Vignette, and Picture Mask, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; each preserves the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Glow extracts highlights, blurs them, and screen-blends them back; Levels remap black/white/gamma; Hue/Lightness use a global HSL transform. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate or crop aspect presets; auto tools are simple estimates, not scene analysis or RAW development.");
+                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Vibrance, Clarity, Hue, Lightness, Exposure, Levels (black/white/gamma), Temperature, Tint, Highlights, Shadows, Sharpen, Bevel, Blur, Grain, Color Overlay, Duotone Gradient, Glow, Vignette, and Picture Mask, plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; each preserves the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Duotone Gradient maps luma between chosen shadow/highlight colors with an Amount slider; Glow extracts highlights, blurs them, and screen-blends them back; Levels remap black/white/gamma; Hue/Lightness use a global HSL transform. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include straighten/90° rotate or crop aspect presets; auto tools are simple estimates, not scene analysis or RAW development.");
+                                        ui.label("• Image Duotone Gradient (v1.121.0): Image Adjustments includes Duotone Gradient with shadow/highlight color pickers and Amount 0..100%. It maps pixel luma between the two colors, blends with the original RGB, and preserves alpha. Stored in ImageAdjustments and the adjustment fingerprint; applied on canvas, print, PDF, and displayed-image copy. It is a two-color luma map, not a multi-stop gradient editor.");
                                     }
                                     4 => {
                                         ui.heading(egui::RichText::new("Guides, Layers & Assets").font(semibold_font(16.0_f32)).color(pal.accent));
