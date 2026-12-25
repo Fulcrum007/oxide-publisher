@@ -2441,34 +2441,6 @@ impl OxidePublisherApp {
                 });
 
                 scrollable_menu_button(ui, "Insert", "top_insert_menu_scroll", |ui| {
-                    if ui_kit::menu_item(ui, icons::TEXT, "Text Box", None).clicked() {
-                        self.insert_body_text();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::TEXT, "Drop Cap (selected frame)", None)
-                        .on_hover_text(
-                            "Move the first character of the selected standalone text frame into a wrap obstacle",
-                        )
-                        .clicked()
-                    {
-                        self.apply_drop_cap_to_selection();
-                        ui.close_menu();
-                    }
-                    ui.menu_button(
-                        format!("{}  Change Case", icons::TEXT),
-                        |ui| {
-                            for (label, mode) in [
-                                ("UPPERCASE", crate::text_case::TextCaseMode::Upper),
-                                ("lowercase", crate::text_case::TextCaseMode::Lower),
-                                ("Title Case", crate::text_case::TextCaseMode::Title),
-                            ] {
-                                if ui_kit::menu_item(ui, icons::TEXT, label, None).clicked() {
-                                    self.change_selected_text_case(mode);
-                                    ui.close_menu();
-                                }
-                            }
-                        },
-                    );
                     if ui_kit::menu_item(ui, icons::FILL, "Shape Color Overlay...", None)
                         .on_hover_text(
                             "Apply a non-destructive color overlay to the selected shape's fill and stroke",
@@ -2508,41 +2480,6 @@ impl OxidePublisherApp {
                             .unwrap_or([identity; 4]);
                         self.curve_channel = 0;
                         self.show_curve_dialog = true;
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::PLUS, "Heading (32 pt)", None)
-                        .on_hover_text(
-                            "Create a Heading 1 paragraph-style frame so it appears in Table of Contents, bookmarks, and navigation",
-                        )
-                        .clicked()
-                    {
-                        self.insert_heading();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::TEXT, "Curved Text (Arc)", None)
-                        .on_hover_text("Add text on an arc/circle for logos, badges, and seals")
-                        .clicked()
-                    {
-                        self.insert_curved_text();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(ui, icons::TEXT, "Next-Style Paragraph (new frame)", None)
-                        .on_hover_text("Create a new independent text frame after the selected frame's story using its paragraph style's Next style; set Next style in Style Manager. Use it after a heading.")
-                        .clicked()
-                    {
-                        self.insert_next_style_paragraph();
-                        ui.close_menu();
-                    }
-                    if ui_kit::menu_item(
-                        ui,
-                        icons::TEXT,
-                        "Artistic Text (auto-size)",
-                        None,
-                    )
-                    .on_hover_text("Single-line heading/caption that grows and shrinks with its text without wrapping")
-                    .clicked()
-                    {
-                        self.insert_artistic_text();
                         ui.close_menu();
                     }
                     if ui_kit::menu_item(ui, icons::TABLE, "Table Grid (3 × 3)", None).clicked() {
@@ -2914,6 +2851,69 @@ impl OxidePublisherApp {
                         self.library_status.clear();
                         ui.close_menu();
                     }
+                });
+
+                scrollable_menu_button(ui, "Text", "top_text_menu_scroll", |ui| {
+                    if ui_kit::menu_item(ui, icons::TEXT, "Text Box", None).clicked() {
+                        self.insert_body_text();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::PLUS, "Heading (32 pt)", None)
+                        .on_hover_text(
+                            "Create a Heading 1 paragraph-style frame so it appears in Table of Contents, bookmarks, and navigation",
+                        )
+                        .clicked()
+                    {
+                        self.insert_heading();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::TEXT, "Artistic Text (auto-size)", None)
+                        .on_hover_text(
+                            "Single-line heading/caption that grows and shrinks with its text without wrapping",
+                        )
+                        .clicked()
+                    {
+                        self.insert_artistic_text();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::TEXT, "Curved Text (Arc)", None)
+                        .on_hover_text("Add text on an arc/circle for logos, badges, and seals")
+                        .clicked()
+                    {
+                        self.insert_curved_text();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::TEXT, "Next-Style Paragraph (new frame)", None)
+                        .on_hover_text(
+                            "Create a new independent text frame after the selected frame's story using its paragraph style's Next style; set Next style in Style Manager. Use it after a heading.",
+                        )
+                        .clicked()
+                    {
+                        self.insert_next_style_paragraph();
+                        ui.close_menu();
+                    }
+                    if ui_kit::menu_item(ui, icons::TEXT, "Drop Cap (selected frame)", None)
+                        .on_hover_text(
+                            "Move the first character of the selected standalone text frame into a wrap obstacle",
+                        )
+                        .clicked()
+                    {
+                        self.apply_drop_cap_to_selection();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.menu_button(format!("{}  Change Case", icons::TEXT), |ui| {
+                        for (label, mode) in [
+                            ("UPPERCASE", crate::text_case::TextCaseMode::Upper),
+                            ("lowercase", crate::text_case::TextCaseMode::Lower),
+                            ("Title Case", crate::text_case::TextCaseMode::Title),
+                        ] {
+                            if ui_kit::menu_item(ui, icons::TEXT, label, None).clicked() {
+                                self.change_selected_text_case(mode);
+                                ui.close_menu();
+                            }
+                        }
+                    });
                 });
 
                 scrollable_menu_button(ui, "View", "top_view_menu_scroll", |ui| {
@@ -9034,7 +9034,7 @@ impl OxidePublisherApp {
                 .resizable(false)
                 .collapsible(false)
                 .default_width(380.0_f32)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_pos(ui_kit::centered_window_pos(ctx, egui::vec2(380.0_f32, 420.0_f32)))
                 .show(ctx, |ui| {
                     ui.set_width(360.0_f32);
                     ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -9176,7 +9176,10 @@ impl OxidePublisherApp {
                 .collapsible(false)
                 .resizable(false)
                 .default_width(360.0_f32)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_pos(ui_kit::centered_window_pos(
+                    ctx,
+                    egui::vec2(360.0_f32, 210.0_f32),
+                ))
                 .show(ctx, |ui| {
                     ui.set_width(330.0_f32);
                     let page_exists = idx < page_count;
@@ -9282,7 +9285,7 @@ impl OxidePublisherApp {
                 .resizable(false)
                 .collapsible(false)
                 .default_width(430.0_f32)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
+                .default_pos(ui_kit::centered_window_pos(ctx, egui::vec2(430.0_f32, 300.0_f32)))
                 .show(ctx, |ui| {
                     ui.label(format!("File: {}", fname));
                     ui.label(format!("Pages in PDF: {}", dialog.page_count));
@@ -9844,7 +9847,7 @@ impl OxidePublisherApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
+                .default_pos(ui_kit::centered_window_pos(ctx, egui::vec2(400.0_f32, 220.0_f32)))
                 .default_width(400.0_f32)
                 .show(ctx, |ui| {
                     ui.add_space(SPACE_2);
@@ -9900,7 +9903,10 @@ impl OxidePublisherApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
+                .default_pos(ui_kit::centered_window_pos(
+                    ctx,
+                    egui::vec2(390.0_f32, 380.0_f32),
+                ))
                 .default_width(390.0_f32)
                 .show(ctx, |ui| {
                     let prev_unit = self.sheet_imposition_cfg.unit;
@@ -10130,7 +10136,7 @@ impl OxidePublisherApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
+                .default_pos(ui_kit::centered_window_pos(ctx, egui::vec2(400.0_f32, 220.0_f32)))
                 .default_width(400.0_f32)
                 .show(ctx, |ui| {
                     ui.add_space(SPACE_2);
@@ -10302,7 +10308,7 @@ impl OxidePublisherApp {
                     ));
                     ui.separator();
                     if headings.is_empty() {
-                        ui.label("No headings found yet. Apply a named Heading paragraph style (or use Insert → Heading / Artistic Text) to build the outline.");
+                        ui.label("No headings found yet. Apply a named Heading paragraph style (or use Text → Heading / Artistic Text) to build the outline.");
                     } else {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
@@ -11926,7 +11932,10 @@ impl OxidePublisherApp {
                 .open(&mut open)
                 .collapsible(false)
                 .fixed_size([580.0_f32, about_height])
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
+                .default_pos(ui_kit::centered_window_pos(
+                    ctx,
+                    egui::vec2(580.0_f32, about_height),
+                ))
                 .show(ctx, |ui| {
                     let scroll_height = (ui.available_height() - 48.0_f32).max(180.0_f32);
                     egui::ScrollArea::vertical()
@@ -11954,9 +11963,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.144.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.145.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Child windows use consistent, viewport-aware proportions.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text is a top-level menu, and compact windows can be dragged anywhere on screen.",
                         ));
                                     });
                                 });
@@ -12089,7 +12098,7 @@ impl OxidePublisherApp {
                 .resizable(false)
                 .collapsible(false)
                 .default_width(520.0_f32)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
+                .default_pos(ui_kit::centered_window_pos(ctx, egui::vec2(520.0_f32, 330.0_f32)))
                 .show(ctx, |ui| {
                     ui.label(format!(
                         "Current version: {}",
@@ -12329,7 +12338,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.144.0\nAuthor: Dan Borja"));
+                            ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.145.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12367,7 +12376,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("Your first document").strong());
                                         ui.label("1. Start with File -> New Blank Document (Ctrl+N).");
                                         ui.label("2. Set page size, margins, bleed, and units in Page -> Setup & Output -> Page Setup & Margins.");
-                                        ui.label("3. Add text frames, images, tables, and shapes from the left tool rail or the Insert menu.");
+                                        ui.label("3. Add text frames, images, tables, and shapes from the left tool rail, the Text menu, or the Insert menu.");
                                         ui.label("4. Use the right inspector to fine-tune position, size, typography, colors, and image handling.");
                                         ui.label("5. Check the Print deck's preflight summary for overset text, low-resolution images, bleed issues, and missing assets.");
                                         ui.label("6. Save your project with Ctrl+S. Use File -> Print & Multi-Up Layout Setup (Ctrl+P) to print or export PDF; Ctrl+E exports a PDF.");
@@ -12440,12 +12449,12 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("Text Frames & Typography").font(semibold_font(12.5_f32)));
                                         ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. Double-click selects a word; Esc finishes editing.");
                                         ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Fit text to frame (shrink font)'.");
-                                        ui.label("• Text type: Text frames wrap and flow; Artistic Text is for headlines and display type, never wraps, and scales its font size proportionally when you drag its frame handles. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H); Insert -> Artistic Text creates one immediately.");
-                                        ui.label("• Curved text: Insert -> Curved Text (Arc) adds text on an arc/circle, or enable Arc / circular text in Inspector -> Curved Text for an existing frame. Use the Top arc, Bottom arc and Full circle presets (or edit Start, Sweep, Baseline offset, Tracking, Align and Fit text to path); the path center is the frame center and radius is half the smaller frame dimension. Negative sweep reverses orientation for bottom arcs. Curved text is single-line; click inside or press F2 to use inline editing, which temporarily shows a flat editing preview and returns to the curve when the edit finishes. The frame's base style, outline/shadow and token formatting still apply, while inline character runs and underline/strikethrough are not applied to curved glyphs.");
+                                        ui.label("• Text type: Text frames wrap and flow; Artistic Text is for headlines and display type, never wraps, and scales its font size proportionally when you drag its frame handles. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H); Text -> Artistic Text creates one immediately.");
+                                        ui.label("• Curved text: Text -> Curved Text (Arc) adds text on an arc/circle, or enable Arc / circular text in Inspector -> Curved Text for an existing frame. Use the Top arc, Bottom arc and Full circle presets (or edit Start, Sweep, Baseline offset, Tracking, Align and Fit text to path); the path center is the frame center and radius is half the smaller frame dimension. Negative sweep reverses orientation for bottom arcs. Curved text is single-line; click inside or press F2 to use inline editing, which temporarily shows a flat editing preview and returns to the curve when the edit finishes. The frame's base style, outline/shadow and token formatting still apply, while inline character runs and underline/strikethrough are not applied to curved glyphs.");
                                         ui.label("• First-line indent (Inspector -> Text & Typography): positive indents each paragraph's first line; negative is a hanging indent (first line extends left, later lines stay at the normal left). The Word importer maps w:firstLine/w:hanging to this field. While inline editing, Tab inserts a literal tab/indent at the caret; table cells keep Tab-to-next-cell and Ctrl+Tab switches document tabs.");
                                         ui.label("• Paragraph spacing (Inspector -> Text & Typography and the Style Manager): Space before and Space after add a vertical gap of after + before at every paragraph transition in a story. The gap counts toward line/frame/column flow, overflow and auto-size, but is suppressed before the story's first paragraph, after its last paragraph and at the top of a new frame/column; it is not extra lines and does not change caret source offsets.");
                                         ui.label("• Inspector -> Reveal Formatting summarizes the linked paragraph style, resolved typography, direct overrides, inline runs, first-line indent, paragraph spacing and wrap. View -> Display & Panels -> Formatting Marks (¶) overlays paragraph marks and space dots on the pasteboard only.");
-                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Managers -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography (including Space before/Space after), choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override) and a Next style, duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next style is stored on the paragraph style and used by Insert -> Next-Style Paragraph (or the Text & Typography / Text Flow button), which creates a new independent frame after the story with that style; true per-paragraph styles and Enter-based next-style inside one frame are not implemented because the app has no paragraph model. Keep/widow/tab controls are not implemented yet.");
+                                        ui.label("• Style Manager (Paragraph Styles -> Manage Styles, or View -> Managers -> Style Manager): list named paragraph styles with frame/page/master usage; rename, edit typography (including Space before/Space after), choose a Based on parent (overrides are derived from the effective look and set back to a parent value clears the override) and a Next style, duplicate, apply, update from selection or delete. Only button clicks change the document, each with one undo step. Next style is stored on the paragraph style and used by Text -> Next-Style Paragraph (or the Text & Typography / Text Flow button), which creates a new independent frame after the story with that style; true per-paragraph styles and Enter-based next-style inside one frame are not implemented because the app has no paragraph model. Keep/widow/tab controls are not implemented yet.");
                                         ui.label("• Character Style Manager (Character Styles -> Manage Character Styles, or View -> Managers -> Character Style Manager): list named character styles with run/frame/page/master usage; rename, edit the tri-state override fields (font family, size, font scale, tracking, word spacing, baseline shift, color, bold, italic, underline, strikethrough; Inherit/unchecked stores None; On/Off or a value stores Some), duplicate, delete (runs fall back to their base style) and apply to the selected text. Edits are staged and each button click is one undo step. Update from Selection for character styles, keep/widow/tabs and table/object styles are not implemented yet.");
                                         ui.label("• Character Style Font Scale & Superscript/Subscript (v1.125.0): Character styles add a relative Font scale override (0.1x..10x) multiplying the effective font size. Add Starter Character Styles creates Superscript and Subscript presets (0.65x scale with fixed +4pt / -3pt baseline shifts); apply them from Character Style Manager. These are baseline-shift presets, not OpenType superscript/subscript features.");
                                         ui.label("• While inline editing, eligible standalone text frames (including multi-column) and threaded stories (including per-frame multi-column, mixed 1→3/2→3 chains; stored FitHeight/FitBoth modes are ignored as fixed on linked frames) now show the committed rich layout while typing: hyphenation, wrap obstacles, first-line/hanging indent, paragraph spacing, left/center/right/justified alignment, Top/Center/Bottom vertical alignment, character runs, shadow/outline, auto-shrink-to-fit, auto-size/artistic (with right/bottom overflow handled by the scroll viewport), and empty frames, with caret/selection/click geometry following the same line breaks; literal tabs remain raw characters and use the committed engine's tab advance. Multi-column standalone/threaded anchor columns get column-aware click/drag selection and visual Up/Down/Home/End navigation, with keyboard anchor switching across linked frames. Standalone single-column vertical or right-side horizontal overflow keeps the content-box clip and uses an internal two-axis scroll viewport that follows the caret (vertical wheel for y; horizontal wheel/trackpad or Shift+wheel for x) without changing frame geometry; left-side spill (such as centered/right-aligned over-wide lines), tokens, rotation, hanging indents, multi-column overflow, and threaded overflow still use the previous egui wrapping. Auto-size growth and underlay can lag one repaint.");
@@ -12461,8 +12470,8 @@ impl OxidePublisherApp {
                                         ui.label("• Style Gallery (v1.61.0): open View → Style Gallery... and choose the Shapes, Text, or Images tab. Cards are searchable and apply to every matching unlocked selected object in one undo step. Shape looks set fill/stroke/shadow, text looks set color/outline/shadow (not font family/size), and image looks apply non-destructive adjustments. The window stays open for comparing looks; built-in presets only for now.");
                                         ui.label("• Charts (v1.62.0): use Insert → Chart... for Bar, Stacked Bar, or Line charts. Enter a title and edit categories, series names, and numeric values in the data grid. Charts are grouped native shapes/text and therefore print and export as vectors. Select a chart and use Edit Chart... to rebuild it at its current group bounds. Pie charts are not included; chart definitions are not copied with duplicated chart groups.");
                                         ui.label("• Text Effects (v1.63.0): the text inspector includes Ink, Display, Editorial Blue, Gold Leaf, Neon, Chalk, and Soft Shadow presets. They set color, bold, outline, and shadow; Text Outline and Text Drop Shadow remain editable for fine tuning. Curved text uses the same style fields.");
-                                        ui.label("• Drop Caps (v1.88.0): select a standalone non-artistic text frame and choose Insert → Drop Cap (selected frame). The first character moves to a larger bold drop-cap frame with a square wrap obstacle and the body text flows around it. The first character is removed from the body; this is not a live drop-cap style property.");
-                                        ui.label("• Change Case (v1.92.0): Insert → Change Case offers UPPERCASE, lowercase, and Title Case for the selected unlocked text frame. Text is rewritten and character runs are shifted. Token-containing text, continuations, and multi-frame selections are refused; Title Case uses simple whitespace word starts.");
+                                        ui.label("• Drop Caps (v1.88.0): select a standalone non-artistic text frame and choose Text → Drop Cap (selected frame). The first character moves to a larger bold drop-cap frame with a square wrap obstacle and the body text flows around it. The first character is removed from the body; this is not a live drop-cap style property.");
+                                        ui.label("• Change Case (v1.92.0): Text → Change Case offers UPPERCASE, lowercase, and Title Case for the selected unlocked text frame. Text is rewritten and character runs are shifted. Token-containing text, continuations, and multi-frame selections are refused; Title Case uses simple whitespace word starts.");
                                         ui.label("• Text Tracking (v1.104.0): the text inspector Tracking control (-20..100 pt) adds or removes advance after each character except the last. Tracking is stored in TextStyle and paragraph-style inheritance; tracked frames use rich per-character spans. Character styles can override tracking per run (Character Style Manager); curved text uses its path tracking separately. Tracked text may not preserve kerning/ligatures.");
                                         ui.label("• Text Word Spacing (v1.120.0): the text inspector Word Spacing control (-20..100 pt) adds extra advance after each space character; Character Style Manager can override it per run. Stored in TextStyle and paragraph-style inheritance, it participates in rich layout, wrapping, and justification. Curved text uses its path Tracking control instead, and DOCX import does not synthesize word-spacing overrides.");
                                         ui.label("• Kerning & Ligatures Toggle (v1.124.0): the text inspector has a Kerning & Ligatures checkbox, enabled by default. Disabling it measures and lays out text per character, turning off kerning and ligature shaping for technical/display text. It is stored in TextStyle and TextStyleOverrides and inherited through paragraph styles. This is not a full OpenType feature system: no stylistic sets, discretionary ligatures, or small caps.");
@@ -12470,7 +12479,7 @@ impl OxidePublisherApp {
                                         ui.label("• Vector Paths & Boolean Operations (v1.64.0): right-click a supported shape and choose Convert Shape to Path, then Edit Path Nodes... (or double-click the path). The node editor supports normalized X/Y edits, insert/remove nodes, reverse, and the closed flag. Warp Path... subdivides edges and bends a path/shape with Wave, Arc, Bulge, Pinch, or Twist modes (amplitude, frequency, subdivisions). Select two closed shapes/paths for Shape Operations → Unite, Intersect, Subtract, or Divide; Divide creates left-only, intersection, and right-only paths. Paths keep fill/stroke/shadow and render on canvas, print raster, and vector PDF. Polygon-only; no Bezier handles, text glyph conversion, direct canvas node dragging, or hole-preserving booleans yet.");
                                         ui.label("• Vector Warp (v1.83.0, bulge/pinch v1.119.0): right-click a vector path or supported shape and choose Warp Path.... Wave/Arc/Bulge/Pinch/Twist modes subdivide straight edges and bend normalized nodes with amplitude/frequency controls. Wave/Arc clamp to element bounds; Bulge/Pinch/Twist expand the element bounds when needed and renormalize the path. The operation is destructive (Undo reverts); no live warp envelope, mesh grid, or Bezier warp yet.");
                                         ui.label("• Export Studio (v1.65.0): File → Export Studio... offers Screen RGB, Office Print, Press Ready, Grayscale Proof, Flattened Archival, and Tagged Accessible profiles. Cards set DPI, vector/raster mode, JPEG quality, crop marks, grayscale, and tagging. Grayscale exports flatten to raster and equalize RGB channels. True CMYK, ICC embedding/selection, PDF/X, and certified PDF/A are not included; the dialog says so.");
-                                        ui.label("• Table of Contents (v1.66.0, heading link v1.130.0): Insert → Table of Contents scans text frames linked to Heading 1..6 paragraph styles and inserts an editable two-column table. Page cells store live {#refpage:<heading-id>} tokens, so page numbers update when headings move; the entry list itself is static and can be rebuilt with Insert → Update Generated Tables after heading changes. Entries follow page/visual order, indent by heading level, and truncate to fit the page. Insert → Heading (32 pt) creates or reuses a Heading 1 paragraph style and links the new frame, so it is immediately eligible for the contents table. PDF export and print refresh generated entry rows automatically before page-range/grid validation. Index, live cross-references, named anchors, endnotes, and PDF bookmarks are included; page-bottom footnotes and clickable hyperlinks are not.");
+                                        ui.label("• Table of Contents (v1.66.0, heading link v1.130.0): Insert → Table of Contents scans text frames linked to Heading 1..6 paragraph styles and inserts an editable two-column table. Page cells store live {#refpage:<heading-id>} tokens, so page numbers update when headings move; the entry list itself is static and can be rebuilt with Insert → Update Generated Tables after heading changes. Entries follow page/visual order, indent by heading level, and truncate to fit the page. Text → Heading (32 pt) creates or reuses a Heading 1 paragraph style and links the new frame, so it is immediately eligible for the contents table. PDF export and print refresh generated entry rows automatically before page-range/grid validation. Index, live cross-references, named anchors, endnotes, and PDF bookmarks are included; page-bottom footnotes and clickable hyperlinks are not.");
                                         ui.label("• Generated Index (v1.67.0, selected-text v1.139.0): Insert → Index... accepts comma/semicolon/newline-separated terms and builds an editable Term/Pages table. Matching is case-insensitive, whole-word, and covers text frames and table cells; each page appears once per term and terms are alphabetized. Pages cells contain live {#refpage:<element-id>} tokens that update when target pages move; the term list itself remains static; Update Generated Tables rebuilds rows from the existing term column. Append Selected Text adds the selected text frame’s first non-empty line as a term. PDF export and print refresh generated index rows automatically before page-range/grid validation. It is a generated index, not inline index markers; no subentries, page-bottom footnotes, or clickable hyperlinks yet.");
                                         ui.label("• Update Generated Tables (v1.94.0): Insert → Update Generated Tables rebuilds Table of Contents rows from current headings and Index rows from the existing term column, preserving table position, column widths, and row-height pattern. It is manual or automatically runs before PDF export/print, caps rows to the page height, and keeps live refpage tokens; there is no live background refresh.");
                                         ui.label("• PDF Bookmarks (v1.68.0, anchors v1.133.0): raster and vector PDF exports emit a PDF Outlines tree from Heading 1..6 text frames. Bookmarks target exported page or sheet objects; Print Setup can optionally include named anchors as top-level bookmarks. Internal anchors/hyperlinks are still pending.");
@@ -12619,7 +12628,7 @@ impl OxidePublisherApp {
                                         ui.add_space(8.0_f32);
                                         ui.label("Open Preferences with Edit → Preferences... or Ctrl+,");
                                         ui.label("Changes apply immediately and are saved to the per-user app-data folder.");
-                                        ui.label("Dialogs and multi-section windows use consistent sized frames; long content scrolls inside the window.");
+                                        ui.label("Dialogs and multi-section windows use consistent sized frames; long content scrolls inside the window. Compact windows have title bars and can be dragged to any screen edge.");
                                         ui.add_space(6.0_f32);
                                         ui.label(egui::RichText::new("General").strong());
                                         ui.label("• Prompt before closing with unsaved documents.");

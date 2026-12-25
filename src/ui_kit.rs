@@ -499,6 +499,14 @@ pub fn section_rule(ui: &mut egui::Ui) {
 // Dialogs
 // ============================================================================
 
+/// Default top-left position that centers a compact window in the current viewport.
+/// Using a default position (instead of an anchor) keeps the window draggable.
+pub fn centered_window_pos(ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
+    let screen = ctx.input(|input| input.screen_rect());
+    let pos = screen.center() - size * 0.5_f32;
+    egui::pos2(pos.x.max(screen.left()), pos.y.max(screen.top()))
+}
+
 /// Consistent modal-style window: icon + title, fixed width, comfortable padding, standard
 /// close button and centered placement. The caller owns the `open` flag (for X/Esc handling
 /// outside this helper) and the action buttons in the footer.
@@ -597,6 +605,7 @@ fn dialog_window_impl<R>(
     let width = width.clamp(320.0_f32, (screen.width() - 32.0_f32).max(320.0_f32));
     let height =
         height.map(|height| height.clamp(200.0_f32, (screen.height() - 80.0_f32).max(200.0_f32)));
+    let default_pos = centered_window_pos(ctx, egui::vec2(width, height.unwrap_or(420.0_f32)));
     let title = egui::RichText::new(format!("{icon}  {title}"))
         .size(TYPE_TITLE)
         .font(semibold_font(TYPE_TITLE));
@@ -615,9 +624,7 @@ fn dialog_window_impl<R>(
             .min_height((height * 0.8_f32).max(200.0_f32))
             .max_height(height);
     }
-    window = window
-        .anchor(egui::Align2::CENTER_CENTER, [0.0_f32, 0.0_f32])
-        .frame(frame);
+    window = window.default_pos(default_pos).movable(true).frame(frame);
     if let Some(open) = open {
         window = window.open(open);
     }

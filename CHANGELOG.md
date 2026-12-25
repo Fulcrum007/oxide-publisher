@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.145.0] — Draggable child windows and Text menu (2026-12-25)
+
+- Removed fixed anchors from compact dialogs and utility windows. Preferences, Help
+  Center, About, Layout Options, Rename Page, Import PDF Pages, Save Changes prompts,
+  Batch/ID Sheet Imposition, Check for Updates, support, and background-job windows now
+  open from movable default positions and can be dragged to screen edges.
+- Added a top-level **Text** menu containing Text Box, Heading, Artistic Text, Curved
+  Text, Next-Style Paragraph, Drop Cap, and Change Case. Those commands were removed
+  from Insert to shorten that menu.
+- Compact dialogs still use the shared sized frame and clamp to the viewport; only the
+  anchoring behavior changed.
+- 862 tests pass; fmt/clippy clean.
+
 ## [1.144.0] — Reset persisted dialog sizes (2026-12-25)
 
 - Fixed stale window geometry inherited from the eframe app-state file. Preferences

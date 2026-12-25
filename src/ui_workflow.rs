@@ -1192,12 +1192,15 @@ fn render_job_progress(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
         .inner_margin(egui::Margin::same(SPACE_3))
         .rounding(egui::Rounding::same(RADIUS_LG));
 
+    let screen = ctx.input(|input| input.screen_rect());
+    let job_pos = egui::pos2(
+        screen.right() - JOB_WINDOW_WIDTH - SPACE_4,
+        screen.bottom() - 150.0_f32 - JOB_WINDOW_BOTTOM_OFFSET,
+    );
     egui::Window::new(title)
         .id(egui::Id::new(JOB_WINDOW_ID))
-        .anchor(
-            egui::Align2::RIGHT_BOTTOM,
-            egui::vec2(-SPACE_4, -JOB_WINDOW_BOTTOM_OFFSET),
-        )
+        .default_pos(job_pos)
+        .movable(true)
         .collapsible(false)
         .resizable(false)
         .default_width(JOB_WINDOW_WIDTH)
