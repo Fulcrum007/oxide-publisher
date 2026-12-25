@@ -1722,6 +1722,14 @@ pub struct ImageAdjustments {
     pub split_highlight: [u8; 4],
     /// 0..=100 split-toning strength.
     pub split_amount: f32,
+    /// Color-balance shadow tint.
+    pub color_balance_shadow: [u8; 4],
+    /// Color-balance midtone tint.
+    pub color_balance_mid: [u8; 4],
+    /// Color-balance highlight tint.
+    pub color_balance_highlight: [u8; 4],
+    /// 0..=100 color-balance strength.
+    pub color_balance_amount: f32,
     /// 0 disables; 2..=32 quantizes each RGB channel to this many levels.
     pub posterize_levels: u32,
     /// 0 disables; 1..=100 luma threshold percentage for black/white output.
@@ -1783,6 +1791,10 @@ impl Default for ImageAdjustments {
             split_shadow: [0, 0, 0, 255],
             split_highlight: [255, 255, 255, 255],
             split_amount: 0.0_f32,
+            color_balance_shadow: [128, 128, 128, 255],
+            color_balance_mid: [128, 128, 128, 255],
+            color_balance_highlight: [128, 128, 128, 255],
+            color_balance_amount: 0.0_f32,
             posterize_levels: 0,
             threshold: 0.0_f32,
             denoise: 0.0_f32,
@@ -1830,6 +1842,7 @@ impl ImageAdjustments {
             && self.overlay_opacity.is_finite()
             && self.duotone_amount.is_finite()
             && self.split_amount.is_finite()
+            && self.color_balance_amount.is_finite()
             && self.threshold.is_finite()
             && self.denoise.is_finite()
             && self.glow.is_finite()
@@ -1869,6 +1882,7 @@ impl ImageAdjustments {
             && (0.0..=100.0).contains(&self.overlay_opacity)
             && (0.0..=100.0).contains(&self.duotone_amount)
             && (0.0..=100.0).contains(&self.split_amount)
+            && (0.0..=100.0).contains(&self.color_balance_amount)
             && self.posterize_levels <= 32
             && (0.0..=100.0).contains(&self.threshold)
             && (0.0..=100.0).contains(&self.denoise)
@@ -1926,6 +1940,7 @@ impl ImageAdjustments {
         self.overlay_opacity = clamp_or(self.overlay_opacity, 0.0, 100.0, 0.0);
         self.duotone_amount = clamp_or(self.duotone_amount, 0.0, 100.0, 0.0);
         self.split_amount = clamp_or(self.split_amount, 0.0, 100.0, 0.0);
+        self.color_balance_amount = clamp_or(self.color_balance_amount, 0.0, 100.0, 0.0);
         self.posterize_levels = self.posterize_levels.min(32);
         self.threshold = clamp_or(self.threshold, 0.0, 100.0, 0.0);
         self.denoise = clamp_or(self.denoise, 0.0, 100.0, 0.0);
@@ -1981,6 +1996,10 @@ impl ImageAdjustments {
         self.split_shadow.hash(&mut hasher);
         self.split_highlight.hash(&mut hasher);
         self.split_amount.to_bits().hash(&mut hasher);
+        self.color_balance_shadow.hash(&mut hasher);
+        self.color_balance_mid.hash(&mut hasher);
+        self.color_balance_highlight.hash(&mut hasher);
+        self.color_balance_amount.to_bits().hash(&mut hasher);
         self.posterize_levels.hash(&mut hasher);
         self.threshold.to_bits().hash(&mut hasher);
         self.denoise.to_bits().hash(&mut hasher);

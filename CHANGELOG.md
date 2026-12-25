@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.137.0] — Image color balance (2026-12-24)
+
+- Image Adjustments now includes **Color Balance** with shadow, midtone, and highlight
+  tint colors and Amount (0–100%). It applies luma-weighted three-range tints, preserves
+  alpha, and is stored in the adjustment fingerprint.
+- Added a midtone color-balance/alpha test. 857 tests pass; fmt/clippy clean.
+- Color Balance is a three-range color picker/tint model, not a calibrated color-wheel
+  or ICC color-managed grading tool.
+
 ## [1.136.0] — Symbol Manager dialog (2026-12-24)
 
 - Added **Insert → Symbols → Manage Symbols...**. The dialog lists symbol

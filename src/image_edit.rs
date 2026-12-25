@@ -490,6 +490,35 @@ pub fn apply_image_adjustments_to_pixels(
         }
     }
 
+    if adjustments.color_balance_amount > 0.0_f32 {
+        let amount =
+            (adjustments.color_balance_amount / 100.0_f32).clamp(0.0_f32, 1.0_f32) * 0.75_f32;
+        for index in (0..pixel_count.saturating_mul(4)).step_by(4) {
+            let r = rgba[index] as f32 / 255.0_f32;
+            let g = rgba[index + 1] as f32 / 255.0_f32;
+            let b = rgba[index + 2] as f32 / 255.0_f32;
+            let luma = (0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b).clamp(0.0_f32, 1.0_f32);
+            let shadow_weight = (1.0_f32 - luma).powi(2);
+            let highlight_weight = luma.powi(2);
+            let mid_weight = 4.0_f32 * luma * (1.0_f32 - luma);
+            for channel in 0..3 {
+                let shadow_offset = (adjustments.color_balance_shadow[channel] as f32 / 255.0_f32
+                    - 0.5_f32)
+                    * shadow_weight;
+                let mid_offset = (adjustments.color_balance_mid[channel] as f32 / 255.0_f32
+                    - 0.5_f32)
+                    * mid_weight;
+                let highlight_offset =
+                    (adjustments.color_balance_highlight[channel] as f32 / 255.0_f32 - 0.5_f32)
+                        * highlight_weight;
+                let base = rgba[index + channel] as f32 / 255.0_f32;
+                let out = (base + (shadow_offset + mid_offset + highlight_offset) * amount)
+                    .clamp(0.0_f32, 1.0_f32);
+                rgba[index + channel] = (out * 255.0_f32).round() as u8;
+            }
+        }
+    }
+
     if adjustments.glow > 0.0_f32 && width > 2 && height > 2 {
         apply_glow_rgba(rgba, width, height, adjustments.glow / 100.0_f32);
     }
@@ -1567,6 +1596,21 @@ mod tests {
         assert!(pixels[0] > 0, "shadow should gain red tint");
         assert_eq!(pixels[1], 0);
         assert_eq!(pixels[2], 0);
+        assert_eq!(pixels[3], 200);
+    }
+
+    #[test]
+    fn color_balance_tints_midtones_and_preserves_alpha() {
+        let mut pixels = vec![128u8, 128, 128, 200];
+        let adjustments = ImageAdjustments {
+            color_balance_mid: [255, 0, 0, 255],
+            color_balance_amount: 100.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 1, 1, &adjustments);
+        assert!(pixels[0] > 128, "midtones should gain red tint");
+        assert!(pixels[1] < 128);
+        assert!(pixels[2] < 128);
         assert_eq!(pixels[3], 200);
     }
 }
