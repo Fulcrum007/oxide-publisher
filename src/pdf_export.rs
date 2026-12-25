@@ -4741,7 +4741,34 @@ pub fn soft_proof_icc_profile_kind(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn soft_proof_rgb_with_profile(rgb: &mut [u8], proof: &MoxColorProfile) -> bool {
+fn gamut_warning_pixel(original: &[u8], simulated: &[u8]) -> Option<[u8; 3]> {
+    if original.len() < 3 || simulated.len() < 3 {
+        return None;
+    }
+    let max_diff = (0..3)
+        .map(|channel| (original[channel] as i16 - simulated[channel] as i16).abs())
+        .max()
+        .unwrap_or(0);
+    if max_diff <= 16 {
+        return None;
+    }
+    let blend = |value: u8, target: u8| -> u8 {
+        ((value as f32 * 0.3_f32 + target as f32 * 0.7_f32)
+            .round()
+            .clamp(0.0, 255.0)) as u8
+    };
+    Some([
+        blend(simulated[0], 255),
+        blend(simulated[1], 0),
+        blend(simulated[2], 255),
+    ])
+}
+
+fn soft_proof_rgb_with_profile_and_gamut(
+    rgb: &mut [u8],
+    proof: &MoxColorProfile,
+    gamut_warning: bool,
+) -> bool {
     if rgb.is_empty() || !rgb.len().is_multiple_of(3) {
         return false;
     }
@@ -4771,16 +4798,44 @@ fn soft_proof_rgb_with_profile(rgb: &mut [u8], proof: &MoxColorProfile) -> bool 
     if to_proof.transform(rgb, &mut proof_buffer).is_err() {
         return false;
     }
-    to_srgb.transform(&proof_buffer, rgb).is_ok()
+    let mut simulated = vec![0u8; rgb.len()];
+    if to_srgb.transform(&proof_buffer, &mut simulated).is_err() {
+        return false;
+    }
+    if gamut_warning {
+        for index in 0..pixel_count {
+            let start = index * 3;
+            let simulated_pixel = &simulated[index * 3..index * 3 + 3];
+            let original_pixel = [rgb[start], rgb[start + 1], rgb[start + 2]];
+            let output = gamut_warning_pixel(&original_pixel, simulated_pixel).unwrap_or([
+                simulated_pixel[0],
+                simulated_pixel[1],
+                simulated_pixel[2],
+            ]);
+            rgb[start..start + 3].copy_from_slice(&output);
+        }
+    } else {
+        rgb.copy_from_slice(&simulated);
+    }
+    true
 }
 
 /// Convert preview RGB pixels through a proof ICC profile and back to sRGB for simulation.
 /// Returns false when the profile is invalid/unsupported or a transform cannot be built.
 pub fn soft_proof_rgb_with_icc(rgb: &mut [u8], bytes: &[u8]) -> bool {
+    soft_proof_rgb_with_icc_and_gamut(rgb, bytes, false)
+}
+
+/// Soft-proof preview with an optional approximate magenta gamut warning.
+pub fn soft_proof_rgb_with_icc_and_gamut(
+    rgb: &mut [u8],
+    bytes: &[u8],
+    gamut_warning: bool,
+) -> bool {
     let Ok(profile) = MoxColorProfile::new_from_slice(bytes) else {
         return false;
     };
-    soft_proof_rgb_with_profile(rgb, &profile)
+    soft_proof_rgb_with_profile_and_gamut(rgb, &profile, gamut_warning)
 }
 
 fn append_pdf_output_intent(
@@ -12980,13 +13035,28 @@ mod tests {
     fn soft_proof_transform_accepts_srgb_and_rejects_invalid_bytes() {
         let proof = MoxColorProfile::new_srgb();
         let mut pixels = vec![64, 128, 192, 240, 32, 8];
-        assert!(soft_proof_rgb_with_profile(&mut pixels, &proof));
+        assert!(soft_proof_rgb_with_profile_and_gamut(
+            &mut pixels,
+            &proof,
+            false
+        ));
         assert_eq!(pixels.len(), 6);
         for (actual, expected) in pixels.iter().zip([64u8, 128, 192, 240, 32, 8]) {
             assert!((*actual as i32 - expected as i32).abs() <= 3);
         }
         let mut invalid = vec![1, 2, 3];
         assert!(!soft_proof_rgb_with_icc(&mut invalid, &[1, 2, 3]));
+    }
+
+    #[test]
+    fn gamut_warning_overlay_flags_shifted_pixels_only() {
+        assert!(gamut_warning_pixel(&[100, 100, 100], &[100, 100, 100]).is_none());
+        assert!(gamut_warning_pixel(&[100, 100, 100], &[110, 100, 100]).is_none());
+        let overlay = gamut_warning_pixel(&[255, 0, 0], &[200, 0, 0])
+            .expect("shifted pixel should be flagged");
+        assert!(overlay[0] > 200);
+        assert_eq!(overlay[1], 0);
+        assert!(overlay[2] > 0);
     }
 
     #[test]

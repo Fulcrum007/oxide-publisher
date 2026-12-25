@@ -1660,6 +1660,7 @@ pub struct OxidePublisherApp {
     pub soft_proof_icc: Option<Vec<u8>>,
     pub soft_proof_icc_name: Option<String>,
     pub soft_proof_icc_kind: Option<&'static str>,
+    pub soft_proof_gamut_warning: bool,
     pub page_thumbnail_cache: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
     pub(crate) preflight_issues: Vec<PreflightIssue>,
     pub(crate) preflight_dirty: bool,
@@ -2652,6 +2653,7 @@ impl OxidePublisherApp {
             soft_proof_icc: None,
             soft_proof_icc_name: None,
             soft_proof_icc_kind: None,
+            soft_proof_gamut_warning: false,
             page_thumbnail_cache: std::collections::HashMap::new(),
             preflight_issues: issues,
             preflight_dirty: false,
@@ -9667,6 +9669,7 @@ impl OxidePublisherApp {
         self.soft_proof_icc_name = None;
         self.soft_proof_icc_kind = None;
         self.soft_proof_icc_enabled = false;
+        self.soft_proof_gamut_warning = false;
         self.notify("Removed soft-proof ICC profile");
         true
     }

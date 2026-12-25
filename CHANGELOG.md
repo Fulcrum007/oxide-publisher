@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.157.0] — Approximate gamut warning for ICC soft proof (2026-12-26)
+
+- Print Setup's **Soft Proof Preview (ICC)** now has a **Gamut warning**
+  checkbox. It overlays magenta on preview pixels whose sRGB → proof → sRGB
+  round trip shifts by more than 16 levels in any channel.
+- The warning is approximate and preview-only; it is not a proof-profile gamut
+  map and does not change print/PDF output.
+- The warning state is included in the print-preview texture cache key. Added
+  direct tests for the overlay logic. 874 tests pass; fmt/clippy clean.
+
 ## [1.156.0] — Keystone perspective image controls (2026-12-26)
 
 - Image Adjustments now has **Perspective Vertical** and **Perspective
