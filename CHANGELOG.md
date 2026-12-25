@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.126.0] — Image posterize and threshold (2026-12-24)
+
+- Image Adjustments now includes **Posterize** (0 off; 2..32 RGB levels) and
+  **Threshold** (0 off; 1..100% luma cutoff). Posterize quantizes each RGB channel;
+  Threshold converts to pure black/white using Rec.709 luma. Alpha is preserved.
+- Both are stored in `ImageAdjustments` and the adjustment fingerprint, and apply
+  through the shared canvas/print/PDF/copied-image pipeline. Added a quantization test.
+  847 tests pass; fmt/clippy clean.
+- Posterize/Threshold are global picture filters, not masks, curves, or effects-stack
+  entries.
+
 ## [1.125.0] — Character-style font scale and superscript/subscript presets (2026-12-24)
 
 - Character styles now support a relative **Font scale** override (0.1x–10x),

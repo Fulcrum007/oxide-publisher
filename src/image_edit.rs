@@ -451,6 +451,29 @@ pub fn apply_image_adjustments_to_pixels(
             adjustments.bevel_width,
         );
     }
+    if adjustments.posterize_levels >= 2 {
+        let steps = adjustments.posterize_levels.min(32) as f32 - 1.0_f32;
+        for index in (0..pixel_count.saturating_mul(4)).step_by(4) {
+            for channel in 0..3 {
+                let value = rgba[index + channel] as f32 / 255.0_f32;
+                let quantized = (value * steps).round() / steps;
+                rgba[index + channel] =
+                    (quantized.clamp(0.0_f32, 1.0_f32) * 255.0_f32).round() as u8;
+            }
+        }
+    }
+    if adjustments.threshold > 0.0_f32 {
+        let cutoff = (adjustments.threshold / 100.0_f32).clamp(0.0_f32, 1.0_f32);
+        for index in (0..pixel_count.saturating_mul(4)).step_by(4) {
+            let luma = 0.2126_f32 * rgba[index] as f32 / 255.0_f32
+                + 0.7152_f32 * rgba[index + 1] as f32 / 255.0_f32
+                + 0.0722_f32 * rgba[index + 2] as f32 / 255.0_f32;
+            let value = if luma >= cutoff { 255u8 } else { 0u8 };
+            rgba[index] = value;
+            rgba[index + 1] = value;
+            rgba[index + 2] = value;
+        }
+    }
     if adjustments.grain > 0.0_f32 {
         apply_grain_rgba(rgba, width, height, adjustments.grain / 100.0_f32);
     }
@@ -1356,5 +1379,35 @@ mod tests {
             "mid gray should map near half red"
         );
         assert_eq!(pixels[3], 255);
+    }
+
+    #[test]
+    fn posterize_and_threshold_quantize_rgb_and_preserve_alpha() {
+        let mut pixels = vec![128u8, 64, 255, 200];
+        let adjustments = ImageAdjustments {
+            posterize_levels: 2,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut pixels, 1, 1, &adjustments);
+        assert_eq!(pixels[0], 255);
+        assert_eq!(pixels[1], 0);
+        assert_eq!(pixels[2], 255);
+        assert_eq!(pixels[3], 200);
+
+        let mut threshold_pixels = vec![128u8, 128, 128, 200];
+        let adjustments = ImageAdjustments {
+            threshold: 50.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut threshold_pixels, 1, 1, &adjustments);
+        assert_eq!(&threshold_pixels[0..3], &[255, 255, 255]);
+        assert_eq!(threshold_pixels[3], 200);
+        let mut dark_threshold = vec![128u8, 128, 128, 200];
+        let adjustments = ImageAdjustments {
+            threshold: 60.0_f32,
+            ..ImageAdjustments::default()
+        };
+        apply_image_adjustments_to_pixels(&mut dark_threshold, 1, 1, &adjustments);
+        assert_eq!(&dark_threshold[0..3], &[0, 0, 0]);
     }
 }
