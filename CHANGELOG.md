@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.133.0] — Named anchors as PDF bookmarks (2026-12-24)
+
+- Print Setup now includes **Include Named Anchors as PDF Bookmarks**. When enabled,
+  named anchors are added as top-level PDF bookmarks alongside heading bookmarks in
+  single-page, N-up, and booklet exports. Default is off.
+- Added an anchor-bookmark selection test. 854 tests pass; fmt/clippy clean.
+- Anchor bookmarks use the anchor name as the title and page order/name sorting; there
+  is no per-anchor bookmark title or nesting level.
+
 ## [1.132.0] — Auto-create page footnotes on export (2026-12-24)
 
 - Print Setup now has **Auto-create Page Footnotes on export/print**. When enabled,

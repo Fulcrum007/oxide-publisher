@@ -334,6 +334,7 @@ fn build_options(
         grayscale: false,
         srgb_output_intent: false,
         custom_output_intent_icc: None,
+        anchor_bookmarks: false,
     }
 }
 

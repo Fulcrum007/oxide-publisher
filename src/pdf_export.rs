@@ -3879,6 +3879,8 @@ pub struct PdfExportOptions {
     pub srgb_output_intent: bool,
     /// Optional custom RGB ICC profile bytes for the PDF OutputIntent. Overrides sRGB.
     pub custom_output_intent_icc: Option<Vec<u8>>,
+    /// Include named anchors as top-level PDF bookmarks.
+    pub anchor_bookmarks: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3920,8 +3922,22 @@ enum PdfLinkTarget {
     Url(String),
 }
 
-fn pdf_bookmarks_for_pages(doc: &PublisherDocument, selection: &[usize]) -> Vec<PdfBookmark> {
-    crate::publication::heading_entries(doc)
+fn anchor_bookmark_entries(doc: &PublisherDocument) -> Vec<(usize, String)> {
+    let mut entries: Vec<(usize, String)> = doc
+        .anchors
+        .iter()
+        .filter_map(|(name, id)| doc.element_page_index(*id).map(|page| (page, name.clone())))
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    entries
+}
+
+fn pdf_bookmarks_for_pages(
+    doc: &PublisherDocument,
+    selection: &[usize],
+    include_anchors: bool,
+) -> Vec<PdfBookmark> {
+    let mut bookmarks: Vec<PdfBookmark> = crate::publication::heading_entries(doc)
         .into_iter()
         .filter_map(|entry| {
             selection
@@ -3933,7 +3949,20 @@ fn pdf_bookmarks_for_pages(doc: &PublisherDocument, selection: &[usize]) -> Vec<
                     page_index: output_index,
                 })
         })
-        .collect()
+        .collect();
+    if include_anchors {
+        for (page, title) in anchor_bookmark_entries(doc) {
+            if let Some(output_index) = selection.iter().position(|&page_index| page_index == page)
+            {
+                bookmarks.push(PdfBookmark {
+                    title,
+                    level: 1,
+                    page_index: output_index,
+                });
+            }
+        }
+    }
+    bookmarks
 }
 
 fn pdf_bookmarks_for_nup_sheets(
@@ -3982,7 +4011,7 @@ fn pdf_bookmarks_for_nup_sheets(
             }
         }
     }
-    crate::publication::heading_entries(doc)
+    let mut bookmarks: Vec<PdfBookmark> = crate::publication::heading_entries(doc)
         .into_iter()
         .filter_map(|entry| {
             page_to_sheet
@@ -3993,7 +4022,19 @@ fn pdf_bookmarks_for_nup_sheets(
                     page_index: output_index,
                 })
         })
-        .collect()
+        .collect();
+    if settings.pdf_anchor_bookmarks {
+        for (page, title) in anchor_bookmark_entries(doc) {
+            if let Some(&output_index) = page_to_sheet.get(&page) {
+                bookmarks.push(PdfBookmark {
+                    title,
+                    level: 1,
+                    page_index: output_index,
+                });
+            }
+        }
+    }
+    bookmarks
 }
 
 fn first_cross_reference_page(doc: &PublisherDocument, text: &str) -> Option<usize> {
@@ -7939,7 +7980,7 @@ pub fn build_pdf_stream_with_options(
     let boxes = PdfPageBoxes::with_bleed(page_dim.x, page_dim.y, bleed);
     boxes.validate()?;
     let mut metadata = PdfMetadata::from_options(opts);
-    metadata.bookmarks = pdf_bookmarks_for_pages(doc, &selection);
+    metadata.bookmarks = pdf_bookmarks_for_pages(doc, &selection, opts.anchor_bookmarks);
     metadata.links = pdf_links_for_pages(doc, &selection, page_dim, boxes);
     metadata.named_destinations = pdf_named_destinations_for_pages(doc, &selection);
 
@@ -8983,6 +9024,21 @@ mod tests {
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/Outlines"));
         assert!(text.contains("/Title (Chapter Two)"));
+    }
+
+    #[test]
+    fn named_anchors_can_be_added_as_pdf_bookmarks() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        doc.pages[0]
+            .elements
+            .insert(1, simple_text_frame(1, "Appendix target"));
+        doc.anchors.insert("Appendix".to_string(), 1);
+        assert!(pdf_bookmarks_for_pages(&doc, &[0], false).is_empty());
+        let bookmarks = pdf_bookmarks_for_pages(&doc, &[0], true);
+        assert_eq!(bookmarks.len(), 1);
+        assert_eq!(bookmarks[0].title, "Appendix");
+        assert_eq!(bookmarks[0].level, 1);
+        assert_eq!(bookmarks[0].page_index, 0);
     }
 
     // ---------------------------------------------------------------------

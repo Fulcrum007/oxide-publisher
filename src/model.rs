@@ -3289,6 +3289,9 @@ pub struct PrintSetupSettings {
     /// Auto-create missing Page Footnotes frames for pages with note markers before export/print.
     #[serde(default)]
     pub auto_create_page_footnotes: bool,
+    /// Include named anchors as top-level PDF bookmarks.
+    #[serde(default)]
+    pub pdf_anchor_bookmarks: bool,
     /// Document language written to the PDF catalog `/Lang` entry (and used by
     /// tagged PDF exports). Blank values fall back to `en-US` at export time.
     #[serde(default = "default_pdf_language")]
@@ -3345,6 +3348,7 @@ impl Default for PrintSetupSettings {
             pdf_vector: false,
             pdf_tagged: false,
             auto_create_page_footnotes: false,
+            pdf_anchor_bookmarks: false,
             pdf_language: default_pdf_language(),
             booklet_creep_pt: 0.0_f32,
             back_side_offset_enabled: false,

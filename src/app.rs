@@ -9639,6 +9639,7 @@ impl OxidePublisherApp {
             grayscale,
             srgb_output_intent: self.export_studio_srgb_intent,
             custom_output_intent_icc: self.export_studio_custom_icc.clone(),
+            anchor_bookmarks: self.print_setup_settings.pdf_anchor_bookmarks,
         }
     }
 
