@@ -12193,9 +12193,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.175.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.176.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced. Inline endnote markers link back to note lines in PDFs for simple unthreaded text frames. Symbol instances copied between tabs import or reuse their definition. Text content is edited inline only; linked stories edit from any frame in the chain, and the inspector shows formatting/story properties. Cross-page continuations edit on their own page, F2 opens the last linked frame, and linked-story layout is cached across frames with incremental suffix relayout, long chains use a linear wrap engine rather than re-wrapping the remaining story per frame, and the inline editor shapes only the anchor frame plus its neighbors, plans rows once per frame, remaps live character runs, follows the caret across pages, and paints visible text from the live editor geometry, while downstream frame composition is deferred until requested and unchanged cached prefix frames are preserved across narrow window requests. Preferences use the full body height for long settings tabs with bottom padding, and save/exit prompts size to their content. Preferences can optionally auto-refresh generated content after edits settle. Inspector and dialog sliders use label-above cells with width-aware tracks, so long labels and value boxes do not collide in narrow panels. Image Adjustments groups its controls into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels subsections, with a Modified groups only filter and compact Presets menus. Dropdown buttons, combo boxes, and Presets menus share one Phosphor chevron, and submenu rows show only the automatic right arrow instead of duplicate manual chevrons.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
                                     });
                                 });
@@ -12229,6 +12229,17 @@ impl OxidePublisherApp {
 
                         ui.add_space(10.0_f32);
 
+                        // Release highlights
+                        ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
+                        ui.add_space(4.0_f32);
+                        ui.label("• v1.175.0 — Dropdown buttons, combo boxes, Presets menus, and the dash-pattern picker share one Phosphor chevron; duplicate manual submenu arrows were removed.");
+                        ui.label("• v1.174.0 — Image Adjustments is grouped into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels sections, with a Modified groups only filter and compact Presets menus.");
+                        ui.label("• v1.173.0 — Inspector and dialog sliders use label-above cells with width-aware tracks, so labels, values, color swatches, and captions no longer overlap in narrow panels.");
+                        ui.label("• v1.172.0 — Single-column linked-story editing paints visible text from the live layout, keeping text and caret aligned while typing reflows lines.");
+                        ui.label("• v1.171.0 — Narrow lazy windows preserve unchanged cached prefix frames, keeping later-page editing incremental.");
+                        ui.label("• v1.170.0 — Downstream frame composition is deferred until requested, so typing on early pages does not compose the whole chain.");
+                        ui.add_space(10.0_f32);
+
                         // Introduction & Overview
                         ui.label(egui::RichText::new("About & Privacy").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
@@ -12251,7 +12262,7 @@ impl OxidePublisherApp {
                         ui.label("Optional donations through Support Development help keep it independent.");
 
                         ui.add_space(8.0_f32);
-                        ui.label(egui::RichText::new("Updates").font(semibold_font(13.5_f32)).color(pal.accent));
+                        ui.label(egui::RichText::new("Software Updates").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
                         if ui
                             .checkbox(
@@ -12481,10 +12492,10 @@ impl OxidePublisherApp {
                 (icons::INFO, "11. Limits & Troubleshooting"),
             ];
             const HELP_KEYWORDS: [&str; 11] = [
-                "start first document new open save print export pages text images guides pages master preflight",
-                "workspace tools inspector panels layers pages master guides snapping rulers zoom",
+                "start first document new open save print export pages text images guides pages master preflight what's new recent updates changelog dropdown chevron slider layout grouped adjustments live editor",
+                "workspace tools inspector panels layers pages master guides snapping rulers zoom dropdown chevron slider layout",
                 "pages master page insert duplicate rename move delete page numbers sections",
-                "text heading paragraph style character style table cell image picture caption alt text shapes",
+                "text heading paragraph style character style table cell image picture caption alt text shapes live editor linked story image adjustments grouped sliders presets",
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
@@ -12568,7 +12579,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.175.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.176.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12601,6 +12612,15 @@ impl OxidePublisherApp {
                                         ui.add_space(8.0_f32);
 
                                         ui.label("Oxide Studio Publisher is a desktop publishing workspace for creating flyers, brochures, newsletters, cards, labels, and multi-page publications. You control page size, typography, images, guides, layers, and print output in one local application.");
+                                        ui.add_space(6.0_f32);
+
+                                        ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.175.0 — Dropdown buttons, combo boxes, Presets menus, and the dash-pattern picker share one Phosphor chevron; duplicate manual submenu arrows were removed.");
+                                        ui.label("• v1.174.0 — Image Adjustments is grouped into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels sections, with a Modified groups only filter and compact Presets menus.");
+                                        ui.label("• v1.173.0 — Inspector and dialog sliders use label-above cells with width-aware tracks, so labels, values, color swatches, and captions no longer overlap in narrow panels.");
+                                        ui.label("• v1.172.0 — Single-column linked-story editing paints visible text from the live layout, keeping text and caret aligned while typing reflows lines.");
+                                        ui.label("• v1.171.0 — Narrow lazy windows preserve unchanged cached prefix frames, keeping later-page editing incremental.");
+                                        ui.label("• v1.170.0 — Downstream frame composition is deferred until requested, so typing on early pages does not compose the whole chain.");
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Your first document").strong());
@@ -12923,7 +12943,7 @@ impl OxidePublisherApp {
                                         ui.label("• LUT rejected: verify it is a 3D .cube file and its size is 2–64.");
                                         ui.label("• Export blocked: check the Print deck's preflight summary for overset text, missing assets, or page-range/grid errors.");
                                         ui.label("• Printer issues: use Edit → Preferences → Advanced → Print Diagnostics...; startup/recovery issues: Edit → Preferences → Advanced → Open Crash Log / App Data.");
-                                        ui.label("• Search this Help Center from the left pane. Try “TOC”, “footnote”, “LUT”, “PDF”, “preferences”, or “missing fonts”.");
+                                        ui.label("• Search this Help Center from the left pane. Try “what's new”, “TOC”, “footnote”, “LUT”, “PDF”, “preferences”, or “missing fonts”.");
                                         ui.add_space(6.0_f32);
                                         ui.label("Oxide Studio Publisher is developed openly; release notes are in the GitHub Releases page and the repository CHANGELOG.");
                                     }

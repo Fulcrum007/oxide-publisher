@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.176.0] — Documentation refresh (2026-12-27)
+
+- Rewrote the README's linked-story and Threaded WYSIWYG entries for the
+  v1.166.0–v1.175.0 work and added a **Recent Updates** section covering
+  v1.170.0–v1.175.0.
+- About dialog: replaced the crowded header history with a current overview, added a
+  **What's New** section for v1.170.0–v1.175.0, and renamed the updater section to
+  **Software Updates**.
+- Help Center: added a **What's New** block to Start Here, expanded search keywords for
+  dropdowns, sliders, grouped adjustments, and live editor text, and kept chapter details in
+  sync with the current UI.
+- 899 tests pass; fmt/clippy clean.
+
 ## [1.175.0] — Consistent dropdown chevrons (2026-12-27)
 
 - Standardized dropdown affordances: every ComboBox and standalone dropdown menu button
