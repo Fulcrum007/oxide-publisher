@@ -683,6 +683,13 @@ fn incremental_chain_layouts(
         styled_runs,
         measurer,
     )
+    .map(|result| result.layouts)
+}
+
+pub(crate) struct IncrementalFrameLayouts {
+    pub(crate) layouts: Vec<RichFrameLayout>,
+    /// Number of leading frames whose layouts came from the previous snapshot.
+    pub(crate) reused_frames: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -695,7 +702,7 @@ pub(crate) fn incremental_frame_layouts(
     expanded: &str,
     styled_runs: &[StyledRange],
     measurer: &dyn RichTextMeasurer,
-) -> Option<Vec<RichFrameLayout>> {
+) -> Option<IncrementalFrameLayouts> {
     if old.specs.len() != specs.len()
         || old.layouts.len() != specs.len()
         || old.head_style != *base_style
@@ -705,7 +712,10 @@ pub(crate) fn incremental_frame_layouts(
         return None;
     }
     if old.expanded_text == expanded && old.specs.as_slice() == specs {
-        return Some(old.layouts.clone());
+        return Some(IncrementalFrameLayouts {
+            layouts: old.layouts.clone(),
+            reused_frames: specs.len(),
+        });
     }
     let mut frame_ends = Vec::with_capacity(old.layouts.len());
     let mut cursor = 0usize;
@@ -767,7 +777,10 @@ pub(crate) fn incremental_frame_layouts(
     }
     let mut layouts = old.layouts[..reuse_count].to_vec();
     layouts.extend(suffix);
-    Some(layouts)
+    Some(IncrementalFrameLayouts {
+        layouts,
+        reused_frames: reuse_count,
+    })
 }
 
 impl<'a> StoryScope<'a> {

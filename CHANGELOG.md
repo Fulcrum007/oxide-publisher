@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.166.0] — Word-processor inline editing and editor glyph caching (2026-12-26)
+
+- Added a persistent live-editor geometry cache. Unchanged editor strings reuse the
+  cached `Galley` without re-running rich layout or reconstructing glyph rows.
+- Typing now reuses the previous galley's rows for unchanged leading frames and only
+  rebuilds glyphs for the affected suffix.
+- Only the anchor frame and its immediate neighboring frames are shaped into glyph
+  rows. Farther frames keep exact hidden placeholder glyphs for character-index/caret
+  mapping, so long 26-page threads no longer shape every page on every keystroke.
+- Inline caret navigation now follows the caret across frame/page boundaries: pressing
+  Up at the top of a continuation moves to the previous frame on its page, and typing
+  past a frame's capacity follows the caret onto the continuation page. Click-seeded
+  anchors still stay on the clicked page.
+- Backspace at a continuation boundary deletes the preceding frame's text and reflows
+  the succeeding text up into the earlier frame; cross-frame word/character deletion
+  uses the same single-story model.
+- Added regression tests for cross-page Up navigation, cross-frame backspace reflow,
+  cached galley reuse, and row reuse matching a fresh rebuild. 885 tests pass;
+  fmt/clippy clean.
+
 ## [1.165.0] — Linear-time multi-frame layout (2026-12-26)
 
 - Multi-frame stories with more than two linked frames now use the incremental

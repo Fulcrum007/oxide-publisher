@@ -871,7 +871,7 @@ pub struct CharacterStyleOverrides {
 }
 
 /// A named character style stored in a document (`PublisherDocument::character_styles`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DocumentCharacterStyle {
     /// Positive, unique identifier within the document (`0` is only used by `Default`/legacy data
