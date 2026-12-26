@@ -1551,6 +1551,22 @@ impl OxidePublisherApp {
             }
         }
 
+        // 1c. Optional post-edit refresh of generated TOC/Index tables and note frames.
+        if self.studio_settings.auto_refresh_generated_content {
+            if self.last_generated_auto_refresh.elapsed() >= std::time::Duration::from_millis(1500)
+            {
+                self.last_generated_auto_refresh = Instant::now();
+                if !modal_open
+                    && self.editing_text_id.is_none()
+                    && self.editing_table_cell.is_none()
+                    && !self.selection_touches_generated_content()
+                {
+                    let _ = self.refresh_generated_content_before_save();
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(1500));
+        }
+
         // 2. Intercept window close request. While a dialog / prompt is open the close request is
         // cancelled so the user must resolve the dialog first; otherwise guard unsaved work.
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -4887,12 +4903,12 @@ impl OxidePublisherApp {
                                                 });
                                                 draw_text_wrap_section(ui, &pal, &mut elem.text_wrap);
                                             }
-                                            ElementPayload::TextFrame { text, style, columns, column_gutter_pt, vertical_align, padding_pt, hyphenate, artistic, auto_size, runs, first_line_indent_pt, text_path, .. } => {
+                                            ElementPayload::TextFrame { style, columns, column_gutter_pt, vertical_align, padding_pt, hyphenate, artistic, auto_size, runs, first_line_indent_pt, text_path, .. } => {
                                                 let is_continuation = sb_text_flow.as_ref().map(|info| info.is_continuation).unwrap_or(false);
                                                 if is_continuation {
                                                     ui.label(ui_kit::text_muted(
                                                         &pal,
-                                                        "Continuation frame — edit the text at the story's first frame.",
+                                                        "Continuation frame — click inside this frame or any frame in the story to edit inline.",
                                                     ));
                                                     ui.label(ui_kit::text_muted(
                                                         &pal,
@@ -4993,8 +5009,9 @@ impl OxidePublisherApp {
                                                 });
                                                 ui.add_space(SPACE_1);
                                                 let _ = ui_kit::section(ui, &pal, icons::TEXT, "Text & Typography", true, |ui| {
-                                                    ui.label(ui_kit::text_label("Content:"));
-                                                    ui.text_edit_multiline(text);
+                                                    ui.label(ui_kit::text_caption(
+                                                        "Text is edited inline on the page. Click inside a frame or press F2; Esc finishes editing. Use this panel for styling and story properties.",
+                                                    ));
                                                     ui.add_space(SPACE_1);
                                                     egui::ComboBox::from_id_source("sb_font_family_cb")
                                                         .selected_text(&style.font_family)
@@ -12085,9 +12102,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.160.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.161.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced. Inline endnote markers link back to note lines in PDFs for simple unthreaded text frames. Symbol instances copied between tabs import or reuse their definition.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced. Inline endnote markers link back to note lines in PDFs for simple unthreaded text frames. Symbol instances copied between tabs import or reuse their definition. Text content is edited inline only; linked stories edit from any frame in the chain, and the inspector shows formatting/story properties. Preferences can optionally auto-refresh generated content after edits settle.",
                         ));
                                     });
                                 });
@@ -12460,7 +12477,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.160.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.161.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12569,7 +12586,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Text Frames & Typography").font(semibold_font(12.5_f32)));
-                                        ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. Double-click selects a word; Esc finishes editing.");
+                                        ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. The inspector has no Content text box; text entry is inline-only (click inside or press F2), and linked stories can be edited from any frame in the chain. Double-click selects a word; Esc finishes editing.");
                                         ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Fit text to frame (shrink font)'.");
                                         ui.label("• Text type: Text frames wrap and flow; Artistic Text is for headlines and display type, never wraps, and scales its font size proportionally when you drag its frame handles. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H); Text -> Artistic Text creates one immediately.");
                                         ui.label("• Curved text: Text -> Curved Text (Arc) adds text on an arc/circle, or enable Arc / circular text in Inspector -> Curved Text for an existing frame. Use the Top arc, Bottom arc and Full circle presets (or edit Start, Sweep, Baseline offset, Tracking, Align and Fit text to path); the path center is the frame center and radius is half the smaller frame dimension. Negative sweep reverses orientation for bottom arcs. Curved text is single-line; click inside or press F2 to use inline editing, which temporarily shows a flat editing preview and returns to the curve when the edit finishes. The frame's base style, outline/shadow and token formatting still apply, while inline character runs and underline/strikethrough are not applied to curved glyphs.");
@@ -12761,6 +12778,7 @@ impl OxidePublisherApp {
                                         ui.label("• Prompt before closing with unsaved documents.");
                                         ui.label("• Check for updates on startup (manual Help → Check for Updates still works).");
                                         ui.label("• Refresh generated TOC/Index and note frames before saving (default on; no undo snapshot).");
+                                        ui.label("• Optionally auto-refresh generated TOC/Index and note frames after editing settles (off by default; waits for inactive text/table editing; skips while a generated frame is selected; no undo snapshot).");
                                         ui.label("• Replay the Welcome Tour.");
                                         ui.add_space(4.0_f32);
                                         ui.label(egui::RichText::new("Units & Editing").strong());

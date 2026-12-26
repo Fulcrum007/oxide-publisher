@@ -1540,6 +1540,7 @@ pub struct OxidePublisherApp {
     pub(crate) scroll_to_page_idx: Option<usize>,
     pub studio_settings: StudioSettings,
     pub last_autosave: Instant,
+    pub last_generated_auto_refresh: Instant,
     // v1.3 background jobs: one job at a time plus worker channel/cancel flag.
     pub(crate) active_job: Option<BackgroundJobStatus>,
     pub(crate) job_rx: Option<std::sync::mpsc::Receiver<JobEvent>>,
@@ -2553,6 +2554,7 @@ impl OxidePublisherApp {
             scroll_to_page_idx: None,
             studio_settings,
             last_autosave: Instant::now(),
+            last_generated_auto_refresh: Instant::now(),
             active_job: None,
             job_rx: None,
             job_cancel: None,
@@ -15715,7 +15717,7 @@ impl OxidePublisherApp {
 
     /// Refresh generated TOC/Index tables and existing note frames without adding an undo
     /// snapshot. Used when the user opts into save-time generated-content refresh.
-    fn refresh_generated_content_before_save(&mut self) -> bool {
+    pub(crate) fn refresh_generated_content_before_save(&mut self) -> bool {
         let previous_notification = self.status_notification.clone();
         let tables_updated = self.refresh_generated_tables_inner(false);
         let notes_updated = self.refresh_note_frames_inner(false);
@@ -15724,6 +15726,32 @@ impl OxidePublisherApp {
             self.status_notification = previous_notification;
         }
         updated
+    }
+
+    /// True when the current selection is a generated table or note frame.
+    pub(crate) fn selection_touches_generated_content(&self) -> bool {
+        let page = if self.doc.editing_master_page {
+            &self.doc.master_page
+        } else {
+            let Some(page) = self.doc.pages.get(self.doc.active_page_idx) else {
+                return false;
+            };
+            page
+        };
+        self.selected_ids
+            .iter()
+            .chain(self.selected_id.iter())
+            .any(|id| {
+                page.elements
+                    .get(id)
+                    .map(|elem| {
+                        matches!(
+                            elem.name.as_str(),
+                            "Table of Contents" | "Index" | "Endnotes" | "Page Footnotes"
+                        )
+                    })
+                    .unwrap_or(false)
+            })
     }
 
     /// Rebuild static "Endnotes" and per-page "Page Footnotes" text frames from the
@@ -22399,6 +22427,22 @@ mod app_tests {
         };
         assert_eq!(*rows, 3);
         assert_eq!(cells[2][0], "Second Heading");
+    }
+
+    #[test]
+    fn selection_touches_generated_content_for_generated_frame_names() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_table_direct(2, 2);
+        let id = app.selected_id.expect("table selected");
+        app.selected_ids = [id].into_iter().collect();
+        app.doc.pages[0].elements.get_mut(&id).expect("table").name =
+            "Table of Contents".to_string();
+        assert!(app.selection_touches_generated_content());
+        app.doc.pages[0].elements.get_mut(&id).expect("table").name = "Ordinary Table".to_string();
+        assert!(!app.selection_touches_generated_content());
     }
 
     #[test]

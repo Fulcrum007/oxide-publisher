@@ -3170,6 +3170,18 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                                 ui.label(ui_kit::text_caption(
                                     "Uses the current document content and does not add an undo step. Existing Page Footnotes frames are refreshed; missing frames are not auto-created by save.",
                                 ));
+                                if ui
+                                    .checkbox(
+                                        &mut settings.auto_refresh_generated_content,
+                                        "Auto-refresh generated TOC/Index and note frames after edits settle",
+                                    )
+                                    .changed()
+                                {
+                                    dirty = true;
+                                }
+                                ui.label(ui_kit::text_caption(
+                                    "Off by default. Waits until text/cell editing is inactive and skips while a generated frame is selected. Does not add undo steps.",
+                                ));
                                 ui.add_space(10.0_f32);
                                 ui.label(egui::RichText::new("Help & tours").strong());
                                 if ui_kit::secondary_button(

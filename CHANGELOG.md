@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.161.0] — Inline-only text editing and optional generated refresh (2026-12-26)
+
+- Removed the **Content** multiline text box from the Text & Typography inspector.
+  Text entry is now inline on the page only: click inside any editable frame or press
+  F2. Linked/threaded stories are edited in any frame in the chain; the inspector is
+  formatting and story properties only.
+- Added the optional **General** preference **Auto-refresh generated TOC/Index and note
+  frames after edits settle**. It is off by default, waits until text/table editing is
+  inactive, skips while a generated frame is selected, and adds no undo snapshot.
+- Added a preference-default assertion and a selection/generated-frame test. 877 tests
+  pass; fmt/clippy clean.
+
 ## [1.160.0] — Cross-document symbol definition import (2026-12-26)
 
 - Copying a multi-element symbol instance now also stores its symbol definition
