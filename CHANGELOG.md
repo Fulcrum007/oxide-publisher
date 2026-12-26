@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.172.0] — Live text painting while typing (2026-12-26)
+
+- Single-column threaded inline editors now paint the visible text from the live editor
+  geometry instead of the previous frame's committed underlay. The text and caret therefore
+  describe the same string in the frame where a keystroke reflows lines, removing the visible
+  cursor lag and the appearance that characters are being overwritten in place during fast
+  typing.
+- Added sequential-typing regression tests for a long lazy story: per-character text and
+  caret advancement, selection collapse, and caret row membership across wraps. Added the
+  Ctrl+Backspace cross-frame word-deletion test and verified the deferred galley still covers
+  every raw character exactly once.
+- 895 tests pass; fmt/clippy clean.
+
 ## [1.171.0] — Preserve incremental prefix across narrow lazy windows (2026-12-26)
 
 - A narrow windowed layout request no longer discards unchanged cached prefix frames that

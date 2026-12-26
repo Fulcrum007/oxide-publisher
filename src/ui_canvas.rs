@@ -4760,17 +4760,37 @@ impl OxidePublisherApp {
                         // alignment, paragraph gaps, hyphenation, wrap-obstacle indents, shadow/
                         // outline) is painted beneath the TextEdit. The TextEdit galley for this
                         // frame has blank visuals and only contributes cursor/selection/IME
-                        // behavior, so the rich text is never painted twice.
+                        // behavior, so the rich text is never painted twice. Single-column threaded
+                        // stories instead paint the live geometry inside the layouter, so the
+                        // visible text and caret always describe the same (possibly just-mutated)
+                        // string in the frame that reflows.
+                        let mut live_underlay_paint: Option<LiveWysiwygUnderlayPaint> = None;
                         if wysiwyg_active && !wysiwyg_scroll_editor {
                             if let Some(plan) = &wysiwyg_plan {
-                                if !plan.underlay.lines.is_empty() {
-                                    let underlay_metrics = canvas_frame_metrics(
-                                        plan.spec.width,
-                                        plan.spec.height,
-                                        plan.spec.padding_pt,
-                                        plan.spec.columns,
-                                        plan.spec.column_gutter_pt,
-                                    );
+                                let underlay_metrics = canvas_frame_metrics(
+                                    plan.spec.width,
+                                    plan.spec.height,
+                                    plan.spec.padding_pt,
+                                    plan.spec.columns,
+                                    plan.spec.column_gutter_pt,
+                                );
+                                let use_live_underlay = use_live_wysiwyg_underlay(
+                                    wysiwyg_active,
+                                    wysiwyg_scroll_editor,
+                                    wysiwyg_thread,
+                                    wysiwyg_chain_multicolumn,
+                                );
+                                if use_live_underlay {
+                                    live_underlay_paint = Some(LiveWysiwygUnderlayPaint {
+                                        painter: painter.clone(),
+                                        elem_op,
+                                        frame_rect: r_screen,
+                                        zoom,
+                                        metrics: underlay_metrics,
+                                        valid_font_families: self.valid_font_families.clone(),
+                                        painted: false,
+                                    });
+                                } else if !plan.underlay.lines.is_empty() {
                                     paint_rich_text_lines(
                                         &painter,
                                         elem_op,
@@ -5090,10 +5110,26 @@ impl OxidePublisherApp {
                                 }
                             }
                             if let Some(wysiwyg) = &wysiwyg_context {
-                                if let Some(galley) =
-                                    build_wysiwyg_editor_galley(ui, string, wysiwyg)
+                                if let Some(geometry) =
+                                    build_wysiwyg_editor_geometry(ui, string, wysiwyg)
                                 {
-                                    return galley;
+                                    if let Some(paint) = live_underlay_paint.as_mut() {
+                                        if !paint.painted {
+                                            paint.painted = true;
+                                            paint_rich_text_lines(
+                                                &paint.painter,
+                                                paint.elem_op,
+                                                &geometry.lines,
+                                                paint.frame_rect,
+                                                paint.zoom,
+                                                0.0_f32,
+                                                paint.frame_rect.center(),
+                                                paint.metrics,
+                                                &paint.valid_font_families,
+                                            );
+                                        }
+                                    }
+                                    return geometry.galley;
                                 }
                             }
                             let job = build_inline_editor_job(&InlineEditorJobSpec {
@@ -5114,11 +5150,14 @@ impl OxidePublisherApp {
                                     &editor_context.runs,
                                 ),
                             });
-                            if wysiwyg_context.is_some() {
-                                // egui just mutated the string out of the WYSIWYG subset. Hide the
-                                // legacy glyphs this frame: the rich underlay still paints the
-                                // pre-edit text. The next frame's plan either maps the new text or
-                                // switches wholesale to the legacy editor.
+                            let live_text_pending = live_underlay_paint
+                                .as_ref()
+                                .is_some_and(|paint| !paint.painted);
+                            if wysiwyg_context.is_some() && !live_text_pending {
+                                // Either the committed underlay or the live underlay already paints
+                                // the visible text. Hide the legacy glyphs so they are not doubled.
+                                // If no live text was painted yet, fall through and show the visible
+                                // legacy fallback instead of leaving the frame blank.
                                 return ui
                                     .fonts(|f| galley_without_text_visuals(f.layout_job(job)));
                             }
@@ -13085,6 +13124,32 @@ fn build_wysiwyg_galley_inner(
     Some(std::sync::Arc::new(galley))
 }
 
+/// Paint state for a single-column threaded WYSIWYG editor whose visible text is painted from
+/// the live geometry while the user types. The committed underlay is skipped in that case, so
+/// the text and caret in the same frame describe the same string even when the edit reflows.
+struct LiveWysiwygUnderlayPaint {
+    painter: egui::Painter,
+    elem_op: f32,
+    frame_rect: egui::Rect,
+    zoom: f32,
+    metrics: TextFrameMetrics,
+    valid_font_families: std::collections::HashSet<String>,
+    painted: bool,
+}
+
+/// The visible text of a single-column threaded editor is painted from the live geometry because
+/// the committed underlay is one edit behind while a keystroke is being processed. Multi-column
+/// overlays own their own pointer/keyboard prebuild path, and standalone scroll editors have a
+/// different viewport origin, so those keep the committed underlay.
+fn use_live_wysiwyg_underlay(
+    wysiwyg_active: bool,
+    wysiwyg_scroll_editor: bool,
+    wysiwyg_thread: bool,
+    chain_multicolumn: bool,
+) -> bool {
+    wysiwyg_active && !wysiwyg_scroll_editor && wysiwyg_thread && !chain_multicolumn
+}
+
 /// Live WYSIWYG geometry for the string egui currently holds.
 #[derive(Clone)]
 struct WysiwygLiveGeometry {
@@ -13473,6 +13538,7 @@ fn build_wysiwyg_thread_geometry(
 }
 
 /// Build only the editor galley for the layouter.
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_wysiwyg_editor_galley(
     ui: &egui::Ui,
     raw: &str,
@@ -22201,6 +22267,142 @@ mod tests {
         let expected_rows: usize = geometry.frame_lines.iter().map(|lines| lines.len()).sum();
         assert_eq!(geometry.galley.rows.len(), expected_rows);
         assert_eq!(geometry.galley.job.text, text);
+        let mapped_chars: usize = geometry
+            .galley
+            .rows
+            .iter()
+            .map(|row| row.char_count_including_newline())
+            .sum();
+        assert_eq!(
+            mapped_chars,
+            text.chars().count(),
+            "the deferred editor galley must still cover every raw character exactly once"
+        );
+    }
+
+    #[test]
+    fn live_underlay_is_limited_to_single_column_threaded_editors() {
+        assert!(use_live_wysiwyg_underlay(true, false, true, false));
+        assert!(!use_live_wysiwyg_underlay(false, false, true, false));
+        assert!(!use_live_wysiwyg_underlay(true, true, true, false));
+        assert!(!use_live_wysiwyg_underlay(true, false, false, false));
+        assert!(!use_live_wysiwyg_underlay(true, false, true, true));
+    }
+
+    #[test]
+    fn real_app_typing_follows_caret_in_a_long_lazy_thread() {
+        let style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let text = "word ".repeat(150);
+        let mut frames: Vec<LayoutElement> = (1..=4)
+            .map(|id| {
+                let mut frame = wysiwyg_test_frame(
+                    id,
+                    if id == 1 { text.as_str() } else { "" },
+                    180.0,
+                    80.0,
+                    style.clone(),
+                    [4.0; 4],
+                );
+                frame.x = 50.0;
+                frame.y = 50.0;
+                frame
+            })
+            .collect();
+        for index in 0..3 {
+            let next = frames[index + 1].id;
+            if let ElementPayload::TextFrame { flow_next, .. } = &mut frames[index].payload {
+                *flow_next = Some(next);
+            }
+            let prev = frames[index].id;
+            if let ElementPayload::TextFrame { flow_prev, .. } = &mut frames[index + 1].payload {
+                *flow_prev = Some(prev);
+            }
+        }
+        let head = frames.remove(0);
+        let mut doc = wysiwyg_test_doc(vec![head], Vec::new());
+        for (index, frame) in frames.into_iter().enumerate() {
+            doc.pages.push(crate::model::DocumentPage::new(
+                (index + 2) as u64,
+                format!("Page {}", index + 2),
+            ));
+            let page_index = doc.pages.len() - 1;
+            doc.pages[page_index].elements.insert(frame.id, frame);
+        }
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let target = harness.frame_click_point(1);
+        harness.run(vec![egui::Event::PointerMoved(target)]);
+        harness.run(primary_click_events(target));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        let original = harness.text();
+        let caret0 = harness.app.text_edit_caret.expect("click caret");
+        let mut expected = original.clone();
+        let mut inserted_bytes = 0usize;
+        for ch in "jhkjhkjhkjhkjhkjhkjhkjhkjhkjhkjhkjhkjhkjhkj".chars() {
+            let insert_at = caret0 + inserted_bytes;
+            expected.insert(insert_at, ch);
+            harness.run(vec![egui::Event::Text(ch.to_string())]);
+            harness.run(Vec::new());
+            assert_eq!(harness.text(), expected);
+            assert_eq!(
+                harness.app.text_edit_caret,
+                Some(insert_at + ch.len_utf8()),
+                "the caret must follow each typed character in a long lazy thread"
+            );
+            assert!(
+                harness.app.text_edit_selection.is_none(),
+                "typing must collapse any previous selection"
+            );
+            let caret_byte = insert_at + ch.len_utf8();
+            let cached = harness.app.live_geometry_cache.borrow();
+            let cached = cached.as_ref().expect("live geometry cache");
+            assert_eq!(cached.raw_text, expected);
+            let geometry = &cached.geometry;
+            let anchor = geometry.anchor_index;
+            let anchor_lines = &geometry.frame_lines[anchor];
+            let row_offset: usize = geometry.frame_lines[..anchor]
+                .iter()
+                .map(|lines| lines.len())
+                .sum();
+            let candidate_rows: Vec<usize> = anchor_lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| {
+                    caret_byte >= line.source_start && caret_byte <= line.source_resume
+                })
+                .map(|(index, _)| row_offset + index)
+                .collect();
+            assert!(
+                !candidate_rows.is_empty(),
+                "the caret offset must belong to a laid-out active-frame line"
+            );
+            let char_index = raw_byte_to_char_index(expected.as_str(), caret_byte);
+            let row_down = geometry
+                .galley
+                .from_ccursor(egui::text::CCursor {
+                    index: char_index,
+                    prefer_next_row: false,
+                })
+                .rcursor
+                .row;
+            let row_up = geometry
+                .galley
+                .from_ccursor(egui::text::CCursor {
+                    index: char_index,
+                    prefer_next_row: true,
+                })
+                .rcursor
+                .row;
+            assert!(
+                candidate_rows.contains(&row_down) || candidate_rows.contains(&row_up),
+                "caret row {row_down}/{row_up} must be one of the active-frame rows {candidate_rows:?}"
+            );
+            inserted_bytes += ch.len_utf8();
+        }
     }
 
     #[test]
@@ -22442,6 +22644,113 @@ mod tests {
         assert_eq!(harness.app.editing_text_id, Some(1));
         assert_eq!(harness.app.text_edit_frame_id, Some(2));
         assert_eq!(harness.app.doc.active_page_idx, 1);
+    }
+
+    #[test]
+    fn real_app_ctrl_backspace_at_continuation_start_deletes_previous_frame_word_and_reflows() {
+        let (mut doc, _style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let continuation = doc.pages[0].elements.remove(&2).expect("continuation");
+        doc.pages
+            .push(crate::model::DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1].elements.insert(2, continuation);
+        doc.active_page_idx = 1;
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        let (continuation_start, target) = {
+            let scope = crate::text_story::StoryScope::new(&harness.app.doc);
+            let measurer = EguiRichTextMeasurer {
+                ctx: &harness.ctx,
+                valid_font_families: &harness.app.valid_font_families,
+                zoom: harness.app.viewport.zoom,
+            };
+            let layout = scope
+                .layout_frame(1, 2, &measurer)
+                .expect("continuation layout");
+            let line = layout.lines.first().expect("continuation first line");
+            let elem = harness.app.doc.pages[1]
+                .elements
+                .get(&2)
+                .expect("continuation frame");
+            let point = egui::pos2(elem.x + line.x + 2.0, elem.y + line.y + line.height * 0.5);
+            (line.source_start, harness.app.viewport.doc_to_screen(point))
+        };
+        harness.run(vec![egui::Event::PointerMoved(target)]);
+        harness.run(primary_click_events(target));
+        harness.run(Vec::new());
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(2));
+        assert_eq!(harness.app.text_edit_caret, Some(continuation_start));
+
+        let before = harness.text();
+        let caret = continuation_start;
+        let reversed = before[..caret].chars().rev();
+        let mut deleted_chars = 0usize;
+        let mut chars = reversed;
+        if chars.next().is_some() {
+            deleted_chars += 1;
+            if let Some(second) = chars.next() {
+                deleted_chars += 1;
+                for next in chars {
+                    if next.is_alphanumeric() != second.is_alphanumeric() {
+                        break;
+                    }
+                    deleted_chars += 1;
+                }
+            }
+        }
+        let caret_chars = before[..caret].chars().count();
+        let boundary_chars = caret_chars.saturating_sub(deleted_chars);
+        let boundary_byte = before
+            .char_indices()
+            .nth(boundary_chars)
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        let expected = format!("{}{}", &before[..boundary_byte], &before[caret..]);
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        harness.run_with_modifiers(
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
+            modifiers,
+        );
+        harness.run(Vec::new());
+        assert_eq!(harness.text(), expected);
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        let reflowed_continuation_start = {
+            let scope = crate::text_story::StoryScope::new(&harness.app.doc);
+            let measurer = EguiRichTextMeasurer {
+                ctx: &harness.ctx,
+                valid_font_families: &harness.app.valid_font_families,
+                zoom: harness.app.viewport.zoom,
+            };
+            let layout = scope
+                .layout_chain(1, 1, &measurer)
+                .expect("chain layout after word delete");
+            layout.layouts[1]
+                .lines
+                .first()
+                .expect("continuation still has text")
+                .source_start
+        };
+        assert_ne!(
+            reflowed_continuation_start, continuation_start,
+            "deleting a word from the previous frame must reflow the succeeding frame boundary"
+        );
     }
 
     #[test]
