@@ -3075,13 +3075,19 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
     let mut run_print_diagnostics = false;
     let mut rebuild_font_cache = false;
     let mut replay_tour = false;
+    // Keep the window height stable between tabs, but let the scroll viewport use the
+    // available body height. The old fixed 340pt viewport left a large blank strip above
+    // the footer while still clipping the longest tab (Guides & Snapping).
+    let screen_height = ctx.input(|input| input.screen_rect().height());
+    let dialog_height = 540.0_f32.min((screen_height - 80.0_f32).max(200.0_f32));
+    let body_height = (dialog_height - 120.0_f32).max(100.0_f32);
     let _ = ui_kit::dialog_window_sized(
         ctx,
         "oxide_preferences_dialog_v3",
         icons::SETTINGS,
         "Preferences",
         800.0_f32,
-        540.0_f32,
+        dialog_height,
         true,
         &mut open,
         |ui| {
@@ -3089,10 +3095,6 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                 "Changes apply immediately and save automatically. Preferences govern new actions and workspace behavior; page size, margins, and print/PDF setup remain document-specific.",
             ));
             ui.separator();
-            // Keep the content viewport explicit. Deriving this from `available_height`
-            // lets the window grow to the parent's screen-sized rect, which then feeds back
-            // into the window's remembered height.
-            let body_height = 340.0_f32;
             ui.horizontal_top(|ui| {
                 egui::Frame::none()
                     .fill(pal.deck_bg)
@@ -3130,7 +3132,9 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                     ui.set_width((ui.available_width() - 8.0_f32).max(360.0_f32));
                     egui::ScrollArea::vertical()
                         .max_height(body_height)
-                        .show(ui, |ui| match app.preferences_tab {
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            match app.preferences_tab {
                             0 => {
                                 ui.heading("General");
                                 ui.label(ui_kit::text_caption(
@@ -3464,6 +3468,8 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                                     "Print Diagnostics writes print_diagnostics.txt to the app-data folder. Open Crash Log / App Data opens the crash log if present, otherwise the app-data folder. Rebuild Font Cache reindexes installed system fonts for immediate use. Preferences are stored separately from project files.",
                                 ));
                             }
+                            }
+                            ui.add_space(8.0_f32);
                         });
                 });
             });

@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.167.0] — Dialog sizing fixes (2026-12-26)
+
+- Preferences now sizes its scrolling content pane from the dialog's available body
+  height instead of a fixed 340pt viewport, fills that height, and adds bottom padding.
+  The Guides & Snapping tab is no longer clipped and the unused blank strip above the
+  footer is gone.
+- The Save Changes Before Exiting prompt no longer starts from egui's 420pt default
+  height; it sizes to its content, removing the large blank area above the buttons.
+- Verified with fmt/clippy and the full suite; the clipboard-dependent symbol paste
+  test is environment-sensitive when the Windows clipboard currently contains an image.
+
 ## [1.166.0] — Word-processor inline editing and editor glyph caching (2026-12-26)
 
 - Added a persistent live-editor geometry cache. Unchanged editor strings reuse the
