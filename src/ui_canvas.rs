@@ -156,14 +156,20 @@ impl OxidePublisherApp {
                     crate::text_story::StoryContainer::Page(self.doc.active_page_idx),
                 )
             };
-            // The inline editor edits the story head; it is shown on the head's page. For a
-            // cross-page continuation click the editor begins by switching to that page, so a
-            // different active page here means the user navigated away: end editing safely.
             let scope = crate::text_story::StoryScope::new(&self.doc);
-            if scope.container_of(edit_id) != Some(active_container) {
+            let (head, chain) = scope.chain(edit_id);
+            if head != edit_id {
                 return None;
             }
-            let elem = elements.get(&edit_id)?;
+            // The head may live on a different page from the continuation being edited. Only end
+            // editing when the active page contains no frame from this story at all.
+            if !chain
+                .iter()
+                .any(|fid| scope.container_of(*fid) == Some(active_container))
+            {
+                return None;
+            }
+            let elem = scope.element(edit_id)?;
             let ElementPayload::TextFrame { text, .. } = &elem.payload else {
                 return None;
             };
@@ -174,10 +180,6 @@ impl OxidePublisherApp {
             let mut caret = self.text_edit_caret.unwrap_or(raw_len).min(raw_len);
             while caret > 0 && !text.is_char_boundary(caret) {
                 caret -= 1;
-            }
-            let (head, chain) = scope.chain(edit_id);
-            if head != edit_id {
-                return None;
             }
             let measurer = EguiRichTextMeasurer {
                 ctx,
@@ -213,15 +215,24 @@ impl OxidePublisherApp {
                         } else if on_active_page {
                             // Rotated frames edit in an upright centred card; keep those on the
                             // head (the historical behaviour).
-                            (edit_id, 0)
+                            if scope.container_of(edit_id) == Some(active_container) {
+                                (edit_id, 0)
+                            } else {
+                                last_active_frame_with_lines().unwrap_or((edit_id, 0))
+                            }
                         } else {
-                            // The caret moved into a continuation on another page. Automatic page
-                            // following is not part of cross-page threading: stay on this page and
-                            // show the last frame of the story that is visible here.
+                            // The caret belongs to a frame on another page; stay on the active page
+                            // and host the editor on the last story frame visible here.
                             last_active_frame_with_lines().unwrap_or((edit_id, 0))
                         }
                     }
-                    None => (edit_id, 0),
+                    None => {
+                        if scope.container_of(edit_id) == Some(active_container) {
+                            (edit_id, 0)
+                        } else {
+                            last_active_frame_with_lines().unwrap_or((edit_id, 0))
+                        }
+                    }
                 }
             };
             // Keep the editor in the frame the user clicked while the caret still sits on that
@@ -256,6 +267,13 @@ impl OxidePublisherApp {
                             resolved = (pref, first_start);
                         }
                     }
+                }
+            }
+            if scope.container_of(resolved.0) != Some(active_container) {
+                if let Some((fid, start)) = last_active_frame_with_lines() {
+                    resolved = (fid, start);
+                } else {
+                    return None;
                 }
             }
             resolved
@@ -4205,35 +4223,28 @@ impl OxidePublisherApp {
             let mut text_edit_mutated_this_frame = false;
             // Preview of what the committed frame will display (tokens expanded, placeholder = empty)
             // so the editor's auto-fit size and column geometry match the canvas rendering.
-            let edit_preview_text = {
-                let page = if self.doc.editing_master_page {
-                    &self.doc.master_page
-                } else {
-                    &self.doc.pages[self.doc.active_page_idx]
-                };
-                page.elements
-                    .get(&edit_id)
-                    .and_then(|e| match &e.payload {
-                        ElementPayload::TextFrame { text, .. } => {
-                            let is_placeholder = text_is_placeholder_content(text);
-                            Some(if is_placeholder {
-                                String::new()
-                            } else {
-                                self.doc
-                                    .format_text_for_page(text, self.doc.active_page_idx)
-                            })
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_default()
-            };
+            let edit_preview_text = story_scope
+                .element(edit_id)
+                .and_then(|e| match &e.payload {
+                    ElementPayload::TextFrame { text, .. } => {
+                        let is_placeholder = text_is_placeholder_content(text);
+                        Some(if is_placeholder {
+                            String::new()
+                        } else {
+                            self.doc
+                                .format_text_for_page(text, self.doc.active_page_idx)
+                        })
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
             // Phase 5 WYSIWYG: capture the committed rich layout for the active anchor frame (the
             // underlay), all frame specs for a threaded story, and the mapping source before the
             // mutable page borrow. Everything outside the supported subset leaves `wysiwyg_plan`
             // empty and keeps the existing egui editor path unchanged.
             let story_chain = story_scope.chain(edit_id).1;
             let wysiwyg_plan: Option<WysiwygEditorPlan> = if story_chain.len() > 1 {
-                if elements_map.contains_key(&edit_id) {
+                if story_scope.element(edit_id).is_some() {
                     if let Some((anchor_id, _)) = edit_anchor {
                         let measurer = EguiRichTextMeasurer {
                             ctx: ui.ctx(),
@@ -4312,13 +4323,28 @@ impl OxidePublisherApp {
             };
             {
                 let (anchor_id, anchor_start_byte) = edit_anchor.unwrap_or((edit_id, 0));
-                let page = if self.doc.editing_master_page {
-                    &mut self.doc.master_page
+                let head_container = story_scope.container_of(edit_id);
+                let anchor_geom = if self.doc.editing_master_page {
+                    self.doc.master_page.elements.get(&anchor_id).cloned()
                 } else {
-                    &mut self.doc.pages[self.doc.active_page_idx]
+                    self.doc
+                        .pages
+                        .get(self.doc.active_page_idx)
+                        .and_then(|page| page.elements.get(&anchor_id).cloned())
                 };
-                let anchor_geom = page.elements.get(&anchor_id).cloned();
-                if let Some(elem) = page.elements.get_mut(&edit_id) {
+                let head_elem = if self.doc.editing_master_page {
+                    self.doc.master_page.elements.get_mut(&edit_id)
+                } else if let Some(crate::text_story::StoryContainer::Page(page_index)) =
+                    head_container
+                {
+                    self.doc
+                        .pages
+                        .get_mut(page_index)
+                        .and_then(|page| page.elements.get_mut(&edit_id))
+                } else {
+                    None
+                };
+                if let Some(elem) = head_elem {
                     let anchor_rect = anchor_geom
                         .as_ref()
                         .map(|e| e.rect())
@@ -8525,6 +8551,7 @@ impl OxidePublisherApp {
         // Inline editors: validate targets against the current page/master.
         {
             let (text_ok, table_ok, selection_ok) = {
+                let scope = crate::text_story::StoryScope::new(&self.doc);
                 let page = if self.doc.editing_master_page {
                     &self.doc.master_page
                 } else {
@@ -8532,7 +8559,7 @@ impl OxidePublisherApp {
                 };
                 let text_ok = self
                     .editing_text_id
-                    .and_then(|id| page.elements.get(&id))
+                    .and_then(|id| scope.element(id))
                     .map(|e| matches!(e.payload, ElementPayload::TextFrame { .. }))
                     .unwrap_or(false);
                 let table_ok = self
@@ -8556,8 +8583,8 @@ impl OxidePublisherApp {
                             && (self.editing_text_id == Some(sel.element_id)
                                 || self.selected_id == Some(sel.element_id)) =>
                     {
-                        page.elements
-                            .get(&sel.element_id)
+                        scope
+                            .element(sel.element_id)
                             .map(|e| match &e.payload {
                                 ElementPayload::TextFrame { text, .. } => {
                                     sel.end <= text.len()
@@ -8999,10 +9026,14 @@ impl OxidePublisherApp {
                 )
             })
             .unwrap_or(false);
-        let (head, head_container) = {
+        let (head, head_container, clicked_container) = {
             let scope = crate::text_story::StoryScope::new(&self.doc);
             let (head, _chain) = scope.chain(clicked_frame);
-            (head, scope.container_of(head))
+            (
+                head,
+                scope.container_of(head),
+                scope.container_of(clicked_frame),
+            )
         };
         self.clear_inline_editors();
         // Defer the undo snapshot until the first real mutation so browsing frames with single
@@ -9012,13 +9043,11 @@ impl OxidePublisherApp {
         } else {
             None
         };
-        // A cross-page continuation lives on a different page than the story head. Inline editing
-        // always edits the head's text/runs/style, and selection/inspector/character-style
-        // actions all expect the edited head to be the primary selection on the active page.
-        // Switch to the head's page when the story is on normal pages so editing a continuation
-        // opens the shared story editor at its head page. (Master-page stories keep master mode.)
+        // Keep the editor on the clicked frame's page. The story head may live on an earlier page;
+        // the inline editor hosts on this active page's continuation frame while editing the head's
+        // text/runs/style.
         if !self.doc.editing_master_page {
-            if let Some(crate::text_story::StoryContainer::Page(page_index)) = head_container {
+            if let Some(crate::text_story::StoryContainer::Page(page_index)) = clicked_container {
                 if page_index < self.doc.pages.len() && page_index != self.doc.active_page_idx {
                     self.doc.active_page_idx = page_index;
                     self.scroll_to_page_idx = Some(page_index);
@@ -9028,8 +9057,6 @@ impl OxidePublisherApp {
                 }
             }
         }
-        // A clicked frame that is now off the active page (cross-page head switch) cannot host the
-        // editor; let the caret resolver choose the active page's frame instead.
         self.text_edit_preferred_frame = self
             .current_canvas_page()
             .elements
@@ -9042,7 +9069,17 @@ impl OxidePublisherApp {
         self.crop_initial_full_rect = None;
         self.table_cell_selection = None;
         self.table_selection_dragging = false;
-        self.select_single(Some(head));
+        let active_container = if self.doc.editing_master_page {
+            crate::text_story::StoryContainer::Master
+        } else {
+            crate::text_story::StoryContainer::Page(self.doc.active_page_idx)
+        };
+        let selection = if head_container == Some(active_container) {
+            head
+        } else {
+            clicked_frame
+        };
+        self.select_single(Some(selection));
         self.editing_table_cell = None;
         self.just_started_table_edit = false;
         self.editing_text_id = Some(head);
@@ -21089,12 +21126,18 @@ mod tests {
         }
 
         fn text(&self) -> String {
-            match &self.app.doc.pages[self.app.doc.active_page_idx]
+            let elem = self.app.doc.pages[self.app.doc.active_page_idx]
                 .elements
                 .get(&1)
-                .expect("text frame")
-                .payload
-            {
+                .or_else(|| {
+                    self.app
+                        .doc
+                        .pages
+                        .iter()
+                        .find_map(|page| page.elements.get(&1))
+                })
+                .expect("text frame");
+            match &elem.payload {
                 crate::model::ElementPayload::TextFrame { text, .. } => text.clone(),
                 _ => panic!("fixture element must be a text frame"),
             }
@@ -21669,7 +21712,7 @@ mod tests {
     }
 
     #[test]
-    fn real_app_clicking_an_off_page_continuation_edits_on_the_head_page() {
+    fn real_app_clicking_an_off_page_continuation_edits_on_that_page() {
         let (mut doc, _style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
         let continuation = doc.pages[0].elements.remove(&2).expect("continuation");
         doc.pages
@@ -21682,14 +21725,53 @@ mod tests {
         harness.run(primary_click_events(target));
         harness.run(Vec::new());
         assert_eq!(
-            harness.app.doc.active_page_idx, 0,
-            "editing a cross-page continuation must open on the story head's page"
+            harness.app.doc.active_page_idx, 1,
+            "editing a cross-page continuation must stay on the continuation's page"
         );
         assert_eq!(harness.app.editing_text_id, Some(1));
-        assert_eq!(harness.app.text_edit_frame_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(2));
         harness.run(vec![egui::Event::Text("Q".to_string())]);
         assert!(harness.text().contains('Q'));
         assert_eq!(harness.app.editing_text_id, Some(1));
+    }
+
+    #[test]
+    fn real_app_f2_opens_linked_story_on_last_frame_page() {
+        let (mut doc, _style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let continuation = doc.pages[0].elements.remove(&2).expect("continuation");
+        doc.pages
+            .push(crate::model::DocumentPage::new(2, "Page 2".to_string()));
+        doc.pages[1].elements.insert(2, continuation);
+        let mut harness = RealAppHarness::from_doc(doc, true);
+        harness.app.selected_id = Some(1);
+        harness.app.selected_ids.clear();
+        harness.app.selected_ids.insert(1);
+        harness.run(vec![
+            egui::Event::Key {
+                key: egui::Key::F2,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+            egui::Event::Key {
+                key: egui::Key::F2,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]);
+        harness.run(Vec::new());
+        assert_eq!(
+            harness.app.doc.active_page_idx, 1,
+            "F2 must open the linked story on its last frame page"
+        );
+        assert_eq!(harness.app.editing_text_id, Some(1));
+        assert_eq!(harness.app.text_edit_frame_id, Some(2));
+        assert_eq!(harness.app.selected_id, Some(2));
+        harness.run(vec![egui::Event::Text("Z".to_string())]);
+        assert!(harness.text().contains('Z'));
     }
 
     #[test]

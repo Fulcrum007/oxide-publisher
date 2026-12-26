@@ -1988,20 +1988,23 @@ impl OxidePublisherApp {
                             .unwrap_or(0u8)
                     };
                     if kind == 1 {
-                        // Edit the story head even when a continuation frame was selected, so F2
-                        // never opens an empty editor on a linked continuation frame.
-                        let (edit_id, threaded, head_container) = {
+                        let (head, threaded, head_container, chain) = {
                             let scope = crate::text_story::StoryScope::new(&self.doc);
-                            let (head, _chain) = scope.chain(id);
-                            (head, head != id, scope.container_of(head))
+                            let (head, chain) = scope.chain(id);
+                            (head, head != id, scope.container_of(head), chain)
+                        };
+                        let last_frame = chain.last().copied().unwrap_or(head);
+                        let last_container = {
+                            let scope = crate::text_story::StoryScope::new(&self.doc);
+                            scope.container_of(last_frame)
                         };
                         self.snapshot_for_undo();
-                        // For a cross-page story the editor lives on the head's page. Switch there
-                        // so selection, inspector actions and the inline editor all target the
-                        // frame that owns the story text/runs/style.
+                        // F2 opens the story at its end. For a cross-page story, move to the last
+                        // linked frame so typing continues where the story leaves off instead of
+                        // bouncing back to the head page.
                         if !self.doc.editing_master_page {
                             if let Some(crate::text_story::StoryContainer::Page(page_index)) =
-                                head_container
+                                last_container
                             {
                                 if page_index < self.doc.pages.len()
                                     && page_index != self.doc.active_page_idx
@@ -2017,17 +2020,25 @@ impl OxidePublisherApp {
                         // Editing text requires the Pointer interaction mode; otherwise a later
                         // border click would draw another element instead of selecting the frame.
                         self.active_tool = ToolKind::Pointer;
-                        self.select_single(Some(edit_id));
+                        let active_container = if self.doc.editing_master_page {
+                            crate::text_story::StoryContainer::Master
+                        } else {
+                            crate::text_story::StoryContainer::Page(self.doc.active_page_idx)
+                        };
+                        let selection = if head_container == Some(active_container) {
+                            head
+                        } else {
+                            last_frame
+                        };
+                        self.select_single(Some(selection));
                         self.editing_table_cell = None;
                         self.just_started_table_edit = false;
-                        self.editing_text_id = Some(edit_id);
+                        self.editing_text_id = Some(head);
                         self.just_started_text_edit = true;
                         self.text_edit_selection = None;
                         self.text_edit_frame_id = None;
                         self.text_edit_caret = None;
-                        // F2 edits at the story end, so let the caret-frame resolver pick the
-                        // last frame with lines (no clicked-frame preference).
-                        self.text_edit_preferred_frame = None;
+                        self.text_edit_preferred_frame = Some(last_frame);
                         self.text_edit_seed_fresh = true;
                         if threaded {
                             self.notify("Editing Threaded Story (Esc to finish)");
@@ -12102,9 +12113,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.161.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.162.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced. Inline endnote markers link back to note lines in PDFs for simple unthreaded text frames. Symbol instances copied between tabs import or reuse their definition. Text content is edited inline only; linked stories edit from any frame in the chain, and the inspector shows formatting/story properties. Preferences can optionally auto-refresh generated content after edits settle.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced. Inline endnote markers link back to note lines in PDFs for simple unthreaded text frames. Symbol instances copied between tabs import or reuse their definition. Text content is edited inline only; linked stories edit from any frame in the chain, and the inspector shows formatting/story properties. Cross-page continuations edit on their own page, and F2 opens the last linked frame. Preferences can optionally auto-refresh generated content after edits settle.",
                         ));
                                     });
                                 });
@@ -12477,7 +12488,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.161.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.162.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12586,7 +12597,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Text Frames & Typography").font(semibold_font(12.5_f32)));
-                                        ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. The inspector has no Content text box; text entry is inline-only (click inside or press F2), and linked stories can be edited from any frame in the chain. Double-click selects a word; Esc finishes editing.");
+                                        ui.label("• Click inside a Text Frame to edit inline at the clicked position; click its border or Ctrl+click to select the frame for moving/resizing. The inspector has no Content text box; text entry is inline-only (click inside or press F2), and linked stories can be edited from any frame in the chain. For cross-page linked stories, clicking a continuation stays on that page; F2 opens on the last linked frame at the story end. Double-click selects a word; Esc finishes editing.");
                                         ui.label("• Supports multi-column flow (1–6 columns with custom gutter), inset margins, horizontal/vertical alignment, Bold/Italic/Underline/Strikethrough, and 'Fit text to frame (shrink font)'.");
                                         ui.label("• Text type: Text frames wrap and flow; Artistic Text is for headlines and display type, never wraps, and scales its font size proportionally when you drag its frame handles. Auto-size can be Fixed, Fit frame height to text, or Fit frame to text (W & H); Text -> Artistic Text creates one immediately.");
                                         ui.label("• Curved text: Text -> Curved Text (Arc) adds text on an arc/circle, or enable Arc / circular text in Inspector -> Curved Text for an existing frame. Use the Top arc, Bottom arc and Full circle presets (or edit Start, Sweep, Baseline offset, Tracking, Align and Fit text to path); the path center is the frame center and radius is half the smaller frame dimension. Negative sweep reverses orientation for bottom arcs. Curved text is single-line; click inside or press F2 to use inline editing, which temporarily shows a flat editing preview and returns to the curve when the edit finishes. The frame's base style, outline/shadow and token formatting still apply, while inline character runs and underline/strikethrough are not applied to curved glyphs.");

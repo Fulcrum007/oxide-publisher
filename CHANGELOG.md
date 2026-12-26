@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.162.0] — Cross-page linked-story editing on the last frame (2026-12-26)
+
+- Inline editing of linked stories now supports the story head and continuation
+  frames on different pages. Clicking a continuation edits on that page instead of
+  jumping back to the story-head page.
+- F2 on a linked story moves to the **last linked frame** and opens at the story
+  end, preserving typing continuity across pages.
+- The inline editor now reads the story head from its actual page while hosting
+  the editor on the active continuation page. Same-page stories keep the head
+  selected; cross-page continuation editing selects the continuation frame.
+- Updated the cross-page continuation and F2 tests. 878 tests pass; fmt/clippy
+  clean.
+
 ## [1.161.0] — Inline-only text editing and optional generated refresh (2026-12-26)
 
 - Removed the **Content** multiline text box from the Text & Typography inspector.
