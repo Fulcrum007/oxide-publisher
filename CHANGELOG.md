@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.159.0] — Clickable inline endnote markers (2026-12-26)
+
+- Inline `{#endnote:N}` markers in simple, unthreaded text frames now emit PDF
+  link annotations. Clicking a marker jumps to the matching Page Footnotes line
+  on the same page when available, otherwise to the Endnotes line, using an
+  explicit `/XYZ` destination.
+- Note-line links still jump to the first reference page. Inline marker links
+  require a note frame in the exported selection.
+- Rich/threaded/artistic text frames and table-cell markers are skipped; marker
+  rectangles are measured with the Base14 metrics used by vector exports.
+- Added metadata and PDF-destination tests. 875 tests pass; fmt/clippy clean.
+
 ## [1.158.0] — Workflow-based File and Insert menus (2026-12-26)
 
 - Reorganized the **File** menu into **New**, **Open**, **Save**, **Import**,
