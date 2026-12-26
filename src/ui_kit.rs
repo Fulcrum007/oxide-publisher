@@ -25,6 +25,20 @@ pub fn text_caption(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text).size(TYPE_CAPTION)
 }
 
+/// Label-above slider cell for narrow panels and dialogs. egui's default Slider puts its text
+/// after the value box, so long labels run into the next column or off the panel. Keep the
+/// label on its own line and size the track to the available cell width.
+pub fn labeled_slider(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>) -> egui::Response {
+    let label_response = ui.label(text_caption(label));
+    let old_slider_width = ui.spacing().slider_width;
+    ui.spacing_mut().slider_width = (ui.available_width() - 78.0_f32).clamp(64.0_f32, 220.0_f32);
+    // The caller's label is already painted above; clear any inline text so a stale Slider label
+    // can never reintroduce the overflow this helper exists to prevent.
+    let response = ui.add(slider.text("")).labelled_by(label_response.id);
+    ui.spacing_mut().slider_width = old_slider_width;
+    response
+}
+
 pub fn text_section(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text)
         .size(TYPE_SECTION)
@@ -672,6 +686,49 @@ pub fn shortcut_hint(ui: &mut egui::Ui, pal: &StudioPalette, keys: &str) {
 mod tests {
     use super::*;
     use crate::icons;
+
+    #[test]
+    fn labeled_slider_keeps_inline_labels_out_of_narrow_cells() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0_f32, 400.0_f32),
+            )),
+            ..Default::default()
+        };
+        let mut value = 0.0_f32;
+        let mut slider_rect = egui::Rect::NOTHING;
+        for _ in 0..2 {
+            let _ = ctx.run(input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.scope(|ui| {
+                        ui.set_width(180.0_f32);
+                        let cell_right = ui.max_rect().right();
+                        let start_y = ui.cursor().top();
+                        let old_slider_width = ui.spacing().slider_width;
+                        let response = labeled_slider(
+                            ui,
+                            "Temperature",
+                            egui::Slider::new(&mut value, -100.0_f32..=100.0_f32)
+                                .text("Temperature"),
+                        );
+                        assert_eq!(ui.spacing().slider_width, old_slider_width);
+                        assert!(
+                            response.rect.top() > start_y + 4.0_f32,
+                            "the control label must be on its own line above the slider"
+                        );
+                        assert!(
+                            response.rect.right() <= cell_right + 0.5_f32,
+                            "the slider and its value box must stay inside the narrow cell"
+                        );
+                        slider_rect = response.rect;
+                    });
+                });
+            });
+        }
+        assert!(slider_rect.width() > 0.0_f32);
+    }
 
     #[test]
     fn card_shrinks_to_its_explicit_inner_width() {

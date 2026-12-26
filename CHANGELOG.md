@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.173.0] — Inspector slider layout fix (2026-12-26)
+
+- Added a shared label-above slider cell (`ui_kit::labeled_slider`) that clears egui's inline
+  slider text, sizes the track to the available column, and associates the separate label for
+  accessibility.
+- Reworked Image Adjustments into clean label-above slider cells and separate rows for Bevel
+  Light, Straighten, Perspective, Picture Mask, Levels, Color Overlay, LUT, Duotone Gradient,
+  Split Toning, and Color Balance, eliminating overlapping labels, values, color swatches,
+  combo boxes, and captions in narrow Properties panels.
+- Applied the same slider layout to Trim, fill-gradient angle, preferences, shape-overlay, and
+  vector-warp sliders.
+- Added a regression test for narrow-cell slider width, label placement, inline-label clearing,
+  and spacing restoration.
+- 896 tests pass; fmt/clippy clean.
+
 ## [1.172.0] — Live text painting while typing (2026-12-26)
 
 - Single-column threaded inline editors now paint the visible text from the live editor

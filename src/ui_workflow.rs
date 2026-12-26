@@ -2994,12 +2994,12 @@ fn render_shape_overlay_dialog(
                     &mut color,
                     egui::color_picker::Alpha::Opaque,
                 );
-                ui.add(
-                    egui::Slider::new(&mut opacity, 0.0_f32..=100.0_f32)
-                        .text("Opacity")
-                        .suffix("%"),
-                );
             });
+            ui_kit::labeled_slider(
+                ui,
+                "Opacity",
+                egui::Slider::new(&mut opacity, 0.0_f32..=100.0_f32).suffix("%"),
+            );
             ui.horizontal(|ui| {
                 ui.label("Blend:");
                 egui::ComboBox::from_id_source("shape_overlay_blend_cb")
@@ -3330,15 +3330,15 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                                     }
                                 }
                                 ui.add_space(8.0_f32);
-                                if ui
-                                    .add(
-                                        egui::Slider::new(
-                                            &mut settings.snap_threshold_px,
-                                            2.0_f32..=24.0_f32,
-                                        )
-                                        .text("Snap threshold")
-                                        .suffix(" px"),
+                                if ui_kit::labeled_slider(
+                                    ui,
+                                    "Snap threshold",
+                                    egui::Slider::new(
+                                        &mut settings.snap_threshold_px,
+                                        2.0_f32..=24.0_f32,
                                     )
+                                    .suffix(" px"),
+                                )
                                     .changed()
                                 {
                                     dirty = true;
@@ -3393,15 +3393,18 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                                 }
                                 ui.add_space(8.0_f32);
                                 if ui
-                                    .add_enabled(
-                                        settings.autosave_enabled,
-                                        egui::Slider::new(
-                                            &mut settings.autosave_interval_seconds,
-                                            15..=1800,
+                                    .add_enabled_ui(settings.autosave_enabled, |ui| {
+                                        ui_kit::labeled_slider(
+                                            ui,
+                                            "Autosave every",
+                                            egui::Slider::new(
+                                                &mut settings.autosave_interval_seconds,
+                                                15..=1800,
+                                            )
+                                            .suffix(" seconds"),
                                         )
-                                        .text("Autosave every")
-                                        .suffix(" seconds"),
-                                    )
+                                    })
+                                    .inner
                                     .changed()
                                 {
                                     dirty = true;
@@ -4163,15 +4166,23 @@ fn render_warp_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: Stu
                 ui.radio_value(&mut mode, crate::vector_warp::WarpMode::Pinch, "Pinch");
                 ui.radio_value(&mut mode, crate::vector_warp::WarpMode::Twist, "Twist");
             });
-            ui.add(
-                egui::Slider::new(&mut amount_percent, 0.0_f32..=25.0_f32)
-                    .text("Amplitude")
-                    .suffix("%"),
+            ui_kit::labeled_slider(
+                ui,
+                "Amplitude",
+                egui::Slider::new(&mut amount_percent, 0.0_f32..=25.0_f32).suffix("%"),
             );
             if mode == crate::vector_warp::WarpMode::Wave {
-                ui.add(egui::Slider::new(&mut frequency, 0.25_f32..=4.0_f32).text("Frequency"));
+                ui_kit::labeled_slider(
+                    ui,
+                    "Frequency",
+                    egui::Slider::new(&mut frequency, 0.25_f32..=4.0_f32),
+                );
             }
-            ui.add(egui::Slider::new(&mut subdivisions, 1..=16).text("Subdivisions per edge"));
+            ui_kit::labeled_slider(
+                ui,
+                "Subdivisions per edge",
+                egui::Slider::new(&mut subdivisions, 1..=16),
+            );
             ui.label(ui_kit::text_caption(
                 "Amplitude is a fraction of the path's bounding-box height. Wave/Arc clamp nodes to the element bounds; Bulge/Pinch/Twist expand the element bounds when needed. The operation is destructive (use Undo to revert).",
             ));
