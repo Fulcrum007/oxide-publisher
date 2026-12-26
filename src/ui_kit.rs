@@ -39,6 +39,28 @@ pub fn labeled_slider(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>) 
     response
 }
 
+/// Compact collapsible subsection for long inspector groups. The id salt keeps each group's
+/// open/closed state independent and lets egui remember it for the session.
+pub fn subsection<R>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    default_open: bool,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    let heading = egui::RichText::new(title)
+        .size(TYPE_LABEL)
+        .font(semibold_font(TYPE_LABEL));
+    egui::CollapsingHeader::new(heading)
+        .id_source(("inspect_subsection", id_salt))
+        .default_open(default_open)
+        .show(ui, |ui| {
+            ui.add_space(SPACE_1);
+            add_contents(ui)
+        })
+        .body_returned
+}
+
 pub fn text_section(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text)
         .size(TYPE_SECTION)

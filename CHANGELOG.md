@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.174.0] — Grouped Image Adjustments (2026-12-27)
+
+- Split Image Adjustments into collapsible **Light & Color**, **Detail & Effects**, **Geometry**,
+  **Overlay & Color Grading**, and **Mask & Levels** subsections. Geometry, Overlay & Color
+  Grading, and Mask & Levels start collapsed; group open/closed state is remembered for the
+  session.
+- Added a **Modified groups only** filter that hides groups still matching the default values,
+  backed by per-group change detection with regression coverage.
+- Replaced the Image and White Balance preset button rows with compact **Presets** menus.
+- Moved Straighten and Perspective help to hover tooltips to reduce vertical clutter.
+- 897 tests pass; fmt/clippy clean.
+
 ## [1.173.0] — Inspector slider layout fix (2026-12-26)
 
 - Added a shared label-above slider cell (`ui_kit::labeled_slider`) that clears egui's inline

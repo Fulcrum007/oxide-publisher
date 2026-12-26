@@ -15,6 +15,75 @@ const PAGE_RENAME_FOCUS_TEMP_ID: &str = "oxide_page_rename_focus_flag";
 const EDIT_KEY_PAGE_NUMBERING: u64 = u64::MAX - 1;
 const EDIT_KEY_ABOUT_AUTHOR: u64 = u64::MAX - 2;
 
+/// Which Image Adjustments subsections currently differ from the default stack. The
+/// "Modified groups only" filter uses this to hide untouched groups in the crowded Properties
+/// panel while still keeping the top-level presets, Auto, and Reset controls available.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ImageAdjustmentGroupFlags {
+    light_color: bool,
+    detail_effects: bool,
+    geometry: bool,
+    color_grading: bool,
+    mask_levels: bool,
+}
+
+fn image_adjustment_group_flags(adjustments: &ImageAdjustments) -> ImageAdjustmentGroupFlags {
+    let d = ImageAdjustments::default();
+    ImageAdjustmentGroupFlags {
+        light_color: adjustments.brightness != d.brightness
+            || adjustments.contrast != d.contrast
+            || adjustments.exposure != d.exposure
+            || adjustments.saturation != d.saturation
+            || adjustments.hue_shift != d.hue_shift
+            || adjustments.lightness != d.lightness
+            || adjustments.vibrance != d.vibrance
+            || adjustments.clarity != d.clarity
+            || adjustments.temperature != d.temperature
+            || adjustments.tint != d.tint
+            || adjustments.highlights != d.highlights
+            || adjustments.shadows != d.shadows
+            || adjustments.curve != d.curve
+            || adjustments.curve_red != d.curve_red
+            || adjustments.curve_green != d.curve_green
+            || adjustments.curve_blue != d.curve_blue,
+        detail_effects: adjustments.sharpen != d.sharpen
+            || adjustments.blur != d.blur
+            || adjustments.denoise != d.denoise
+            || adjustments.glow != d.glow
+            || adjustments.grain != d.grain
+            || adjustments.bevel != d.bevel
+            || adjustments.bevel_angle_deg != d.bevel_angle_deg
+            || adjustments.bevel_width != d.bevel_width
+            || adjustments.vignette != d.vignette
+            || adjustments.threshold != d.threshold
+            || adjustments.posterize_levels != d.posterize_levels,
+        geometry: adjustments.straighten_deg != d.straighten_deg
+            || adjustments.perspective_v != d.perspective_v
+            || adjustments.perspective_h != d.perspective_h,
+        color_grading: adjustments.lut_id != d.lut_id
+            || adjustments.lut_amount != d.lut_amount
+            || adjustments.overlay_color != d.overlay_color
+            || adjustments.overlay_opacity != d.overlay_opacity
+            || adjustments.overlay_blend != d.overlay_blend
+            || adjustments.duotone_shadow != d.duotone_shadow
+            || adjustments.duotone_highlight != d.duotone_highlight
+            || adjustments.duotone_amount != d.duotone_amount
+            || adjustments.split_shadow != d.split_shadow
+            || adjustments.split_highlight != d.split_highlight
+            || adjustments.split_amount != d.split_amount
+            || adjustments.color_balance_shadow != d.color_balance_shadow
+            || adjustments.color_balance_mid != d.color_balance_mid
+            || adjustments.color_balance_highlight != d.color_balance_highlight
+            || adjustments.color_balance_amount != d.color_balance_amount,
+        mask_levels: adjustments.levels_black != d.levels_black
+            || adjustments.levels_white != d.levels_white
+            || adjustments.gamma != d.gamma
+            || adjustments.mask_shape != d.mask_shape
+            || adjustments.mask_feather != d.mask_feather
+            || adjustments.mask_invert != d.mask_invert,
+    }
+}
+
 /// Top-level menus can be taller than the screen at high UI scales. Keep their popup compact by
 /// limiting it to the visible screen and allowing the menu contents to scroll.
 fn menu_scroll_max_height(screen_height: f32) -> f32 {
@@ -5779,10 +5848,16 @@ impl OxidePublisherApp {
                                                 let _ = ui_kit::section(ui, &pal, icons::FADERS, "Image Adjustments", true, |ui| {
                                                     let mut auto_tone = false;
                                                     let mut auto_white_balance = false;
+                                                    let modified_only_id = ui.make_persistent_id("oxide_image_adjustments_modified_only");
+                                                    let mut modified_only = ui.memory(|mem| {
+                                                        mem.data
+                                                            .get_temp::<bool>(modified_only_id)
+                                                            .unwrap_or(false)
+                                                    });
                                                     ui.horizontal_wrapped(|ui| {
-                                                    if ui.button("Reset").clicked() {
-                                                        *adjustments = ImageAdjustments::default();
-                                                    }
+                                                        if ui.button("Reset").clicked() {
+                                                            *adjustments = ImageAdjustments::default();
+                                                        }
                                                         if ui
                                                             .button("Auto Tone")
                                                             .on_hover_text(
@@ -5801,17 +5876,50 @@ impl OxidePublisherApp {
                                                         {
                                                             auto_white_balance = true;
                                                         }
+                                                        ui.menu_button("Presets", |ui| {
+                                                            for preset in
+                                                                crate::image_edit::ImagePreset::ALL
+                                                            {
+                                                                if ui.button(preset.label()).clicked() {
+                                                                    *adjustments = preset.adjustments();
+                                                                    ui.close_menu();
+                                                                }
+                                                            }
+                                                        });
+                                                        if ui
+                                                            .checkbox(
+                                                                &mut modified_only,
+                                                                "Modified groups only",
+                                                            )
+                                                            .on_hover_text(
+                                                                "Hide adjustment groups that still match the default values",
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            ui.memory_mut(|mem| {
+                                                                mem.data.insert_temp(
+                                                                    modified_only_id,
+                                                                    modified_only,
+                                                                );
+                                                            });
+                                                        }
                                                     });
                                                     ui.horizontal_wrapped(|ui| {
                                                         ui.label("White Balance:");
-                                                        for preset in crate::image_edit::WhiteBalancePreset::ALL {
-                                                            if ui.button(preset.label()).clicked() {
-                                                                let (temperature, tint) =
-                                                                    preset.temperature_tint();
-                                                                adjustments.temperature = temperature;
-                                                                adjustments.tint = tint;
+                                                        ui.menu_button("Presets", |ui| {
+                                                            for preset in
+                                                                crate::image_edit::WhiteBalancePreset::ALL
+                                                            {
+                                                                if ui.button(preset.label()).clicked() {
+                                                                    let (temperature, tint) =
+                                                                        preset.temperature_tint();
+                                                                    adjustments.temperature =
+                                                                        temperature;
+                                                                    adjustments.tint = tint;
+                                                                    ui.close_menu();
+                                                                }
                                                             }
-                                                        }
+                                                        });
                                                     });
                                                     if auto_tone || auto_white_balance {
                                                         if let Some(path) = image_path {
@@ -5838,253 +5946,323 @@ impl OxidePublisherApp {
                                                             }
                                                         }
                                                     }
-                                                ui.horizontal_wrapped(|ui| {
-                                                        ui.label(ui_kit::text_caption("Presets:"));
-                                                        for preset in crate::image_edit::ImagePreset::ALL {
-                                                            if ui.button(preset.label()).clicked() {
-                                                                *adjustments = preset.adjustments();
-                                                            }
-                                                        }
-                                                    });
-                                                    ui.columns(2, |cols| {
-                                                        ui_kit::labeled_slider(&mut cols[0], "Brightness", egui::Slider::new(&mut adjustments.brightness, -100.0_f32..=100.0_f32));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Contrast", egui::Slider::new(&mut adjustments.contrast, -100.0_f32..=100.0_f32));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Exposure", egui::Slider::new(&mut adjustments.exposure, -3.0_f32..=3.0_f32).suffix(" EV"));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Saturation", egui::Slider::new(&mut adjustments.saturation, 0.0_f32..=200.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Hue", egui::Slider::new(&mut adjustments.hue_shift, -180.0_f32..=180.0_f32).suffix("°"));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Lightness", egui::Slider::new(&mut adjustments.lightness, -100.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Vibrance", egui::Slider::new(&mut adjustments.vibrance, -100.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Clarity", egui::Slider::new(&mut adjustments.clarity, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Temperature", egui::Slider::new(&mut adjustments.temperature, -100.0_f32..=100.0_f32));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Tint", egui::Slider::new(&mut adjustments.tint, -100.0_f32..=100.0_f32));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Highlights", egui::Slider::new(&mut adjustments.highlights, -100.0_f32..=100.0_f32));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Shadows", egui::Slider::new(&mut adjustments.shadows, -100.0_f32..=100.0_f32));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Sharpen", egui::Slider::new(&mut adjustments.sharpen, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Blur", egui::Slider::new(&mut adjustments.blur, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Denoise", egui::Slider::new(&mut adjustments.denoise, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Glow", egui::Slider::new(&mut adjustments.glow, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Grain", egui::Slider::new(&mut adjustments.grain, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Bevel", egui::Slider::new(&mut adjustments.bevel, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Vignette", egui::Slider::new(&mut adjustments.vignette, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Threshold (0 off)", egui::Slider::new(&mut adjustments.threshold, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[0], "Posterize (0 off)", egui::Slider::new(&mut adjustments.posterize_levels, 0u32..=32u32));
-                                                    });
-                                                    ui.add_space(4.0_f32);
-                                                    ui.label(ui_kit::text_label("Bevel Light"));
-                                                    ui.columns(2, |cols| {
-                                                        ui_kit::labeled_slider(&mut cols[0], "Angle", egui::Slider::new(&mut adjustments.bevel_angle_deg, 0.0_f32..=360.0_f32).suffix("°"));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Width", egui::Slider::new(&mut adjustments.bevel_width, 0.0_f32..=100.0_f32).suffix("%"));
-                                                    });
-                                                    ui_kit::labeled_slider(ui, "Straighten", egui::Slider::new(&mut adjustments.straighten_deg, -45.0_f32..=45.0_f32).suffix("°"));
-                                                    ui.label(ui_kit::text_muted(
-                                                        &pal,
-                                                        "Rotates around the center and zooms to cover the frame; no transparent corners.",
-                                                    ));
-                                                    ui.label(ui_kit::text_label("Perspective"));
-                                                    ui.columns(2, |cols| {
-                                                        ui_kit::labeled_slider(&mut cols[0], "Vertical", egui::Slider::new(&mut adjustments.perspective_v, -100.0_f32..=100.0_f32));
-                                                        ui_kit::labeled_slider(&mut cols[1], "Horizontal", egui::Slider::new(&mut adjustments.perspective_h, -100.0_f32..=100.0_f32));
-                                                    });
-                                                    ui.label(ui_kit::text_muted(
-                                                        &pal,
-                                                        "Keystone correction; positive enlarges the bottom/right edge. Not a four-corner perspective crop.",
-                                                    ));
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.label(ui_kit::text_label("Picture Mask"));
-                                                        egui::ComboBox::from_id_source("image_mask_shape_cb")
-                                                            .selected_text(adjustments.mask_shape.label())
-                                                            .show_ui(ui, |ui| {
-                                                                for shape in crate::model::PictureMaskShape::ALL {
-                                                                    ui.selectable_value(
-                                                                        &mut adjustments.mask_shape,
-                                                                        shape,
-                                                                        shape.label(),
+                                                    let groups = image_adjustment_group_flags(adjustments);
+                                                    let any_group = groups.light_color
+                                                        || groups.detail_effects
+                                                        || groups.geometry
+                                                        || groups.color_grading
+                                                        || groups.mask_levels;
+                                                    if modified_only && !any_group {
+                                                        ui.label(ui_kit::text_muted(
+                                                            &pal,
+                                                            "No modified adjustment groups.",
+                                                        ));
+                                                    }
+                                                    if !modified_only || groups.light_color {
+                                                        let _ = ui_kit::subsection(
+                                                            ui,
+                                                            "image_light_color",
+                                                            "Light & Color",
+                                                            true,
+                                                            |ui| {
+                                                                ui.columns(2, |cols| {
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Brightness", egui::Slider::new(&mut adjustments.brightness, -100.0_f32..=100.0_f32));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Contrast", egui::Slider::new(&mut adjustments.contrast, -100.0_f32..=100.0_f32));
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Exposure", egui::Slider::new(&mut adjustments.exposure, -3.0_f32..=3.0_f32).suffix(" EV"));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Saturation", egui::Slider::new(&mut adjustments.saturation, 0.0_f32..=200.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Hue", egui::Slider::new(&mut adjustments.hue_shift, -180.0_f32..=180.0_f32).suffix("°"));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Lightness", egui::Slider::new(&mut adjustments.lightness, -100.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Vibrance", egui::Slider::new(&mut adjustments.vibrance, -100.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Clarity", egui::Slider::new(&mut adjustments.clarity, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Temperature", egui::Slider::new(&mut adjustments.temperature, -100.0_f32..=100.0_f32));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Tint", egui::Slider::new(&mut adjustments.tint, -100.0_f32..=100.0_f32));
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Highlights", egui::Slider::new(&mut adjustments.highlights, -100.0_f32..=100.0_f32));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Shadows", egui::Slider::new(&mut adjustments.shadows, -100.0_f32..=100.0_f32));
+                                                                });
+                                                            },
+                                                        );
+                                                    }
+                                                    if !modified_only || groups.detail_effects {
+                                                        let _ = ui_kit::subsection(
+                                                            ui,
+                                                            "image_detail_effects",
+                                                            "Detail & Effects",
+                                                            true,
+                                                            |ui| {
+                                                                ui.columns(2, |cols| {
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Sharpen", egui::Slider::new(&mut adjustments.sharpen, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Blur", egui::Slider::new(&mut adjustments.blur, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Denoise", egui::Slider::new(&mut adjustments.denoise, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Glow", egui::Slider::new(&mut adjustments.glow, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Grain", egui::Slider::new(&mut adjustments.grain, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Bevel", egui::Slider::new(&mut adjustments.bevel, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Vignette", egui::Slider::new(&mut adjustments.vignette, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Threshold (0 off)", egui::Slider::new(&mut adjustments.threshold, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Posterize (0 off)", egui::Slider::new(&mut adjustments.posterize_levels, 0u32..=32u32));
+                                                                });
+                                                                ui.add_space(4.0_f32);
+                                                                ui.label(ui_kit::text_label("Bevel Light"));
+                                                                ui.columns(2, |cols| {
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Angle", egui::Slider::new(&mut adjustments.bevel_angle_deg, 0.0_f32..=360.0_f32).suffix("°"));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Width", egui::Slider::new(&mut adjustments.bevel_width, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                });
+                                                            },
+                                                        );
+                                                    }
+                                                    if !modified_only || groups.geometry {
+                                                        let _ = ui_kit::subsection(
+                                                            ui,
+                                                            "image_geometry",
+                                                            "Geometry",
+                                                            false,
+                                                            |ui| {
+                                                                ui_kit::labeled_slider(ui, "Straighten", egui::Slider::new(&mut adjustments.straighten_deg, -45.0_f32..=45.0_f32).suffix("°"))
+                                                                    .on_hover_text(
+                                                                        "Rotates around the center and zooms to cover the frame; no transparent corners.",
                                                                     );
+                                                                ui.label(ui_kit::text_label("Perspective"));
+                                                                ui.columns(2, |cols| {
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Vertical", egui::Slider::new(&mut adjustments.perspective_v, -100.0_f32..=100.0_f32))
+                                                                        .on_hover_text(
+                                                                            "Keystone correction; positive enlarges the bottom/right edge.",
+                                                                        );
+                                                                    ui_kit::labeled_slider(&mut cols[1], "Horizontal", egui::Slider::new(&mut adjustments.perspective_h, -100.0_f32..=100.0_f32))
+                                                                        .on_hover_text(
+                                                                            "Keystone correction; positive enlarges the bottom/right edge. Not a four-corner perspective crop.",
+                                                                        );
+                                                                });
+                                                            },
+                                                        );
+                                                    }
+                                                    if !modified_only || groups.color_grading {
+                                                        let _ = ui_kit::subsection(
+                                                            ui,
+                                                            "image_color_grading",
+                                                            "Overlay & Color Grading",
+                                                            false,
+                                                            |ui| {
+                                                                ui.label(ui_kit::text_label("Color Overlay"));
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    let mut overlay = egui::Color32::from_rgb(
+                                                                        adjustments.overlay_color[0],
+                                                                        adjustments.overlay_color[1],
+                                                                        adjustments.overlay_color[2],
+                                                                    );
+                                                                    if egui::color_picker::color_edit_button_srgba(
+                                                                        ui,
+                                                                        &mut overlay,
+                                                                        egui::color_picker::Alpha::Opaque,
+                                                                    )
+                                                                    .on_hover_text("Overlay color")
+                                                                    .changed()
+                                                                    {
+                                                                        adjustments.overlay_color =
+                                                                            overlay.to_array();
+                                                                        adjustments.overlay_color[3] = 255;
+                                                                    }
+                                                                    ui.label(ui_kit::text_caption("Blend"));
+                                                                    egui::ComboBox::from_id_source(
+                                                                        "image_overlay_blend_mode",
+                                                                    )
+                                                                    .selected_text(
+                                                                        adjustments.overlay_blend.label(),
+                                                                    )
+                                                                    .show_ui(ui, |ui| {
+                                                                        for mode in
+                                                                            crate::model::OverlayBlendMode::ALL
+                                                                        {
+                                                                            ui.selectable_value(
+                                                                                &mut adjustments.overlay_blend,
+                                                                                mode,
+                                                                                mode.label(),
+                                                                            );
+                                                                        }
+                                                                    });
+                                                                });
+                                                                ui_kit::labeled_slider(ui, "Overlay", egui::Slider::new(&mut adjustments.overlay_opacity, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                if adjustments.lut_id != 0 {
+                                                                    ui.label(ui_kit::text_label("LUT"));
+                                                                    ui_kit::labeled_slider(ui, "Amount", egui::Slider::new(&mut adjustments.lut_amount, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    if ui.button("Clear LUT").clicked() {
+                                                                        adjustments.lut_id = 0;
+                                                                        adjustments.lut_amount = 100.0_f32;
+                                                                    }
                                                                 }
-                                                            });
-                                                        ui.add_enabled(
-                                                            adjustments.mask_shape != crate::model::PictureMaskShape::None,
-                                                            egui::Checkbox::new(&mut adjustments.mask_invert, "Invert"),
+                                                                ui.label(ui_kit::text_label("Duotone Gradient"));
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.label(ui_kit::text_caption("Shadow"));
+                                                                    let mut shadow = egui::Color32::from_rgb(
+                                                                        adjustments.duotone_shadow[0],
+                                                                        adjustments.duotone_shadow[1],
+                                                                        adjustments.duotone_shadow[2],
+                                                                    );
+                                                                    if egui::color_picker::color_edit_button_srgba(
+                                                                        ui,
+                                                                        &mut shadow,
+                                                                        egui::color_picker::Alpha::Opaque,
+                                                                    )
+                                                                    .on_hover_text("Gradient-map shadow color")
+                                                                    .changed()
+                                                                    {
+                                                                        adjustments.duotone_shadow =
+                                                                            shadow.to_array();
+                                                                        adjustments.duotone_shadow[3] = 255;
+                                                                    }
+                                                                    ui.label(ui_kit::text_caption("Highlight"));
+                                                                    let mut highlight = egui::Color32::from_rgb(
+                                                                        adjustments.duotone_highlight[0],
+                                                                        adjustments.duotone_highlight[1],
+                                                                        adjustments.duotone_highlight[2],
+                                                                    );
+                                                                    if egui::color_picker::color_edit_button_srgba(
+                                                                        ui,
+                                                                        &mut highlight,
+                                                                        egui::color_picker::Alpha::Opaque,
+                                                                    )
+                                                                    .on_hover_text("Gradient-map highlight color")
+                                                                    .changed()
+                                                                    {
+                                                                        adjustments.duotone_highlight =
+                                                                            highlight.to_array();
+                                                                        adjustments.duotone_highlight[3] = 255;
+                                                                    }
+                                                                });
+                                                                ui_kit::labeled_slider(ui, "Amount", egui::Slider::new(&mut adjustments.duotone_amount, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                ui.label(ui_kit::text_label("Split Toning"));
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.label(ui_kit::text_caption("Shadows"));
+                                                                    let mut shadow = egui::Color32::from_rgb(
+                                                                        adjustments.split_shadow[0],
+                                                                        adjustments.split_shadow[1],
+                                                                        adjustments.split_shadow[2],
+                                                                    );
+                                                                    if egui::color_picker::color_edit_button_srgba(
+                                                                        ui,
+                                                                        &mut shadow,
+                                                                        egui::color_picker::Alpha::Opaque,
+                                                                    )
+                                                                    .on_hover_text("Shadow tint color")
+                                                                    .changed()
+                                                                    {
+                                                                        adjustments.split_shadow =
+                                                                            shadow.to_array();
+                                                                        adjustments.split_shadow[3] = 255;
+                                                                    }
+                                                                    ui.label(ui_kit::text_caption("Highlights"));
+                                                                    let mut highlight = egui::Color32::from_rgb(
+                                                                        adjustments.split_highlight[0],
+                                                                        adjustments.split_highlight[1],
+                                                                        adjustments.split_highlight[2],
+                                                                    );
+                                                                    if egui::color_picker::color_edit_button_srgba(
+                                                                        ui,
+                                                                        &mut highlight,
+                                                                        egui::color_picker::Alpha::Opaque,
+                                                                    )
+                                                                    .on_hover_text("Highlight tint color")
+                                                                    .changed()
+                                                                    {
+                                                                        adjustments.split_highlight =
+                                                                            highlight.to_array();
+                                                                        adjustments.split_highlight[3] = 255;
+                                                                    }
+                                                                });
+                                                                ui_kit::labeled_slider(ui, "Amount", egui::Slider::new(&mut adjustments.split_amount, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                ui.label(ui_kit::text_label("Color Balance"));
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    for (label, color, hover) in [
+                                                                        (
+                                                                            "Shadows",
+                                                                            &mut adjustments.color_balance_shadow,
+                                                                            "Color-balance shadow tint",
+                                                                        ),
+                                                                        (
+                                                                            "Midtones",
+                                                                            &mut adjustments.color_balance_mid,
+                                                                            "Color-balance midtone tint",
+                                                                        ),
+                                                                        (
+                                                                            "Highlights",
+                                                                            &mut adjustments.color_balance_highlight,
+                                                                            "Color-balance highlight tint",
+                                                                        ),
+                                                                    ] {
+                                                                        ui.label(ui_kit::text_caption(label));
+                                                                        let mut picker = egui::Color32::from_rgb(
+                                                                            color[0], color[1], color[2],
+                                                                        );
+                                                                        if egui::color_picker::color_edit_button_srgba(
+                                                                            ui,
+                                                                            &mut picker,
+                                                                            egui::color_picker::Alpha::Opaque,
+                                                                        )
+                                                                        .on_hover_text(hover)
+                                                                        .changed()
+                                                                        {
+                                                                            *color = picker.to_array();
+                                                                            color[3] = 255;
+                                                                        }
+                                                                    }
+                                                                });
+                                                                ui_kit::labeled_slider(ui, "Amount", egui::Slider::new(&mut adjustments.color_balance_amount, 0.0_f32..=100.0_f32).suffix("%"));
+                                                            },
                                                         );
-                                                    });
-                                                    ui.add_enabled_ui(
-                                                        adjustments.mask_shape != crate::model::PictureMaskShape::None,
-                                                        |ui| {
-                                                            ui_kit::labeled_slider(ui, "Feather", egui::Slider::new(&mut adjustments.mask_feather, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        },
-                                                    );
-                                                    ui.label(ui_kit::text_label("Levels"));
-                                                    ui.columns(2, |cols| {
-                                                        ui_kit::labeled_slider(&mut cols[0], "Black", egui::Slider::new(&mut adjustments.levels_black, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        ui_kit::labeled_slider(&mut cols[1], "White", egui::Slider::new(&mut adjustments.levels_white, 0.0_f32..=100.0_f32).suffix("%"));
-                                                    });
-                                                    ui_kit::labeled_slider(ui, "Gamma", egui::Slider::new(&mut adjustments.gamma, 0.1_f32..=5.0_f32));
-                                                    if adjustments.levels_white < adjustments.levels_black {
-                                                        adjustments.levels_white = adjustments.levels_black;
                                                     }
-                                                    ui.label(ui_kit::text_label("Color Overlay"));
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        let mut overlay = egui::Color32::from_rgb(
-                                                            adjustments.overlay_color[0],
-                                                            adjustments.overlay_color[1],
-                                                            adjustments.overlay_color[2],
-                                                        );
-                                                        if egui::color_picker::color_edit_button_srgba(
+                                                    if !modified_only || groups.mask_levels {
+                                                        let _ = ui_kit::subsection(
                                                             ui,
-                                                            &mut overlay,
-                                                            egui::color_picker::Alpha::Opaque,
-                                                        )
-                                                        .on_hover_text("Overlay color")
-                                                        .changed()
-                                                        {
-                                                            adjustments.overlay_color = overlay.to_array();
-                                                            adjustments.overlay_color[3] = 255;
-                                                        }
-                                                        ui.label(ui_kit::text_caption("Blend"));
-                                                        egui::ComboBox::from_id_source(
-                                                            "image_overlay_blend_mode",
-                                                        )
-                                                        .selected_text(
-                                                            adjustments.overlay_blend.label(),
-                                                        )
-                                                        .show_ui(ui, |ui| {
-                                                            for mode in
-                                                                crate::model::OverlayBlendMode::ALL
-                                                            {
-                                                                ui.selectable_value(
-                                                                    &mut adjustments.overlay_blend,
-                                                                    mode,
-                                                                    mode.label(),
+                                                            "image_mask_levels",
+                                                            "Mask & Levels",
+                                                            false,
+                                                            |ui| {
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.label(ui_kit::text_label("Picture Mask"));
+                                                                    egui::ComboBox::from_id_source(
+                                                                        "image_mask_shape_cb",
+                                                                    )
+                                                                    .selected_text(
+                                                                        adjustments.mask_shape.label(),
+                                                                    )
+                                                                    .show_ui(ui, |ui| {
+                                                                        for shape in
+                                                                            crate::model::PictureMaskShape::ALL
+                                                                        {
+                                                                            ui.selectable_value(
+                                                                                &mut adjustments.mask_shape,
+                                                                                shape,
+                                                                                shape.label(),
+                                                                            );
+                                                                        }
+                                                                    });
+                                                                    ui.add_enabled(
+                                                                        adjustments.mask_shape
+                                                                            != crate::model::PictureMaskShape::None,
+                                                                        egui::Checkbox::new(
+                                                                            &mut adjustments.mask_invert,
+                                                                            "Invert",
+                                                                        ),
+                                                                    );
+                                                                });
+                                                                ui.add_enabled_ui(
+                                                                    adjustments.mask_shape
+                                                                        != crate::model::PictureMaskShape::None,
+                                                                    |ui| {
+                                                                        ui_kit::labeled_slider(ui, "Feather", egui::Slider::new(&mut adjustments.mask_feather, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    },
                                                                 );
-                                                            }
-                                                        });
-                                                    });
-                                                    ui_kit::labeled_slider(ui, "Overlay", egui::Slider::new(&mut adjustments.overlay_opacity, 0.0_f32..=100.0_f32).suffix("%"));
-                                                    if adjustments.lut_id != 0 {
-                                                        ui.label(ui_kit::text_label("LUT"));
-                                                        ui_kit::labeled_slider(ui, "Amount", egui::Slider::new(&mut adjustments.lut_amount, 0.0_f32..=100.0_f32).suffix("%"));
-                                                        if ui.button("Clear LUT").clicked() {
-                                                            adjustments.lut_id = 0;
-                                                            adjustments.lut_amount = 100.0_f32;
-                                                        }
+                                                                ui.label(ui_kit::text_label("Levels"));
+                                                                ui.columns(2, |cols| {
+                                                                    ui_kit::labeled_slider(&mut cols[0], "Black", egui::Slider::new(&mut adjustments.levels_black, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                    ui_kit::labeled_slider(&mut cols[1], "White", egui::Slider::new(&mut adjustments.levels_white, 0.0_f32..=100.0_f32).suffix("%"));
+                                                                });
+                                                                ui_kit::labeled_slider(ui, "Gamma", egui::Slider::new(&mut adjustments.gamma, 0.1_f32..=5.0_f32));
+                                                                if adjustments.levels_white < adjustments.levels_black {
+                                                                    adjustments.levels_white =
+                                                                        adjustments.levels_black;
+                                                                }
+                                                            },
+                                                        );
                                                     }
-                                                    ui.label(ui_kit::text_label("Duotone Gradient"));
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.label(ui_kit::text_caption("Shadow"));
-                                                        let mut shadow = egui::Color32::from_rgb(
-                                                            adjustments.duotone_shadow[0],
-                                                            adjustments.duotone_shadow[1],
-                                                            adjustments.duotone_shadow[2],
-                                                        );
-                                                        if egui::color_picker::color_edit_button_srgba(
-                                                            ui,
-                                                            &mut shadow,
-                                                            egui::color_picker::Alpha::Opaque,
-                                                        )
-                                                        .on_hover_text("Gradient-map shadow color")
-                                                        .changed()
-                                                        {
-                                                            adjustments.duotone_shadow =
-                                                                shadow.to_array();
-                                                            adjustments.duotone_shadow[3] = 255;
-                                                        }
-                                                        ui.label(ui_kit::text_caption("Highlight"));
-                                                        let mut highlight = egui::Color32::from_rgb(
-                                                            adjustments.duotone_highlight[0],
-                                                            adjustments.duotone_highlight[1],
-                                                            adjustments.duotone_highlight[2],
-                                                        );
-                                                        if egui::color_picker::color_edit_button_srgba(
-                                                            ui,
-                                                            &mut highlight,
-                                                            egui::color_picker::Alpha::Opaque,
-                                                        )
-                                                        .on_hover_text("Gradient-map highlight color")
-                                                        .changed()
-                                                        {
-                                                            adjustments.duotone_highlight =
-                                                                highlight.to_array();
-                                                            adjustments.duotone_highlight[3] = 255;
-                                                        }
-                                                    });
-                                                    ui_kit::labeled_slider(ui, "Amount", egui::Slider::new(&mut adjustments.duotone_amount, 0.0_f32..=100.0_f32).suffix("%"));
-                                                    ui.label(ui_kit::text_label("Split Toning"));
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.label(ui_kit::text_caption("Shadows"));
-                                                        let mut shadow = egui::Color32::from_rgb(
-                                                            adjustments.split_shadow[0],
-                                                            adjustments.split_shadow[1],
-                                                            adjustments.split_shadow[2],
-                                                        );
-                                                        if egui::color_picker::color_edit_button_srgba(
-                                                            ui,
-                                                            &mut shadow,
-                                                            egui::color_picker::Alpha::Opaque,
-                                                        )
-                                                        .on_hover_text("Shadow tint color")
-                                                        .changed()
-                                                        {
-                                                            adjustments.split_shadow =
-                                                                shadow.to_array();
-                                                            adjustments.split_shadow[3] = 255;
-                                                        }
-                                                        ui.label(ui_kit::text_caption("Highlights"));
-                                                        let mut highlight = egui::Color32::from_rgb(
-                                                            adjustments.split_highlight[0],
-                                                            adjustments.split_highlight[1],
-                                                            adjustments.split_highlight[2],
-                                                        );
-                                                        if egui::color_picker::color_edit_button_srgba(
-                                                            ui,
-                                                            &mut highlight,
-                                                            egui::color_picker::Alpha::Opaque,
-                                                        )
-                                                        .on_hover_text("Highlight tint color")
-                                                        .changed()
-                                                        {
-                                                            adjustments.split_highlight =
-                                                                highlight.to_array();
-                                                            adjustments.split_highlight[3] = 255;
-                                                        }
-                                                    });
-                                                    ui_kit::labeled_slider(ui, "Amount", egui::Slider::new(&mut adjustments.split_amount, 0.0_f32..=100.0_f32).suffix("%"));
-                                                    ui.label(ui_kit::text_label("Color Balance"));
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        for (label, color, hover) in [
-                                                            (
-                                                                "Shadows",
-                                                                &mut adjustments.color_balance_shadow,
-                                                                "Color-balance shadow tint",
-                                                            ),
-                                                            (
-                                                                "Midtones",
-                                                                &mut adjustments.color_balance_mid,
-                                                                "Color-balance midtone tint",
-                                                            ),
-                                                            (
-                                                                "Highlights",
-                                                                &mut adjustments.color_balance_highlight,
-                                                                "Color-balance highlight tint",
-                                                            ),
-                                                        ] {
-                                                            ui.label(ui_kit::text_caption(label));
-                                                            let mut picker = egui::Color32::from_rgb(
-                                                                color[0], color[1], color[2],
-                                                            );
-                                                            if egui::color_picker::color_edit_button_srgba(
-                                                                ui,
-                                                                &mut picker,
-                                                                egui::color_picker::Alpha::Opaque,
-                                                            )
-                                                            .on_hover_text(hover)
-                                                            .changed()
-                                                            {
-                                                                *color = picker.to_array();
-                                                                color[3] = 255;
-                                                            }
-                                                        }
-                                                    });
-                                                    ui_kit::labeled_slider(ui, "Amount", egui::Slider::new(&mut adjustments.color_balance_amount, 0.0_f32..=100.0_f32).suffix("%"));
                                                     ui.label(ui_kit::text_caption("Non-destructive. Applied live on the canvas and in print, PDF, and copied images."));
                                                 });
 
@@ -12015,9 +12193,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.173.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.174.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced. Inline endnote markers link back to note lines in PDFs for simple unthreaded text frames. Symbol instances copied between tabs import or reuse their definition. Text content is edited inline only; linked stories edit from any frame in the chain, and the inspector shows formatting/story properties. Cross-page continuations edit on their own page, F2 opens the last linked frame, and linked-story layout is cached across frames with incremental suffix relayout, long chains use a linear wrap engine rather than re-wrapping the remaining story per frame, and the inline editor shapes only the anchor frame plus its neighbors, plans rows once per frame, remaps live character runs, follows the caret across pages, and paints visible text from the live editor geometry, while downstream frame composition is deferred until requested and unchanged cached prefix frames are preserved across narrow window requests. Preferences use the full body height for long settings tabs with bottom padding, and save/exit prompts size to their content. Preferences can optionally auto-refresh generated content after edits settle. Inspector and dialog sliders use label-above cells with width-aware tracks, so long labels and value boxes do not collide in narrow panels.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced. Inline endnote markers link back to note lines in PDFs for simple unthreaded text frames. Symbol instances copied between tabs import or reuse their definition. Text content is edited inline only; linked stories edit from any frame in the chain, and the inspector shows formatting/story properties. Cross-page continuations edit on their own page, F2 opens the last linked frame, and linked-story layout is cached across frames with incremental suffix relayout, long chains use a linear wrap engine rather than re-wrapping the remaining story per frame, and the inline editor shapes only the anchor frame plus its neighbors, plans rows once per frame, remaps live character runs, follows the caret across pages, and paints visible text from the live editor geometry, while downstream frame composition is deferred until requested and unchanged cached prefix frames are preserved across narrow window requests. Preferences use the full body height for long settings tabs with bottom padding, and save/exit prompts size to their content. Preferences can optionally auto-refresh generated content after edits settle. Inspector and dialog sliders use label-above cells with width-aware tracks, so long labels and value boxes do not collide in narrow panels. Image Adjustments groups its controls into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels subsections, with a Modified groups only filter and compact Presets menus.",
                         ));
                                     });
                                 });
@@ -12390,7 +12568,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.173.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.174.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12550,7 +12728,7 @@ impl OxidePublisherApp {
                                         ui.label("• Picture Edge Masks (v1.107.0, rounded/invert v1.116.0): Image Adjustments adds Picture Mask (None/Rectangle/Ellipse/Rounded Rectangle), Feather 0..100%, and Invert. The mask attenuates picture alpha at the frame edges/corners and applies on canvas, print, and PDFs; Invert flips coverage. It is not a vector-shape, luminance, or layer mask; rectangle with zero feather and no invert is a no-op.");
                                         ui.label("• Image Glow (v1.82.0): Image Adjustments adds a 0..100% highlight-bloom Glow slider. Highlights are extracted, box-blurred, and screen-blended into RGB while alpha stays intact. It is picture-only; vector elements still have no general glow/bevel/blend/mask effects stack.");
                                         ui.label("• Auto Tone and White Balance (v1.75.0): Image Adjustments adds Auto Tone (histogram-percentile exposure/contrast) and Auto White Balance (gray-world temperature/tint). They analyze source pixels and preserve the other manual adjustments; they are not scene-aware or RAW development.");
-                                        ui.label("• Image White Balance Presets (v1.128.0): Image Adjustments adds White Balance preset buttons (Daylight, Cloudy, Shade, Tungsten, Fluorescent) that set the Temperature/Tint sliders to fixed bounded suggestions. Not scene analysis, camera-profile matching, or RAW white-balance metadata handling.");
+                                        ui.label("• Image White Balance Presets (v1.128.0): Image Adjustments adds a White Balance Presets menu (Daylight, Cloudy, Shade, Tungsten, Fluorescent) that sets the Temperature/Tint sliders to fixed bounded suggestions. Not scene analysis, camera-profile matching, or RAW white-balance metadata handling.");
                                         ui.label("• Linked Symbols (v1.71.0, copy/paste v1.111.0, rename v1.112.0, duplication v1.113.0, delete v1.135.0, manager v1.136.0, symbol-duplicate v1.138.0, template editor v1.153.0, cross-document paste v1.160.0): Insert → Symbols lets you create a symbol template from a group/selection, insert instances, update other instances from the selected source group, rename the selected symbol, or detach. Complete-instance copy/paste, page duplication, and Duplicate Selected now preserve the symbol association. Copying a multi-element symbol instance also carries its definition within the app session, so pasting into another open document imports or reuses the definition and keeps the instance linked; partial copies, single-element symbol instances, and OS-clipboard JSON across app restarts do not carry the definition. Symbols are templates rendered as ordinary native elements; chart/connector semantics inside templates are not preserved. Delete Selected Symbol removes the definition and detaches instances into normal groups (Undo restores). Manage Symbols... lists definitions with instance counts and Insert/Rename/Duplicate/Template/Delete actions. Template... opens a template element editor to rename, duplicate, or remove template elements and rebuild all linked instances; geometry/content are still edited from an instance and applied with Update Symbol.");
                                         ui.label("• Live Cross-References (v1.73.0, titles v1.129.0): Insert → Cross-Reference... lists Heading 1..6 targets and named anchors, then inserts a live {#refpage:<id>} or {#refpage:anchor:<name>} page-number token. Check Insert target title instead of page number to insert {#reftitle:<id>} or {#reftitle:anchor:<name>}, resolving to the target's first non-empty text line (or element name). It appends to the selected text frame or creates a new text frame; page labels and titles update when the target changes. Single-page and N-up/booklet PDF exports add clickable whole-frame links for text frames with cross-reference tokens. No section-number fields yet.");
                                         ui.label("• Clickable Cross-Reference PDF Links (v1.79.0, rotated v1.114.0): single-page, N-up, copies, and booklet raster/vector PDFs attach /Link annotations to page /Annots for visible text frames and table cells with cross-reference tokens. The whole frame or individual cell links to the first resolvable target page or sheet. Rotated frames/tables use axis-aligned AABB hit rectangles; element and cell URLs are separate link types.");
@@ -12582,7 +12760,7 @@ impl OxidePublisherApp {
                                         ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
                                         ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
-                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Vibrance, Clarity, Hue, Lightness, Exposure, Levels (black/white/gamma), Temperature, Tint, Highlights, Shadows, Sharpen, Denoise, Bevel, Straighten, Perspective V/H, Blur, Grain, Color Overlay, Duotone Gradient, Split Toning, Color Balance, Posterize, Threshold, Glow, Vignette, and Picture Mask (Rectangle, Ellipse, Rounded Rectangle, Triangle, Diamond, Star), plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; White Balance preset buttons set suggested Temperature/Tint values; auto tools preserve the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Duotone Gradient maps luma between chosen shadow/highlight colors with an Amount slider; Split Toning applies luma-weighted shadow/highlight tints; Color Balance adds luma-weighted shadow/midtone/highlight tints; Posterize quantizes RGB to 2..32 levels; Threshold produces pure black/white at a chosen luma cutoff; Denoise blends a 3x3 median filter with the original pixels; Glow extracts highlights, blurs them, and screen-blends them back; Levels remap black/white/gamma; Hue/Lightness use a global HSL transform. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include 90° rotate or four-corner perspective crop; straighten (-45°..45°) and keystone perspective are available in Image Adjustments and crop aspect-ratio presets are available in Inspector → Trim → Aspect Ratio; auto tools are simple estimates, not scene analysis or RAW development. The inspector lays these controls out as label-above slider cells and separate mask, color, and trim rows so they stay readable in a narrow Properties panel.");
+                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Vibrance, Clarity, Hue, Lightness, Exposure, Levels (black/white/gamma), Temperature, Tint, Highlights, Shadows, Sharpen, Denoise, Bevel, Straighten, Perspective V/H, Blur, Grain, Color Overlay, Duotone Gradient, Split Toning, Color Balance, Posterize, Threshold, Glow, Vignette, and Picture Mask (Rectangle, Ellipse, Rounded Rectangle, Triangle, Diamond, Star), plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; White Balance Presets menu sets suggested Temperature/Tint values; auto tools preserve the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Duotone Gradient maps luma between chosen shadow/highlight colors with an Amount slider; Split Toning applies luma-weighted shadow/highlight tints; Color Balance adds luma-weighted shadow/midtone/highlight tints; Posterize quantizes RGB to 2..32 levels; Threshold produces pure black/white at a chosen luma cutoff; Denoise blends a 3x3 median filter with the original pixels; Glow extracts highlights, blurs them, and screen-blends them back; Levels remap black/white/gamma; Hue/Lightness use a global HSL transform. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include 90° rotate or four-corner perspective crop; straighten (-45°..45°) and keystone perspective are available in Image Adjustments and crop aspect-ratio presets are available in Inspector → Trim → Aspect Ratio; auto tools are simple estimates, not scene analysis or RAW development. The inspector lays these controls out as label-above slider cells and separate mask, color, and trim rows so they stay readable in a narrow Properties panel. Image Adjustments is divided into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels subsections; Geometry, Overlay & Color Grading, and Mask & Levels start collapsed. A Modified groups only checkbox hides groups that still match the defaults, and Image/White Balance presets use compact menus.");
                                         ui.label("• Image Duotone Gradient (v1.121.0): Image Adjustments includes Duotone Gradient with shadow/highlight color pickers and Amount 0..100%. It maps pixel luma between the two colors, blends with the original RGB, and preserves alpha. Stored in ImageAdjustments and the adjustment fingerprint; applied on canvas, print, PDF, and displayed-image copy. It is a two-color luma map, not a multi-stop gradient editor.");
                                         ui.label("• Image Split Toning (v1.134.0): Image Adjustments includes Split Toning with shadow tint color, highlight tint color, and Amount 0..100%. It applies luma-weighted tints to shadows and highlights and preserves alpha. Stored in ImageAdjustments and the adjustment fingerprint.");
                                         ui.label("• Image Color Balance (v1.137.0): Image Adjustments includes Color Balance with shadow, midtone, and highlight tint colors and Amount 0..100%. It applies luma-weighted three-range tints and preserves alpha. Stored in ImageAdjustments and the adjustment fingerprint.");
@@ -13244,6 +13422,60 @@ mod ui_helper_tests {
     #[test]
     fn modal_flags_default_to_closed() {
         assert!(!any_dialog_flag(&DialogFlags::default()));
+    }
+
+    #[test]
+    fn image_adjustment_group_flags_track_defaults_and_each_group() {
+        let defaults = ImageAdjustments::default();
+        assert_eq!(
+            image_adjustment_group_flags(&defaults),
+            ImageAdjustmentGroupFlags::default()
+        );
+
+        let mut light = defaults;
+        light.brightness = 10.0_f32;
+        let flags = image_adjustment_group_flags(&light);
+        assert!(flags.light_color);
+        assert!(!flags.detail_effects);
+        assert!(!flags.geometry);
+        assert!(!flags.color_grading);
+        assert!(!flags.mask_levels);
+
+        let mut detail = defaults;
+        detail.sharpen = 10.0_f32;
+        let flags = image_adjustment_group_flags(&detail);
+        assert!(!flags.light_color);
+        assert!(flags.detail_effects);
+        assert!(!flags.geometry);
+        assert!(!flags.color_grading);
+        assert!(!flags.mask_levels);
+
+        let mut geometry = defaults;
+        geometry.straighten_deg = 8.0_f32;
+        let flags = image_adjustment_group_flags(&geometry);
+        assert!(!flags.light_color);
+        assert!(!flags.detail_effects);
+        assert!(flags.geometry);
+        assert!(!flags.color_grading);
+        assert!(!flags.mask_levels);
+
+        let mut grading = defaults;
+        grading.overlay_opacity = 25.0_f32;
+        let flags = image_adjustment_group_flags(&grading);
+        assert!(!flags.light_color);
+        assert!(!flags.detail_effects);
+        assert!(!flags.geometry);
+        assert!(flags.color_grading);
+        assert!(!flags.mask_levels);
+
+        let mut mask = defaults;
+        mask.levels_black = 5.0_f32;
+        let flags = image_adjustment_group_flags(&mask);
+        assert!(!flags.light_color);
+        assert!(!flags.detail_effects);
+        assert!(!flags.geometry);
+        assert!(!flags.color_grading);
+        assert!(flags.mask_levels);
     }
 
     #[test]
