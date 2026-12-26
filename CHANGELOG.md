@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.160.0] — Cross-document symbol definition import (2026-12-26)
+
+- Copying a multi-element symbol instance now also stores its symbol definition
+  in the in-session clipboard. Pasting that instance into another open document
+  imports the definition, or reuses an existing identical definition, and keeps
+  the new instance linked.
+- If the destination already uses the same symbol ID for a different definition,
+  the imported definition receives a new ID and a unique “Imported” name.
+- Added an app-level test. 876 tests pass; fmt/clippy clean.
+- Partial-group copies, single-element symbol instances, and OS-clipboard JSON
+  across app restarts or external paste still do not preserve the definition.
+
 ## [1.159.0] — Clickable inline endnote markers (2026-12-26)
 
 - Inline `{#endnote:N}` markers in simple, unthreaded text frames now emit PDF

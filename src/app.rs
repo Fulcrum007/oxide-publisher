@@ -1503,6 +1503,7 @@ pub struct OxidePublisherApp {
     pub(crate) clipboard_multi: Vec<LayoutElement>,
     pub(crate) clipboard_multi_grouped: bool,
     pub(crate) clipboard_symbol_id: Option<u64>,
+    pub(crate) clipboard_symbol_definition: Option<DocumentSymbol>,
     pub(crate) last_copied_clipboard_seq: Option<u32>,
     pub(crate) was_ctrl_v_down: bool,
     pub(crate) viewport: CanvasViewport,
@@ -2513,6 +2514,7 @@ impl OxidePublisherApp {
             clipboard_multi: Vec::new(),
             clipboard_multi_grouped: false,
             clipboard_symbol_id: None,
+            clipboard_symbol_definition: None,
             last_copied_clipboard_seq: None,
             was_ctrl_v_down: false,
             viewport: CanvasViewport {
@@ -4926,6 +4928,7 @@ impl OxidePublisherApp {
     pub fn copy_selected(&mut self, ctx: Option<&egui::Context>) {
         self.last_copied_clipboard_seq = None;
         self.clipboard_symbol_id = None;
+        self.clipboard_symbol_definition = None;
         let mut src_ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
         if let Some(id) = self.selected_id {
             if !src_ids.contains(&id) {
@@ -4970,6 +4973,8 @@ impl OxidePublisherApp {
             self.clipboard_multi = copied.clone();
             self.clipboard_multi_grouped = was_grouped;
             self.clipboard_symbol_id = clipboard_symbol_id;
+            self.clipboard_symbol_definition =
+                clipboard_symbol_id.and_then(|symbol_id| self.doc.symbols.get(&symbol_id).cloned());
             if let Some(c) = ctx {
                 if let Ok(json_str) = serde_json::to_string(&copied) {
                     c.output_mut(|o| o.copied_text = json_str);
@@ -5074,6 +5079,75 @@ impl OxidePublisherApp {
     pub fn cut_selected(&mut self, ctx: Option<&egui::Context>) {
         self.copy_selected(ctx);
         self.delete_selected();
+    }
+
+    /// Ensure a copied symbol instance can keep its association when pasted into another tab.
+    fn ensure_clipboard_symbol_available(&mut self) {
+        let Some(symbol_id) = self.clipboard_symbol_id else {
+            return;
+        };
+        let Some(definition) = self.clipboard_symbol_definition.clone() else {
+            return;
+        };
+        if let Ok(definition_json) = serde_json::to_string(&definition.elements) {
+            if let Some(existing_id) = self.doc.symbols.iter().find_map(|(id, symbol)| {
+                let same = serde_json::to_string(&symbol.elements)
+                    .map(|json| json == definition_json)
+                    .unwrap_or(false);
+                same.then_some(*id)
+            }) {
+                self.clipboard_symbol_id = Some(existing_id);
+                return;
+            }
+        }
+        let mut imported = definition;
+        let mut target_id = symbol_id;
+        if self.doc.symbols.contains_key(&target_id) {
+            target_id = self
+                .doc
+                .symbols
+                .keys()
+                .copied()
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1)
+                .max(1);
+            if target_id == u64::MAX {
+                return;
+            }
+            let base: String = format!("{} Imported", imported.name.trim())
+                .chars()
+                .take(110)
+                .collect();
+            let mut name = base.clone();
+            let mut suffix = 2u32;
+            while self.doc.symbols.values().any(|symbol| symbol.name == name) {
+                name = format!("{} {}", base, suffix);
+                suffix = suffix.saturating_add(1);
+            }
+            imported.name = name;
+        } else if self
+            .doc
+            .symbols
+            .values()
+            .any(|symbol| symbol.name == imported.name)
+        {
+            let base: String = format!("{} Imported", imported.name.trim())
+                .chars()
+                .take(110)
+                .collect();
+            let mut name = base.clone();
+            let mut suffix = 2u32;
+            while self.doc.symbols.values().any(|symbol| symbol.name == name) {
+                name = format!("{} {}", base, suffix);
+                suffix = suffix.saturating_add(1);
+            }
+            imported.name = name;
+        }
+        imported.id = target_id;
+        self.doc.symbols.insert(target_id, imported);
+        self.clipboard_symbol_id = Some(target_id);
+        self.clipboard_symbol_definition = self.doc.symbols.get(&target_id).cloned();
     }
 
     /// Publish the raw source file behind the selected picture frame (no crop/flip/color transform)
@@ -5270,6 +5344,7 @@ impl OxidePublisherApp {
                         }
                     }
                     if let Some(gid) = new_gid {
+                        self.ensure_clipboard_symbol_available();
                         for &nid in &new_ids {
                             self.doc.element_groups.insert(nid, gid);
                         }
@@ -5459,6 +5534,7 @@ impl OxidePublisherApp {
                 }
             }
             if let Some(gid) = new_gid {
+                self.ensure_clipboard_symbol_available();
                 for &nid in &new_ids {
                     self.doc.element_groups.insert(nid, gid);
                 }
@@ -22810,6 +22886,37 @@ mod app_tests {
         assert_eq!(app.doc.symbols[&symbol_id].elements.len(), 1);
         assert_eq!(app.doc.pages[0].elements.len(), 1);
         assert_eq!(app.doc.symbol_groups.len(), 1);
+    }
+
+    #[test]
+    fn pasting_symbol_instance_imports_definition_into_another_document() {
+        let ctx = egui::Context::default();
+        let mut app = OxidePublisherApp::new_with_ctx(&ctx);
+        app.show_recovery_prompt = false;
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle");
+        app.insert_shape_direct(ShapeKind::Ellipse, "Ellipse");
+        let ids: Vec<ElementId> = app.doc.pages[0].elements.keys().copied().collect();
+        app.selected_ids = ids.iter().copied().collect();
+        app.selected_id = Some(ids[0]);
+        assert!(app.create_symbol_from_selection());
+        app.copy_selected(None);
+        assert!(app.clipboard_symbol_definition.is_some());
+        app.doc = PublisherDocument::create_blank_document(PageFormat::A4Portrait);
+        app.selected_id = None;
+        app.selected_ids.clear();
+        app.paste_clipboard_content(None);
+        assert_eq!(app.doc.symbols.len(), 1);
+        assert_eq!(app.doc.symbol_groups.len(), 1);
+        let symbol_id = *app
+            .doc
+            .symbol_groups
+            .values()
+            .next()
+            .expect("symbol linked");
+        assert!(app.doc.symbols.contains_key(&symbol_id));
+        assert_eq!(app.doc.symbols[&symbol_id].elements.len(), 2);
+        assert_eq!(app.doc.pages[0].elements.len(), 2);
     }
 
     #[test]
