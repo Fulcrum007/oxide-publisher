@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.171.0] — Preserve incremental prefix across narrow lazy windows (2026-12-26)
+
+- A narrow windowed layout request no longer discards unchanged cached prefix frames that
+  lie beyond the requested window. After a late edit, cursor resolution on an early page
+  keeps the reusable middle frames, so later requests for the edited page still extend
+  incrementally instead of recomposing the whole chain.
+- Added a regression test for an edited final frame requested first through the head-page
+  window and then extended to the full chain.
+- 892 tests pass; fmt/clippy clean.
+
 ## [1.170.0] — Lazy downstream chain composition (2026-12-26)
 
 - Chain layout is now progressive. `layout_chain` still produces a complete layout when a

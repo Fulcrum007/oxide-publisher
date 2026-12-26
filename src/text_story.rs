@@ -751,7 +751,7 @@ fn build_windowed_layouts(
     }
     let last_index = specs.len() - 1;
     let window_end = window_end.min(last_index);
-    let real_count = window_end + 1;
+    let requested_real_count = window_end + 1;
 
     if old.is_none() && window_end == last_index {
         return Some((
@@ -772,7 +772,7 @@ fn build_windowed_layouts(
     let mut reuse_count = 0usize;
     if let Some(old) = reusable.as_ref() {
         let old_real = old.real_layouts;
-        let max_reuse = old_real.min(real_count);
+        let max_reuse = old_real.min(specs.len());
         if old.expanded_text == expanded && old.specs.as_slice() == specs {
             reuse_count = max_reuse;
         } else {
@@ -843,8 +843,8 @@ fn build_windowed_layouts(
                 .unwrap_or(true);
         }
     }
-    if reuse_count < real_count {
-        let suffix_frames = &specs[reuse_count..real_count];
+    if reuse_count < requested_real_count {
+        let suffix_frames = &specs[reuse_count..requested_real_count];
         let new_layouts = if window_end == last_index {
             rich_text::layout_rich_frames_suffix(
                 expanded,
@@ -869,12 +869,16 @@ fn build_windowed_layouts(
                 true,
             )
         };
-        if new_layouts.len() != real_count - reuse_count {
+        if new_layouts.len() != requested_real_count - reuse_count {
             return None;
         }
         layouts.extend(new_layouts);
     }
-    if real_count < specs.len() {
+    // Keep every reused real frame even when the caller asked for a window that ends earlier.
+    // Those frames are still valid for the new text and are the prefix that later extensions
+    // (for example, editing the last page) will need.
+    let produced_real_count = reuse_count.max(requested_real_count);
+    if produced_real_count < specs.len() {
         let mut cursor = 0usize;
         for layout in &layouts {
             if let Some(line) = layout.lines.last() {
@@ -888,12 +892,12 @@ fn build_windowed_layouts(
         let tail = synthetic_hidden_story_lines(
             expanded,
             cursor,
-            &specs[real_count],
+            &specs[produced_real_count],
             pending_trailing_empty,
         );
-        for index in real_count..specs.len() {
+        for index in produced_real_count..specs.len() {
             layouts.push(RichFrameLayout {
-                lines: if index == real_count {
+                lines: if index == produced_real_count {
                     tail.clone()
                 } else {
                     Vec::new()
@@ -904,7 +908,7 @@ fn build_windowed_layouts(
             });
         }
     }
-    Some((layouts, real_count, reuse_count))
+    Some((layouts, produced_real_count, reuse_count))
 }
 
 /// Window-aware incremental layout used by the live editor. It reuses real prefix frames,
@@ -3188,6 +3192,80 @@ mod tests {
             caret_real, 1,
             "caret resolution in the head frame must not compose downstream frames"
         );
+    }
+
+    #[test]
+    fn windowed_layout_preserves_unchanged_prefix_beyond_the_requested_window() {
+        let story = "word ".repeat(150);
+        let mut frames: Vec<LayoutElement> = (1..=4)
+            .map(|id| {
+                text_frame(
+                    id,
+                    if id == 1 { story.as_str() } else { "" },
+                    0.0,
+                    0.0,
+                    120.0,
+                    80.0,
+                )
+            })
+            .collect();
+        for index in 0..3 {
+            let next = frames[index + 1].id;
+            if let ElementPayload::TextFrame { flow_next, .. } = &mut frames[index].payload {
+                *flow_next = Some(next);
+            }
+            let prev = frames[index].id;
+            if let ElementPayload::TextFrame { flow_prev, .. } = &mut frames[index + 1].payload {
+                *flow_prev = Some(prev);
+            }
+        }
+        let (mut doc, _) = doc_with_elems(frames);
+        let measurer = ApproxRichMeasurer::default();
+        let full_before = StoryScope::new(&doc)
+            .layout_chain(0, 1, &measurer)
+            .expect("initial full layout");
+        let last_frame = full_before
+            .layouts
+            .iter()
+            .rposition(|layout| !layout.lines.is_empty())
+            .expect("text must fill frames");
+        assert!(last_frame >= 2);
+        let insert_at = full_before.layouts[last_frame]
+            .lines
+            .first()
+            .expect("last frame line")
+            .source_start;
+
+        let cache = new_story_layout_cache();
+        let _ = StoryScope::with_cache(&doc, cache.clone(), 1)
+            .layout_chain(0, 1, &measurer)
+            .expect("cache initial full layout");
+        let new_text = format!("{}X{}", &story[..insert_at], &story[insert_at..]);
+        if let ElementPayload::TextFrame { text, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+        {
+            *text = new_text;
+        }
+        let partial = StoryScope::with_cache(&doc, cache.clone(), 2)
+            .layout_chain_to(0, 1, 0, &measurer)
+            .expect("narrow windowed layout");
+        let expected_reused = last_frame - 1;
+        assert_eq!(
+            partial.real_layouts, expected_reused,
+            "unchanged frames before the edit must survive a narrow window request"
+        );
+        assert_eq!(
+            partial.layouts[..expected_reused],
+            full_before.layouts[..expected_reused]
+        );
+        let full_after = StoryScope::new(&doc)
+            .layout_chain(0, 1, &measurer)
+            .expect("fresh full layout after edit");
+        let extended = StoryScope::with_cache(&doc, cache, 2)
+            .layout_chain(0, 1, &measurer)
+            .expect("extended full layout");
+        assert_eq!(extended.real_layouts, 4);
+        assert_eq!(extended.layouts, full_after.layouts);
     }
 
     #[test]
