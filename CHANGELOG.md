@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.168.0] — Single-pass editor row planning (2026-12-26)
+
+- The threaded live editor no longer plans the whole story twice per frame: the
+  geometry builder now skips the separate validation planning pass and validates rows
+  once while assembling them.
+- Row planning now skips span validation/allocation for reused prefix rows and uses a
+  fast all-hidden plan for frames outside the anchor window. This reduces the remaining
+  per-keystroke CPU work while keeping exact character-index/caret mapping.
+- Unit tests no longer read the Windows OS clipboard when deciding whether to import an
+  external image, making clipboard-dependent tests hermetic. Production paste behavior
+  is unchanged.
+- 885 tests pass; fmt/clippy clean.
+
 ## [1.167.0] — Dialog sizing fixes (2026-12-26)
 
 - Preferences now sizes its scrolling content pane from the dialog's available body

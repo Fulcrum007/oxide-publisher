@@ -5215,7 +5215,7 @@ impl OxidePublisherApp {
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
         #[cfg(target_os = "windows")]
-        if !has_text {
+        if !has_text && !cfg!(test) {
             let is_own_image_copy = self.last_copied_clipboard_seq
                 == Some(get_windows_clipboard_seq())
                 && matches!(

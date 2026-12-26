@@ -12368,10 +12368,36 @@ fn plan_wysiwyg_rows(text: &str, lines: &[RichLine]) -> Option<Vec<WysiwygRowPla
     plan_wysiwyg_rows_refs(text, &lines)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WysiwygPlanMode {
+    Full,
+    Hidden,
+    Skip,
+}
+
 fn plan_wysiwyg_rows_refs(text: &str, lines: &[&RichLine]) -> Option<Vec<WysiwygRowPlan>> {
-    let mut rows: Vec<WysiwygRowPlan> = Vec::with_capacity(lines.len());
+    plan_wysiwyg_rows_refs_modes(text, lines, None)?
+        .into_iter()
+        .collect()
+}
+
+fn plan_wysiwyg_rows_refs_modes(
+    text: &str,
+    lines: &[&RichLine],
+    modes: Option<&[WysiwygPlanMode]>,
+) -> Option<Vec<Option<WysiwygRowPlan>>> {
+    if let Some(modes) = modes {
+        if modes.len() != lines.len() {
+            return None;
+        }
+    }
+    let mut rows: Vec<Option<WysiwygRowPlan>> = Vec::with_capacity(lines.len());
     let mut previous_end = 0usize;
-    for line in lines {
+    let mut has_skipped = false;
+    for (line_index, line) in lines.iter().enumerate() {
+        let mode = modes
+            .map(|modes| modes[line_index])
+            .unwrap_or(WysiwygPlanMode::Full);
         let resume = line.source_resume;
         if resume < previous_end || resume > text.len() || !text.is_char_boundary(resume) {
             return None;
@@ -12403,6 +12429,24 @@ fn plan_wysiwyg_rows_refs(text: &str, lines: &[&RichLine]) -> Option<Vec<Wysiwyg
         // paragraph break stripped above.
         if row_source.contains('\n') {
             return None;
+        }
+        if mode == WysiwygPlanMode::Skip {
+            has_skipped = true;
+            rows.push(None);
+            previous_end = resume;
+            continue;
+        }
+        if mode == WysiwygPlanMode::Hidden {
+            let glyphs = row_source
+                .chars()
+                .map(|ch| WysiwygGlyphPlan::Hidden { ch })
+                .collect();
+            rows.push(Some(WysiwygRowPlan {
+                glyphs,
+                ends_with_newline,
+            }));
+            previous_end = resume;
+            continue;
         }
         let visible_raw = &text[source_start..source_end];
         let mut visible = String::with_capacity(visible_raw.len());
@@ -12465,30 +12509,33 @@ fn plan_wysiwyg_rows_refs(text: &str, lines: &[&RichLine]) -> Option<Vec<Wysiwyg
         for ch in text[source_end..glyph_end].chars() {
             glyphs.push(WysiwygGlyphPlan::Hidden { ch });
         }
-        rows.push(WysiwygRowPlan {
+        rows.push(Some(WysiwygRowPlan {
             glyphs,
             ends_with_newline,
-        });
+        }));
         previous_end = resume;
     }
     if previous_end != text.len() {
         return None;
     }
-    // Lossless-cover invariant: rebuild the raw story from the rows. This catches byte/char order
-    // or newline placement mistakes before egui's cursor mapping can see them.
-    let mut rebuilt = String::with_capacity(text.len());
-    for row in &rows {
-        for glyph in &row.glyphs {
-            rebuilt.push(match glyph {
-                WysiwygGlyphPlan::Span { ch, .. } | WysiwygGlyphPlan::Hidden { ch } => *ch,
-            });
+    if !has_skipped {
+        // Lossless-cover invariant: rebuild the raw story from the rows. This catches byte/char
+        // order or newline placement mistakes before egui's cursor mapping can see them.
+        let mut rebuilt = String::with_capacity(text.len());
+        for row in &rows {
+            let row = row.as_ref()?;
+            for glyph in &row.glyphs {
+                rebuilt.push(match glyph {
+                    WysiwygGlyphPlan::Span { ch, .. } | WysiwygGlyphPlan::Hidden { ch } => *ch,
+                });
+            }
+            if row.ends_with_newline {
+                rebuilt.push('\n');
+            }
         }
-        if row.ends_with_newline {
-            rebuilt.push('\n');
+        if rebuilt != text {
+            return None;
         }
-    }
-    if rebuilt != text {
-        return None;
     }
     Some(rows)
 }
@@ -12585,6 +12632,29 @@ fn wysiwyg_thread_frame_lines(
     anchor_index: usize,
     base_style: &TextStyle,
 ) -> Option<Vec<Vec<RichLine>>> {
+    wysiwyg_thread_frame_lines_impl(text, specs, layouts, anchor_index, base_style, true)
+}
+
+/// The geometry builder plans the rows itself; skip the expensive full-story planning pass here
+/// and let the builder validate the rows exactly once.
+fn wysiwyg_thread_frame_lines_unchecked(
+    text: &str,
+    specs: &[FlowFrameSpec],
+    layouts: &[RichFrameLayout],
+    anchor_index: usize,
+    base_style: &TextStyle,
+) -> Option<Vec<Vec<RichLine>>> {
+    wysiwyg_thread_frame_lines_impl(text, specs, layouts, anchor_index, base_style, false)
+}
+
+fn wysiwyg_thread_frame_lines_impl(
+    text: &str,
+    specs: &[FlowFrameSpec],
+    layouts: &[RichFrameLayout],
+    anchor_index: usize,
+    base_style: &TextStyle,
+    validate_plan: bool,
+) -> Option<Vec<Vec<RichLine>>> {
     if specs.len() != layouts.len()
         || specs.len() < 2
         || anchor_index >= specs.len()
@@ -12622,11 +12692,13 @@ fn wysiwyg_thread_frame_lines(
             return None;
         }
     }
-    let combined: Vec<RichLine> = frame_lines
-        .iter()
-        .flat_map(|lines| lines.iter().cloned())
-        .collect();
-    plan_wysiwyg_rows(text, &combined)?;
+    if validate_plan {
+        let combined: Vec<RichLine> = frame_lines
+            .iter()
+            .flat_map(|lines| lines.iter().cloned())
+            .collect();
+        plan_wysiwyg_rows(text, &combined)?;
+    }
     Some(frame_lines)
 }
 
@@ -12800,7 +12872,24 @@ fn build_wysiwyg_galley_inner(
     if all_lines.is_empty() {
         return None;
     }
-    let plans = plan_wysiwyg_rows_refs(text, &all_lines)?;
+    let reuse_count = reuse_prefix.map(|(_, count)| count).unwrap_or(0);
+    if reuse_count > all_lines.len() {
+        return None;
+    }
+    let modes: Vec<WysiwygPlanMode> = row_frames
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            if index < reuse_count {
+                WysiwygPlanMode::Skip
+            } else if !frame.paint_glyphs {
+                WysiwygPlanMode::Hidden
+            } else {
+                WysiwygPlanMode::Full
+            }
+        })
+        .collect();
+    let plans = plan_wysiwyg_rows_refs_modes(text, &all_lines, Some(&modes))?;
     if plans.len() != all_lines.len() {
         return None;
     }
@@ -12808,12 +12897,9 @@ fn build_wysiwyg_galley_inner(
     let mut rows: Vec<egui::epaint::text::Row> = Vec::with_capacity(all_lines.len());
     let mut max_right = 0.0_f32;
     let mut max_bottom = 0.0_f32;
-    for (row_index, ((line, plan), frame)) in all_lines
-        .iter()
-        .zip(plans.iter())
-        .zip(row_frames.iter())
-        .enumerate()
-    {
+    for row_index in 0..all_lines.len() {
+        let line = all_lines[row_index];
+        let frame = row_frames[row_index];
         if let Some((previous_rows, reuse_count)) = reuse_prefix {
             if row_index < reuse_count {
                 let row = previous_rows.get(row_index)?;
@@ -12823,6 +12909,7 @@ fn build_wysiwyg_galley_inner(
                 continue;
             }
         }
+        let plan = plans[row_index].as_ref()?;
         let row_left = (line.x - frame.pad_left_pt) * zoom;
         let row_top = frame.y_offset_px + (line.y - frame.pad_top_pt) * zoom;
         let row_right = row_left + line.width * zoom;
@@ -13242,7 +13329,7 @@ fn build_wysiwyg_thread_geometry(
                 0,
             )
         });
-    let frame_lines = wysiwyg_thread_frame_lines(
+    let frame_lines = wysiwyg_thread_frame_lines_unchecked(
         raw,
         &context.chain_specs,
         &layouts,
