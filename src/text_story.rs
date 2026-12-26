@@ -654,35 +654,15 @@ pub(crate) struct StoryChainLayout {
     pub(crate) chain: Vec<ElementId>,
     pub(crate) specs: Vec<FlowFrameSpec>,
     pub(crate) layouts: Vec<RichFrameLayout>,
+    /// Number of leading layouts that are real compositions. Remaining entries are synthetic
+    /// paragraph-only placeholders used to keep full-chain APIs valid while the far suffix is
+    /// deferred.
+    pub(crate) real_layouts: usize,
     pub(crate) head_style: TextStyle,
     pub(crate) empty_story: bool,
     pub(crate) expanded_text: String,
     pub(crate) styled_runs: Vec<StyledRange>,
     pub(crate) hyphenate: bool,
-}
-
-fn incremental_chain_layouts(
-    old: &StoryChainLayout,
-    chain: &[ElementId],
-    head: &HeadText<'_>,
-    specs: &[FlowFrameSpec],
-    expanded: &str,
-    styled_runs: &[StyledRange],
-    measurer: &dyn RichTextMeasurer,
-) -> Option<Vec<RichFrameLayout>> {
-    if old.chain != chain {
-        return None;
-    }
-    incremental_frame_layouts(
-        old,
-        head.style,
-        head.hyphenate,
-        specs,
-        expanded,
-        styled_runs,
-        measurer,
-    )
-    .map(|result| result.layouts)
 }
 
 pub(crate) struct IncrementalFrameLayouts {
@@ -709,8 +689,228 @@ fn styled_ranges_match_prefix(old: &[StyledRange], new: &[StyledRange], limit: u
     }
 }
 
+fn synthetic_hidden_story_lines(
+    text: &str,
+    start: usize,
+    spec: &FlowFrameSpec,
+    pending_trailing_empty: bool,
+) -> Vec<RichLine> {
+    let padding = spec.padding();
+    let width = spec.content_width().clamp(0.0_f32, 1.0_f32);
+    let height = spec.content_height().clamp(0.0_f32, 1.0_f32);
+    let make_line = |start: usize, end: usize, resume: usize| RichLine {
+        spans: Vec::new(),
+        x: padding[3],
+        y: padding[0],
+        width,
+        height,
+        column: 0,
+        is_last_in_paragraph: true,
+        source_start: start,
+        source_end: end,
+        source_resume: resume,
+    };
+    let mut lines = Vec::new();
+    let mut pos = start.min(text.len());
+    while pos < text.len() {
+        if let Some(relative) = text[pos..].find('\n') {
+            let newline = pos + relative;
+            lines.push(make_line(pos, newline, newline + 1));
+            pos = newline + 1;
+            if pos == text.len() {
+                lines.push(make_line(pos, pos, pos));
+            }
+        } else {
+            lines.push(make_line(pos, text.len(), text.len()));
+            pos = text.len();
+        }
+    }
+    if lines.is_empty() && pending_trailing_empty {
+        lines.push(make_line(text.len(), text.len(), text.len()));
+    }
+    lines
+}
+
+/// Build a chain layout with real compositions through `window_end` and synthetic
+/// paragraph-only placeholders for the remaining frames. The placeholders keep story-wide offsets
+/// and frame counts intact for the editor while deferring the actual downstream line breaking.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn incremental_frame_layouts(
+fn build_windowed_layouts(
+    old: Option<&StoryChainLayout>,
+    chain: &[ElementId],
+    base_style: &TextStyle,
+    hyphenate: bool,
+    specs: &[FlowFrameSpec],
+    expanded: &str,
+    styled_runs: &[StyledRange],
+    measurer: &dyn RichTextMeasurer,
+    window_end: usize,
+) -> Option<(Vec<RichFrameLayout>, usize, usize)> {
+    if specs.is_empty() {
+        return None;
+    }
+    let last_index = specs.len() - 1;
+    let window_end = window_end.min(last_index);
+    let real_count = window_end + 1;
+
+    if old.is_none() && window_end == last_index {
+        return Some((
+            rich_text::layout_rich_frames(expanded, base_style, styled_runs, specs, measurer),
+            specs.len(),
+            0,
+        ));
+    }
+
+    let reusable = old.filter(|old| {
+        old.chain.as_slice() == chain
+            && old.specs.len() == specs.len()
+            && old.layouts.len() == specs.len()
+            && old.real_layouts <= specs.len()
+            && old.head_style == *base_style
+            && old.hyphenate == hyphenate
+    });
+    let mut reuse_count = 0usize;
+    if let Some(old) = reusable.as_ref() {
+        let old_real = old.real_layouts;
+        let max_reuse = old_real.min(real_count);
+        if old.expanded_text == expanded && old.specs.as_slice() == specs {
+            reuse_count = max_reuse;
+        } else {
+            let mut cursor = 0usize;
+            let mut frame_ends = Vec::with_capacity(old_real);
+            for layout in old.layouts.iter().take(old_real) {
+                let end = layout
+                    .lines
+                    .last()
+                    .map(|line| line.source_resume)
+                    .unwrap_or(cursor);
+                frame_ends.push(end);
+                cursor = end;
+            }
+            let mut common = old
+                .expanded_text
+                .bytes()
+                .zip(expanded.bytes())
+                .take_while(|(left, right)| left == right)
+                .count();
+            while common > 0
+                && (!old.expanded_text.is_char_boundary(common)
+                    || !expanded.is_char_boundary(common))
+            {
+                common -= 1;
+            }
+            if !styled_ranges_match_prefix(&old.styled_runs, styled_runs, common) {
+                common = 0;
+            }
+            while reuse_count < max_reuse
+                && frame_ends[reuse_count] < common
+                && old.specs[reuse_count] == specs[reuse_count]
+            {
+                reuse_count += 1;
+            }
+        }
+    }
+    if window_end == last_index && reuse_count == 0 {
+        // Preserve the full-layout historical path (notably single-frame auto-shrink) when no
+        // prefix frame was reusable.
+        return Some((
+            rich_text::layout_rich_frames(expanded, base_style, styled_runs, specs, measurer),
+            specs.len(),
+            0,
+        ));
+    }
+
+    let mut layouts: Vec<RichFrameLayout> = Vec::with_capacity(specs.len());
+    let mut reuse_start_offset = 0usize;
+    let mut reused_lines_total = 0usize;
+    let mut reuse_first_line = true;
+    if let Some(old) = reusable.as_ref() {
+        if reuse_count > 0 {
+            layouts.extend(old.layouts[..reuse_count].iter().cloned());
+            reuse_start_offset = old.layouts[reuse_count - 1]
+                .lines
+                .last()
+                .map(|line| line.source_resume)
+                .unwrap_or(0);
+            reused_lines_total = old.layouts[..reuse_count]
+                .iter()
+                .map(|layout| layout.lines.len())
+                .sum();
+            reuse_first_line = old.layouts[reuse_count - 1]
+                .lines
+                .last()
+                .map(|line| line.is_last_in_paragraph)
+                .unwrap_or(true);
+        }
+    }
+    if reuse_count < real_count {
+        let suffix_frames = &specs[reuse_count..real_count];
+        let new_layouts = if window_end == last_index {
+            rich_text::layout_rich_frames_suffix(
+                expanded,
+                base_style,
+                styled_runs,
+                suffix_frames,
+                measurer,
+                reuse_start_offset,
+                reused_lines_total,
+                reuse_first_line,
+            )
+        } else {
+            rich_text::layout_rich_frames_window(
+                expanded,
+                base_style,
+                styled_runs,
+                suffix_frames,
+                measurer,
+                reuse_start_offset,
+                reused_lines_total,
+                reuse_first_line,
+                true,
+            )
+        };
+        if new_layouts.len() != real_count - reuse_count {
+            return None;
+        }
+        layouts.extend(new_layouts);
+    }
+    if real_count < specs.len() {
+        let mut cursor = 0usize;
+        for layout in &layouts {
+            if let Some(line) = layout.lines.last() {
+                cursor = line.source_resume;
+            }
+        }
+        let pending_trailing_empty = layouts
+            .last()
+            .map(|layout| layout.has_more)
+            .unwrap_or(false);
+        let tail = synthetic_hidden_story_lines(
+            expanded,
+            cursor,
+            &specs[real_count],
+            pending_trailing_empty,
+        );
+        for index in real_count..specs.len() {
+            layouts.push(RichFrameLayout {
+                lines: if index == real_count {
+                    tail.clone()
+                } else {
+                    Vec::new()
+                },
+                font_size: base_style.font_size,
+                overflow: false,
+                has_more: false,
+            });
+        }
+    }
+    Some((layouts, real_count, reuse_count))
+}
+
+/// Window-aware incremental layout used by the live editor. It reuses real prefix frames,
+/// composes the requested window, and synthesizes only cheap paragraph placeholders for the tail.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn incremental_frame_layouts_window(
     old: &StoryChainLayout,
     base_style: &TextStyle,
     hyphenate: bool,
@@ -718,86 +918,22 @@ pub(crate) fn incremental_frame_layouts(
     expanded: &str,
     styled_runs: &[StyledRange],
     measurer: &dyn RichTextMeasurer,
+    window_end: usize,
 ) -> Option<IncrementalFrameLayouts> {
-    if old.specs.len() != specs.len()
-        || old.layouts.len() != specs.len()
-        || old.head_style != *base_style
-        || old.hyphenate != hyphenate
-    {
-        return None;
-    }
-    if old.expanded_text == expanded && old.specs.as_slice() == specs {
-        return Some(IncrementalFrameLayouts {
-            layouts: old.layouts.clone(),
-            reused_frames: specs.len(),
-        });
-    }
-    let mut frame_ends = Vec::with_capacity(old.layouts.len());
-    let mut cursor = 0usize;
-    for layout in &old.layouts {
-        let end = layout
-            .lines
-            .last()
-            .map(|line| line.source_resume)
-            .unwrap_or(cursor);
-        frame_ends.push(end);
-        cursor = end;
-    }
-    let mut common = old
-        .expanded_text
-        .bytes()
-        .zip(expanded.bytes())
-        .take_while(|(left, right)| left == right)
-        .count();
-    while common > 0
-        && (!old.expanded_text.is_char_boundary(common) || !expanded.is_char_boundary(common))
-    {
-        common -= 1;
-    }
-    if !styled_ranges_match_prefix(&old.styled_runs, styled_runs, common) {
-        common = 0;
-    }
-    let mut reuse_count = 0usize;
-    while reuse_count < specs.len()
-        && frame_ends[reuse_count] < common
-        && old.specs[reuse_count] == specs[reuse_count]
-    {
-        reuse_count += 1;
-    }
-    if reuse_count == 0 || reuse_count >= specs.len() {
-        return None;
-    }
-    let suffix_start = frame_ends[reuse_count - 1];
-    if suffix_start >= expanded.len() {
-        return None;
-    }
-    let initial_lines: usize = old.layouts[..reuse_count]
-        .iter()
-        .map(|layout| layout.lines.len())
-        .sum();
-    let initial_first_line = old.layouts[reuse_count - 1]
-        .lines
-        .last()
-        .map(|line| line.is_last_in_paragraph)
-        .unwrap_or(true);
-    let suffix = rich_text::layout_rich_frames_suffix(
-        expanded,
+    let (layouts, _, reused_frames) = build_windowed_layouts(
+        Some(old),
+        &old.chain,
         base_style,
+        hyphenate,
+        specs,
+        expanded,
         styled_runs,
-        &specs[reuse_count..],
         measurer,
-        suffix_start,
-        initial_lines,
-        initial_first_line,
-    );
-    if suffix.len() != specs.len() - reuse_count {
-        return None;
-    }
-    let mut layouts = old.layouts[..reuse_count].to_vec();
-    layouts.extend(suffix);
+        window_end,
+    )?;
     Some(IncrementalFrameLayouts {
         layouts,
-        reused_frames: reuse_count,
+        reused_frames,
     })
 }
 
@@ -1041,13 +1177,29 @@ impl<'a> StoryScope<'a> {
         frame_id: ElementId,
         measurer: &dyn RichTextMeasurer,
     ) -> Option<StoryChainLayout> {
+        self.layout_chain_to(render_page_index, frame_id, usize::MAX, measurer)
+    }
+
+    /// Lay out through `window_end` (inclusive), leaving later frames as cheap synthetic
+    /// placeholders. A later full request extends the cached layout rather than starting over.
+    pub(crate) fn layout_chain_to(
+        &self,
+        render_page_index: usize,
+        frame_id: ElementId,
+        window_end: usize,
+        measurer: &dyn RichTextMeasurer,
+    ) -> Option<StoryChainLayout> {
         let (head_id, chain) = self.chain(frame_id);
         chain.iter().position(|id| *id == frame_id)?;
+        let window_end = window_end.min(chain.len().saturating_sub(1));
         let cache_key = (render_page_index, head_id);
         let cached_layout = {
             let cache = self.layout_cache.borrow();
             match cache.get(&cache_key) {
-                Some(entry) if entry.fingerprint == self.fingerprint => {
+                Some(entry)
+                    if entry.fingerprint == self.fingerprint
+                        && entry.layout.real_layouts > window_end =>
+                {
                     return Some(entry.layout.clone());
                 }
                 Some(entry) => Some(entry.layout.clone()),
@@ -1093,26 +1245,22 @@ impl<'a> StoryScope<'a> {
         if specs.is_empty() {
             return None;
         }
-        let layouts = cached_layout
-            .as_ref()
-            .and_then(|old| {
-                incremental_chain_layouts(
-                    old,
-                    &chain,
-                    &head,
-                    &specs,
-                    expanded,
-                    styled_runs,
-                    measurer,
-                )
-            })
-            .unwrap_or_else(|| {
-                rich_text::layout_rich_frames(expanded, head.style, styled_runs, &specs, measurer)
-            });
+        let (layouts, real_layouts, _) = build_windowed_layouts(
+            cached_layout.as_ref(),
+            &chain,
+            head.style,
+            head.hyphenate,
+            &specs,
+            expanded,
+            styled_runs,
+            measurer,
+            window_end,
+        )?;
         let layout = StoryChainLayout {
             head_id,
             chain,
             specs,
+            real_layouts,
             layouts,
             head_style: head.style.clone(),
             empty_story,
@@ -1138,6 +1286,29 @@ impl<'a> StoryScope<'a> {
         frame_id: ElementId,
         measurer: &dyn RichTextMeasurer,
     ) -> Option<StoryFrameLayout> {
+        let layout = self.layout_chain(render_page_index, frame_id, measurer)?;
+        self.story_frame_layout(&layout, frame_id)
+    }
+
+    /// Layout only through `frame_id`'s chain index. Used by UI rendering and caret resolution,
+    /// which do not need the downstream frames composed yet.
+    pub(crate) fn layout_frame_lazy(
+        &self,
+        render_page_index: usize,
+        frame_id: ElementId,
+        measurer: &dyn RichTextMeasurer,
+    ) -> Option<StoryFrameLayout> {
+        let (_, chain) = self.chain(frame_id);
+        let frame_index = chain.iter().position(|id| *id == frame_id)?;
+        let layout = self.layout_chain_to(render_page_index, frame_id, frame_index, measurer)?;
+        self.story_frame_layout(&layout, frame_id)
+    }
+
+    fn story_frame_layout(
+        &self,
+        chain_layout: &StoryChainLayout,
+        frame_id: ElementId,
+    ) -> Option<StoryFrameLayout> {
         let StoryChainLayout {
             head_id,
             chain,
@@ -1146,21 +1317,21 @@ impl<'a> StoryScope<'a> {
             head_style,
             empty_story,
             ..
-        } = self.layout_chain(render_page_index, frame_id, measurer)?;
+        } = chain_layout;
         let frame_index = chain.iter().position(|id| *id == frame_id)?;
         let frame_index = frame_index.min(specs.len() - 1);
         let layout = layouts.get(frame_index)?;
         Some(StoryFrameLayout {
-            head_id,
+            head_id: *head_id,
             frame_index,
             chain_len: chain.len(),
             is_continuation: frame_index > 0,
-            empty_story,
+            empty_story: *empty_story,
             lines: layout.lines.clone(),
             font_size: layout.font_size,
             overflow: layout.overflow,
             has_more: layout.has_more,
-            base_style: head_style,
+            base_style: head_style.clone(),
         })
     }
 
@@ -1202,31 +1373,29 @@ impl<'a> StoryScope<'a> {
             caret -= 1;
         }
         let (_, chain) = self.chain(head_id);
-        let mut frames: Vec<(ElementId, Vec<RichLine>)> = Vec::new();
+        let mut last_frame_with_lines: Option<(ElementId, usize)> = None;
         for fid in &chain {
-            if let Some(layout) = self.layout_frame(render_page_index, *fid, measurer) {
-                if !layout.lines.is_empty() {
-                    frames.push((*fid, layout.lines));
+            if let Some(layout) = self.layout_frame_lazy(render_page_index, *fid, measurer) {
+                if layout.lines.is_empty() {
+                    continue;
                 }
+                let start = layout
+                    .lines
+                    .first()
+                    .map(|line| line.source_start)
+                    .unwrap_or(0);
+                let end = layout
+                    .lines
+                    .last()
+                    .map(|line| line.source_resume)
+                    .unwrap_or(start);
+                if caret < text_len && caret >= start && caret < end {
+                    return Some((*fid, start));
+                }
+                last_frame_with_lines = Some((*fid, start));
             }
         }
-        if frames.is_empty() {
-            return Some((head_id, 0));
-        }
-        let first_start = |lines: &[RichLine]| lines.first().map(|l| l.source_start).unwrap_or(0);
-        if caret >= text_len {
-            let (fid, lines) = frames.last().expect("frames is non-empty");
-            return Some((*fid, first_start(lines)));
-        }
-        for (fid, lines) in &frames {
-            let start = first_start(lines);
-            let end = lines.last().map(|l| l.source_resume).unwrap_or(start);
-            if caret >= start && caret < end {
-                return Some((*fid, start));
-            }
-        }
-        let (fid, lines) = frames.last().expect("frames is non-empty");
-        Some((*fid, first_start(lines)))
+        Some(last_frame_with_lines.unwrap_or((head_id, 0)))
     }
 
     /// Map a click inside a text frame to a raw byte offset in the story head's text, resolving
@@ -2895,6 +3064,129 @@ mod tests {
         assert!(
             incremental_measurer.calls.get() < full_measurer.calls.get(),
             "a run shift after the edited prefix must still reuse the prefix frames"
+        );
+    }
+
+    #[test]
+    fn windowed_chain_layout_synthesizes_tail_and_extends_to_full() {
+        let story = "word ".repeat(60);
+        let mut frames: Vec<LayoutElement> = (1..=4)
+            .map(|id| {
+                text_frame(
+                    id,
+                    if id == 1 { story.as_str() } else { "" },
+                    0.0,
+                    0.0,
+                    120.0,
+                    80.0,
+                )
+            })
+            .collect();
+        for index in 0..3 {
+            let next = frames[index + 1].id;
+            if let ElementPayload::TextFrame { flow_next, .. } = &mut frames[index].payload {
+                *flow_next = Some(next);
+            }
+            let prev = frames[index].id;
+            if let ElementPayload::TextFrame { flow_prev, .. } = &mut frames[index + 1].payload {
+                *flow_prev = Some(prev);
+            }
+        }
+        let (doc, _) = doc_with_elems(frames);
+        let cache = new_story_layout_cache();
+        let measurer = ApproxRichMeasurer::default();
+        let scope = StoryScope::with_cache(&doc, cache, 1);
+        let window = scope
+            .layout_chain_to(0, 1, 1, &measurer)
+            .expect("windowed chain layout");
+        let full = StoryScope::new(&doc)
+            .layout_chain(0, 1, &measurer)
+            .expect("full chain layout");
+        assert_eq!(window.real_layouts, 2);
+        assert_eq!(window.layouts.len(), 4);
+        assert_eq!(window.layouts[..2], full.layouts[..2]);
+        assert!(
+            !window.layouts[2].lines.is_empty(),
+            "deferred frames must carry placeholder paragraph lines for the remaining text"
+        );
+        let mut tail_cursor = window.layouts[1]
+            .lines
+            .last()
+            .map(|line| line.source_resume)
+            .unwrap_or(0);
+        for line in &window.layouts[2].lines {
+            assert_eq!(line.source_start, tail_cursor);
+            tail_cursor = line.source_resume;
+        }
+        assert_eq!(tail_cursor, window.expanded_text.len());
+
+        let extended = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("extended full chain layout");
+        assert_eq!(extended.real_layouts, 4);
+        assert_eq!(extended.layouts, full.layouts);
+    }
+
+    #[test]
+    fn lazy_ui_layout_paths_compose_only_through_the_requested_frame() {
+        let story = "word ".repeat(60);
+        let mut frames: Vec<LayoutElement> = (1..=4)
+            .map(|id| {
+                text_frame(
+                    id,
+                    if id == 1 { story.as_str() } else { "" },
+                    0.0,
+                    0.0,
+                    120.0,
+                    80.0,
+                )
+            })
+            .collect();
+        for index in 0..3 {
+            let next = frames[index + 1].id;
+            if let ElementPayload::TextFrame { flow_next, .. } = &mut frames[index].payload {
+                *flow_next = Some(next);
+            }
+            let prev = frames[index].id;
+            if let ElementPayload::TextFrame { flow_prev, .. } = &mut frames[index + 1].payload {
+                *flow_prev = Some(prev);
+            }
+        }
+        let (doc, _) = doc_with_elems(frames);
+        let measurer = ApproxRichMeasurer::default();
+
+        let frame_cache = new_story_layout_cache();
+        let frame_scope = StoryScope::with_cache(&doc, frame_cache, 1);
+        let head = frame_scope
+            .layout_frame_lazy(0, 1, &measurer)
+            .expect("lazy head frame");
+        assert!(!head.lines.is_empty());
+        let cached_real = frame_scope
+            .layout_cache
+            .borrow()
+            .get(&(0, 1))
+            .expect("cached chain")
+            .layout
+            .real_layouts;
+        assert_eq!(cached_real, 1);
+
+        let caret_cache = new_story_layout_cache();
+        let caret_scope = StoryScope::with_cache(&doc, caret_cache, 1);
+        let (frame_id, start) = caret_scope
+            .frame_at_story_offset(0, 1, 1, &measurer)
+            .expect("caret frame");
+        assert_eq!(frame_id, 1);
+        assert_eq!(start, 0);
+        let caret_real = caret_scope
+            .layout_cache
+            .borrow()
+            .get(&(0, 1))
+            .expect("cached anchor chain")
+            .layout
+            .real_layouts;
+        assert_eq!(
+            caret_real, 1,
+            "caret resolution in the head frame must not compose downstream frames"
         );
     }
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.170.0] — Lazy downstream chain composition (2026-12-26)
+
+- Chain layout is now progressive. `layout_chain` still produces a complete layout when a
+  caller needs one (preflight/export), but the UI can request layouts only through the
+  active frame or active frame + 1. Far frames carry cheap paragraph-only placeholder
+  lines instead of being line-broken, and later full requests extend the cached layout
+  from where it stopped.
+- Caret resolution and active-page rendering now compose only through the frame they need.
+  The threaded inline-editor plan uses a window through `anchor + 1`, and its live
+  geometry uses a window-aware incremental layout instead of re-laying out the whole chain.
+- Added the incremental line-cursor window layout engine, including correct non-final
+  window-frame state, plus regression tests for windowed frames, progressive extension,
+  lazy UI paths, and deferred far frames in the editor plan/geometry.
+- 891 tests pass; fmt/clippy clean.
+
 ## [1.169.0] — Run-aware editor caching and preview (2026-12-26)
 
 - Story layouts now retain resolved styled ranges. Incremental reuse compares the styled

@@ -195,7 +195,7 @@ impl OxidePublisherApp {
                     if scope.container_of(*fid) != Some(active_container) {
                         continue;
                     }
-                    if let Some(layout) = scope.layout_frame(page_index, *fid, &measurer) {
+                    if let Some(layout) = scope.layout_frame_lazy(page_index, *fid, &measurer) {
                         if let Some(first) = layout.lines.first() {
                             return Some((*fid, first.source_start));
                         }
@@ -264,7 +264,7 @@ impl OxidePublisherApp {
                         .unwrap_or(true);
                     if !rotated {
                         if let Some(first_start) = scope
-                            .layout_frame(page_index, pref, &measurer)
+                            .layout_frame_lazy(page_index, pref, &measurer)
                             .and_then(|layout| layout.lines.first().map(|line| line.source_start))
                         {
                             resolved = (pref, first_start);
@@ -3022,7 +3022,7 @@ impl OxidePublisherApp {
                                 valid_font_families: &self.valid_font_families,
                                 zoom,
                             };
-                            story_scope.layout_frame(self.doc.active_page_idx, id, &measurer)
+                            story_scope.layout_frame_lazy(self.doc.active_page_idx, id, &measurer)
                         } else {
                             None
                         };
@@ -12166,16 +12166,22 @@ fn build_wysiwyg_thread_plan(
     let ElementPayload::TextFrame { text, style, .. } = &head_elem.payload else {
         return None;
     };
-    let chain_layout =
-        std::rc::Rc::new(scope.layout_chain(render_page_index, head_id, measurer)?);
+    let anchor_index = chain.iter().position(|id| *id == anchor_id)?;
+    let window_end = (anchor_index + 1).min(chain.len() - 1);
+    let chain_layout = std::rc::Rc::new(scope.layout_chain_to(
+        render_page_index,
+        head_id,
+        window_end,
+        measurer,
+    )?);
     if chain_layout.chain.len() != chain.len()
         || chain_layout.specs.len() != chain.len()
         || chain_layout.layouts.len() != chain.len()
+        || chain_layout.real_layouts <= anchor_index
     {
         return None;
     }
-    let anchor_index = chain_layout.chain.iter().position(|id| *id == anchor_id)?;
-    let frame_lines = wysiwyg_thread_frame_lines(
+    let frame_lines = wysiwyg_thread_frame_lines_unchecked(
         text,
         &chain_layout.specs,
         &chain_layout.layouts,
@@ -12625,6 +12631,7 @@ fn wysiwyg_layout_supported(text: &str, lines: &[RichLine], spec: &FlowFrameSpec
 /// combined lines must cover the complete raw story exactly once, every frame's lines must stay
 /// inside that frame's content box, and an empty story keeps one synthetic caret-only line in its
 /// active anchor frame. Any overflow (including the last frame's overset marker) falls back.
+#[cfg_attr(not(test), allow(dead_code))]
 fn wysiwyg_thread_frame_lines(
     text: &str,
     specs: &[FlowFrameSpec],
@@ -13320,11 +13327,12 @@ fn build_wysiwyg_thread_geometry(
         valid_font_families: &context.valid_font_families,
         zoom: context.zoom,
     };
+    let window_end = (anchor_index + 1).min(context.chain_specs.len() - 1);
     let (layouts, reused_frames) = context
         .chain_layout
         .as_ref()
         .and_then(|old| {
-            crate::text_story::incremental_frame_layouts(
+            crate::text_story::incremental_frame_layouts_window(
                 old.as_ref(),
                 &context.base_style,
                 old.hyphenate,
@@ -13332,6 +13340,7 @@ fn build_wysiwyg_thread_geometry(
                 raw,
                 &styled,
                 &measurer,
+                window_end,
             )
         })
         .map(|result| (result.layouts, result.reused_frames))
@@ -22134,6 +22143,64 @@ mod tests {
             live.galley.rows, base_only.galley.rows,
             "the live layout must apply adjusted runs instead of base-only styling"
         );
+    }
+
+    #[test]
+    fn wysiwyg_thread_plan_and_geometry_defer_far_frames() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let style = TextStyle {
+            font_size: 12.0,
+            line_height_factor: 1.25,
+            ..TextStyle::default()
+        };
+        let text = "word ".repeat(100);
+        let mut frames: Vec<LayoutElement> = (1..=4)
+            .map(|id| {
+                wysiwyg_test_frame(
+                    id,
+                    if id == 1 { text.as_str() } else { "" },
+                    180.0,
+                    80.0,
+                    style.clone(),
+                    [4.0; 4],
+                )
+            })
+            .collect();
+        for index in 0..3 {
+            let next = frames[index + 1].id;
+            if let ElementPayload::TextFrame { flow_next, .. } = &mut frames[index].payload {
+                *flow_next = Some(next);
+            }
+            let prev = frames[index].id;
+            if let ElementPayload::TextFrame { flow_prev, .. } = &mut frames[index + 1].payload {
+                *flow_prev = Some(prev);
+            }
+        }
+        let doc = wysiwyg_test_doc(frames, Vec::new());
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let plan =
+            build_wysiwyg_thread_plan(&scope, 1, 1, 0, &measurer).expect("lazy head-anchored plan");
+        let chain_layout = plan.chain_layout.as_ref().expect("chain layout");
+        assert_eq!(
+            chain_layout.real_layouts, 2,
+            "the head anchor needs only frames 0 and 1 composed"
+        );
+        let mut context =
+            wysiwyg_test_thread_context(plan.chain_specs.clone(), plan.anchor_index, style, &text);
+        context.chain_layout = plan.chain_layout.clone();
+        context.live_geometry_cache = Some(new_live_geometry_cache());
+        let geometry = wysiwyg_test_live_thread_geometry(&ctx, &text, &context);
+        assert_eq!(geometry.frame_lines.len(), 4);
+        let expected_rows: usize = geometry.frame_lines.iter().map(|lines| lines.len()).sum();
+        assert_eq!(geometry.galley.rows.len(), expected_rows);
+        assert_eq!(geometry.galley.job.text, text);
     }
 
     #[test]

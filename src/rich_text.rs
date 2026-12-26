@@ -680,6 +680,7 @@ pub(crate) fn layout_rich_frames_suffix(
             start_offset,
             initial_first_line,
             initial_emitted_total,
+            false,
         )
     } else {
         layout_multi_frame_from(
@@ -692,6 +693,39 @@ pub(crate) fn layout_rich_frames_suffix(
             initial_emitted_total,
         )
     }
+}
+
+/// Lay out a contiguous window of chain frames using the incremental wrap engine even when the
+/// window is only one or two frames. `has_following_frames` keeps the last window frame from being
+/// treated as the end of the story, so its overflow/`has_more` state matches a full-chain layout.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_rich_frames_window(
+    text: &str,
+    base: &TextStyle,
+    runs: &[StyledRange],
+    frames: &[FlowFrameSpec],
+    measurer: &dyn RichTextMeasurer,
+    start_offset: usize,
+    initial_emitted_total: usize,
+    initial_first_line: bool,
+    has_following_frames: bool,
+) -> Vec<RichFrameLayout> {
+    if frames.is_empty() {
+        return Vec::new();
+    }
+    let base_clean = sanitize_base_style(base);
+    let segments = build_style_segments(text, &base_clean, runs);
+    layout_multi_frame_wrapping_from(
+        text,
+        &segments,
+        &base_clean,
+        frames,
+        measurer,
+        start_offset,
+        initial_first_line,
+        initial_emitted_total,
+        has_following_frames,
+    )
 }
 
 // ===========================================================================
@@ -3733,6 +3767,7 @@ fn multi_frame_wrap_pass_from(
     start_offset: usize,
     initial_first_line: bool,
     initial_emitted_total: usize,
+    has_following_frames: bool,
 ) -> (Vec<RichFrameLayout>, Vec<Vec<f32>>) {
     let total_frames = frames.len();
     let mut layouts: Vec<RichFrameLayout> = Vec::with_capacity(total_frames);
@@ -3741,7 +3776,7 @@ fn multi_frame_wrap_pass_from(
     let mut emitted_total = initial_emitted_total;
 
     for (frame_index, frame) in frames.iter().enumerate() {
-        let is_last = frame_index + 1 == total_frames;
+        let is_last = frame_index + 1 == total_frames && !has_following_frames;
         let geo = FrameGeometry::from_spec(frame);
         let ctx = StyleCtx {
             text,
@@ -3894,7 +3929,7 @@ fn layout_multi_frame_wrapping(
     frames: &[FlowFrameSpec],
     measurer: &dyn RichTextMeasurer,
 ) -> Vec<RichFrameLayout> {
-    layout_multi_frame_wrapping_from(text, segments, base, frames, measurer, 0, true, 0)
+    layout_multi_frame_wrapping_from(text, segments, base, frames, measurer, 0, true, 0, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3907,6 +3942,7 @@ fn layout_multi_frame_wrapping_from(
     start_offset: usize,
     initial_first_line: bool,
     initial_emitted_total: usize,
+    has_following_frames: bool,
 ) -> Vec<RichFrameLayout> {
     let mut shifts: Vec<Vec<f32>> = frames
         .iter()
@@ -3924,6 +3960,7 @@ fn layout_multi_frame_wrapping_from(
             start_offset,
             initial_first_line,
             initial_emitted_total,
+            has_following_frames,
         );
         let mut next_shifts: Vec<Vec<f32>> = Vec::with_capacity(frames.len());
         let mut stable = true;
@@ -6832,6 +6869,51 @@ mod tests {
             wrap_measurer.calls.get(),
             batch_measurer.calls.get()
         );
+    }
+
+    #[test]
+    fn windowed_layout_matches_full_chain_frames() {
+        let m = measurer();
+        let base = base_style();
+        let frames = vec![frame(120.0, 80.0); 6];
+        let text = "word ".repeat(180);
+        let full = layout_rich_frames(&text, &base, &[], &frames, &m);
+        assert!(
+            full.iter()
+                .filter(|layout| !layout.lines.is_empty())
+                .count()
+                >= 2
+        );
+        for (start, end, has_following) in [(2usize, 4usize, true), (4, 5, false)] {
+            let previous = &full[start - 1];
+            let start_offset = previous
+                .lines
+                .last()
+                .map(|line| line.source_resume)
+                .unwrap_or(0);
+            let initial_first_line = previous
+                .lines
+                .last()
+                .map(|line| line.is_last_in_paragraph)
+                .unwrap_or(true);
+            let initial_total: usize = full[..start].iter().map(|layout| layout.lines.len()).sum();
+            let window = layout_rich_frames_window(
+                &text,
+                &base,
+                &[],
+                &frames[start..=end],
+                &m,
+                start_offset,
+                initial_total,
+                initial_first_line,
+                has_following,
+            );
+            assert_eq!(
+                window,
+                full[start..=end],
+                "window {start}..={end} must match the full-chain frames"
+            );
+        }
     }
 
     #[test]
