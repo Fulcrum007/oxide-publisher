@@ -7755,11 +7755,7 @@ impl OxidePublisherApp {
                                         ui.close_menu();
                                     }
                                     ui.menu_button(
-                                        format!(
-                                            "{}  Remove BG (AI)  {}",
-                                            icons::MAGIC,
-                                            icons::CHEVRON_RIGHT
-                                        ),
+                                        format!("{}  Remove BG (AI)", icons::MAGIC),
                                         |ui| {
                                             if ui_kit::menu_item(
                                                 ui,

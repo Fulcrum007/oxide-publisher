@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.175.0] — Consistent dropdown chevrons (2026-12-27)
+
+- Standardized dropdown affordances: every ComboBox and standalone dropdown menu button
+  now uses the same Phosphor caret-down chevron. This covers the contextual toolbar
+  (Original/Solid, Adjust, Trim, More, Remove BG), compact Image Adjustments Presets menus,
+  the dash-pattern picker, and all combo boxes in dialogs and inspectors.
+- Removed duplicate manual down chevrons from submenu items that already receive egui's
+  automatic right arrow, and removed a duplicate manual right chevron from the context-menu
+  Remove BG (AI) submenu.
+- Added shared `ui_kit` dropdown-label and combo-box helpers, with regression tests for label
+  formatting and the rendered combo chevron.
+- 899 tests pass; fmt/clippy clean.
+
 ## [1.174.0] — Grouped Image Adjustments (2026-12-27)
 
 - Split Image Adjustments into collapsible **Light & Color**, **Detail & Effects**, **Geometry**,

@@ -1410,52 +1410,58 @@ pub fn paint_gradient_polygon(
 
 pub fn draw_dash_pattern_picker(ui: &mut egui::Ui, _id_salt: &str, stroke: &mut StrokeStyle) {
     let cur = stroke.effective_dash_pattern();
-    ui.menu_button(format!("┄ {} ▾", cur.short_label()), |ui| {
-        ui.set_min_width(215.0_f32);
-        ui.label(egui::RichText::new("Border Dash Style").font(semibold_font(11.0_f32)));
-        ui.separator();
-        for pat in DashPattern::ALL {
-            let is_sel = cur == pat;
-            let (row_rect, resp) =
-                ui.allocate_exact_size(egui::vec2(205.0_f32, 22.0_f32), egui::Sense::click());
-            if is_sel {
-                ui.painter()
-                    .rect_filled(row_rect, 3.0_f32, ui.visuals().selection.bg_fill);
-                ui.painter()
-                    .rect_stroke(row_rect, 3.0_f32, ui.visuals().selection.stroke);
-            } else if resp.hovered() {
-                ui.painter()
-                    .rect_filled(row_rect, 3.0_f32, ui.visuals().widgets.hovered.bg_fill);
-            }
-            let y_mid = row_rect.center().y;
-            let line_col = ui.visuals().text_color();
-            let preview_stroke = egui::Stroke::new(2.0_f32, line_col);
-            paint_styled_polyline(
-                ui.painter(),
-                &[
-                    egui::pos2(row_rect.left() + 8.0_f32, y_mid),
-                    egui::pos2(row_rect.left() + 100.0_f32, y_mid),
-                ],
-                false,
-                preview_stroke,
-                pat,
-            );
-            ui.painter().text(
-                egui::pos2(row_rect.left() + 108.0_f32, y_mid),
-                egui::Align2::LEFT_CENTER,
-                pat.label(),
-                egui::FontId::proportional(11.0_f32),
-                line_col,
-            );
-            if resp.clicked() {
-                stroke.set_dash_pattern(pat);
-                if stroke.width <= 0.0_f32 && pat != DashPattern::Solid {
-                    stroke.width = 1.5_f32;
+    ui.menu_button(
+        crate::ui_kit::dropdown_label(&format!("┄ {}", cur.short_label())),
+        |ui| {
+            ui.set_min_width(215.0_f32);
+            ui.label(egui::RichText::new("Border Dash Style").font(semibold_font(11.0_f32)));
+            ui.separator();
+            for pat in DashPattern::ALL {
+                let is_sel = cur == pat;
+                let (row_rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(205.0_f32, 22.0_f32), egui::Sense::click());
+                if is_sel {
+                    ui.painter()
+                        .rect_filled(row_rect, 3.0_f32, ui.visuals().selection.bg_fill);
+                    ui.painter()
+                        .rect_stroke(row_rect, 3.0_f32, ui.visuals().selection.stroke);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(
+                        row_rect,
+                        3.0_f32,
+                        ui.visuals().widgets.hovered.bg_fill,
+                    );
                 }
-                ui.close_menu();
+                let y_mid = row_rect.center().y;
+                let line_col = ui.visuals().text_color();
+                let preview_stroke = egui::Stroke::new(2.0_f32, line_col);
+                paint_styled_polyline(
+                    ui.painter(),
+                    &[
+                        egui::pos2(row_rect.left() + 8.0_f32, y_mid),
+                        egui::pos2(row_rect.left() + 100.0_f32, y_mid),
+                    ],
+                    false,
+                    preview_stroke,
+                    pat,
+                );
+                ui.painter().text(
+                    egui::pos2(row_rect.left() + 108.0_f32, y_mid),
+                    egui::Align2::LEFT_CENTER,
+                    pat.label(),
+                    egui::FontId::proportional(11.0_f32),
+                    line_col,
+                );
+                if resp.clicked() {
+                    stroke.set_dash_pattern(pat);
+                    if stroke.width <= 0.0_f32 && pat != DashPattern::Solid {
+                        stroke.width = 1.5_f32;
+                    }
+                    ui.close_menu();
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

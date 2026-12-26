@@ -2371,7 +2371,7 @@ fn render_chart_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
             ui.add_space(SPACE_1);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Type:");
-                egui::ComboBox::from_id_source("chart_kind_combo")
+                ui_kit::combo_box("chart_kind_combo")
                     .selected_text(spec.kind.label())
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut spec.kind, ChartKind::Bar, "Bar");
@@ -3002,7 +3002,7 @@ fn render_shape_overlay_dialog(
             );
             ui.horizontal(|ui| {
                 ui.label("Blend:");
-                egui::ComboBox::from_id_source("shape_overlay_blend_cb")
+                ui_kit::combo_box("shape_overlay_blend_cb")
                     .selected_text(blend.label())
                     .show_ui(ui, |ui| {
                         for mode in OverlayBlendMode::ALL {
@@ -3209,7 +3209,7 @@ fn render_preferences_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, p
                                 ));
                                 ui.add_space(6.0_f32);
                                 ui.label("Default measurement unit for new blank documents");
-                                egui::ComboBox::from_id_source("preferences_default_unit")
+                                ui_kit::combo_box("preferences_default_unit")
                                     .selected_text(settings.default_unit_system.label())
                                     .show_ui(ui, |ui| {
                                         for (unit, label) in [
@@ -3878,7 +3878,7 @@ fn render_curve_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: St
             ui.add_space(SPACE_1);
             ui.horizontal(|ui| {
                 ui.label("Channel:");
-                egui::ComboBox::from_id_source("curve_channel_cb")
+                ui_kit::combo_box("curve_channel_cb")
                     .selected_text(channel_names[channel])
                     .show_ui(ui, |ui| {
                         for (index, name) in channel_names.iter().enumerate() {
@@ -4785,7 +4785,7 @@ fn render_library_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                 ui.add(
                     egui::Label::new(ui_kit::text_muted_body(
                         &pal,
-        "Save the whole document as a custom template, then start a new document from it. Custom templates also appear under File ▸ New from Custom Template.",
+        "Save the whole document as a custom template, then start a new document from it. Custom templates also appear under File → New from Custom Template.",
                     ))
                     .wrap(true),
                 );
@@ -4821,7 +4821,7 @@ fn render_library_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                         &pal,
                         icons::PAGES,
                         "No custom templates",
-        "Name the current document above and choose Save Current Document; it will also appear under File ▸ New from Custom Template.",
+        "Name the current document above and choose Save Current Document; it will also appear under File → New from Custom Template.",
                     );
                 } else {
                     egui::ScrollArea::vertical()
@@ -5227,7 +5227,7 @@ fn render_spellcheck_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pa
                                     detail.suggestions.len(),
                                     app.spell_suggestion_idx,
                                 );
-                                egui::ComboBox::from_id_source("oxide_spell_suggestion_combo")
+                                ui_kit::combo_box("oxide_spell_suggestion_combo")
                                     .selected_text(
                                         detail
                                             .suggestions

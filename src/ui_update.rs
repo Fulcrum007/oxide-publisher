@@ -2320,7 +2320,7 @@ impl OxidePublisherApp {
                     visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
 
                 scrollable_menu_button(ui, "File", "top_file_menu_scroll", |ui| {
-                    ui.menu_button(format!("{}  New {}", icons::NEW, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  New", icons::NEW), |ui| {
                         if ui_kit::menu_item(ui, icons::NEW, "New Blank Document", Some("Ctrl+N")).clicked() {
                             self.new_blank_document_with_preferences();
                             ui.close_menu();
@@ -2350,7 +2350,7 @@ impl OxidePublisherApp {
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button(format!("{}  Open {}", icons::OPEN, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Open", icons::OPEN), |ui| {
                         if ui_kit::menu_item(ui, icons::OPEN, "Open Project...", Some("Ctrl+O")).clicked() {
                             self.open_project();
                             ui.close_menu();
@@ -2378,7 +2378,7 @@ impl OxidePublisherApp {
                             }
                         }
                     });
-                    ui.menu_button(format!("{}  Save {}", icons::SAVE, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Save", icons::SAVE), |ui| {
                         if ui_kit::menu_item(ui, icons::SAVE, "Save Project", Some("Ctrl+S")).clicked() {
                             self.save_project();
                             self.clear_autosave_if_workspace_clean();
@@ -2391,7 +2391,7 @@ impl OxidePublisherApp {
                         }
                     });
                     ui.separator();
-                    ui.menu_button(format!("{}  Import {}", icons::OPEN, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Import", icons::OPEN), |ui| {
                         if ui_kit::menu_item(ui, icons::OPEN, "Import Word Document (.docx)...", None)
                             .on_hover_text("Convert Word paragraphs, styles, tables, images and page setup into editable Publisher pages")
                             .clicked()
@@ -2427,7 +2427,7 @@ impl OxidePublisherApp {
                             }
                         }
                     });
-                    ui.menu_button(format!("{}  Export {}", icons::EXPORT, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Export", icons::EXPORT), |ui| {
                         if ui_kit::menu_item(ui, icons::EXPORT, "Export Page Proof (300 DPI PNG / JPG)...", None)
                             .on_hover_text("Export current page at 300 DPI for client approval")
                             .clicked()
@@ -2479,7 +2479,7 @@ impl OxidePublisherApp {
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button(format!("{}  Print {}", icons::PRINT, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Print", icons::PRINT), |ui| {
                         if ui_kit::menu_item(ui, icons::PRINT, "Print...", Some("Ctrl+P")).clicked() {
                             self.print_document();
                             ui.close_menu();
@@ -2525,7 +2525,7 @@ impl OxidePublisherApp {
                         self.spellcheck_open();
                         ui.close_menu();
                     }
-                    ui.menu_button(format!("{}  Select All {}", icons::SELECT, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Select All", icons::SELECT), |ui| {
                         if ui_kit::menu_item(ui, icons::SELECT, "All Objects", Some("Ctrl+A")).clicked() {
                             self.select_all_objects();
                             ui.close_menu();
@@ -2569,7 +2569,7 @@ impl OxidePublisherApp {
                 });
 
                 scrollable_menu_button(ui, "Insert", "top_insert_menu_scroll", |ui| {
-                    ui.menu_button(format!("{}  Tables & Charts {}", icons::TABLE, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Tables & Charts", icons::TABLE), |ui| {
                         if ui_kit::menu_item(ui, icons::TABLE, "Table Grid (3 × 3)", None).clicked() {
                             self.insert_table_direct(3, 3);
                             ui.close_menu();
@@ -2588,7 +2588,7 @@ impl OxidePublisherApp {
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button(format!("{}  Shapes {}", icons::RECTANGLE, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Shapes", icons::RECTANGLE), |ui| {
                         if ui_kit::menu_item(ui, icons::RECTANGLE, "Rectangle", None).clicked() { self.insert_shape_direct(ShapeKind::Rectangle { corner_radius: 0.0 }, "Rectangle"); ui.close_menu(); }
                         if ui_kit::menu_item(ui, icons::ROUNDED_RECT, "Rounded Rectangle", None).clicked() { self.insert_shape_direct(ShapeKind::RoundedRect { corner_radius: 16.0 }, "Rounded Rectangle"); ui.close_menu(); }
                         if ui_kit::menu_item(ui, icons::ELLIPSE, "Ellipse / Circle", None).clicked() { self.insert_shape_direct(ShapeKind::Ellipse, "Circle"); ui.close_menu(); }
@@ -2628,7 +2628,7 @@ impl OxidePublisherApp {
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button(format!("{}  References & Notes {}", icons::LINK, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  References & Notes", icons::LINK), |ui| {
                         if ui_kit::menu_item(ui, icons::TABLE, "Table of Contents", None)
                             .on_hover_text("Generate an editable contents table from Heading 1..6 paragraph styles")
                             .clicked()
@@ -2695,7 +2695,7 @@ impl OxidePublisherApp {
                             ui.close_menu();
                         }
                     });
-                    ui.menu_button(format!("{}  Page Numbers & Serial Numbers {}", icons::PAGE, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Page Numbers & Serial Numbers", icons::PAGE), |ui| {
                         if ui_kit::menu_item(ui, icons::TEXT_LEFT, "Top Left ({#page})", None).clicked() { self.insert_page_number_box(egui::Align2::LEFT_TOP); ui.close_menu(); }
                         if ui_kit::menu_item(ui, icons::TEXT_CENTER, "Top Center ({#page})", None).clicked() { self.insert_page_number_box(egui::Align2::CENTER_TOP); ui.close_menu(); }
                         if ui_kit::menu_item(ui, icons::TEXT_RIGHT, "Top Right ({#page})", None).clicked() { self.insert_page_number_box(egui::Align2::RIGHT_TOP); ui.close_menu(); }
@@ -2718,7 +2718,7 @@ impl OxidePublisherApp {
                         .map(|(id, symbol)| (*id, symbol.name.clone()))
                         .collect();
                     let selected_symbol = self.selected_symbol_instance().map(|(_, id)| id);
-                    ui.menu_button(format!("{}  Symbols {}", icons::GROUP, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Symbols", icons::GROUP), |ui| {
                         if ui_kit::menu_item(ui, icons::FADERS, "Manage Symbols...", None)
                             .on_hover_text("List symbol definitions, instance counts, insert/rename/delete actions")
                             .clicked()
@@ -2774,7 +2774,7 @@ impl OxidePublisherApp {
                     });
                     if !self.doc.csv_headers.is_empty() {
                         let headers = self.doc.csv_headers.clone();
-                        ui.menu_button(format!("{}  CSV Field {}", icons::CSV, icons::CHEVRON_DOWN), |ui| {
+                        ui.menu_button(format!("{}  CSV Field", icons::CSV), |ui| {
                             for hdr in &headers {
                                 let token = format!("{{#{}}}", hdr);
                                 let field_label = format!("{}  ({})", hdr, token);
@@ -3022,7 +3022,7 @@ impl OxidePublisherApp {
                 });
 
                 scrollable_menu_button(ui, "View", "top_view_menu_scroll", |ui| {
-                    ui.menu_button(format!("Display & Panels {}", icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button("Display & Panels", |ui| {
                     ui.checkbox(&mut self.show_right_sidebar, "Studio Inspector (Right)");
                     ui.checkbox(&mut self.show_rulers, "Drafting Rulers");
                     ui.checkbox(&mut self.show_grid, "Alignment Grid");
@@ -3083,7 +3083,7 @@ impl OxidePublisherApp {
                         .on_hover_text("Show paragraph marks and space dots on the pasteboard (view only; not printed)");
                     });
                     ui.separator();
-                    ui.menu_button(format!("Managers {}", icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button("Managers", |ui| {
                     if ui_kit::menu_item(ui, icons::SEARCH, "Navigation...", None)
                         .on_hover_text("List headings from paragraph styles and jump to them")
                         .clicked()
@@ -3179,7 +3179,7 @@ impl OxidePublisherApp {
                 });
 
                 scrollable_menu_button(ui, "Page", "top_page_menu_scroll", |ui| {
-                    ui.menu_button(format!("Pages {}", icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button("Pages", |ui| {
                     if ui_kit::menu_item(ui, icons::ADD_PAGE, "Insert Pages...", None).on_hover_text("Add, duplicate, or position multiple pages").clicked() {
                         self.insert_page_target_idx = self.doc.active_page_idx;
                         self.insert_page_count = 1;
@@ -3229,7 +3229,7 @@ impl OxidePublisherApp {
                         ui.close_menu();
                     }
                     ui.separator();
-                    ui.menu_button(format!("Setup & Output {}", icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button("Setup & Output", |ui| {
                     if ui_kit::menu_item(ui, icons::PAGE_SETUP, "Page Setup & Margins...", None).clicked() {
                         self.show_page_setup_dialog = true;
                         ui.close_menu();
@@ -3243,7 +3243,7 @@ impl OxidePublisherApp {
                         ui.close_menu();
                     }
                     });
-                    ui.menu_button(format!("{}  Color Scheme {}", icons::PALETTE, icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button(format!("{}  Color Scheme", icons::PALETTE), |ui| {
                         let schemes = [
                             ColorSchemeKind::Office,
                             ColorSchemeKind::Civic,
@@ -3266,7 +3266,7 @@ impl OxidePublisherApp {
                 });
 
                 scrollable_menu_button(ui, "Arrange", "top_arrange_menu_scroll", |ui| {
-                    ui.menu_button(format!("Align & Distribute {}", icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button("Align & Distribute", |ui| {
                     ui.label(ui_kit::text_muted(&pal, "Object & Margin Alignment:"));
                     ui.radio_value(&mut self.align_mode, AlignTargetMode::RelativeToMargins, "Relative to Margin Guides");
                     ui.radio_value(&mut self.align_mode, AlignTargetMode::RelativeToObjects, "Relative to Other Objects");
@@ -3282,7 +3282,7 @@ impl OxidePublisherApp {
                     if ui_kit::menu_item(ui, icons::ALIGN_VCENTER, "Distribute Vertically", None).clicked() { self.distribute_elements_vertical(); ui.close_menu(); }
                     });
                     ui.separator();
-                    ui.menu_button(format!("Order {}", icons::CHEVRON_DOWN), |ui| {
+                    ui.menu_button("Order", |ui| {
                     if ui_kit::menu_item(ui, icons::FRONT, "Bring to Front", Some("Home / Ctrl+Shift+]")).clicked() { self.bring_to_front(); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::FRONT, "Bring Forward", Some("Alt+]")).clicked() { self.bring_forward(); ui.close_menu(); }
                     if ui_kit::menu_item(ui, icons::BACK, "Send Backward", Some("Alt+[")).clicked() { self.send_backward(); ui.close_menu(); }
@@ -3773,7 +3773,7 @@ impl OxidePublisherApp {
                         // Specific properties per element type
                         match &mut elem.payload {
                             ElementPayload::TextFrame { style, columns, vertical_align, .. } => {
-                                egui::ComboBox::from_id_source("top_font_family_cb")
+                                ui_kit::combo_box("top_font_family_cb")
                                     .selected_text(&style.font_family)
                                     .width(115.0_f32)
                                     .show_ui(ui, |ui| {
@@ -3934,7 +3934,7 @@ impl OxidePublisherApp {
                                 if ui_kit::toolbar_button(ui, &pal, icons::IMAGE_FILE, "Image", "Choose Image... (select a photo or image file for this frame)", false).clicked() {
                                     triggered_action = Some(DtpAction::ChooseImage);
                                 }
-                                ui.menu_button(format!("{}  Remove BG {}", icons::MAGIC, icons::CHEVRON_DOWN), |ui| {
+                                ui.menu_button(ui_kit::dropdown_label_with_icon(icons::MAGIC, "Remove BG"), |ui| {
                                     ui.label(ui_kit::text_section("AI Portrait Matte (u2netp.onnx)"));
                                     ui.separator();
                                     if ui_kit::menu_item(ui, icons::SWATCHES, "Transparent (PNG)", None).clicked() { triggered_action = Some(DtpAction::RemoveBg(IdBackdrop::Transparent)); ui.close_menu(); }
@@ -3957,7 +3957,7 @@ impl OxidePublisherApp {
                                 }
                                 ui_kit::toolbar_separator(ui);
                                 ui.label(egui::RichText::new(icons::PALETTE).color(pal.text_muted)).on_hover_text("Recolor / Image Color Mode");
-                                egui::ComboBox::from_id_source("top_img_mode_cb")
+                                ui_kit::combo_box("top_img_mode_cb")
                                     .selected_text(color_mode.label())
                                     .width(85.0_f32)
                                     .show_ui(ui, |ui| {
@@ -3966,7 +3966,7 @@ impl OxidePublisherApp {
                                         ui.selectable_value(color_mode, ImageColorMode::BlackAndWhite, "B & W");
                                         ui.selectable_value(color_mode, ImageColorMode::WashoutWatermark, "Washout (Watermark)");
                                     });
-                                ui.menu_button(format!("{}  Adjust {}", icons::FADERS, icons::CHEVRON_DOWN), |ui| {
+                                ui.menu_button(ui_kit::dropdown_label_with_icon(icons::FADERS, "Adjust"), |ui| {
                                     if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Reset Adjustments", None).clicked() {
                                         *adjustments = ImageAdjustments::default();
                                         ui.close_menu();
@@ -4002,7 +4002,7 @@ impl OxidePublisherApp {
                                 let crop_source_size = image_path
                                     .as_deref()
                                     .and_then(crate::probe_image_dimensions);
-                                ui.menu_button(format!("{}  Trim {}", icons::TRIM, icons::CHEVRON_DOWN), |ui| {
+                                ui.menu_button(ui_kit::dropdown_label_with_icon(icons::TRIM, "Trim"), |ui| {
                                     ui.label(ui_kit::text_section("Frame Crop Margin Trimming:"));
                                     let max_l = (95.0_f32 - crop.right * 100.0_f32).clamp(0.0_f32, 85.0_f32);
                                     let mut cl = (crop.left * 100.0_f32).min(max_l);
@@ -4147,7 +4147,7 @@ impl OxidePublisherApp {
                         // contextual strip stays two rows at 1400px. Every former trailing action is
                         // preserved with the same undo/triggered-action path.
                         ui_kit::toolbar_separator(ui);
-                        ui.menu_button(format!("{}  More {}", icons::MORE, icons::CHEVRON_DOWN), |ui| {
+                        ui.menu_button(ui_kit::dropdown_label_with_icon(icons::MORE, "More"), |ui| {
                             ui.set_min_width(220.0_f32);
                             ui.label(ui_kit::icon_text(icons::FADERS, "Opacity"));
                             let mut op_pct = (elem.opacity * 100.0_f32).round();
@@ -5027,7 +5027,7 @@ impl OxidePublisherApp {
                                                         let previous_mode = path.mode;
                                                         ui.horizontal(|ui| {
                                                             ui.label(ui_kit::text_label("Path:"));
-                                                            egui::ComboBox::from_id_source("text_path_mode_cb")
+                                                            ui_kit::combo_box("text_path_mode_cb")
                                                                 .selected_text(match path.mode {
                                                                     crate::model::TextPathMode::Arc => "Arc",
                                                                     crate::model::TextPathMode::Circle => "Circle",
@@ -5065,7 +5065,7 @@ impl OxidePublisherApp {
                                                         });
                                                         ui.horizontal(|ui| {
                                                             ui.label(ui_kit::text_label("Align:"));
-                                                            egui::ComboBox::from_id_source("text_path_align_cb")
+                                                            ui_kit::combo_box("text_path_align_cb")
                                                                 .selected_text(match path.align {
                                                                     crate::model::TextPathAlign::Start => "Start",
                                                                     crate::model::TextPathAlign::Center => "Center",
@@ -5090,7 +5090,7 @@ impl OxidePublisherApp {
                                                         "Text is edited inline on the page. Click inside a frame or press F2; Esc finishes editing. Use this panel for styling and story properties.",
                                                     ));
                                                     ui.add_space(SPACE_1);
-                                                    egui::ComboBox::from_id_source("sb_font_family_cb")
+                                                    ui_kit::combo_box("sb_font_family_cb")
                                                         .selected_text(&style.font_family)
                                                         .width(180.0_f32)
                                                         .show_ui(ui, |ui| {
@@ -5252,7 +5252,7 @@ impl OxidePublisherApp {
                                                     ui.horizontal(|ui| {
                                                         ui.label(ui_kit::text_label("Auto-size:"));
                                                         let mut size_mode = *auto_size;
-                                                        egui::ComboBox::from_id_source("sb_text_auto_size_cb")
+                                                        ui_kit::combo_box("sb_text_auto_size_cb")
                                                             .selected_text(match size_mode {
                                                                 crate::model::TextAutoSize::Fixed => "Fixed frame size",
                                                                 crate::model::TextAutoSize::FitHeight => "Fit frame height to text",
@@ -5826,7 +5826,7 @@ impl OxidePublisherApp {
                                                 let _ = ui_kit::section(ui, &pal, icons::PALETTE, "Recolor & Flip", false, |ui| {
                                                     ui.horizontal(|ui| {
                                                         ui.label("Color Mode:");
-                                                        egui::ComboBox::from_id_source("side_img_mode_cb")
+                                                        ui_kit::combo_box("side_img_mode_cb")
                                                             .selected_text(color_mode.label())
                                                             .show_ui(ui, |ui| {
                                                                 ui.selectable_value(color_mode, ImageColorMode::Original, "Original (Full Color)");
@@ -5876,7 +5876,7 @@ impl OxidePublisherApp {
                                                         {
                                                             auto_white_balance = true;
                                                         }
-                                                        ui.menu_button("Presets", |ui| {
+                                                        ui.menu_button(ui_kit::dropdown_label("Presets"), |ui| {
                                                             for preset in
                                                                 crate::image_edit::ImagePreset::ALL
                                                             {
@@ -5906,7 +5906,7 @@ impl OxidePublisherApp {
                                                     });
                                                     ui.horizontal_wrapped(|ui| {
                                                         ui.label("White Balance:");
-                                                        ui.menu_button("Presets", |ui| {
+                                                        ui.menu_button(ui_kit::dropdown_label("Presets"), |ui| {
                                                             for preset in
                                                                 crate::image_edit::WhiteBalancePreset::ALL
                                                             {
@@ -6061,7 +6061,7 @@ impl OxidePublisherApp {
                                                                         adjustments.overlay_color[3] = 255;
                                                                     }
                                                                     ui.label(ui_kit::text_caption("Blend"));
-                                                                    egui::ComboBox::from_id_source(
+                                                                    ui_kit::combo_box(
                                                                         "image_overlay_blend_mode",
                                                                     )
                                                                     .selected_text(
@@ -6217,7 +6217,7 @@ impl OxidePublisherApp {
                                                             |ui| {
                                                                 ui.horizontal_wrapped(|ui| {
                                                                     ui.label(ui_kit::text_label("Picture Mask"));
-                                                                    egui::ComboBox::from_id_source(
+                                                                    ui_kit::combo_box(
                                                                         "image_mask_shape_cb",
                                                                     )
                                                                     .selected_text(
@@ -7942,7 +7942,7 @@ impl OxidePublisherApp {
                     ui.add_space(SPACE_1);
                     ui.label(ui_kit::text_label("Number Format:"));
                     let mut cur_fmt = numbering.format;
-                    egui::ComboBox::from_id_source("dlg_page_num_fmt")
+                    ui_kit::combo_box("dlg_page_num_fmt")
                         .selected_text(cur_fmt.label())
                         .show_ui(ui, |ui| {
                             let fmts = [
@@ -8211,7 +8211,7 @@ impl OxidePublisherApp {
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label("Reference Page:");
-                        egui::ComboBox::from_id_source("insert_page_ref_combo")
+                        ui_kit::combo_box("insert_page_ref_combo")
                             .selected_text(format!("Page {}", self.insert_page_target_idx + 1))
                             .show_ui(ui, |ui| {
                                 for idx in 0..total_p {
@@ -8360,7 +8360,7 @@ impl OxidePublisherApp {
                                 format!("Custom {} Range", unit_name_sing)
                             };
 
-                            egui::ComboBox::from_id_source("pub_print_range_cb")
+                            ui_kit::combo_box("pub_print_range_cb")
                                 .selected_text(range_combo_title)
                                 .width(left_w - 20.0_f32)
                                 .show_ui(ui, |ui| {
@@ -8547,7 +8547,7 @@ impl OxidePublisherApp {
                             // PDF export options (single-page + N-up/booklet exporters read these from PrintSetupSettings).
                             ui.horizontal(|ui| {
                                 ui.label(ui_kit::text_label("PDF image quality:"));
-                                egui::ComboBox::from_id_source("pub_print_pdf_quality_cb")
+                                ui_kit::combo_box("pub_print_pdf_quality_cb")
                                     .selected_text(pdf_quality_label(self.print_setup_settings.pdf_jpeg_quality))
                                     .width(170.0_f32)
                                     .show_ui(ui, |ui| {
@@ -8625,7 +8625,7 @@ impl OxidePublisherApp {
                                 PrintLayoutMode::Booklet => "Saddle-stitch booklet (2-up sides; duplex)",
                             };
 
-                            egui::ComboBox::from_id_source("pub_print_layout_mode_cb")
+                            ui_kit::combo_box("pub_print_layout_mode_cb")
                                 .selected_text(layout_mode_name)
                                 .width(left_w - 20.0_f32)
                                 .show_ui(ui, |ui| {
@@ -8730,7 +8730,7 @@ impl OxidePublisherApp {
                             let paper_dim = cur_paper.dimensions_pt();
                             let paper_label = format!("{} ({:.2} × {:.2} in)", cur_paper.label(), paper_dim.x / POINTS_PER_INCH, paper_dim.y / POINTS_PER_INCH);
 
-                            egui::ComboBox::from_id_source("pub_print_paper_cb")
+                            ui_kit::combo_box("pub_print_paper_cb")
                                 .selected_text(paper_label)
                                 .width(left_w - 20.0_f32)
                                 .show_ui(ui, |ui| {
@@ -8762,7 +8762,7 @@ impl OxidePublisherApp {
 
                             // 3e. Orientation Dropdown
                             let is_portrait = paper_dim.y >= paper_dim.x;
-                            egui::ComboBox::from_id_source("pub_print_orient_cb")
+                            ui_kit::combo_box("pub_print_orient_cb")
                                 .selected_text(if is_portrait { "Portrait Orientation" } else { "Landscape Orientation" })
                                 .width(left_w - 20.0_f32)
                                 .show_ui(ui, |ui| {
@@ -10262,7 +10262,7 @@ impl OxidePublisherApp {
 
                     ui.horizontal(|ui| {
                         ui.label("Backdrop:");
-                        egui::ComboBox::from_id_source("sheet_impose_backdrop")
+                        ui_kit::combo_box("sheet_impose_backdrop")
                             .selected_text(self.sheet_imposition_cfg.backdrop.label())
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
@@ -10892,7 +10892,7 @@ impl OxidePublisherApp {
                                         })
                                         .unwrap_or_else(|| "None (standalone)".to_string());
                                     let based_on_buffer = &mut self.style_manager_based_on;
-                                    egui::ComboBox::from_id_source("style_manager_based_on_cb")
+                                    ui_kit::combo_box("style_manager_based_on_cb")
                                         .selected_text(selected_parent)
                                         .width(210.0_f32)
                                         .show_ui(ui, |ui| {
@@ -10960,7 +10960,7 @@ impl OxidePublisherApp {
                                         None => "None (same style)".to_string(),
                                     };
                                     let next_buffer = &mut self.style_manager_next_style;
-                                    egui::ComboBox::from_id_source("style_manager_next_style_cb")
+                                    ui_kit::combo_box("style_manager_next_style_cb")
                                         .selected_text(selected_next)
                                         .width(210.0_f32)
                                         .show_ui(ui, |ui| {
@@ -10993,7 +10993,7 @@ impl OxidePublisherApp {
                                     .auto_shrink([false, false])
                                     .max_height(360.0_f32)
                                     .show(ui, |ui| {
-                                        egui::ComboBox::from_id_source("style_manager_font_cb")
+                                        ui_kit::combo_box("style_manager_font_cb")
                                             .selected_text(&style.font_family)
                                             .width(200.0_f32)
                                             .show_ui(ui, |ui| {
@@ -11571,7 +11571,7 @@ impl OxidePublisherApp {
                                                 }
                                             }
                                             if let Some(family) = &mut overrides.font_family {
-                                                egui::ComboBox::from_id_source(
+                                                ui_kit::combo_box(
                                                     "character_style_manager_font_cb",
                                                 )
                                                 .selected_text(family.clone())
@@ -12061,7 +12061,7 @@ impl OxidePublisherApp {
                                         .unwrap_or_default();
                                     let mut chosen: Option<String> = None;
                                     ui.horizontal(|ui| {
-                                        egui::ComboBox::from_id_source(format!(
+                                        ui_kit::combo_box(format!(
                                             "assets_fonts_replace_combo_{}",
                                             missing.family
                                         ))
@@ -12193,9 +12193,9 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.174.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.175.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
-                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced. Inline endnote markers link back to note lines in PDFs for simple unthreaded text frames. Symbol instances copied between tabs import or reuse their definition. Text content is edited inline only; linked stories edit from any frame in the chain, and the inspector shows formatting/story properties. Cross-page continuations edit on their own page, F2 opens the last linked frame, and linked-story layout is cached across frames with incremental suffix relayout, long chains use a linear wrap engine rather than re-wrapping the remaining story per frame, and the inline editor shapes only the anchor frame plus its neighbors, plans rows once per frame, remaps live character runs, follows the caret across pages, and paints visible text from the live editor geometry, while downstream frame composition is deferred until requested and unchanged cached prefix frames are preserved across narrow window requests. Preferences use the full body height for long settings tabs with bottom padding, and save/exit prompts size to their content. Preferences can optionally auto-refresh generated content after edits settle. Inspector and dialog sliders use label-above cells with width-aware tracks, so long labels and value boxes do not collide in narrow panels. Image Adjustments groups its controls into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels subsections, with a Modified groups only filter and compact Presets menus.",
+                            "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Text and Images are top-level menus; utility windows can be dragged, while blocking save/exit prompts stay centered. Endnotes support optional page-local numbering, Go to Reference, and clickable PDF note lines; picture frames support crop aspect-ratio presets in Inspector → Trim and Triangle/Diamond/Star masks. Generated TOC/Index and note frames refresh before saving by default. Image Adjustments now includes a ±45° Straighten slider. Symbol Manager includes a template element editor. Print Setup can soft-proof the preview through RGB/CMYK ICC profiles. Image Adjustments adds ±45° Straighten and vertical/horizontal keystone perspective controls. ICC soft-proof preview can overlay an approximate gamut warning. File and Insert menus are grouped by workflow; diagnostics and font-cache maintenance live in Preferences → Advanced. Inline endnote markers link back to note lines in PDFs for simple unthreaded text frames. Symbol instances copied between tabs import or reuse their definition. Text content is edited inline only; linked stories edit from any frame in the chain, and the inspector shows formatting/story properties. Cross-page continuations edit on their own page, F2 opens the last linked frame, and linked-story layout is cached across frames with incremental suffix relayout, long chains use a linear wrap engine rather than re-wrapping the remaining story per frame, and the inline editor shapes only the anchor frame plus its neighbors, plans rows once per frame, remaps live character runs, follows the caret across pages, and paints visible text from the live editor geometry, while downstream frame composition is deferred until requested and unchanged cached prefix frames are preserved across narrow window requests. Preferences use the full body height for long settings tabs with bottom padding, and save/exit prompts size to their content. Preferences can optionally auto-refresh generated content after edits settle. Inspector and dialog sliders use label-above cells with width-aware tracks, so long labels and value boxes do not collide in narrow panels. Image Adjustments groups its controls into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels subsections, with a Modified groups only filter and compact Presets menus. Dropdown buttons, combo boxes, and Presets menus share one Phosphor chevron, and submenu rows show only the automatic right arrow instead of duplicate manual chevrons.",
                         ));
                                     });
                                 });
@@ -12568,7 +12568,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.174.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.175.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12642,6 +12642,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("• Top Menu Bar (Tier 1):").strong());
                                         ui.label("  File, Edit, Insert, View, Page, Arrange, and Help menus, plus Light/Dark theme and Inspector visibility toggles.");
+                                        ui.label("  Dropdown buttons and combo boxes share one chevron; submenu rows use only the automatic right arrow.");
                                         ui.label(egui::RichText::new("• Contextual Property Strip (Tier 2):").strong());
                                         ui.label("  Adapts automatically to your selection — showing X/Y/W/H, aspect lock, alignment, rotation, typography, fill/border, table rows/cols, or picture crop/recolor.");
                                         ui.label(egui::RichText::new("• Left Tool Rail:").strong());
@@ -13276,7 +13277,7 @@ fn draw_text_wrap_section(
         ui.horizontal(|ui| {
             ui.label(ui_kit::text_label("Mode:"));
             let mut mode = wrap.mode;
-            egui::ComboBox::from_id_source("sb_text_wrap_mode_cb")
+            ui_kit::combo_box("sb_text_wrap_mode_cb")
                 .selected_text(mode.label())
                 .width(120.0_f32)
                 .show_ui(ui, |ui| {
@@ -13307,7 +13308,7 @@ fn draw_text_wrap_section(
         ui.horizontal(|ui| {
             ui.label(ui_kit::text_label("Text on:"));
             let mut side = wrap.side;
-            egui::ComboBox::from_id_source("sb_text_wrap_side_cb")
+            ui_kit::combo_box("sb_text_wrap_side_cb")
                 .selected_text(side.label())
                 .width(120.0_f32)
                 .show_ui(ui, |ui| {

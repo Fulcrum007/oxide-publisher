@@ -61,6 +61,38 @@ pub fn subsection<R>(
         .body_returned
 }
 
+/// Label for a standalone dropdown/menu button. UI code should use this instead of manually
+/// appending different triangle glyphs, so every dropdown uses the same Phosphor chevron.
+pub fn dropdown_label(text: &str) -> String {
+    format!("{text} {}", crate::icons::CHEVRON_DOWN)
+}
+
+pub fn dropdown_label_with_icon(icon: &str, text: &str) -> String {
+    format!("{icon}  {text} {}", crate::icons::CHEVRON_DOWN)
+}
+
+fn dropdown_chevron_icon(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    visuals: &egui::style::WidgetVisuals,
+    _is_open: bool,
+    _above_or_below: egui::AboveOrBelow,
+) {
+    let size = (rect.height() * 0.8_f32).clamp(10.0_f32, 14.0_f32);
+    let _ = ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        crate::icons::CHEVRON_DOWN,
+        egui::FontId::proportional(size),
+        visuals.fg_stroke.color,
+    );
+}
+
+/// Dropdown selection widget with the same chevron glyph as toolbar menu buttons.
+pub fn combo_box(id_source: impl std::hash::Hash) -> egui::ComboBox {
+    egui::ComboBox::from_id_source(id_source).icon(dropdown_chevron_icon)
+}
+
 pub fn text_section(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text)
         .size(TYPE_SECTION)
@@ -708,6 +740,48 @@ pub fn shortcut_hint(ui: &mut egui::Ui, pal: &StudioPalette, keys: &str) {
 mod tests {
     use super::*;
     use crate::icons;
+
+    #[test]
+    fn dropdown_labels_share_one_chevron_suffix() {
+        let plain = dropdown_label("Presets");
+        assert!(plain.starts_with("Presets "));
+        assert!(plain.ends_with(icons::CHEVRON_DOWN));
+
+        let with_icon = dropdown_label_with_icon(icons::FADERS, "Adjust");
+        assert!(with_icon.starts_with(icons::FADERS));
+        assert!(with_icon.contains("Adjust"));
+        assert!(with_icon.ends_with(icons::CHEVRON_DOWN));
+    }
+
+    #[test]
+    fn combo_box_uses_the_shared_chevron_icon() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0_f32, 200.0_f32),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                combo_box("dropdown_icon_test")
+                    .selected_text("Original")
+                    .show_ui(ui, |_ui| {});
+            });
+        });
+        fn has_chevron(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.job.text.contains(icons::CHEVRON_DOWN),
+                egui::Shape::Vec(shapes) => shapes.iter().any(has_chevron),
+                _ => false,
+            }
+        }
+        assert!(output
+            .shapes
+            .iter()
+            .any(|clipped| has_chevron(&clipped.shape)));
+    }
 
     #[test]
     fn labeled_slider_keeps_inline_labels_out_of_narrow_cells() {
