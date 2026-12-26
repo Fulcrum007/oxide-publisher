@@ -624,6 +624,11 @@ pub enum StoryContainer {
 pub struct StoryScope<'a> {
     doc: &'a PublisherDocument,
     locations: std::collections::HashMap<ElementId, StoryContainer>,
+    /// Per-frame rich-layout cache keyed by `(render_page_index, story_head_id)`. The scope is
+    /// shared by anchor resolution, frame rendering, and the inline-editor planner so a chain is
+    /// laid out once per frame instead of once per consumer.
+    layout_cache:
+        std::cell::RefCell<std::collections::HashMap<(usize, ElementId), StoryChainLayout>>,
 }
 
 /// Complete rich layout for every frame of a story chain, captured once from a stable document
@@ -652,7 +657,11 @@ impl<'a> StoryScope<'a> {
         for &id in doc.master_page.elements.keys() {
             locations.entry(id).or_insert(StoryContainer::Master);
         }
-        Self { doc, locations }
+        Self {
+            doc,
+            locations,
+            layout_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+        }
     }
 
     /// Container that owns `id`, or `None` when the element does not exist.
@@ -868,6 +877,10 @@ impl<'a> StoryScope<'a> {
     ) -> Option<StoryChainLayout> {
         let (head_id, chain) = self.chain(frame_id);
         chain.iter().position(|id| *id == frame_id)?;
+        let cache_key = (render_page_index, head_id);
+        if let Some(cached) = self.layout_cache.borrow().get(&cache_key).cloned() {
+            return Some(cached);
+        }
         let head_elem = self.element(head_id)?;
         let (head, head_links_none, head_artistic_active) = match &head_elem.payload {
             ElementPayload::TextFrame {
@@ -909,14 +922,18 @@ impl<'a> StoryScope<'a> {
         }
         let layouts =
             rich_text::layout_rich_frames(expanded, head.style, styled_runs, &specs, measurer);
-        Some(StoryChainLayout {
+        let layout = StoryChainLayout {
             head_id,
             chain,
             specs,
             layouts,
             head_style: head.style.clone(),
             empty_story,
-        })
+        };
+        self.layout_cache
+            .borrow_mut()
+            .insert(cache_key, layout.clone());
+        Some(layout)
     }
 
     /// Layout `frame_id`'s portion of its story. `render_page_index` is the page currently being
@@ -2424,6 +2441,51 @@ mod tests {
         );
         assert!(second.is_continuation);
         assert!(!second.lines.is_empty() || second.empty_story);
+    }
+
+    #[test]
+    fn story_scope_caches_chain_layout_within_one_scope() {
+        struct CountingMeasurer {
+            calls: std::cell::Cell<usize>,
+        }
+        impl RichTextMeasurer for CountingMeasurer {
+            fn measure(&self, text: &str, style: &TextStyle) -> f32 {
+                self.calls.set(self.calls.get() + 1);
+                ApproxRichMeasurer::default().measure(text, style)
+            }
+        }
+        let mut a = text_frame(
+            1,
+            "one two three four five six seven eight nine ten",
+            0.0,
+            0.0,
+            80.0,
+            16.0,
+        );
+        let mut b = text_frame(2, "", 90.0, 0.0, 80.0, 16.0);
+        if let ElementPayload::TextFrame { flow_next, .. } = &mut a.payload {
+            *flow_next = Some(2);
+        }
+        if let ElementPayload::TextFrame { flow_prev, .. } = &mut b.payload {
+            *flow_prev = Some(1);
+        }
+        let (doc, _map) = doc_with_elems(vec![a, b]);
+        let scope = StoryScope::new(&doc);
+        let measurer = CountingMeasurer {
+            calls: std::cell::Cell::new(0),
+        };
+        let first = scope.layout_chain(0, 1, &measurer).expect("chain layout");
+        let calls = measurer.calls.get();
+        assert!(calls > 0);
+        let second = scope
+            .layout_chain(0, 1, &measurer)
+            .expect("cached chain layout");
+        assert_eq!(measurer.calls.get(), calls);
+        let _ = scope
+            .layout_frame(0, 2, &measurer)
+            .expect("cached continuation frame");
+        assert_eq!(measurer.calls.get(), calls);
+        assert_eq!(first.chain, second.chain);
     }
 
     #[test]

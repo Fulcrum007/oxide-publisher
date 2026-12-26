@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.163.0] — Faster linked-story inline editing (2026-12-26)
+
+- Added a per-frame `StoryScope` rich-layout cache keyed by `(render_page_index,
+  story_head_id)`. Anchor resolution, frame rendering, and the inline-editor WYSIWYG
+  plan now share the same scope, so a linked chain is laid out once per frame instead
+  of once per consumer.
+- The canvas now creates one story scope per frame and passes it through caret-anchor
+  resolution into rendering and editor planning.
+- Added a counting-measurer test proving repeated chain/frame layout calls reuse the
+  cached layout. 879 tests pass; fmt/clippy clean.
+
 ## [1.162.0] — Cross-page linked-story editing on the last frame (2026-12-26)
 
 - Inline editing of linked stories now supports the story head and continuation

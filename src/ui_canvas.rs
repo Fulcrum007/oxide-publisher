@@ -140,7 +140,11 @@ impl OxidePublisherApp {
     /// Resolve which frame should host the inline editor for a threaded story: the frame that
     /// contains the caret (or the last frame with content when the caret is at the story end).
     /// Returns the anchor frame and the raw byte offset where that frame's text begins.
-    fn resolve_text_edit_anchor(&mut self, ctx: &egui::Context) -> Option<(ElementId, usize)> {
+    fn resolve_text_edit_anchor(
+        &self,
+        ctx: &egui::Context,
+        scope: &crate::text_story::StoryScope<'_>,
+    ) -> Option<(ElementId, usize)> {
         let edit_id = self.editing_text_id?;
         let resolved = {
             let (elements, page_index, active_container) = if self.doc.editing_master_page {
@@ -156,7 +160,6 @@ impl OxidePublisherApp {
                     crate::text_story::StoryContainer::Page(self.doc.active_page_idx),
                 )
             };
-            let scope = crate::text_story::StoryScope::new(&self.doc);
             let (head, chain) = scope.chain(edit_id);
             if head != edit_id {
                 return None;
@@ -278,7 +281,6 @@ impl OxidePublisherApp {
             }
             resolved
         };
-        self.text_edit_frame_id = Some(resolved.0);
         Some(resolved)
     }
 
@@ -336,10 +338,6 @@ impl OxidePublisherApp {
         // v1.6.1: while editing a threaded story, the inline editor follows the caret into the
         // linked frame that contains it. Resolve the anchor before painting so only that frame's
         // rich text is suppressed in favour of the editor overlay.
-        let edit_anchor = self.resolve_text_edit_anchor(ui.ctx());
-        if edit_anchor.is_none() {
-            self.text_edit_frame_id = None;
-        }
         // Screen rect of the active inline editor overlay (set while it renders). Canvas clicks
         // inside it belong to the TextEdit, not to element selection.
         let mut inline_editor_screen_rect: Option<egui::Rect> = None;
@@ -1294,6 +1292,8 @@ impl OxidePublisherApp {
 
         // Render Active Page Elements (Rotated around center with opacity support!)
         let story_scope = crate::text_story::StoryScope::new(&self.doc);
+        let edit_anchor = self.resolve_text_edit_anchor(ui.ctx(), &story_scope);
+        self.text_edit_frame_id = edit_anchor.map(|(frame_id, _)| frame_id);
         let elements_map = if self.doc.editing_master_page {
             &self.doc.master_page.elements
         } else {
