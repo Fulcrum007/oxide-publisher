@@ -635,7 +635,10 @@ pub fn layout_rich_frames(
                 measurer,
             )]
         }
-    } else if has_wrap_obstacles || has_first_line_indent {
+    } else if has_wrap_obstacles || has_first_line_indent || frames.len() > 2 {
+        // The incremental wrap engine stops as soon as a frame is full. The historical batch
+        // path re-wraps the entire remaining story for every frame, which is quadratic in the
+        // number of linked frames; keep it only for the tiny two-frame case.
         layout_multi_frame_wrapping(text, &segments, &base_clean, frames, measurer)
     } else {
         layout_multi_frame(text, &segments, &base_clean, frames, measurer)
@@ -667,7 +670,7 @@ pub(crate) fn layout_rich_frames_suffix(
         .iter()
         .any(|frame| frame.wrap_obstacles.iter().any(|o| o.sanitized().is_some()));
     let has_first_line_indent = frames.iter().any(|frame| frame.first_line_indent() != 0.0);
-    if has_wrap_obstacles || has_first_line_indent {
+    if has_wrap_obstacles || has_first_line_indent || frames.len() > 2 {
         layout_multi_frame_wrapping_from(
             text,
             &segments,
@@ -6798,6 +6801,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn many_frame_layout_uses_incremental_wrap_instead_of_quadratic_rewrap() {
+        #[derive(Default)]
+        struct CountingMeasurer {
+            calls: std::cell::Cell<usize>,
+        }
+        impl RichTextMeasurer for CountingMeasurer {
+            fn measure(&self, text: &str, style: &TextStyle) -> f32 {
+                self.calls.set(self.calls.get() + 1);
+                TestMeasurer.measure(text, style)
+            }
+        }
+        let frames = vec![frame(120.0, 80.0); 26];
+        let text = "word ".repeat(1000);
+        let base = base_style();
+        let base_clean = sanitize_base_style(&base);
+        let segments = build_style_segments(&text, &base_clean, &[]);
+        let batch_measurer = CountingMeasurer::default();
+        let batch = layout_multi_frame(&text, &segments, &base_clean, &frames, &batch_measurer);
+        let wrap_measurer = CountingMeasurer::default();
+        let wrapped = layout_rich_frames(&text, &base, &[], &frames, &wrap_measurer);
+        assert_eq!(batch, wrapped);
+        assert!(
+            wrap_measurer.calls.get() * 3 < batch_measurer.calls.get(),
+            "multi-frame layout must not re-wrap the remaining story per frame \
+             (wrapped={}, batch={})",
+            wrap_measurer.calls.get(),
+            batch_measurer.calls.get()
+        );
     }
 
     #[test]

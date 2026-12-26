@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.165.0] — Linear-time multi-frame layout (2026-12-26)
+
+- Multi-frame stories with more than two linked frames now use the incremental
+  line-cursor wrap engine even without wrap obstacles or first-line indent. The
+  historical batch engine re-wrapped the entire remaining story for every frame
+  (quadratic in the number of frames); a 26-page chain could do roughly 350
+  page-layouts per pass instead of about 26.
+- Threaded inline editing now stays on the linear engine for prefix and suffix
+  layouts, so editing near the start of a long story no longer triggers quadratic
+  re-wrapping.
+- Added a measurement-count regression test proving the multi-frame path does not
+  re-wrap the remaining story per frame. 882 tests pass; fmt/clippy clean.
+
 ## [1.164.0] — Incremental linked-story layout (2026-12-26)
 
 - Added a persistent story-layout cache across canvas frames, keyed by the document
