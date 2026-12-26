@@ -657,7 +657,7 @@ pub(crate) struct StoryChainLayout {
     pub(crate) head_style: TextStyle,
     pub(crate) empty_story: bool,
     pub(crate) expanded_text: String,
-    pub(crate) runs: Vec<TextStyleRun>,
+    pub(crate) styled_runs: Vec<StyledRange>,
     pub(crate) hyphenate: bool,
 }
 
@@ -676,7 +676,6 @@ fn incremental_chain_layouts(
     incremental_frame_layouts(
         old,
         head.style,
-        head.runs,
         head.hyphenate,
         specs,
         expanded,
@@ -692,11 +691,28 @@ pub(crate) struct IncrementalFrameLayouts {
     pub(crate) reused_frames: usize,
 }
 
+fn styled_ranges_match_prefix(old: &[StyledRange], new: &[StyledRange], limit: usize) -> bool {
+    let mut old_iter = old
+        .iter()
+        .filter(|range| range.start < limit && range.end > range.start)
+        .map(|range| (range.start, range.end.min(limit), &range.style));
+    let mut new_iter = new
+        .iter()
+        .filter(|range| range.start < limit && range.end > range.start)
+        .map(|range| (range.start, range.end.min(limit), &range.style));
+    loop {
+        match (old_iter.next(), new_iter.next()) {
+            (None, None) => return true,
+            (Some(left), Some(right)) if left == right => continue,
+            _ => return false,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn incremental_frame_layouts(
     old: &StoryChainLayout,
     base_style: &TextStyle,
-    runs: &[TextStyleRun],
     hyphenate: bool,
     specs: &[FlowFrameSpec],
     expanded: &str,
@@ -706,7 +722,6 @@ pub(crate) fn incremental_frame_layouts(
     if old.specs.len() != specs.len()
         || old.layouts.len() != specs.len()
         || old.head_style != *base_style
-        || old.runs.as_slice() != runs
         || old.hyphenate != hyphenate
     {
         return None;
@@ -738,6 +753,9 @@ pub(crate) fn incremental_frame_layouts(
         && (!old.expanded_text.is_char_boundary(common) || !expanded.is_char_boundary(common))
     {
         common -= 1;
+    }
+    if !styled_ranges_match_prefix(&old.styled_runs, styled_runs, common) {
+        common = 0;
     }
     let mut reuse_count = 0usize;
     while reuse_count < specs.len()
@@ -1099,7 +1117,7 @@ impl<'a> StoryScope<'a> {
             head_style: head.style.clone(),
             empty_story,
             expanded_text: expanded.to_string(),
-            runs: head.runs.to_vec(),
+            styled_runs: styled_runs.to_vec(),
             hyphenate: head.hyphenate,
         };
         self.layout_cache.borrow_mut().insert(
@@ -2787,6 +2805,97 @@ mod tests {
             .layout_chain(0, 1, &measurer)
             .expect("full chain layout");
         assert_eq!(incremental.layouts, full.layouts);
+    }
+
+    #[test]
+    fn incremental_chain_layout_reuses_prefix_when_runs_shift_after_edit() {
+        struct CountingMeasurer {
+            calls: std::cell::Cell<usize>,
+        }
+        impl RichTextMeasurer for CountingMeasurer {
+            fn measure(&self, text: &str, style: &TextStyle) -> f32 {
+                self.calls.set(self.calls.get() + 1);
+                ApproxRichMeasurer::default().measure(text, style)
+            }
+        }
+        let story = "word ".repeat(45);
+        let trimmed_len = story.trim_end().len();
+        let last_word_start = story[..trimmed_len].rfind(' ').map(|i| i + 1).unwrap_or(0);
+        let mut frames: Vec<LayoutElement> = (1..=4)
+            .map(|id| {
+                text_frame(
+                    id,
+                    if id == 1 { story.as_str() } else { "" },
+                    0.0,
+                    0.0,
+                    120.0,
+                    80.0,
+                )
+            })
+            .collect();
+        for index in 0..3 {
+            let next = frames[index + 1].id;
+            if let ElementPayload::TextFrame { flow_next, .. } = &mut frames[index].payload {
+                *flow_next = Some(next);
+            }
+            let prev = frames[index].id;
+            if let ElementPayload::TextFrame { flow_prev, .. } = &mut frames[index + 1].payload {
+                *flow_prev = Some(prev);
+            }
+        }
+        let (mut doc, _) = doc_with_elems(frames);
+        doc.character_styles.push(DocumentCharacterStyle {
+            id: 5,
+            name: "Em".to_string(),
+            overrides: CharacterStyleOverrides {
+                bold: Some(true),
+                ..CharacterStyleOverrides::default()
+            },
+        });
+        if let ElementPayload::TextFrame { runs, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+        {
+            runs.push(TextStyleRun {
+                start: last_word_start,
+                end: trimmed_len,
+                style_id: 5,
+            });
+        }
+        let cache = new_story_layout_cache();
+        let measurer = ApproxRichMeasurer::default();
+        let first = StoryScope::with_cache(&doc, cache.clone(), 1)
+            .layout_chain(0, 1, &measurer)
+            .expect("initial layout");
+        assert!(!first.styled_runs.is_empty());
+
+        let mut new_text = String::with_capacity(story.len() + 1);
+        new_text.push_str(&story[..last_word_start]);
+        new_text.push('X');
+        new_text.push_str(&story[last_word_start..]);
+        if let ElementPayload::TextFrame { text, runs, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+        {
+            crate::model::adjust_text_runs_for_edit(runs, &story, &new_text);
+            *text = new_text;
+        }
+
+        let incremental_measurer = CountingMeasurer {
+            calls: std::cell::Cell::new(0),
+        };
+        let incremental = StoryScope::with_cache(&doc, cache, 2)
+            .layout_chain(0, 1, &incremental_measurer)
+            .expect("incremental layout");
+        let full_measurer = CountingMeasurer {
+            calls: std::cell::Cell::new(0),
+        };
+        let full = StoryScope::new(&doc)
+            .layout_chain(0, 1, &full_measurer)
+            .expect("full layout");
+        assert_eq!(incremental.layouts, full.layouts);
+        assert!(
+            incremental_measurer.calls.get() < full_measurer.calls.get(),
+            "a run shift after the edited prefix must still reuse the prefix frames"
+        );
     }
 
     #[test]

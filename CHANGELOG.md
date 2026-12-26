@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.169.0] — Run-aware editor caching and preview (2026-12-26)
+
+- Story layouts now retain resolved styled ranges. Incremental reuse compares the styled
+  prefix, not the raw run list, so shifting character-run offsets after an edit no longer
+  force the whole linked chain to be re-laid out.
+- The threaded live editor now remaps the pre-edit runs onto egui's current string with
+  the same `adjust_text_runs_for_edit` rule used by the commit path. Rich-run preview
+  stays current during the frame, and the live geometry can reuse the cached prefix and
+  cache the completed geometry for the next frame.
+- Added tests for prefix reuse with shifted runs and live run remapping against a fresh
+  run-styled rebuild. 887 tests pass; fmt/clippy clean.
+
 ## [1.168.0] — Single-pass editor row planning (2026-12-26)
 
 - The threaded live editor no longer plans the whole story twice per frame: the

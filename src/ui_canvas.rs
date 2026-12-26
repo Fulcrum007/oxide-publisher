@@ -13232,10 +13232,11 @@ fn wysiwyg_cache_context_matches(
     cached: &CachedWysiwygGeometry,
     context: &WysiwygEditorContext,
     use_runs: bool,
+    runs_used: &[TextStyleRun],
 ) -> bool {
     cached.session.base_style == context.base_style
         && cached.session.base_font_id == context.legacy_context.base_font_id
-        && cached.session.runs == context.runs
+        && cached.session.runs.as_slice() == runs_used
         && cached.session.character_styles == context.character_styles
         && cached.session.valid_font_families == context.valid_font_families
         && cached.session.zoom == context.zoom
@@ -13244,11 +13245,15 @@ fn wysiwyg_cache_context_matches(
         && cached.geometry.frame_specs == context.chain_specs
 }
 
-fn wysiwyg_cache_session(context: &WysiwygEditorContext, use_runs: bool) -> WysiwygCacheSession {
+fn wysiwyg_cache_session(
+    context: &WysiwygEditorContext,
+    use_runs: bool,
+    runs_used: &[TextStyleRun],
+) -> WysiwygCacheSession {
     WysiwygCacheSession {
         base_style: context.base_style.clone(),
         base_font_id: context.legacy_context.base_font_id.clone(),
-        runs: context.runs.clone(),
+        runs: runs_used.to_vec(),
         character_styles: context.character_styles.clone(),
         valid_font_families: context.valid_font_families.clone(),
         zoom: context.zoom,
@@ -13273,11 +13278,26 @@ fn build_wysiwyg_thread_geometry(
         return None;
     }
     let anchor_index = context.anchor_index;
-    let use_runs = inline_editor_use_run_styling(raw, &context.run_indexed_text, &context.runs);
+    // Runs index the pre-edit string, but egui may already have applied this frame's mutation.
+    // Shift them locally for the live geometry (the same rule the commit path uses) instead of
+    // dropping to base-only styling; this keeps rich-run preview current and lets the prefix
+    // layout cache survive an in-frame edit.
+    let live_runs: Option<Vec<TextStyleRun>> =
+        if context.runs.is_empty() || raw == context.run_indexed_text {
+            None
+        } else {
+            let mut adjusted = context.runs.clone();
+            crate::model::adjust_text_runs_for_edit(&mut adjusted, &context.run_indexed_text, raw);
+            Some(adjusted)
+        };
+    let runs_used: &[TextStyleRun] = live_runs.as_deref().unwrap_or(&context.runs);
+    let use_runs = !runs_used.is_empty();
     if let Some(cache) = &context.live_geometry_cache {
         let borrow = cache.borrow();
         if let Some(cached) = borrow.as_ref() {
-            if cached.raw_text == raw && wysiwyg_cache_context_matches(cached, context, use_runs) {
+            if cached.raw_text == raw
+                && wysiwyg_cache_context_matches(cached, context, use_runs, runs_used)
+            {
                 return Some(cached.geometry.clone());
             }
         }
@@ -13286,7 +13306,7 @@ fn build_wysiwyg_thread_geometry(
         crate::model::resolve_text_runs(
             raw,
             &context.base_style,
-            &context.runs,
+            runs_used,
             &context.character_styles,
         )
         .into_iter()
@@ -13300,7 +13320,6 @@ fn build_wysiwyg_thread_geometry(
         valid_font_families: &context.valid_font_families,
         zoom: context.zoom,
     };
-    let live_runs: &[TextStyleRun] = if use_runs { &context.runs } else { &[] };
     let (layouts, reused_frames) = context
         .chain_layout
         .as_ref()
@@ -13308,7 +13327,6 @@ fn build_wysiwyg_thread_geometry(
             crate::text_story::incremental_frame_layouts(
                 old.as_ref(),
                 &context.base_style,
-                live_runs,
                 old.hyphenate,
                 &context.chain_specs,
                 raw,
@@ -13382,7 +13400,7 @@ fn build_wysiwyg_thread_geometry(
         .and_then(|cached| {
             if reused_frames == 0
                 || cached.raw_text == raw
-                || !wysiwyg_cache_context_matches(cached, context, use_runs)
+                || !wysiwyg_cache_context_matches(cached, context, use_runs, runs_used)
             {
                 return None;
             }
@@ -13438,7 +13456,7 @@ fn build_wysiwyg_thread_geometry(
     if let Some(cache) = &context.live_geometry_cache {
         *cache.borrow_mut() = Some(CachedWysiwygGeometry {
             raw_text: raw.to_string(),
-            session: wysiwyg_cache_session(context, use_runs),
+            session: wysiwyg_cache_session(context, use_runs, runs_used),
             geometry: geometry.clone(),
         });
     }
@@ -22039,6 +22057,82 @@ mod tests {
         assert_eq!(
             reused.galley.rows, fresh.galley.rows,
             "reusing prefix rows must produce the same editor geometry as a full rebuild"
+        );
+    }
+
+    #[test]
+    fn wysiwyg_thread_geometry_remaps_runs_for_live_text() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |_ctx| {});
+        let (mut doc, style) = wysiwyg_test_two_frame_thread(WYSIWYG_THREAD_TEXT);
+        let trimmed_len = WYSIWYG_THREAD_TEXT.trim_end().len();
+        let last_word_start = WYSIWYG_THREAD_TEXT[..trimmed_len]
+            .rfind(' ')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        doc.character_styles
+            .push(crate::model::DocumentCharacterStyle {
+                id: 7,
+                name: "Large".to_string(),
+                overrides: crate::model::CharacterStyleOverrides {
+                    font_size: Some(16.0),
+                    ..Default::default()
+                },
+            });
+        if let ElementPayload::TextFrame { runs, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+        {
+            runs.push(TextStyleRun {
+                start: last_word_start,
+                end: trimmed_len,
+                style_id: 7,
+            });
+        }
+        let head_runs = match &doc.pages[0].elements[&1].payload {
+            ElementPayload::TextFrame { runs, .. } => runs.clone(),
+            _ => panic!("head must be a text frame"),
+        };
+        let head_styles = doc.character_styles.clone();
+        let scope = crate::text_story::StoryScope::new(&doc);
+        let families = std::collections::HashSet::new();
+        let measurer = EguiRichTextMeasurer {
+            ctx: &ctx,
+            valid_font_families: &families,
+            zoom: 1.0,
+        };
+        let plan = build_wysiwyg_thread_plan(&scope, 1, 2, 0, &measurer)
+            .expect("continuation thread plan");
+        let mut context = wysiwyg_test_thread_context(
+            plan.chain_specs.clone(),
+            plan.anchor_index,
+            style.clone(),
+            WYSIWYG_THREAD_TEXT,
+        );
+        context.chain_layout = plan.chain_layout.clone();
+        context.runs = head_runs.clone();
+        context.character_styles = head_styles.clone();
+        context.live_geometry_cache = Some(new_live_geometry_cache());
+        let changed = format!("{WYSIWYG_THREAD_TEXT} X");
+        let live = wysiwyg_test_live_thread_geometry(&ctx, &changed, &context);
+
+        let mut adjusted = head_runs;
+        crate::model::adjust_text_runs_for_edit(&mut adjusted, WYSIWYG_THREAD_TEXT, &changed);
+        let mut fresh_context = context.clone();
+        fresh_context.run_indexed_text = changed.clone();
+        fresh_context.runs = adjusted;
+        fresh_context.chain_layout = None;
+        fresh_context.live_geometry_cache = None;
+        let fresh = wysiwyg_test_live_thread_geometry(&ctx, &changed, &fresh_context);
+        assert_eq!(live.frame_lines, fresh.frame_lines);
+        assert_eq!(live.galley.rows, fresh.galley.rows);
+
+        let mut base_only_context = fresh_context.clone();
+        base_only_context.runs.clear();
+        base_only_context.character_styles.clear();
+        let base_only = wysiwyg_test_live_thread_geometry(&ctx, &changed, &base_only_context);
+        assert_ne!(
+            live.galley.rows, base_only.galley.rows,
+            "the live layout must apply adjusted runs instead of base-only styling"
         );
     }
 
