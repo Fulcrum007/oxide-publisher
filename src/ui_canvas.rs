@@ -1291,7 +1291,12 @@ impl OxidePublisherApp {
         }
 
         // Render Active Page Elements (Rotated around center with opacity support!)
-        let story_scope = crate::text_story::StoryScope::new(&self.doc);
+        let layout_fingerprint = self.content_fingerprint();
+        let story_scope = crate::text_story::StoryScope::with_cache(
+            &self.doc,
+            self.story_layout_cache.clone(),
+            layout_fingerprint,
+        );
         let edit_anchor = self.resolve_text_edit_anchor(ui.ctx(), &story_scope);
         self.text_edit_frame_id = edit_anchor.map(|(frame_id, _)| frame_id);
         let elements_map = if self.doc.editing_master_page {
@@ -4316,6 +4321,7 @@ impl OxidePublisherApp {
                             auto_size: *auto_size,
                             chain_specs: Vec::new(),
                             anchor_index: 0,
+                            chain_layout: None,
                         })
                     })
             } else {
@@ -4578,6 +4584,7 @@ impl OxidePublisherApp {
                             wysiwyg_plan.as_ref().map(|plan| WysiwygEditorContext {
                                 spec: plan.spec.clone(),
                                 chain_specs: plan.chain_specs.clone(),
+                                chain_layout: plan.chain_layout.clone(),
                                 anchor_index: plan.anchor_index,
                                 auto_size: plan.auto_size,
                                 base_style: style.clone(),
@@ -12053,6 +12060,9 @@ struct WysiwygEditorPlan {
     chain_specs: Vec<FlowFrameSpec>,
     /// Index of the active caret/underlay frame in `chain_specs` (0 for standalone).
     anchor_index: usize,
+    /// Cached rich chain layout for the pre-edit text, shared with the live layouter so the
+    /// editor can incrementally reuse unchanged prefix frames instead of re-laying the whole story.
+    chain_layout: Option<std::rc::Rc<StoryChainLayout>>,
 }
 
 /// Capture the pre-edit thread plan for one active anchor frame. The story head supplies the raw
@@ -12076,8 +12086,8 @@ fn build_wysiwyg_thread_plan(
     let ElementPayload::TextFrame { text, style, .. } = &head_elem.payload else {
         return None;
     };
-    let chain_layout: StoryChainLayout =
-        scope.layout_chain(render_page_index, head_id, measurer)?;
+    let chain_layout =
+        std::rc::Rc::new(scope.layout_chain(render_page_index, head_id, measurer)?);
     if chain_layout.chain.len() != chain.len()
         || chain_layout.specs.len() != chain.len()
         || chain_layout.layouts.len() != chain.len()
@@ -12112,8 +12122,9 @@ fn build_wysiwyg_thread_plan(
         raw_text: text.clone(),
         // Linked stories ignore per-frame stored auto-size; only the chain geometry participates.
         auto_size: crate::model::TextAutoSize::Fixed,
-        chain_specs: chain_layout.specs,
+        chain_specs: chain_layout.specs.clone(),
         anchor_index,
+        chain_layout: Some(chain_layout),
     })
 }
 
@@ -12547,6 +12558,8 @@ struct WysiwygEditorContext {
     spec: FlowFrameSpec,
     /// Full chain specs for a threaded story, in story order; empty for standalone frames.
     chain_specs: Vec<FlowFrameSpec>,
+    /// Pre-edit chain layout retained for incremental live relayout.
+    chain_layout: Option<std::rc::Rc<StoryChainLayout>>,
     /// Active caret frame index within `chain_specs`.
     anchor_index: usize,
     /// Auto-size mode of the frame (Fixed / FitHeight / FitBoth). Fit modes re-fit width/height
@@ -12999,13 +13012,31 @@ fn build_wysiwyg_thread_geometry(
         valid_font_families: &context.valid_font_families,
         zoom: context.zoom,
     };
-    let layouts = crate::rich_text::layout_rich_frames(
-        raw,
-        &context.base_style,
-        &styled,
-        &context.chain_specs,
-        &measurer,
-    );
+    let live_runs: &[TextStyleRun] = if use_runs { &context.runs } else { &[] };
+    let layouts = context
+        .chain_layout
+        .as_ref()
+        .and_then(|old| {
+            crate::text_story::incremental_frame_layouts(
+                old.as_ref(),
+                &context.base_style,
+                live_runs,
+                old.hyphenate,
+                &context.chain_specs,
+                raw,
+                &styled,
+                &measurer,
+            )
+        })
+        .unwrap_or_else(|| {
+            crate::rich_text::layout_rich_frames(
+                raw,
+                &context.base_style,
+                &styled,
+                &context.chain_specs,
+                &measurer,
+            )
+        });
     let frame_lines = wysiwyg_thread_frame_lines(
         raw,
         &context.chain_specs,
@@ -16568,6 +16599,7 @@ mod tests {
         WysiwygEditorContext {
             spec,
             chain_specs: Vec::new(),
+            chain_layout: None,
             anchor_index: 0,
             auto_size,
             base_style: base_style.clone(),
@@ -18539,6 +18571,7 @@ mod tests {
         let context = WysiwygEditorContext {
             spec: spec.clone(),
             chain_specs: Vec::new(),
+            chain_layout: None,
             anchor_index: 0,
             auto_size: crate::model::TextAutoSize::Fixed,
             base_style: base_style.clone(),
@@ -19182,6 +19215,7 @@ mod tests {
         let context = WysiwygEditorContext {
             spec: spec.clone(),
             chain_specs: Vec::new(),
+            chain_layout: None,
             anchor_index: 0,
             auto_size: crate::model::TextAutoSize::Fixed,
             base_style: line_style.clone(),

@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.164.0] — Incremental linked-story layout (2026-12-26)
+
+- Added a persistent story-layout cache across canvas frames, keyed by the document
+  content fingerprint, render page, and story head.
+- When text changes, the layout now reuses unchanged leading frames and re-lays only
+  the affected suffix. Both the batch and wrap-aware engines accept a starting story
+  offset plus paragraph-start/line-budget state; the live WYSIWYG editor uses the
+  plan's cached chain layout for the same incremental pass.
+- Editing near the end of a long linked story no longer re-lays every earlier page.
+  Stories whose text and geometry did not change reuse all cached frame layouts.
+- Added incremental-layout tests, including first-line-indent wrapping. 881 tests
+  pass; fmt/clippy clean.
+
 ## [1.163.0] — Faster linked-story inline editing (2026-12-26)
 
 - Added a per-frame `StoryScope` rich-layout cache keyed by `(render_page_index,

@@ -627,8 +627,22 @@ pub struct StoryScope<'a> {
     /// Per-frame rich-layout cache keyed by `(render_page_index, story_head_id)`. The scope is
     /// shared by anchor resolution, frame rendering, and the inline-editor planner so a chain is
     /// laid out once per frame instead of once per consumer.
-    layout_cache:
-        std::cell::RefCell<std::collections::HashMap<(usize, ElementId), StoryChainLayout>>,
+    layout_cache: StoryLayoutCache,
+    fingerprint: u64,
+}
+
+pub(crate) type StoryLayoutCache = std::rc::Rc<
+    std::cell::RefCell<std::collections::HashMap<(usize, ElementId), StoryLayoutCacheEntry>>,
+>;
+
+pub(crate) fn new_story_layout_cache() -> StoryLayoutCache {
+    std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()))
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StoryLayoutCacheEntry {
+    pub(crate) fingerprint: u64,
+    pub(crate) layout: StoryChainLayout,
 }
 
 /// Complete rich layout for every frame of a story chain, captured once from a stable document
@@ -642,12 +656,132 @@ pub(crate) struct StoryChainLayout {
     pub(crate) layouts: Vec<RichFrameLayout>,
     pub(crate) head_style: TextStyle,
     pub(crate) empty_story: bool,
+    pub(crate) expanded_text: String,
+    pub(crate) runs: Vec<TextStyleRun>,
+    pub(crate) hyphenate: bool,
+}
+
+fn incremental_chain_layouts(
+    old: &StoryChainLayout,
+    chain: &[ElementId],
+    head: &HeadText<'_>,
+    specs: &[FlowFrameSpec],
+    expanded: &str,
+    styled_runs: &[StyledRange],
+    measurer: &dyn RichTextMeasurer,
+) -> Option<Vec<RichFrameLayout>> {
+    if old.chain != chain {
+        return None;
+    }
+    incremental_frame_layouts(
+        old,
+        head.style,
+        head.runs,
+        head.hyphenate,
+        specs,
+        expanded,
+        styled_runs,
+        measurer,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn incremental_frame_layouts(
+    old: &StoryChainLayout,
+    base_style: &TextStyle,
+    runs: &[TextStyleRun],
+    hyphenate: bool,
+    specs: &[FlowFrameSpec],
+    expanded: &str,
+    styled_runs: &[StyledRange],
+    measurer: &dyn RichTextMeasurer,
+) -> Option<Vec<RichFrameLayout>> {
+    if old.specs.len() != specs.len()
+        || old.layouts.len() != specs.len()
+        || old.head_style != *base_style
+        || old.runs.as_slice() != runs
+        || old.hyphenate != hyphenate
+    {
+        return None;
+    }
+    if old.expanded_text == expanded && old.specs.as_slice() == specs {
+        return Some(old.layouts.clone());
+    }
+    let mut frame_ends = Vec::with_capacity(old.layouts.len());
+    let mut cursor = 0usize;
+    for layout in &old.layouts {
+        let end = layout
+            .lines
+            .last()
+            .map(|line| line.source_resume)
+            .unwrap_or(cursor);
+        frame_ends.push(end);
+        cursor = end;
+    }
+    let mut common = old
+        .expanded_text
+        .bytes()
+        .zip(expanded.bytes())
+        .take_while(|(left, right)| left == right)
+        .count();
+    while common > 0
+        && (!old.expanded_text.is_char_boundary(common) || !expanded.is_char_boundary(common))
+    {
+        common -= 1;
+    }
+    let mut reuse_count = 0usize;
+    while reuse_count < specs.len()
+        && frame_ends[reuse_count] < common
+        && old.specs[reuse_count] == specs[reuse_count]
+    {
+        reuse_count += 1;
+    }
+    if reuse_count == 0 || reuse_count >= specs.len() {
+        return None;
+    }
+    let suffix_start = frame_ends[reuse_count - 1];
+    if suffix_start >= expanded.len() {
+        return None;
+    }
+    let initial_lines: usize = old.layouts[..reuse_count]
+        .iter()
+        .map(|layout| layout.lines.len())
+        .sum();
+    let initial_first_line = old.layouts[reuse_count - 1]
+        .lines
+        .last()
+        .map(|line| line.is_last_in_paragraph)
+        .unwrap_or(true);
+    let suffix = rich_text::layout_rich_frames_suffix(
+        expanded,
+        base_style,
+        styled_runs,
+        &specs[reuse_count..],
+        measurer,
+        suffix_start,
+        initial_lines,
+        initial_first_line,
+    );
+    if suffix.len() != specs.len() - reuse_count {
+        return None;
+    }
+    let mut layouts = old.layouts[..reuse_count].to_vec();
+    layouts.extend(suffix);
+    Some(layouts)
 }
 
 impl<'a> StoryScope<'a> {
     /// Index every element in the document by ID. Element IDs are globally unique after model
     /// repair; if a caller passes an unrepaired duplicate, the first occurrence wins.
     pub fn new(doc: &'a PublisherDocument) -> Self {
+        Self::with_cache(doc, new_story_layout_cache(), 0)
+    }
+
+    pub(crate) fn with_cache(
+        doc: &'a PublisherDocument,
+        layout_cache: StoryLayoutCache,
+        fingerprint: u64,
+    ) -> Self {
         let mut locations = std::collections::HashMap::new();
         for (idx, page) in doc.pages.iter().enumerate() {
             for &id in page.elements.keys() {
@@ -660,7 +794,8 @@ impl<'a> StoryScope<'a> {
         Self {
             doc,
             locations,
-            layout_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            layout_cache,
+            fingerprint,
         }
     }
 
@@ -878,9 +1013,16 @@ impl<'a> StoryScope<'a> {
         let (head_id, chain) = self.chain(frame_id);
         chain.iter().position(|id| *id == frame_id)?;
         let cache_key = (render_page_index, head_id);
-        if let Some(cached) = self.layout_cache.borrow().get(&cache_key).cloned() {
-            return Some(cached);
-        }
+        let cached_layout = {
+            let cache = self.layout_cache.borrow();
+            match cache.get(&cache_key) {
+                Some(entry) if entry.fingerprint == self.fingerprint => {
+                    return Some(entry.layout.clone());
+                }
+                Some(entry) => Some(entry.layout.clone()),
+                None => None,
+            }
+        };
         let head_elem = self.element(head_id)?;
         let (head, head_links_none, head_artistic_active) = match &head_elem.payload {
             ElementPayload::TextFrame {
@@ -920,8 +1062,22 @@ impl<'a> StoryScope<'a> {
         if specs.is_empty() {
             return None;
         }
-        let layouts =
-            rich_text::layout_rich_frames(expanded, head.style, styled_runs, &specs, measurer);
+        let layouts = cached_layout
+            .as_ref()
+            .and_then(|old| {
+                incremental_chain_layouts(
+                    old,
+                    &chain,
+                    &head,
+                    &specs,
+                    expanded,
+                    styled_runs,
+                    measurer,
+                )
+            })
+            .unwrap_or_else(|| {
+                rich_text::layout_rich_frames(expanded, head.style, styled_runs, &specs, measurer)
+            });
         let layout = StoryChainLayout {
             head_id,
             chain,
@@ -929,10 +1085,17 @@ impl<'a> StoryScope<'a> {
             layouts,
             head_style: head.style.clone(),
             empty_story,
+            expanded_text: expanded.to_string(),
+            runs: head.runs.to_vec(),
+            hyphenate: head.hyphenate,
         };
-        self.layout_cache
-            .borrow_mut()
-            .insert(cache_key, layout.clone());
+        self.layout_cache.borrow_mut().insert(
+            cache_key,
+            StoryLayoutCacheEntry {
+                fingerprint: self.fingerprint,
+                layout: layout.clone(),
+            },
+        );
         Some(layout)
     }
 
@@ -951,6 +1114,7 @@ impl<'a> StoryScope<'a> {
             layouts,
             head_style,
             empty_story,
+            ..
         } = self.layout_chain(render_page_index, frame_id, measurer)?;
         let frame_index = chain.iter().position(|id| *id == frame_id)?;
         let frame_index = frame_index.min(specs.len() - 1);
@@ -2486,6 +2650,130 @@ mod tests {
             .expect("cached continuation frame");
         assert_eq!(measurer.calls.get(), calls);
         assert_eq!(first.chain, second.chain);
+    }
+
+    #[test]
+    fn incremental_chain_layout_matches_full_layout_and_reuses_prefix() {
+        struct CountingMeasurer {
+            calls: std::cell::Cell<usize>,
+        }
+        impl RichTextMeasurer for CountingMeasurer {
+            fn measure(&self, text: &str, style: &TextStyle) -> f32 {
+                self.calls.set(self.calls.get() + 1);
+                ApproxRichMeasurer::default().measure(text, style)
+            }
+        }
+        let story = "word ".repeat(45);
+        let mut frames: Vec<LayoutElement> = (1..=4)
+            .map(|id| {
+                text_frame(
+                    id,
+                    if id == 1 { story.as_str() } else { "" },
+                    0.0,
+                    0.0,
+                    120.0,
+                    80.0,
+                )
+            })
+            .collect();
+        for index in 0..3 {
+            let next = frames[index + 1].id;
+            if let ElementPayload::TextFrame { flow_next, .. } = &mut frames[index].payload {
+                *flow_next = Some(next);
+            }
+            let prev = frames[index].id;
+            if let ElementPayload::TextFrame { flow_prev, .. } = &mut frames[index + 1].payload {
+                *flow_prev = Some(prev);
+            }
+        }
+        let (mut doc, _) = doc_with_elems(frames);
+        let cache = new_story_layout_cache();
+        let first_measurer = CountingMeasurer {
+            calls: std::cell::Cell::new(0),
+        };
+        let first_scope = StoryScope::with_cache(&doc, cache.clone(), 1);
+        let _ = first_scope
+            .layout_chain(0, 1, &first_measurer)
+            .expect("initial chain layout");
+        if let ElementPayload::TextFrame { text, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+        {
+            text.push('X');
+        }
+        let incremental_measurer = CountingMeasurer {
+            calls: std::cell::Cell::new(0),
+        };
+        let incremental_scope = StoryScope::with_cache(&doc, cache, 2);
+        let incremental = incremental_scope
+            .layout_chain(0, 1, &incremental_measurer)
+            .expect("incremental chain layout");
+        let full_scope = StoryScope::new(&doc);
+        let full_measurer = CountingMeasurer {
+            calls: std::cell::Cell::new(0),
+        };
+        let full = full_scope
+            .layout_chain(0, 1, &full_measurer)
+            .expect("full chain layout");
+        assert_eq!(incremental.layouts, full.layouts);
+        assert!(
+            incremental_measurer.calls.get() < full_measurer.calls.get(),
+            "incremental suffix layout should measure less than the full chain"
+        );
+    }
+
+    #[test]
+    fn incremental_chain_layout_with_indent_matches_full_layout() {
+        let story = "word ".repeat(45);
+        let mut frames: Vec<LayoutElement> = (1..=4)
+            .map(|id| {
+                let mut frame = text_frame(
+                    id,
+                    if id == 1 { story.as_str() } else { "" },
+                    0.0,
+                    0.0,
+                    120.0,
+                    80.0,
+                );
+                if let ElementPayload::TextFrame {
+                    first_line_indent_pt,
+                    ..
+                } = &mut frame.payload
+                {
+                    *first_line_indent_pt = 12.0;
+                }
+                frame
+            })
+            .collect();
+        for index in 0..3 {
+            let next = frames[index + 1].id;
+            if let ElementPayload::TextFrame { flow_next, .. } = &mut frames[index].payload {
+                *flow_next = Some(next);
+            }
+            let prev = frames[index].id;
+            if let ElementPayload::TextFrame { flow_prev, .. } = &mut frames[index + 1].payload {
+                *flow_prev = Some(prev);
+            }
+        }
+        let (mut doc, _) = doc_with_elems(frames);
+        let cache = new_story_layout_cache();
+        let measurer = ApproxRichMeasurer::default();
+        let first_scope = StoryScope::with_cache(&doc, cache.clone(), 1);
+        let _ = first_scope
+            .layout_chain(0, 1, &measurer)
+            .expect("initial chain layout");
+        if let ElementPayload::TextFrame { text, .. } =
+            &mut doc.pages[0].elements.get_mut(&1).expect("head").payload
+        {
+            text.push('X');
+        }
+        let incremental_scope = StoryScope::with_cache(&doc, cache, 2);
+        let incremental = incremental_scope
+            .layout_chain(0, 1, &measurer)
+            .expect("incremental chain layout");
+        let full = StoryScope::new(&doc)
+            .layout_chain(0, 1, &measurer)
+            .expect("full chain layout");
+        assert_eq!(incremental.layouts, full.layouts);
     }
 
     #[test]

@@ -642,6 +642,55 @@ pub fn layout_rich_frames(
     }
 }
 
+/// Lay out a suffix of a linked story while reusing the prefix's cached frame layouts.
+///
+/// `frames` are the remaining chain frames and `start_offset` is the raw offset into `text`
+/// where the first suffix frame starts. `initial_first_line` carries the paragraph-start state
+/// at that boundary, and `initial_emitted_total` preserves the global line cap.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_rich_frames_suffix(
+    text: &str,
+    base: &TextStyle,
+    runs: &[StyledRange],
+    frames: &[FlowFrameSpec],
+    measurer: &dyn RichTextMeasurer,
+    start_offset: usize,
+    initial_emitted_total: usize,
+    initial_first_line: bool,
+) -> Vec<RichFrameLayout> {
+    if frames.is_empty() {
+        return Vec::new();
+    }
+    let base_clean = sanitize_base_style(base);
+    let segments = build_style_segments(text, &base_clean, runs);
+    let has_wrap_obstacles = frames
+        .iter()
+        .any(|frame| frame.wrap_obstacles.iter().any(|o| o.sanitized().is_some()));
+    let has_first_line_indent = frames.iter().any(|frame| frame.first_line_indent() != 0.0);
+    if has_wrap_obstacles || has_first_line_indent {
+        layout_multi_frame_wrapping_from(
+            text,
+            &segments,
+            &base_clean,
+            frames,
+            measurer,
+            start_offset,
+            initial_first_line,
+            initial_emitted_total,
+        )
+    } else {
+        layout_multi_frame_from(
+            text,
+            &segments,
+            &base_clean,
+            frames,
+            measurer,
+            start_offset,
+            initial_emitted_total,
+        )
+    }
+}
+
 // ===========================================================================
 // Click → source offset mapping
 // ===========================================================================
@@ -3024,6 +3073,28 @@ impl LineCursor {
         Self::start_paragraph(text, 0)
     }
 
+    fn at_offset(text: &str, offset: usize, first_line: bool) -> Self {
+        let offset = offset.min(text.len());
+        if offset >= text.len() {
+            let trailing_paragraph = text.ends_with('\n');
+            return Self {
+                pos: offset,
+                para_end: offset,
+                resume_after: offset,
+                first_line: trailing_paragraph,
+                finished: !trailing_paragraph,
+            };
+        }
+        let (para_end, newline_len) = find_paragraph_end(text, offset);
+        Self {
+            pos: offset,
+            para_end,
+            resume_after: para_end + newline_len,
+            first_line,
+            finished: false,
+        }
+    }
+
     fn start_paragraph(text: &str, start: usize) -> Self {
         let (para_end, newline_len) = find_paragraph_end(text, start);
         Self {
@@ -3648,20 +3719,23 @@ fn layout_single_frame_wrapping(
     layout_single_frame_wrapping_at(text, segments, base, frame, measurer, chosen)
 }
 
-/// One wrap-aware linked-frame pass with fixed per-frame/per-column vertical shifts.
-fn multi_frame_wrap_pass(
+#[allow(clippy::too_many_arguments)]
+fn multi_frame_wrap_pass_from(
     text: &str,
     segments: &[StyleSeg],
     base: &TextStyle,
     frames: &[FlowFrameSpec],
     measurer: &dyn RichTextMeasurer,
     shifts_by_frame: &[Vec<f32>],
+    start_offset: usize,
+    initial_first_line: bool,
+    initial_emitted_total: usize,
 ) -> (Vec<RichFrameLayout>, Vec<Vec<f32>>) {
     let total_frames = frames.len();
     let mut layouts: Vec<RichFrameLayout> = Vec::with_capacity(total_frames);
     let mut used_by_frame: Vec<Vec<f32>> = Vec::with_capacity(total_frames);
-    let mut cursor = LineCursor::new(text);
-    let mut emitted_total = 0usize;
+    let mut cursor = LineCursor::at_offset(text, start_offset, initial_first_line);
+    let mut emitted_total = initial_emitted_total;
 
     for (frame_index, frame) in frames.iter().enumerate() {
         let is_last = frame_index + 1 == total_frames;
@@ -3817,14 +3891,37 @@ fn layout_multi_frame_wrapping(
     frames: &[FlowFrameSpec],
     measurer: &dyn RichTextMeasurer,
 ) -> Vec<RichFrameLayout> {
+    layout_multi_frame_wrapping_from(text, segments, base, frames, measurer, 0, true, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_multi_frame_wrapping_from(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frames: &[FlowFrameSpec],
+    measurer: &dyn RichTextMeasurer,
+    start_offset: usize,
+    initial_first_line: bool,
+    initial_emitted_total: usize,
+) -> Vec<RichFrameLayout> {
     let mut shifts: Vec<Vec<f32>> = frames
         .iter()
         .map(|frame| vec![0.0_f32; FrameGeometry::from_spec(frame).cols])
         .collect();
     let mut last_layouts: Vec<RichFrameLayout> = Vec::new();
     for _ in 0..MAX_WRAP_SHIFT_PASSES {
-        let (layouts, used_by_frame) =
-            multi_frame_wrap_pass(text, segments, base, frames, measurer, &shifts);
+        let (layouts, used_by_frame) = multi_frame_wrap_pass_from(
+            text,
+            segments,
+            base,
+            frames,
+            measurer,
+            &shifts,
+            start_offset,
+            initial_first_line,
+            initial_emitted_total,
+        );
         let mut next_shifts: Vec<Vec<f32>> = Vec::with_capacity(frames.len());
         let mut stable = true;
         for (frame_index, frame) in frames.iter().enumerate() {
@@ -4035,14 +4132,27 @@ fn layout_multi_frame(
     frames: &[FlowFrameSpec],
     measurer: &dyn RichTextMeasurer,
 ) -> Vec<RichFrameLayout> {
+    layout_multi_frame_from(text, segments, base, frames, measurer, 0, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_multi_frame_from(
+    text: &str,
+    segments: &[StyleSeg],
+    base: &TextStyle,
+    frames: &[FlowFrameSpec],
+    measurer: &dyn RichTextMeasurer,
+    start_offset: usize,
+    initial_emitted_total: usize,
+) -> Vec<RichFrameLayout> {
     let total_frames = frames.len();
     let mut layouts: Vec<RichFrameLayout> = Vec::with_capacity(total_frames);
     // Raw story offset where the next frame starts (the previous frame's last `source_resume`).
-    let mut offset = 0usize;
+    let mut offset = start_offset.min(text.len());
     // Trailing empty paragraphs at `text.len()` that still need to be produced (`offset` is then
     // `text.len()`); see `pending_tail_line`.
     let mut pending_tail = 0usize;
-    let mut emitted_total = 0usize;
+    let mut emitted_total = initial_emitted_total;
 
     for (frame_index, frame) in frames.iter().enumerate() {
         let is_last = frame_index + 1 == total_frames;

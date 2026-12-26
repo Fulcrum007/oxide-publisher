@@ -1664,6 +1664,7 @@ pub struct OxidePublisherApp {
     pub soft_proof_icc_kind: Option<&'static str>,
     pub soft_proof_gamut_warning: bool,
     pub page_thumbnail_cache: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
+    pub(crate) story_layout_cache: crate::text_story::StoryLayoutCache,
     pub(crate) preflight_issues: Vec<PreflightIssue>,
     pub(crate) preflight_dirty: bool,
     #[allow(dead_code)]
@@ -2659,6 +2660,7 @@ impl OxidePublisherApp {
             soft_proof_icc_kind: None,
             soft_proof_gamut_warning: false,
             page_thumbnail_cache: std::collections::HashMap::new(),
+            story_layout_cache: crate::text_story::new_story_layout_cache(),
             preflight_issues: issues,
             preflight_dirty: false,
             imposition_mode: ImpositionMode::SinglePage,
