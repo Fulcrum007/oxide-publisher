@@ -792,7 +792,7 @@ fn range_status_label(
     }
 }
 
-/// Reproduces the canvas fit semantics for the inspector Trim sliders: when a crop
+/// Reproduces the canvas fit semantics for the inspector crop sliders: when a crop
 /// field changes, adjust the aperture rect (and rotation-compensated centre) so the
 /// full image stays pinned in place, exactly like dragging a crop bracket on canvas.
 /// Returns `(new_element_rect, crop)` for the element's current rotation.
@@ -869,9 +869,23 @@ fn pin_full_image_for_new_crop(
     (rect_new, *crop_new)
 }
 
+/// Center-crop presets shared by the Crop menu and Inspector crop section. `None` means the
+/// source image's original aspect ratio.
+pub(crate) const CROP_ASPECT_PRESETS: [(&str, Option<f32>); 9] = [
+    ("Original", None),
+    ("Square 1:1", Some(1.0_f32)),
+    ("Landscape 4:3", Some(4.0_f32 / 3.0_f32)),
+    ("Landscape 3:2", Some(3.0_f32 / 2.0_f32)),
+    ("Landscape 16:9", Some(16.0_f32 / 9.0_f32)),
+    ("Landscape 5:4", Some(5.0_f32 / 4.0_f32)),
+    ("Portrait 3:4", Some(3.0_f32 / 4.0_f32)),
+    ("Portrait 2:3", Some(2.0_f32 / 3.0_f32)),
+    ("Portrait 9:16", Some(9.0_f32 / 16.0_f32)),
+];
+
 /// Center-crop a source image to a target aspect ratio (width / height), expressed as the
-/// normalized trim fractions stored in `ImageCrop`. `None` means no usable source/ratio.
-fn crop_for_aspect_ratio(
+/// normalized crop fractions stored in `ImageCrop`. `None` means no usable source/ratio.
+pub(crate) fn crop_for_aspect_ratio(
     source_w: usize,
     source_h: usize,
     target_aspect: f32,
@@ -893,6 +907,39 @@ fn crop_for_aspect_ratio(
         top: vertical,
         bottom: vertical,
     })
+}
+
+pub(crate) fn crop_for_aspect_preset(
+    source_w: usize,
+    source_h: usize,
+    target_aspect: Option<f32>,
+) -> Option<ImageCrop> {
+    let source_aspect = source_w as f32 / source_h as f32;
+    crop_for_aspect_ratio(source_w, source_h, target_aspect.unwrap_or(source_aspect))
+}
+
+fn crop_aspect_ratio_menu(
+    ui: &mut egui::Ui,
+    source_size: Option<(usize, usize)>,
+    crop: &mut ImageCrop,
+) {
+    if let Some((source_w, source_h)) = source_size {
+        for (label, target_aspect) in CROP_ASPECT_PRESETS {
+            let preset_crop = crop_for_aspect_preset(source_w, source_h, target_aspect);
+            let selected = preset_crop.is_some_and(|preset| *crop == preset);
+            let icon = if selected { icons::CHECK } else { icons::CROP };
+            if ui_kit::menu_item(ui, icon, label, None).clicked() {
+                if let Some(new_crop) = preset_crop {
+                    *crop = new_crop;
+                }
+                ui.close_menu();
+            }
+        }
+    } else {
+        ui.label(ui_kit::text_caption(
+            "Load a picture to use aspect-ratio presets.",
+        ));
+    }
 }
 
 fn os_clipboard_text() -> Option<String> {
@@ -3540,9 +3587,9 @@ impl OxidePublisherApp {
             }
             // Wrapping contextual strip: row 1 holds selection/geometry/alignment and row 2 holds
             // element-specific properties. Wrapping (instead of clipping in a fixed-height
-            // horizontal scroll area) keeps the right-hand controls such as Recolor, Flip, Crop
-            // and Trim fully visible at wide windows and 125% scale, and grows to more rows at
-            // narrow widths instead of hiding controls off the right edge.
+            // horizontal scroll area) keeps the right-hand controls such as Recolor, Flip, and
+            // Crop fully visible at wide windows and 125% scale, and grows to more rows at narrow
+            // widths instead of hiding controls off the right edge.
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
             ui.horizontal_wrapped(|ui| {
@@ -3998,10 +4045,7 @@ impl OxidePublisherApp {
                                 if ui_kit::icon_button(ui, &pal, icons::FLIP_V, "Flip Image Vertically (V)", *flip_v) { *flip_v = !*flip_v; }
 
                                 ui_kit::toolbar_separator(ui);
-                                if ui_kit::toolbar_button(ui, &pal, icons::CROP, if self.is_crop_mode { "Cropping" } else { "Crop" }, "Toggle interactive crop mode on canvas", self.is_crop_mode).clicked() {
-                                    triggered_action = Some(DtpAction::ToggleCropMode);
-                                }
-                                // Trim sliders use the same "pin the full image" fit as canvas crop
+                                // Crop controls use the same "pin the full image" fit as canvas crop
                                 // brackets: crop changes also adjust the frame aperture rect.
                                 let trim_pin_rect = egui::Rect::from_min_size(
                                     egui::pos2(elem.x, elem.y),
@@ -4015,8 +4059,17 @@ impl OxidePublisherApp {
                                 let crop_source_size = image_path
                                     .as_deref()
                                     .and_then(crate::probe_image_dimensions);
-                                ui.menu_button(ui_kit::dropdown_label_with_icon(icons::TRIM, "Trim"), |ui| {
-                                    ui.label(ui_kit::text_section("Frame Crop Margin Trimming:"));
+                                ui.menu_button(ui_kit::dropdown_label_with_icon(icons::CROP, if self.is_crop_mode { "Cropping" } else { "Crop" }), |ui| {
+                                    if ui_kit::menu_item(ui, icons::CROP, if self.is_crop_mode { "Done Cropping" } else { "Crop on Canvas" }, None).clicked() {
+                                        triggered_action = Some(DtpAction::ToggleCropMode);
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    ui.menu_button("Aspect Ratio", |ui| {
+                                        crop_aspect_ratio_menu(ui, crop_source_size, crop);
+                                    });
+                                    ui.separator();
+                                    ui.label(ui_kit::text_section("Crop Margins"));
                                     let max_l = (95.0_f32 - crop.right * 100.0_f32).clamp(0.0_f32, 85.0_f32);
                                     let mut cl = (crop.left * 100.0_f32).min(max_l);
                                     if ui_kit::labeled_slider(ui, "Left", egui::Slider::new(&mut cl, 0.0_f32..=max_l).suffix("%")).changed() { crop.left = cl / 100.0_f32; }
@@ -4029,43 +4082,15 @@ impl OxidePublisherApp {
                                     let max_b = (95.0_f32 - crop.top * 100.0_f32).clamp(0.0_f32, 85.0_f32);
                                     let mut cb = (crop.bottom * 100.0_f32).min(max_b);
                                     if ui_kit::labeled_slider(ui, "Bottom", egui::Slider::new(&mut cb, 0.0_f32..=max_b).suffix("%")).changed() { crop.bottom = cb / 100.0_f32; }
-                                    if *crop != trim_pin_crop {
-                                        trim_pin_new_crop = Some(*crop);
-                                    }
                                     ui.separator();
-                                    ui.menu_button("Aspect Ratio", |ui| {
-                                        if let Some((source_w, source_h)) = crop_source_size {
-                                            let source_aspect = source_w as f32 / source_h as f32;
-                                            for (label, aspect) in [
-                                                ("Original", source_aspect),
-                                                ("Square 1:1", 1.0_f32),
-                                                ("Landscape 4:3", 4.0_f32 / 3.0_f32),
-                                                ("Landscape 3:2", 3.0_f32 / 2.0_f32),
-                                                ("Landscape 16:9", 16.0_f32 / 9.0_f32),
-                                                ("Landscape 5:4", 5.0_f32 / 4.0_f32),
-                                                ("Portrait 3:4", 3.0_f32 / 4.0_f32),
-                                                ("Portrait 2:3", 2.0_f32 / 3.0_f32),
-                                                ("Portrait 9:16", 9.0_f32 / 16.0_f32),
-                                            ] {
-                                                if ui_kit::menu_item(ui, icons::CROP, label, None)
-                                                    .clicked()
-                                                {
-                                                    if let Some(new_crop) = crop_for_aspect_ratio(
-                                                        source_w, source_h, aspect,
-                                                    ) {
-                                                        *crop = new_crop;
-                                                    }
-                                                    ui.close_menu();
-                                                }
-                                            }
-                                        } else {
-                                            ui.label(ui_kit::text_caption(
-                                                "Load a picture to use aspect-ratio presets.",
-                                            ));
-                                        }
-                                    });
-                                    if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Reset All Cropping", None).clicked() { triggered_action = Some(DtpAction::ResetCrop); }
+                                    if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Reset All Cropping", None).clicked() {
+                                        triggered_action = Some(DtpAction::ResetCrop);
+                                        ui.close_menu();
+                                    }
                                 });
+                                if *crop != trim_pin_crop {
+                                    trim_pin_new_crop = Some(*crop);
+                                }
                                 if let Some(new_crop) = trim_pin_new_crop {
                                     let (new_rect, crop_adj) = pin_full_image_for_new_crop(
                                         trim_pin_rect,
@@ -6279,8 +6304,8 @@ impl OxidePublisherApp {
                                                     ui.label(ui_kit::text_caption("Non-destructive. Applied live on the canvas and in print, PDF, and copied images."));
                                                 });
 
-                                                // Match canvas crop-bracket semantics: changing a trim
-                                                // slider also resizes/moves the aperture so the full
+                                                // Match canvas crop-bracket semantics: changing a crop
+                                                // control also resizes/moves the aperture so the full
                                                 // image stays pinned (flip- and rotation-aware).
                                                 let sb_trim_rect = egui::Rect::from_min_size(
                                                     egui::pos2(elem.x, elem.y),
@@ -6291,22 +6316,30 @@ impl OxidePublisherApp {
                                                 let sb_trim_flip_h = *flip_h;
                                                 let sb_trim_flip_v = *flip_v;
                                                 let mut sb_trim_new_crop: Option<ImageCrop> = None;
-                                                let _ = ui_kit::section(ui, &pal, icons::TRIM, "Trimming & Frame Cropping", false, |ui| {
-                                                    if ui_kit::toolbar_button(ui, &pal, icons::CROP, if self.is_crop_mode { "Done Cropping" } else { "Crop on Canvas" }, "Toggle interactive image crop handles", self.is_crop_mode).clicked() {
-                                                        self.is_crop_mode = !self.is_crop_mode;
-                                                    }
+                                                let _ = ui_kit::section(ui, &pal, icons::CROP, "Crop & Aspect Ratio", false, |ui| {
+                                                    let crop_source_size = image_path
+                                                        .as_deref()
+                                                        .and_then(crate::probe_image_dimensions);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        if ui_kit::toolbar_button(ui, &pal, icons::CROP, if self.is_crop_mode { "Done Cropping" } else { "Crop on Canvas" }, "Toggle interactive image crop handles", self.is_crop_mode).clicked() {
+                                                            self.is_crop_mode = !self.is_crop_mode;
+                                                        }
+                                                        ui.menu_button(ui_kit::dropdown_label("Aspect Ratio"), |ui| {
+                                                            crop_aspect_ratio_menu(ui, crop_source_size, crop);
+                                                        });
+                                                    });
                                                     let max_l = (95.0_f32 - crop.right * 100.0_f32).clamp(0.0_f32, 85.0_f32);
                                                     let mut cl = (crop.left * 100.0_f32).min(max_l);
-                                                    if ui_kit::labeled_slider(ui, "Crop Left", egui::Slider::new(&mut cl, 0.0_f32..=max_l).suffix("%")).changed() { crop.left = cl / 100.0_f32; }
+                                                    if ui_kit::labeled_slider(ui, "Left", egui::Slider::new(&mut cl, 0.0_f32..=max_l).suffix("%")).changed() { crop.left = cl / 100.0_f32; }
                                                     let max_r = (95.0_f32 - crop.left * 100.0_f32).clamp(0.0_f32, 85.0_f32);
                                                     let mut cr = (crop.right * 100.0_f32).min(max_r);
-                                                    if ui_kit::labeled_slider(ui, "Crop Right", egui::Slider::new(&mut cr, 0.0_f32..=max_r).suffix("%")).changed() { crop.right = cr / 100.0_f32; }
+                                                    if ui_kit::labeled_slider(ui, "Right", egui::Slider::new(&mut cr, 0.0_f32..=max_r).suffix("%")).changed() { crop.right = cr / 100.0_f32; }
                                                     let max_t = (95.0_f32 - crop.bottom * 100.0_f32).clamp(0.0_f32, 85.0_f32);
                                                     let mut ct = (crop.top * 100.0_f32).min(max_t);
-                                                    if ui_kit::labeled_slider(ui, "Crop Top", egui::Slider::new(&mut ct, 0.0_f32..=max_t).suffix("%")).changed() { crop.top = ct / 100.0_f32; }
+                                                    if ui_kit::labeled_slider(ui, "Top", egui::Slider::new(&mut ct, 0.0_f32..=max_t).suffix("%")).changed() { crop.top = ct / 100.0_f32; }
                                                     let max_b = (95.0_f32 - crop.top * 100.0_f32).clamp(0.0_f32, 85.0_f32);
                                                     let mut cb = (crop.bottom * 100.0_f32).min(max_b);
-                                                    if ui_kit::labeled_slider(ui, "Crop Bottom", egui::Slider::new(&mut cb, 0.0_f32..=max_b).suffix("%")).changed() { crop.bottom = cb / 100.0_f32; }
+                                                    if ui_kit::labeled_slider(ui, "Bottom", egui::Slider::new(&mut cb, 0.0_f32..=max_b).suffix("%")).changed() { crop.bottom = cb / 100.0_f32; }
                                                     if *crop != sb_trim_crop {
                                                         sb_trim_new_crop = Some(*crop);
                                                     }
@@ -12206,7 +12239,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.177.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.178.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12245,6 +12278,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.178.0 — Crop is now one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector has a matching Crop & Aspect Ratio section.");
                         ui.label("• v1.177.0 — The drag-and-drop hint is now a compact centered card with two short lines instead of a full-width banner.");
                         ui.label("• v1.175.0 — Dropdown buttons, combo boxes, Presets menus, and the dash-pattern picker share one Phosphor chevron; duplicate manual submenu arrows were removed.");
                         ui.label("• v1.174.0 — Image Adjustments is grouped into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels sections, with a Modified groups only filter and compact Presets menus.");
@@ -12510,7 +12544,7 @@ impl OxidePublisherApp {
                 "start first document new open save print export pages text images guides pages master preflight what's new recent updates changelog dropdown chevron slider layout grouped adjustments live editor drag drop overlay drop card",
                 "workspace tools inspector panels layers pages master guides snapping rulers zoom dropdown chevron slider layout",
                 "pages master page insert duplicate rename move delete page numbers sections",
-                "text heading paragraph style character style table cell image picture caption alt text shapes live editor linked story image adjustments grouped sliders presets",
+                "text heading paragraph style character style table cell image picture caption alt text shapes live editor linked story image adjustments grouped sliders presets crop aspect ratio trim",
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
@@ -12594,7 +12628,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.177.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.178.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12630,6 +12664,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.178.0 — Crop is one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector → Crop & Aspect Ratio exposes the same presets.");
                                         ui.label("• v1.177.0 — The drag-and-drop hint is now a compact centered card with two short lines instead of a full-width banner.");
                                         ui.label("• v1.175.0 — Dropdown buttons, combo boxes, Presets menus, and the dash-pattern picker share one Phosphor chevron; duplicate manual submenu arrows were removed.");
                                         ui.label("• v1.174.0 — Image Adjustments is grouped into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels sections, with a Modified groups only filter and compact Presets menus.");
@@ -12680,7 +12715,7 @@ impl OxidePublisherApp {
                                         ui.label("  File, Edit, Insert, View, Page, Arrange, and Help menus, plus Light/Dark theme and Inspector visibility toggles.");
                                         ui.label("  Dropdown buttons and combo boxes share one chevron; submenu rows use only the automatic right arrow.");
                                         ui.label(egui::RichText::new("• Contextual Property Strip (Tier 2):").strong());
-                                        ui.label("  Adapts automatically to your selection — showing X/Y/W/H, aspect lock, alignment, rotation, typography, fill/border, table rows/cols, or picture crop/recolor.");
+                                        ui.label("  Adapts automatically to your selection — showing X/Y/W/H, aspect lock, alignment, rotation, typography, fill/border, table rows/cols, or the Crop menu and picture recolor.");
                                         ui.label(egui::RichText::new("• Left Tool Rail:").strong());
                                         ui.label("  Pointer (V), Hand (H), Eyedropper (I), Content Frames (Text, Picture, Table), Vector Shapes, and Lines/Connectors. Click once to draw on canvas, or double-click any tool icon to insert immediately at page center.");
                                         ui.label(egui::RichText::new("• Central Pasteboard & Drafting Rulers:").strong());
@@ -12795,9 +12830,9 @@ impl OxidePublisherApp {
                                         ui.label("• Clip to shape: select a picture and one closed shape above it, then right-click → Clip Image to Shape. All closed shapes work; lines, arrows, dimension lines, and connectors are rejected. The shape is removed and Undo restores the original picture and shape; the clipped result is baked into a transparent PNG (crop, flips, and color mode are applied first).");
                                         ui.label("• File → Import PDF Pages supports ranges such as 1, 1-5, 2,4,7-9, or all at 150/300/600 DPI. New-document mode creates one page per selected PDF page; current-page mode places a single selected page as a picture (or fills a selected empty picture frame). Rendering is synchronous, so large ranges at 600 DPI may take time.");
                                         ui.label("• Dropping, pasting, or inserting an external image keeps a safe working copy while you edit. When you save, images are compressed into the .oxpub file by default, with repeated references to the same source stored once, so the project is one shareable file. Uncheck Embed images in saved project files in Assets & Fonts to keep original files linked instead; linked images stay external on save. A single drop targets the topmost picture frame under the pointer whether or not it is selected (an empty frame fills; a filled frame replaces its image with crop reset and alt/decorative cleared, keeping flip and color mode), then selects that frame. Without a target frame under the pointer it creates a new frame on the page or above another object; multiple dropped files always create new frames. Double-click or Choose Image on a selected filled Picture Frame applies the same strict replacement, while an empty placeholder fills in place and keeps pending alt/crop; the Picture Frame tool keeps its legacy insert/replace behavior. Picture context commands include Fit Frame to Image (clear crop, resize height to full image aspect), Fill Frame with Image (centered proportional crop, geometry unchanged; extreme aspects clamp at 95% and report it) and Reset Picture (clear crop and both flips, restore the full image extent). Copy publishes the displayed crop/flip/color pixels; right-click Copy Source publishes the original source file. Right-click a linked picture and choose Make Local to copy it into the current project (one undo).");
-                                        ui.label("• Click 'Crop' to trim edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply.");
+                                        ui.label("• Choose Crop → Crop on Canvas to adjust edges directly on the canvas with black Publisher-style crop brackets while keeping the image stationary underneath. Press Enter/Esc to apply. The same Crop menu holds Aspect Ratio presets, crop margins, and Reset All Cropping.");
                                         ui.label("• Recolor modes: Original, Grayscale, Black & White, and Washout (Watermark).");
-                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Vibrance, Clarity, Hue, Lightness, Exposure, Levels (black/white/gamma), Temperature, Tint, Highlights, Shadows, Sharpen, Denoise, Bevel, Straighten, Perspective V/H, Blur, Grain, Color Overlay, Duotone Gradient, Split Toning, Color Balance, Posterize, Threshold, Glow, Vignette, and Picture Mask (Rectangle, Ellipse, Rounded Rectangle, Triangle, Diamond, Star), plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; White Balance Presets menu sets suggested Temperature/Tint values; auto tools preserve the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Duotone Gradient maps luma between chosen shadow/highlight colors with an Amount slider; Split Toning applies luma-weighted shadow/highlight tints; Color Balance adds luma-weighted shadow/midtone/highlight tints; Posterize quantizes RGB to 2..32 levels; Threshold produces pure black/white at a chosen luma cutoff; Denoise blends a 3x3 median filter with the original pixels; Glow extracts highlights, blurs them, and screen-blends them back; Levels remap black/white/gamma; Hue/Lightness use a global HSL transform. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include 90° rotate or four-corner perspective crop; straighten (-45°..45°) and keystone perspective are available in Image Adjustments and crop aspect-ratio presets are available in Inspector → Trim → Aspect Ratio; auto tools are simple estimates, not scene analysis or RAW development. The inspector lays these controls out as label-above slider cells and separate mask, color, and trim rows so they stay readable in a narrow Properties panel. Image Adjustments is divided into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels subsections; Geometry, Overlay & Color Grading, and Mask & Levels start collapsed. A Modified groups only checkbox hides groups that still match the defaults, and Image/White Balance presets use compact menus.");
+                                        ui.label("• Image Adjustments: with a picture selected, open the top-bar Adjust menu or Inspector → Image Adjustments for Brightness, Contrast, Saturation, Vibrance, Clarity, Hue, Lightness, Exposure, Levels (black/white/gamma), Temperature, Tint, Highlights, Shadows, Sharpen, Denoise, Bevel, Straighten, Perspective V/H, Blur, Grain, Color Overlay, Duotone Gradient, Split Toning, Color Balance, Posterize, Threshold, Glow, Vignette, and Picture Mask (Rectangle, Ellipse, Rounded Rectangle, Triangle, Diamond, Star), plus Warm, Cool, Vivid, Fade, High Contrast, Portrait, and Reset presets. Auto Tone uses histogram percentiles for exposure/contrast; Auto White Balance uses a gray-world temperature/tint estimate; White Balance Presets menu sets suggested Temperature/Tint values; auto tools preserve the other manual sliders. Color Overlay blends RGB toward a chosen color with Normal/Multiply/Screen/Overlay blend modes and an opacity slider while preserving alpha; Duotone Gradient maps luma between chosen shadow/highlight colors with an Amount slider; Split Toning applies luma-weighted shadow/highlight tints; Color Balance adds luma-weighted shadow/midtone/highlight tints; Posterize quantizes RGB to 2..32 levels; Threshold produces pure black/white at a chosen luma cutoff; Denoise blends a 3x3 median filter with the original pixels; Glow extracts highlights, blurs them, and screen-blends them back; Levels remap black/white/gamma; Hue/Lightness use a global HSL transform. Adjustments are non-destructive, stored on the frame, and applied in the canvas, print, PDF, displayed-image copy, and Clip Image to Shape. This release does not include 90° rotate or four-corner perspective crop; straighten (-45°..45°) and keystone perspective are available in Image Adjustments and crop aspect-ratio presets are available from the Crop menu and Inspector → Crop & Aspect Ratio; auto tools are simple estimates, not scene analysis or RAW development. The inspector lays these controls out as label-above slider cells and separate mask, color, and crop rows so they stay readable in a narrow Properties panel. Image Adjustments is divided into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels subsections; Geometry, Overlay & Color Grading, and Mask & Levels start collapsed. A Modified groups only checkbox hides groups that still match the defaults, and Image/White Balance presets use compact menus.");
                                         ui.label("• Image Duotone Gradient (v1.121.0): Image Adjustments includes Duotone Gradient with shadow/highlight color pickers and Amount 0..100%. It maps pixel luma between the two colors, blends with the original RGB, and preserves alpha. Stored in ImageAdjustments and the adjustment fingerprint; applied on canvas, print, PDF, and displayed-image copy. It is a two-color luma map, not a multi-stop gradient editor.");
                                         ui.label("• Image Split Toning (v1.134.0): Image Adjustments includes Split Toning with shadow tint color, highlight tint color, and Amount 0..100%. It applies luma-weighted tints to shadows and highlights and preserves alpha. Stored in ImageAdjustments and the adjustment fingerprint.");
                                         ui.label("• Image Color Balance (v1.137.0): Image Adjustments includes Color Balance with shadow, midtone, and highlight tint colors and Amount 0..100%. It applies luma-weighted three-range tints and preserves alpha. Stored in ImageAdjustments and the adjustment fingerprint.");
@@ -12806,7 +12841,7 @@ impl OxidePublisherApp {
                                         ui.label("• Picture Mask Shapes (v1.150.0): Image Adjustments → Picture Mask offers Rectangle, Ellipse, Rounded Rectangle, Triangle, Diamond, and Star masks with Feather and Invert. Masks are raster picture adjustments, not layer/luminance masks.");
                                         ui.label("• Image Straighten (v1.152.0): Image Adjustments includes Straighten from -45° to 45°. Positive angles rotate clockwise and the picture zooms to cover the frame without transparent corners. It is non-destructive and applied through the shared canvas/print/PDF/copied-image pipeline; it is not perspective correction or content-aware cropping.");
                                         ui.label("• Image Perspective (v1.156.0): Image Adjustments adds Perspective Vertical and Perspective Horizontal sliders from -100 to 100. Positive values enlarge the bottom/right edge; negative values enlarge the top/left edge. Keystone homography keeps every sample inside the source frame and covers the frame without transparent corners. Values are stored non-destructively in ImageAdjustments and run through the shared canvas/print/PDF/copied-image pipeline; this is not a four-corner perspective crop or lens-distortion correction.");
-                                        ui.label("• Image Crop Aspect-Ratio Presets (v1.148.0): Inspector → Trim → Aspect Ratio offers Original, Square 1:1, Landscape 4:3/3:2/16:9/5:4, and Portrait 3:4/2:3/9:16 centered crops computed from the source image dimensions. The crop stays non-destructive and can still be adjusted with the trim sliders or canvas brackets. Not subject-aware and not straighten/rotate.");
+                                        ui.label("• Image Crop Aspect-Ratio Presets (v1.148.0, unified v1.178.0): The Crop menu → Aspect Ratio or Inspector → Crop & Aspect Ratio offers Original, Square 1:1, Landscape 4:3/3:2/16:9/5:4, and Portrait 3:4/2:3/9:16 centered crops computed from the source image dimensions. The crop stays non-destructive and can still be adjusted with the crop margin sliders or canvas brackets. Not subject-aware and not straighten/rotate.");
                                     }
                                     4 => {
                                         ui.heading(egui::RichText::new("Guides, Layers & Assets").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -13827,6 +13862,22 @@ mod ui_helper_tests {
         assert_eq!(original, ImageCrop::default());
         assert!(crop_for_aspect_ratio(0, 900, 1.0_f32).is_none());
         assert!(crop_for_aspect_ratio(1600, 900, f32::NAN).is_none());
+    }
+
+    #[test]
+    fn crop_aspect_menu_list_covers_original_and_named_ratios() {
+        assert_eq!(CROP_ASPECT_PRESETS.len(), 9);
+        let original =
+            crop_for_aspect_preset(1600, 900, CROP_ASPECT_PRESETS[0].1).expect("original aspect");
+        assert_eq!(original, ImageCrop::default());
+        for (label, target) in CROP_ASPECT_PRESETS {
+            let crop =
+                crop_for_aspect_preset(1600, 900, target).unwrap_or_else(|| panic!("{label} crop"));
+            assert!(crop.left >= 0.0_f32 && crop.left < 0.5_f32, "{label}");
+            assert_eq!(crop.left, crop.right, "{label}");
+            assert_eq!(crop.top, crop.bottom, "{label}");
+        }
+        assert!(crop_for_aspect_preset(0, 900, Some(1.0_f32)).is_none());
     }
 
     #[test]

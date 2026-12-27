@@ -9580,7 +9580,7 @@ impl OxidePublisherApp {
     pub fn toggle_crop_mode(&mut self) {
         self.is_crop_mode = !self.is_crop_mode;
         self.notify(if self.is_crop_mode {
-            "Crop Mode Active (Adjust Margins / Trimming)"
+            "Crop Mode Active (Drag Handles)"
         } else {
             "Crop Mode Closed"
         });

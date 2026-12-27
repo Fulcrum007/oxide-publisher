@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.178.0] — Unified Crop controls (2026-12-27)
+
+- Replaced the separate Crop toggle and Trim menu with a single **Crop** menu containing
+  Crop on Canvas, Aspect Ratio presets, crop margins, and Reset All Cropping.
+- Added the same aspect-ratio presets to **Inspector → Crop & Aspect Ratio** and removed
+  the "Trimming" terminology from the crop UI.
+- Aspect-ratio presets now participate in the same pin-full-image crop path as margin
+  sliders, so selecting a preset also updates the picture frame aperture.
+- Added selected-check icons to the aspect-ratio menu and a regression test for the shared
+  preset list.
+- 901 tests pass; fmt/clippy clean.
+
 ## [1.177.0] — Compact drag-and-drop hint (2026-12-27)
 
 - The drag-and-drop overlay is now a bounded centered card instead of an unbounded
