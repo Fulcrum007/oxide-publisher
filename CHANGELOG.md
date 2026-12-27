@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.179.0] — Aspect-locked crop handles (2026-12-27)
+
+- Selecting a crop aspect ratio now sets a crop-mode aspect lock and enters crop mode; it
+  no longer changes the stored crop immediately. Drag the aspect-ratio-locked handles, then
+  confirm with Done Cropping, Enter/Escape, or a canvas click.
+- Corner handles preserve the opposite corner; edge handles keep the opposite edge fixed and
+  centre the perpendicular axis. Locked handles also work for flipped and rotated pictures.
+- Added **Free (unlocked)** to the Aspect Ratio menu and disabled the crop margin sliders
+  while a ratio is locked.
+- Cleared the aspect lock on crop-mode exit, Reset All Cropping, selection changes, and
+  document actions.
+- 901 tests pass; fmt/clippy clean.
+
 ## [1.178.0] — Unified Crop controls (2026-12-27)
 
 - Replaced the separate Crop toggle and Trim menu with a single **Crop** menu containing

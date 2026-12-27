@@ -883,55 +883,39 @@ pub(crate) const CROP_ASPECT_PRESETS: [(&str, Option<f32>); 9] = [
     ("Portrait 9:16", Some(9.0_f32 / 16.0_f32)),
 ];
 
-/// Center-crop a source image to a target aspect ratio (width / height), expressed as the
-/// normalized crop fractions stored in `ImageCrop`. `None` means no usable source/ratio.
-pub(crate) fn crop_for_aspect_ratio(
-    source_w: usize,
-    source_h: usize,
-    target_aspect: f32,
-) -> Option<ImageCrop> {
-    if source_w == 0 || source_h == 0 || !target_aspect.is_finite() || target_aspect <= 0.0_f32 {
-        return None;
-    }
-    let source_aspect = source_w as f32 / source_h as f32;
-    let (visible_w, visible_h) = if target_aspect >= source_aspect {
-        (1.0_f32, source_aspect / target_aspect)
-    } else {
-        (target_aspect / source_aspect, 1.0_f32)
-    };
-    let horizontal = ((1.0_f32 - visible_w) * 0.5_f32).clamp(0.0_f32, 0.475_f32);
-    let vertical = ((1.0_f32 - visible_h) * 0.5_f32).clamp(0.0_f32, 0.475_f32);
-    Some(ImageCrop {
-        left: horizontal,
-        right: horizontal,
-        top: vertical,
-        bottom: vertical,
-    })
-}
-
-pub(crate) fn crop_for_aspect_preset(
-    source_w: usize,
-    source_h: usize,
-    target_aspect: Option<f32>,
-) -> Option<ImageCrop> {
-    let source_aspect = source_w as f32 / source_h as f32;
-    crop_for_aspect_ratio(source_w, source_h, target_aspect.unwrap_or(source_aspect))
-}
-
+/// Aspect-ratio controls in the Crop menu and Inspector. Selecting a ratio enters crop mode
+/// with that ratio locked; it does not immediately alter the stored crop. The user then drags
+/// the aspect-locked handles and commits with Done Cropping or a canvas click.
 fn crop_aspect_ratio_menu(
     ui: &mut egui::Ui,
     source_size: Option<(usize, usize)>,
-    crop: &mut ImageCrop,
+    crop_aspect_lock: &mut Option<f32>,
+    crop_mode: &mut bool,
 ) {
+    let free_selected = crop_aspect_lock.is_none();
+    let free_icon = if free_selected {
+        icons::CHECK
+    } else {
+        icons::UNLOCK
+    };
+    if ui_kit::menu_item(ui, free_icon, "Free (unlocked)", None).clicked() {
+        *crop_aspect_lock = None;
+        *crop_mode = true;
+        ui.ctx().request_repaint();
+        ui.close_menu();
+    }
+    ui.separator();
     if let Some((source_w, source_h)) = source_size {
+        let source_aspect = source_w as f32 / source_h as f32;
         for (label, target_aspect) in CROP_ASPECT_PRESETS {
-            let preset_crop = crop_for_aspect_preset(source_w, source_h, target_aspect);
-            let selected = preset_crop.is_some_and(|preset| *crop == preset);
+            let aspect = target_aspect.unwrap_or(source_aspect);
+            let selected =
+                crop_aspect_lock.is_some_and(|locked| (locked - aspect).abs() <= 1e-4_f32);
             let icon = if selected { icons::CHECK } else { icons::CROP };
             if ui_kit::menu_item(ui, icon, label, None).clicked() {
-                if let Some(new_crop) = preset_crop {
-                    *crop = new_crop;
-                }
+                *crop_aspect_lock = Some(aspect);
+                *crop_mode = true;
+                ui.ctx().request_repaint();
                 ui.close_menu();
             }
         }
@@ -1872,6 +1856,7 @@ impl OxidePublisherApp {
                     .input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape))
             {
                 self.is_crop_mode = false;
+                self.crop_aspect_lock = None;
                 self.active_crop_handle = None;
                 self.crop_initial_full_rect = None;
                 self.notify("Crop Applied");
@@ -2207,6 +2192,9 @@ impl OxidePublisherApp {
                 {
                     if self.is_crop_mode {
                         self.is_crop_mode = false;
+                        self.crop_aspect_lock = None;
+                        self.active_crop_handle = None;
+                        self.crop_initial_full_rect = None;
                         self.notify("Crop Applied");
                     }
                     self.selected_user_guide = None;
@@ -4066,22 +4054,28 @@ impl OxidePublisherApp {
                                     }
                                     ui.separator();
                                     ui.menu_button("Aspect Ratio", |ui| {
-                                        crop_aspect_ratio_menu(ui, crop_source_size, crop);
+                                        crop_aspect_ratio_menu(ui, crop_source_size, &mut self.crop_aspect_lock, &mut self.is_crop_mode);
                                     });
                                     ui.separator();
-                                    ui.label(ui_kit::text_section("Crop Margins"));
-                                    let max_l = (95.0_f32 - crop.right * 100.0_f32).clamp(0.0_f32, 85.0_f32);
-                                    let mut cl = (crop.left * 100.0_f32).min(max_l);
-                                    if ui_kit::labeled_slider(ui, "Left", egui::Slider::new(&mut cl, 0.0_f32..=max_l).suffix("%")).changed() { crop.left = cl / 100.0_f32; }
-                                    let max_r = (95.0_f32 - crop.left * 100.0_f32).clamp(0.0_f32, 85.0_f32);
-                                    let mut cr = (crop.right * 100.0_f32).min(max_r);
-                                    if ui_kit::labeled_slider(ui, "Right", egui::Slider::new(&mut cr, 0.0_f32..=max_r).suffix("%")).changed() { crop.right = cr / 100.0_f32; }
-                                    let max_t = (95.0_f32 - crop.bottom * 100.0_f32).clamp(0.0_f32, 85.0_f32);
-                                    let mut ct = (crop.top * 100.0_f32).min(max_t);
-                                    if ui_kit::labeled_slider(ui, "Top", egui::Slider::new(&mut ct, 0.0_f32..=max_t).suffix("%")).changed() { crop.top = ct / 100.0_f32; }
-                                    let max_b = (95.0_f32 - crop.top * 100.0_f32).clamp(0.0_f32, 85.0_f32);
-                                    let mut cb = (crop.bottom * 100.0_f32).min(max_b);
-                                    if ui_kit::labeled_slider(ui, "Bottom", egui::Slider::new(&mut cb, 0.0_f32..=max_b).suffix("%")).changed() { crop.bottom = cb / 100.0_f32; }
+                                    let margins_enabled = self.crop_aspect_lock.is_none();
+                                    ui.add_enabled_ui(margins_enabled, |ui| {
+                                        ui.label(ui_kit::text_section("Crop Margins"));
+                                        let max_l = (95.0_f32 - crop.right * 100.0_f32).clamp(0.0_f32, 85.0_f32);
+                                        let mut cl = (crop.left * 100.0_f32).min(max_l);
+                                        if ui_kit::labeled_slider(ui, "Left", egui::Slider::new(&mut cl, 0.0_f32..=max_l).suffix("%")).changed() { crop.left = cl / 100.0_f32; }
+                                        let max_r = (95.0_f32 - crop.left * 100.0_f32).clamp(0.0_f32, 85.0_f32);
+                                        let mut cr = (crop.right * 100.0_f32).min(max_r);
+                                        if ui_kit::labeled_slider(ui, "Right", egui::Slider::new(&mut cr, 0.0_f32..=max_r).suffix("%")).changed() { crop.right = cr / 100.0_f32; }
+                                        let max_t = (95.0_f32 - crop.bottom * 100.0_f32).clamp(0.0_f32, 85.0_f32);
+                                        let mut ct = (crop.top * 100.0_f32).min(max_t);
+                                        if ui_kit::labeled_slider(ui, "Top", egui::Slider::new(&mut ct, 0.0_f32..=max_t).suffix("%")).changed() { crop.top = ct / 100.0_f32; }
+                                        let max_b = (95.0_f32 - crop.top * 100.0_f32).clamp(0.0_f32, 85.0_f32);
+                                        let mut cb = (crop.bottom * 100.0_f32).min(max_b);
+                                        if ui_kit::labeled_slider(ui, "Bottom", egui::Slider::new(&mut cb, 0.0_f32..=max_b).suffix("%")).changed() { crop.bottom = cb / 100.0_f32; }
+                                    });
+                                    if !margins_enabled {
+                                        ui.label(ui_kit::text_caption("Aspect ratio locked — drag crop handles or choose Free (unlocked)."));
+                                    }
                                     ui.separator();
                                     if ui_kit::menu_item(ui, icons::ROTATE_CCW, "Reset All Cropping", None).clicked() {
                                         triggered_action = Some(DtpAction::ResetCrop);
@@ -6323,23 +6317,32 @@ impl OxidePublisherApp {
                                                     ui.horizontal_wrapped(|ui| {
                                                         if ui_kit::toolbar_button(ui, &pal, icons::CROP, if self.is_crop_mode { "Done Cropping" } else { "Crop on Canvas" }, "Toggle interactive image crop handles", self.is_crop_mode).clicked() {
                                                             self.is_crop_mode = !self.is_crop_mode;
+                                                            self.crop_aspect_lock = None;
+                                                            self.active_crop_handle = None;
+                                                            self.crop_initial_full_rect = None;
                                                         }
                                                         ui.menu_button(ui_kit::dropdown_label("Aspect Ratio"), |ui| {
-                                                            crop_aspect_ratio_menu(ui, crop_source_size, crop);
+                                                            crop_aspect_ratio_menu(ui, crop_source_size, &mut self.crop_aspect_lock, &mut self.is_crop_mode);
                                                         });
                                                     });
-                                                    let max_l = (95.0_f32 - crop.right * 100.0_f32).clamp(0.0_f32, 85.0_f32);
-                                                    let mut cl = (crop.left * 100.0_f32).min(max_l);
-                                                    if ui_kit::labeled_slider(ui, "Left", egui::Slider::new(&mut cl, 0.0_f32..=max_l).suffix("%")).changed() { crop.left = cl / 100.0_f32; }
-                                                    let max_r = (95.0_f32 - crop.left * 100.0_f32).clamp(0.0_f32, 85.0_f32);
-                                                    let mut cr = (crop.right * 100.0_f32).min(max_r);
-                                                    if ui_kit::labeled_slider(ui, "Right", egui::Slider::new(&mut cr, 0.0_f32..=max_r).suffix("%")).changed() { crop.right = cr / 100.0_f32; }
-                                                    let max_t = (95.0_f32 - crop.bottom * 100.0_f32).clamp(0.0_f32, 85.0_f32);
-                                                    let mut ct = (crop.top * 100.0_f32).min(max_t);
-                                                    if ui_kit::labeled_slider(ui, "Top", egui::Slider::new(&mut ct, 0.0_f32..=max_t).suffix("%")).changed() { crop.top = ct / 100.0_f32; }
-                                                    let max_b = (95.0_f32 - crop.top * 100.0_f32).clamp(0.0_f32, 85.0_f32);
-                                                    let mut cb = (crop.bottom * 100.0_f32).min(max_b);
-                                                    if ui_kit::labeled_slider(ui, "Bottom", egui::Slider::new(&mut cb, 0.0_f32..=max_b).suffix("%")).changed() { crop.bottom = cb / 100.0_f32; }
+                                                    let margins_enabled = self.crop_aspect_lock.is_none();
+                                                    ui.add_enabled_ui(margins_enabled, |ui| {
+                                                        let max_l = (95.0_f32 - crop.right * 100.0_f32).clamp(0.0_f32, 85.0_f32);
+                                                        let mut cl = (crop.left * 100.0_f32).min(max_l);
+                                                        if ui_kit::labeled_slider(ui, "Left", egui::Slider::new(&mut cl, 0.0_f32..=max_l).suffix("%")).changed() { crop.left = cl / 100.0_f32; }
+                                                        let max_r = (95.0_f32 - crop.left * 100.0_f32).clamp(0.0_f32, 85.0_f32);
+                                                        let mut cr = (crop.right * 100.0_f32).min(max_r);
+                                                        if ui_kit::labeled_slider(ui, "Right", egui::Slider::new(&mut cr, 0.0_f32..=max_r).suffix("%")).changed() { crop.right = cr / 100.0_f32; }
+                                                        let max_t = (95.0_f32 - crop.bottom * 100.0_f32).clamp(0.0_f32, 85.0_f32);
+                                                        let mut ct = (crop.top * 100.0_f32).min(max_t);
+                                                        if ui_kit::labeled_slider(ui, "Top", egui::Slider::new(&mut ct, 0.0_f32..=max_t).suffix("%")).changed() { crop.top = ct / 100.0_f32; }
+                                                        let max_b = (95.0_f32 - crop.top * 100.0_f32).clamp(0.0_f32, 85.0_f32);
+                                                        let mut cb = (crop.bottom * 100.0_f32).min(max_b);
+                                                        if ui_kit::labeled_slider(ui, "Bottom", egui::Slider::new(&mut cb, 0.0_f32..=max_b).suffix("%")).changed() { crop.bottom = cb / 100.0_f32; }
+                                                    });
+                                                    if !margins_enabled {
+                                                        ui.label(ui_kit::text_muted(&pal, "Aspect ratio locked — drag crop handles or choose Free (unlocked)."));
+                                                    }
                                                     if *crop != sb_trim_crop {
                                                         sb_trim_new_crop = Some(*crop);
                                                     }
@@ -12239,7 +12242,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.178.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.179.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12278,6 +12281,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.179.0 — Selecting a crop aspect ratio now locks the crop handles and enters crop mode without immediately cropping. Adjust the locked handles, then confirm with Done Cropping or a canvas click; Free (unlocked) restores free cropping.");
                         ui.label("• v1.178.0 — Crop is now one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector has a matching Crop & Aspect Ratio section.");
                         ui.label("• v1.177.0 — The drag-and-drop hint is now a compact centered card with two short lines instead of a full-width banner.");
                         ui.label("• v1.175.0 — Dropdown buttons, combo boxes, Presets menus, and the dash-pattern picker share one Phosphor chevron; duplicate manual submenu arrows were removed.");
@@ -12544,7 +12548,7 @@ impl OxidePublisherApp {
                 "start first document new open save print export pages text images guides pages master preflight what's new recent updates changelog dropdown chevron slider layout grouped adjustments live editor drag drop overlay drop card",
                 "workspace tools inspector panels layers pages master guides snapping rulers zoom dropdown chevron slider layout",
                 "pages master page insert duplicate rename move delete page numbers sections",
-                "text heading paragraph style character style table cell image picture caption alt text shapes live editor linked story image adjustments grouped sliders presets crop aspect ratio trim",
+                "text heading paragraph style character style table cell image picture caption alt text shapes live editor linked story image adjustments grouped sliders presets crop aspect ratio trim lock locked handles free",
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
@@ -12628,7 +12632,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.178.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.179.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12664,6 +12668,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.179.0 — Selecting a crop aspect ratio now locks the crop handles and enters crop mode without immediately cropping. Adjust the locked handles, then confirm with Done Cropping or a canvas click; Free (unlocked) restores free cropping.");
                                         ui.label("• v1.178.0 — Crop is one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector → Crop & Aspect Ratio exposes the same presets.");
                                         ui.label("• v1.177.0 — The drag-and-drop hint is now a compact centered card with two short lines instead of a full-width banner.");
                                         ui.label("• v1.175.0 — Dropdown buttons, combo boxes, Presets menus, and the dash-pattern picker share one Phosphor chevron; duplicate manual submenu arrows were removed.");
@@ -12841,7 +12846,7 @@ impl OxidePublisherApp {
                                         ui.label("• Picture Mask Shapes (v1.150.0): Image Adjustments → Picture Mask offers Rectangle, Ellipse, Rounded Rectangle, Triangle, Diamond, and Star masks with Feather and Invert. Masks are raster picture adjustments, not layer/luminance masks.");
                                         ui.label("• Image Straighten (v1.152.0): Image Adjustments includes Straighten from -45° to 45°. Positive angles rotate clockwise and the picture zooms to cover the frame without transparent corners. It is non-destructive and applied through the shared canvas/print/PDF/copied-image pipeline; it is not perspective correction or content-aware cropping.");
                                         ui.label("• Image Perspective (v1.156.0): Image Adjustments adds Perspective Vertical and Perspective Horizontal sliders from -100 to 100. Positive values enlarge the bottom/right edge; negative values enlarge the top/left edge. Keystone homography keeps every sample inside the source frame and covers the frame without transparent corners. Values are stored non-destructively in ImageAdjustments and run through the shared canvas/print/PDF/copied-image pipeline; this is not a four-corner perspective crop or lens-distortion correction.");
-                                        ui.label("• Image Crop Aspect-Ratio Presets (v1.148.0, unified v1.178.0): The Crop menu → Aspect Ratio or Inspector → Crop & Aspect Ratio offers Original, Square 1:1, Landscape 4:3/3:2/16:9/5:4, and Portrait 3:4/2:3/9:16 centered crops computed from the source image dimensions. The crop stays non-destructive and can still be adjusted with the crop margin sliders or canvas brackets. Not subject-aware and not straighten/rotate.");
+                                        ui.label("• Image Crop Aspect-Ratio Presets (v1.148.0, aspect-locked handles v1.179.0): The Crop menu → Aspect Ratio or Inspector → Crop & Aspect Ratio offers Original, Square 1:1, Landscape 4:3/3:2/16:9/5:4, Portrait 3:4/2:3/9:16, and Free (unlocked). Selecting a ratio enters crop mode with that ratio locked; it does not immediately crop the image. Drag the aspect-ratio-locked handles (corners preserve the opposite corner; edges centre the perpendicular axis), then confirm with Done Cropping or by clicking the canvas. While locked, crop margin sliders are disabled; choose Free (unlocked) to return to unrestricted cropping. The crop stays non-destructive; it is not subject-aware and not straighten/rotate.");
                                     }
                                     4 => {
                                         ui.heading(egui::RichText::new("Guides, Layers & Assets").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -13844,40 +13849,6 @@ mod ui_helper_tests {
         assert!((full_new.left() - 0.0).abs() < 1e-3);
         assert!((full_new.width() - 100.0).abs() < 1e-3);
         assert!((full_new.height() - 100.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn crop_aspect_presets_center_crop_the_source() {
-        let square = crop_for_aspect_ratio(1600, 900, 1.0_f32).expect("square crop");
-        assert!((square.left - 0.21875_f32).abs() < 1e-6);
-        assert!((square.right - square.left).abs() < 1e-6);
-        assert_eq!((square.top, square.bottom), (0.0, 0.0));
-        let landscape = crop_for_aspect_ratio(1600, 900, 4.0_f32 / 3.0_f32).expect("4:3 crop");
-        assert!((landscape.left - 0.125_f32).abs() < 1e-6);
-        assert_eq!((landscape.top, landscape.bottom), (0.0, 0.0));
-        let portrait = crop_for_aspect_ratio(1600, 900, 9.0_f32 / 16.0_f32).expect("9:16 crop");
-        assert!((portrait.left - 0.34179688_f32).abs() < 1e-6);
-        assert_eq!((portrait.top, portrait.bottom), (0.0, 0.0));
-        let original = crop_for_aspect_ratio(1600, 900, 16.0_f32 / 9.0_f32).expect("original");
-        assert_eq!(original, ImageCrop::default());
-        assert!(crop_for_aspect_ratio(0, 900, 1.0_f32).is_none());
-        assert!(crop_for_aspect_ratio(1600, 900, f32::NAN).is_none());
-    }
-
-    #[test]
-    fn crop_aspect_menu_list_covers_original_and_named_ratios() {
-        assert_eq!(CROP_ASPECT_PRESETS.len(), 9);
-        let original =
-            crop_for_aspect_preset(1600, 900, CROP_ASPECT_PRESETS[0].1).expect("original aspect");
-        assert_eq!(original, ImageCrop::default());
-        for (label, target) in CROP_ASPECT_PRESETS {
-            let crop =
-                crop_for_aspect_preset(1600, 900, target).unwrap_or_else(|| panic!("{label} crop"));
-            assert!(crop.left >= 0.0_f32 && crop.left < 0.5_f32, "{label}");
-            assert_eq!(crop.left, crop.right, "{label}");
-            assert_eq!(crop.top, crop.bottom, "{label}");
-        }
-        assert!(crop_for_aspect_preset(0, 900, Some(1.0_f32)).is_none());
     }
 
     #[test]

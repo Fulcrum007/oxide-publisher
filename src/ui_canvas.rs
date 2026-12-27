@@ -6838,6 +6838,7 @@ impl OxidePublisherApp {
                         self.active_crop_handle,
                         self.crop_initial_full_rect,
                     ) {
+                        let crop_aspect_lock = self.crop_aspect_lock;
                         let raw_m = self.mouse_doc_pos;
                         {
                             let page = if self.doc.editing_master_page {
@@ -6861,6 +6862,7 @@ impl OxidePublisherApp {
                                         *flip_v,
                                         h_kind,
                                         raw_m,
+                                        crop_aspect_lock,
                                     );
                                     elem.x = update.rect.min.x;
                                     elem.y = update.rect.min.y;
@@ -8647,6 +8649,7 @@ impl OxidePublisherApp {
 
     fn exit_crop_mode(&mut self) {
         self.is_crop_mode = false;
+        self.crop_aspect_lock = None;
         self.active_crop_handle = None;
         self.crop_initial_full_rect = None;
     }
@@ -9813,6 +9816,173 @@ struct CropDragUpdate {
     crop: ImageCrop,
 }
 
+/// Constrain an in-progress crop rectangle to `target_aspect` (visible width / height).
+/// Corner handles keep the opposite corner fixed; edge handles keep the opposite edge fixed
+/// and centre the perpendicular axis. Returns `None` if the existing fixed edge leaves no
+/// feasible rectangle at that ratio.
+#[allow(clippy::too_many_arguments)]
+fn aspect_locked_crop(
+    old_l: f32,
+    old_r: f32,
+    old_t: f32,
+    old_b: f32,
+    new_l: f32,
+    new_r: f32,
+    new_t: f32,
+    new_b: f32,
+    handle: ResizeHandle,
+    full_w: f32,
+    full_h: f32,
+    target_aspect: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    if matches!(handle, ResizeHandle::RotateStalk)
+        || !target_aspect.is_finite()
+        || target_aspect <= 0.0_f32
+        || full_w <= 0.0_f32
+        || full_h <= 0.0_f32
+    {
+        return None;
+    }
+    let source_aspect = full_w / full_h;
+    let ratio = target_aspect / source_aspect;
+    if !ratio.is_finite() || ratio <= 0.0_f32 {
+        return None;
+    }
+    let is_left = matches!(
+        handle,
+        ResizeHandle::LeftCenter | ResizeHandle::TopLeft | ResizeHandle::BottomLeft
+    );
+    let is_right = matches!(
+        handle,
+        ResizeHandle::RightCenter | ResizeHandle::TopRight | ResizeHandle::BottomRight
+    );
+    let is_top = matches!(
+        handle,
+        ResizeHandle::TopCenter | ResizeHandle::TopLeft | ResizeHandle::TopRight
+    );
+    let is_bottom = matches!(
+        handle,
+        ResizeHandle::BottomCenter | ResizeHandle::BottomLeft | ResizeHandle::BottomRight
+    );
+    let corner = (is_left || is_right) && (is_top || is_bottom);
+    if !corner && !is_left && !is_right && !is_top && !is_bottom {
+        return None;
+    }
+
+    let anchor_range = |fixed_crop: f32, full_size: f32| -> (f32, f32) {
+        let max_dragged = (MAX_TOTAL_CROP - fixed_crop).clamp(0.0_f32, MAX_SINGLE_CROP);
+        let min_visible = (1.0_f32 - fixed_crop - max_dragged)
+            .max(CROP_MIN_SIZE_PT / full_size.max(0.001_f32))
+            .max(0.0_f32);
+        let max_visible = (1.0_f32 - fixed_crop).max(0.0_f32);
+        (min_visible.min(max_visible), max_visible)
+    };
+    let centered_range = |center: f32, full_size: f32| -> (f32, f32) {
+        let min_visible = (CROP_MIN_SIZE_PT / full_size.max(0.001_f32))
+            .max(1.0_f32 - MAX_TOTAL_CROP)
+            .max(2.0_f32 * (center - MAX_SINGLE_CROP).max(0.0_f32))
+            .max(2.0_f32 * ((1.0_f32 - center) - MAX_SINGLE_CROP).max(0.0_f32))
+            .max(0.0_f32);
+        let max_visible = (2.0_f32 * center.min(1.0_f32 - center)).clamp(0.0_f32, 1.0_f32);
+        (min_visible.min(max_visible), max_visible)
+    };
+
+    let cw = (1.0_f32 - new_l - new_r).max(0.0_f32);
+    let ch = (1.0_f32 - new_t - new_b).max(0.0_f32);
+
+    if corner {
+        let fixed_h = if is_left { old_r } else { old_l };
+        let fixed_v = if is_top { old_b } else { old_t };
+        let (w_min, w_max) = anchor_range(fixed_h, full_w);
+        let (h_min, h_max) = anchor_range(fixed_v, full_h);
+        let h_low = h_min.max(w_min / ratio);
+        let h_high = h_max.min(w_max / ratio);
+        if h_low > h_high {
+            return None;
+        }
+        let cw_doc = cw * full_w;
+        let ch_doc = ch * full_h;
+        let denom = target_aspect * target_aspect + 1.0_f32;
+        let k = (target_aspect * cw_doc + ch_doc) / denom;
+        if !k.is_finite() {
+            return None;
+        }
+        let h = (k / full_h).clamp(h_low, h_high);
+        let w = ratio * h;
+        let next_l = if is_left {
+            1.0_f32 - fixed_h - w
+        } else {
+            old_l
+        };
+        let next_r = if is_right {
+            1.0_f32 - fixed_h - w
+        } else {
+            old_r
+        };
+        let next_t = if is_top { 1.0_f32 - fixed_v - h } else { old_t };
+        let next_b = if is_bottom {
+            1.0_f32 - fixed_v - h
+        } else {
+            old_b
+        };
+        return Some((next_l, next_r, next_t, next_b));
+    }
+
+    if is_left || is_right {
+        let fixed_h = if is_left { old_r } else { old_l };
+        let (w_min, w_max) = anchor_range(fixed_h, full_w);
+        let center_y = (old_t + (1.0_f32 - old_b)) * 0.5_f32;
+        let (h_min, h_max) = centered_range(center_y, full_h);
+        let w_low = w_min.max(ratio * h_min);
+        let w_high = w_max.min(ratio * h_max);
+        if w_low > w_high {
+            return None;
+        }
+        let w = cw.clamp(w_low, w_high);
+        let h = w / ratio;
+        let next_l = if is_left {
+            1.0_f32 - fixed_h - w
+        } else {
+            old_l
+        };
+        let next_r = if is_right {
+            1.0_f32 - fixed_h - w
+        } else {
+            old_r
+        };
+        return Some((
+            next_l,
+            next_r,
+            center_y - h * 0.5_f32,
+            1.0_f32 - center_y - h * 0.5_f32,
+        ));
+    }
+
+    let fixed_v = if is_top { old_b } else { old_t };
+    let (h_min, h_max) = anchor_range(fixed_v, full_h);
+    let center_x = (old_l + (1.0_f32 - old_r)) * 0.5_f32;
+    let (w_min, w_max) = centered_range(center_x, full_w);
+    let h_low = h_min.max(w_min / ratio);
+    let h_high = h_max.min(w_max / ratio);
+    if h_low > h_high {
+        return None;
+    }
+    let h = ch.clamp(h_low, h_high);
+    let w = ratio * h;
+    let next_t = if is_top { 1.0_f32 - fixed_v - h } else { old_t };
+    let next_b = if is_bottom {
+        1.0_f32 - fixed_v - h
+    } else {
+        old_b
+    };
+    Some((
+        center_x - w * 0.5_f32,
+        1.0_f32 - center_x - w * 0.5_f32,
+        next_t,
+        next_b,
+    ))
+}
+
 /// Update a picture frame's aperture rect + crop while dragging one of its crop
 /// brackets.
 ///
@@ -9835,6 +10005,7 @@ fn crop_drag_update(
     flip_v: bool,
     handle: ResizeHandle,
     mouse_doc: egui::Pos2,
+    aspect_ratio: Option<f32>,
 ) -> CropDragUpdate {
     let full_w = initial_full_rect.width().max(0.001_f32);
     let full_h = initial_full_rect.height().max(0.001_f32);
@@ -9874,8 +10045,6 @@ fn crop_drag_update(
         ResizeHandle::BottomCenter | ResizeHandle::BottomLeft | ResizeHandle::BottomRight
     );
 
-    let mut sx = 0.0_f32;
-    let mut sy = 0.0_f32;
     let mut new_l = old_l;
     let mut new_r = old_r;
     let mut new_t = old_t;
@@ -9904,7 +10073,6 @@ fn crop_drag_update(
         }
         let target = old_this + cursor_s / full_w;
         let eff = clamp_or_fallback(target, 0.0_f32, max_eff, old_this);
-        sx = (eff - old_this) * full_w;
         if is_left {
             new_l = eff;
         } else {
@@ -9931,7 +10099,6 @@ fn crop_drag_update(
         }
         let target = old_this + cursor_s / full_h;
         let eff = clamp_or_fallback(target, 0.0_f32, max_eff, old_this);
-        sy = (eff - old_this) * full_h;
         if is_top {
             new_t = eff;
         } else {
@@ -9939,24 +10106,39 @@ fn crop_drag_update(
         }
     }
 
-    let new_w = (w0 - sx).max(0.5_f32);
-    let new_h = (h0 - sy).max(0.5_f32);
+    if let Some(target_aspect) = aspect_ratio {
+        if let Some((l, r, t, b)) = aspect_locked_crop(
+            old_l,
+            old_r,
+            old_t,
+            old_b,
+            new_l,
+            new_r,
+            new_t,
+            new_b,
+            handle,
+            full_w,
+            full_h,
+            target_aspect,
+        ) {
+            new_l = l;
+            new_r = r;
+            new_t = t;
+            new_b = b;
+        }
+    }
+    new_l = new_l.clamp(0.0_f32, 1.0_f32);
+    new_r = new_r.clamp(0.0_f32, 1.0_f32);
+    new_t = new_t.clamp(0.0_f32, 1.0_f32);
+    new_b = new_b.clamp(0.0_f32, 1.0_f32);
 
-    // Local centre shift: the opposite edge stays put, the dragged edge moves.
-    let qx = if is_left {
-        sx * 0.5_f32
-    } else if is_right {
-        -sx * 0.5_f32
-    } else {
-        0.0_f32
-    };
-    let qy = if is_top {
-        sy * 0.5_f32
-    } else if is_bottom {
-        -sy * 0.5_f32
-    } else {
-        0.0_f32
-    };
+    // The opposite edges stay put. The local centre shift is the average of the two
+    // side changes so edge handles can widen/shrink the perpendicular axis symmetrically.
+    // Rotating that shift keeps the full image pinned in world space for rotated pictures.
+    let qx = ((new_l - old_l) - (new_r - old_r)) * full_w * 0.5_f32;
+    let qy = ((new_t - old_t) - (new_b - old_b)) * full_h * 0.5_f32;
+    let new_w = ((1.0_f32 - new_l - new_r) * full_w).max(0.5_f32);
+    let new_h = ((1.0_f32 - new_t - new_b) * full_h).max(0.5_f32);
     let c1 = egui::pos2(c0.x + qx * cos - qy * sin, c0.y + qx * sin + qy * cos);
     let rect = egui::Rect::from_min_size(
         egui::pos2(c1.x - new_w * 0.5_f32, c1.y - new_h * 0.5_f32),
@@ -14341,11 +14523,26 @@ mod tests {
                     egui::pos2(200.0, 200.0),
                     egui::pos2(-500.0, 400.0),
                 ] {
-                    let update = crop_drag_update(rect, 0.0, full, false, false, handle, mouse);
+                    let update =
+                        crop_drag_update(rect, 0.0, full, false, false, handle, mouse, None);
                     assert!(update.rect.width().is_finite() && update.rect.width() >= 1.0);
                     assert!(update.rect.height().is_finite() && update.rect.height() >= 1.0);
                     assert!(update.crop.left.is_finite() && update.crop.right.is_finite());
                     assert!(update.crop.top.is_finite() && update.crop.bottom.is_finite());
+                    let locked = crop_drag_update(
+                        rect,
+                        0.0,
+                        full,
+                        false,
+                        false,
+                        handle,
+                        mouse,
+                        Some(1.0_f32),
+                    );
+                    assert!(locked.rect.width().is_finite() && locked.rect.width() >= 1.0);
+                    assert!(locked.rect.height().is_finite() && locked.rect.height() >= 1.0);
+                    assert!(locked.crop.left.is_finite() && locked.crop.right.is_finite());
+                    assert!(locked.crop.top.is_finite() && locked.crop.bottom.is_finite());
                 }
             }
             // Dragging a bracket either way on a sub-20pt picture must not change its geometry
@@ -14358,6 +14555,7 @@ mod tests {
                 false,
                 ResizeHandle::RightCenter,
                 egui::pos2(50.0, 100.0),
+                None,
             );
             assert!(approx(update.rect.width(), dim, 1e-3));
             assert!(approx(update.rect.left(), rect.left(), 1e-3));
@@ -14377,6 +14575,7 @@ mod tests {
             false,
             ResizeHandle::RightCenter,
             egui::pos2(80.0, 50.0),
+            None,
         );
         assert!(approx(update.rect.left(), 0.0, 1e-3));
         assert!(approx(update.rect.width(), 80.0, 1e-3));
@@ -14397,6 +14596,7 @@ mod tests {
             false,
             ResizeHandle::RightCenter,
             egui::pos2(5.0, 50.0),
+            None,
         );
         assert!(approx(update.rect.width(), 20.0, 1e-3));
         assert!(approx(update.crop.right, 0.8, 1e-4));
@@ -14413,6 +14613,7 @@ mod tests {
             false,
             ResizeHandle::LeftCenter,
             egui::pos2(20.0, 50.0),
+            None,
         );
         assert!(approx(update.rect.left(), 20.0, 1e-3));
         assert!(approx(update.rect.right(), 100.0, 1e-3));
@@ -14420,6 +14621,58 @@ mod tests {
         let new_full = picture_full_rect(update.rect, &update.crop, false, false);
         assert!(approx(new_full.left(), 0.0, 1e-3));
         assert!(approx(new_full.width(), 100.0, 1e-3));
+    }
+
+    #[test]
+    fn crop_drag_aspect_lock_corner_keeps_ratio_and_opposite_corner() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let full = picture_full_rect(rect, &ImageCrop::default(), false, false);
+        let update = crop_drag_update(
+            rect,
+            0.0,
+            full,
+            false,
+            false,
+            ResizeHandle::BottomRight,
+            egui::pos2(80.0, 90.0),
+            Some(16.0_f32 / 9.0_f32),
+        );
+        let visible_w = (1.0_f32 - update.crop.left - update.crop.right) * 100.0_f32;
+        let visible_h = (1.0_f32 - update.crop.top - update.crop.bottom) * 100.0_f32;
+        assert!(approx(visible_w / visible_h, 16.0_f32 / 9.0_f32, 1e-3));
+        assert!(approx(update.rect.left(), 0.0, 1e-3));
+        assert!(approx(update.rect.top(), 0.0, 1e-3));
+        let new_full = picture_full_rect(update.rect, &update.crop, false, false);
+        assert!(approx(new_full.left(), full.left(), 1e-3));
+        assert!(approx(new_full.top(), full.top(), 1e-3));
+        assert!(approx(new_full.width(), full.width(), 1e-3));
+        assert!(approx(new_full.height(), full.height(), 1e-3));
+    }
+
+    #[test]
+    fn crop_drag_aspect_lock_edge_centres_perpendicular_axis() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let full = picture_full_rect(rect, &ImageCrop::default(), false, false);
+        let update = crop_drag_update(
+            rect,
+            0.0,
+            full,
+            false,
+            false,
+            ResizeHandle::RightCenter,
+            egui::pos2(60.0, 50.0),
+            Some(1.0_f32),
+        );
+        let visible_w = (1.0_f32 - update.crop.left - update.crop.right) * 100.0_f32;
+        let visible_h = (1.0_f32 - update.crop.top - update.crop.bottom) * 100.0_f32;
+        assert!(approx(visible_w / visible_h, 1.0, 1e-3));
+        assert!(approx(update.rect.left(), 0.0, 1e-3));
+        assert!(approx(update.rect.width(), 60.0, 1e-2));
+        assert!(approx(update.rect.center().y, 50.0, 1e-3));
+        assert!(approx(update.crop.left, 0.0, 1e-4));
+        assert!(approx(update.crop.right, 0.4, 1e-4));
+        assert!(approx(update.crop.top, 0.2, 1e-4));
+        assert!(approx(update.crop.bottom, 0.2, 1e-4));
     }
 
     #[test]
@@ -14436,6 +14689,7 @@ mod tests {
             false,
             ResizeHandle::RightCenter,
             egui::pos2(80.0, 50.0),
+            None,
         );
         assert!(approx(update.rect.left(), 0.0, 1e-3));
         assert!(approx(update.rect.width(), 80.0, 1e-3));
@@ -14454,6 +14708,7 @@ mod tests {
             false,
             ResizeHandle::LeftCenter,
             egui::pos2(20.0, 50.0),
+            None,
         );
         assert!(approx(update.rect.left(), 20.0, 1e-3));
         assert!(approx(update.rect.width(), 80.0, 1e-3));
@@ -14490,6 +14745,7 @@ mod tests {
             false,
             ResizeHandle::LeftCenter,
             egui::pos2(50.0, 10.0),
+            None,
         );
         // Expected geometry from the derivation: crop left 10%, centre shifts down 5pt.
         assert!(approx(update.crop.left, 0.1, 1e-4));

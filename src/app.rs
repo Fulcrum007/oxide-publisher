@@ -1791,6 +1791,7 @@ pub struct OxidePublisherApp {
     pub just_started_text_edit: bool,
     pub just_started_table_edit: bool,
     pub is_crop_mode: bool,
+    pub crop_aspect_lock: Option<f32>,
     pub active_crop_handle: Option<ResizeHandle>,
     pub crop_initial_full_rect: Option<egui::Rect>,
     pub selected_user_guide: Option<usize>,
@@ -2754,6 +2755,7 @@ impl OxidePublisherApp {
             just_started_text_edit: false,
             just_started_table_edit: false,
             is_crop_mode: false,
+            crop_aspect_lock: None,
             active_crop_handle: None,
             crop_initial_full_rect: None,
             selected_user_guide: None,
@@ -2893,6 +2895,7 @@ impl OxidePublisherApp {
 
     pub fn clear_transient_modes(&mut self) {
         self.is_crop_mode = false;
+        self.crop_aspect_lock = None;
         self.active_crop_handle = None;
         self.crop_initial_full_rect = None;
         self.selected_user_guide = None;
@@ -9579,6 +9582,9 @@ impl OxidePublisherApp {
 
     pub fn toggle_crop_mode(&mut self) {
         self.is_crop_mode = !self.is_crop_mode;
+        self.crop_aspect_lock = None;
+        self.active_crop_handle = None;
+        self.crop_initial_full_rect = None;
         self.notify(if self.is_crop_mode {
             "Crop Mode Active (Drag Handles)"
         } else {
@@ -9620,6 +9626,9 @@ impl OxidePublisherApp {
     }
 
     pub fn reset_selected_crop(&mut self) {
+        self.crop_aspect_lock = None;
+        self.active_crop_handle = None;
+        self.crop_initial_full_rect = None;
         if let Some(id) = self.selected_id {
             self.snapshot_for_undo();
             let did_reset = {
