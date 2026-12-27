@@ -96,6 +96,12 @@ fn print_setup_dialog_height(screen_height: f32) -> f32 {
     (screen_height - 180.0_f32).clamp(460.0_f32, 560.0_f32)
 }
 
+/// The drag-and-drop hint is a compact centered card, not a full-width banner. Keep its content
+/// width bounded while still shrinking on small windows.
+fn drop_overlay_content_width(screen_width: f32) -> f32 {
+    (screen_width - 120.0_f32).clamp(240.0_f32, 340.0_f32)
+}
+
 #[cfg(target_os = "windows")]
 fn os_cursor_viewport_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
     #[repr(C)]
@@ -2002,12 +2008,15 @@ impl OxidePublisherApp {
                     .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
                     .interactable(false)
                     .show(ctx, |ui| {
+                        let content_width =
+                            drop_overlay_content_width(ui.ctx().screen_rect().width());
                         egui::Frame::none()
                             .fill(pal.deck_bg)
                             .stroke(egui::Stroke::new(2.0_f32, pal.accent))
                             .rounding(egui::Rounding::same(12.0_f32))
                             .inner_margin(egui::Margin::same(22.0_f32))
                             .show(ui, |ui| {
+                                ui.set_width(content_width);
                                 ui.vertical_centered(|ui| {
                                     ui.label(
                                         egui::RichText::new(icons::IMAGE)
@@ -2021,7 +2030,11 @@ impl OxidePublisherApp {
                                     );
                                     ui.label(ui_kit::text_muted(
                                         &pal,
-                                        "Images place on the canvas  •  DOCX imports as pages  •  .oxpub opens as a project",
+                                        "Images place on the canvas",
+                                    ));
+                                    ui.label(ui_kit::text_muted(
+                                        &pal,
+                                        "DOCX imports as pages  •  .oxpub opens as a project",
                                     ));
                                 });
                             });
@@ -12193,7 +12206,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.176.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.177.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12232,6 +12245,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.177.0 — The drag-and-drop hint is now a compact centered card with two short lines instead of a full-width banner.");
                         ui.label("• v1.175.0 — Dropdown buttons, combo boxes, Presets menus, and the dash-pattern picker share one Phosphor chevron; duplicate manual submenu arrows were removed.");
                         ui.label("• v1.174.0 — Image Adjustments is grouped into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels sections, with a Modified groups only filter and compact Presets menus.");
                         ui.label("• v1.173.0 — Inspector and dialog sliders use label-above cells with width-aware tracks, so labels, values, color swatches, and captions no longer overlap in narrow panels.");
@@ -12244,6 +12258,7 @@ impl OxidePublisherApp {
                         ui.label(egui::RichText::new("About & Privacy").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
                         ui.label("A free, open-source desktop publishing workspace for print-ready flyers, brochures, newsletters, cards, labels, and multi-page publications.");
+                        ui.label("Dragging files over the canvas shows a compact centered drop card; images place on the page, DOCX imports as pages, and .oxpub opens as a project.");
                         ui.label("Pictures can be clipped to any closed shape from the canvas context menu.");
                         ui.label("Pictures support non-destructive tone/color adjustments and presets from the Adjust menu and Image inspector.");
                         ui.label("Select two objects to attach a live routed Smart Connector; detach it from the top bar or context menu to move it freely.");
@@ -12492,7 +12507,7 @@ impl OxidePublisherApp {
                 (icons::INFO, "11. Limits & Troubleshooting"),
             ];
             const HELP_KEYWORDS: [&str; 11] = [
-                "start first document new open save print export pages text images guides pages master preflight what's new recent updates changelog dropdown chevron slider layout grouped adjustments live editor",
+                "start first document new open save print export pages text images guides pages master preflight what's new recent updates changelog dropdown chevron slider layout grouped adjustments live editor drag drop overlay drop card",
                 "workspace tools inspector panels layers pages master guides snapping rulers zoom dropdown chevron slider layout",
                 "pages master page insert duplicate rename move delete page numbers sections",
                 "text heading paragraph style character style table cell image picture caption alt text shapes live editor linked story image adjustments grouped sliders presets",
@@ -12579,7 +12594,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.176.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.177.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12615,6 +12630,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.177.0 — The drag-and-drop hint is now a compact centered card with two short lines instead of a full-width banner.");
                                         ui.label("• v1.175.0 — Dropdown buttons, combo boxes, Presets menus, and the dash-pattern picker share one Phosphor chevron; duplicate manual submenu arrows were removed.");
                                         ui.label("• v1.174.0 — Image Adjustments is grouped into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels sections, with a Modified groups only filter and compact Presets menus.");
                                         ui.label("• v1.173.0 — Inspector and dialog sliders use label-above cells with width-aware tracks, so labels, values, color swatches, and captions no longer overlap in narrow panels.");
@@ -12651,7 +12667,7 @@ impl OxidePublisherApp {
                                         ui.label("• Network & Privacy: no account, cloud sync, or telemetry. Normal editing is offline; the only network feature is update checking, which contacts GitHub only when you use Check for Updates or enable the opt-in startup check.");
                                         ui.label("• Updates: use Help → Check for Updates... or the button in About. Startup checking is off by default; enable it in About to check at most once every 24 hours. The app downloads the GitHub installer, verifies its SHA-256 digest, then Install and Restart (after explicit unsigned-release acknowledgment) closes the app, runs the installer silently, and reopens the new version. Save or close unsaved documents before installing.");
                                         ui.label("• License: Apache License 2.0 — free and open source, including commercial use and redistribution; optional donations, no paid tier. The full text is in LICENSE beside the installed app.");
-                                        ui.label("• First launch shows a four-step welcome tour. Replay it from Help → Welcome Tour; drag-and-drop works for images, DOCX files, and .oxpub projects.");
+                                        ui.label("• First launch shows a four-step welcome tour. Replay it from Help → Welcome Tour; drag-and-drop works for images, DOCX files, and .oxpub projects, with a compact centered drop card while dragging.");
                                         ui.label("• For detailed step-by-step help, use the chapters on the left. F1 opens this guide at any time.");
                                     }
                                     1 => {
@@ -13438,6 +13454,14 @@ mod ui_helper_tests {
         assert_eq!(print_setup_dialog_height(835.0_f32), 560.0_f32);
         assert_eq!(print_setup_dialog_height(600.0_f32), 460.0_f32);
         assert!(print_setup_dialog_height(900.0_f32) < 900.0_f32);
+    }
+
+    #[test]
+    fn drop_overlay_stays_a_compact_centered_card() {
+        assert_eq!(drop_overlay_content_width(1400.0_f32), 340.0_f32);
+        assert_eq!(drop_overlay_content_width(900.0_f32), 340.0_f32);
+        assert_eq!(drop_overlay_content_width(400.0_f32), 280.0_f32);
+        assert_eq!(drop_overlay_content_width(200.0_f32), 240.0_f32);
     }
 
     #[test]

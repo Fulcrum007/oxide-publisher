@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.177.0] — Compact drag-and-drop hint (2026-12-27)
+
+- The drag-and-drop overlay is now a bounded centered card instead of an unbounded
+  full-width banner. Guidance is split into two short lines, so it no longer covers the
+  canvas and inspector while files are dragged over the window.
+- Added a width-bounded helper with regression coverage for large and small windows.
+- Updated README, About, and Help Center text for the compact drop card.
+- 900 tests pass; fmt/clippy clean.
+
 ## [1.176.0] — Documentation refresh (2026-12-27)
 
 - Rewrote the README's linked-story and Threaded WYSIWYG entries for the

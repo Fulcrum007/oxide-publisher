@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.176.0**
+# **Oxide Studio Publisher 1.177.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -29,6 +29,7 @@ The source code is open source under the **Apache License 2.0**. Donations remai
 
 ## **Recent Updates**
 
+* **v1.177.0 — Compact drag-and-drop hint:** The drop overlay is now a bounded centered card with two short guidance lines instead of a full-width banner that covered the canvas and inspector.
 * **v1.175.0 — Consistent dropdown controls:** Every combo box and standalone dropdown menu button uses the same Phosphor chevron. Duplicate manual submenu arrows were removed, including the context-menu Remove BG (AI) submenu.
 * **v1.174.0 — Grouped Image Adjustments:** Image Adjustments is divided into collapsible Light & Color, Detail & Effects, Geometry, Overlay & Color Grading, and Mask & Levels groups. Geometry, Overlay & Color Grading, and Mask & Levels start collapsed. A Modified groups only filter hides untouched groups, and Image/White Balance presets use compact menus.
 * **v1.173.0 — Non-overlapping sliders:** Inspector and dialog sliders use label-above cells with width-aware tracks. Long labels, value boxes, color swatches, combo boxes, and captions no longer collide in narrow panels.
@@ -78,7 +79,7 @@ SignPath Foundation signing is being applied for; until it is configured, releas
 ## **Getting Started & Workspace Basics**
 
 * **First-Run Welcome Tour:** On first launch, a 4-step tour introduces pages, drag-and-drop, layout tools, and saving. Replay it anytime from **Help → Welcome Tour**.  
-* **Drag-and-Drop:** Dragging files over the canvas displays a drop target:  
+* **Drag-and-Drop:** Dragging files over the canvas shows a compact centered drop card:  
   * **Images** place onto the page. Dropping onto a picture frame under the pointer fills or replaces that frame—even if it is unselected or layered behind unrelated objects—and selects it afterward.  
   * .docx **files** import as editable pages in a new tab.  
   * .oxpub **files** open as a project.  
