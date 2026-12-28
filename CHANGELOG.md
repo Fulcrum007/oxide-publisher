@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.181.0] — Photo paper sizes and custom sheets (2026-12-28)
+
+- Added A5, A6, and photo paper sizes 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in),
+  8R (8 × 10 in), and 10R (10 × 12 in), in portrait and landscape, to page formats and
+  **Print & Multi-Up Layout Setup**.
+- Added **Custom Size...** to the print paper dropdown with width/height entry in inches
+  (0.25–120 in). The Orientation control swaps custom width and height.
+- Paper dropdown labels now use native dimensions without appending a duplicate imperial
+  conversion.
+- Updated booklet landscape targeting, auto-yield orientation pairs, and preset
+  normalization for the new sizes.
+- Added tests for dimensions, labels, normalization, custom-format clamping, and booklet
+  orientation.
+- 905 tests pass; fmt/clippy clean.
+
 ## [1.180.0] — Custom crop aspect ratio (2026-12-28)
 
 - The Aspect Ratio menu now accepts a custom **width : height** value, such as 21:9 or

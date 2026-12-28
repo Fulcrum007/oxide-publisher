@@ -102,6 +102,24 @@ fn drop_overlay_content_width(screen_width: f32) -> f32 {
     (screen_width - 120.0_f32).clamp(240.0_f32, 340.0_f32)
 }
 
+/// Build a bounded custom print-sheet format from width/height values entered in inches.
+fn print_custom_paper_format(width_in: f32, height_in: f32) -> PageFormat {
+    let width_in = if width_in.is_finite() {
+        width_in.clamp(0.25_f32, 120.0_f32)
+    } else {
+        8.5_f32
+    };
+    let height_in = if height_in.is_finite() {
+        height_in.clamp(0.25_f32, 120.0_f32)
+    } else {
+        11.0_f32
+    };
+    PageFormat::Custom {
+        width_pt: width_in * POINTS_PER_INCH,
+        height_pt: height_in * POINTS_PER_INCH,
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn os_cursor_viewport_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
     #[repr(C)]
@@ -621,6 +639,13 @@ fn booklet_landscape_target(paper: PageFormat) -> PageFormat {
         PageFormat::LegalPortrait => PageFormat::LegalLandscape,
         PageFormat::A4Portrait => PageFormat::A4Landscape,
         PageFormat::A3Portrait => PageFormat::A3Landscape,
+        PageFormat::A5Portrait => PageFormat::A5Landscape,
+        PageFormat::A6Portrait => PageFormat::A6Landscape,
+        PageFormat::Photo3RPortrait => PageFormat::Photo3RLandscape,
+        PageFormat::Photo4RPortrait => PageFormat::Photo4RLandscape,
+        PageFormat::Photo5RPortrait => PageFormat::Photo5RLandscape,
+        PageFormat::Photo8RPortrait => PageFormat::Photo8RLandscape,
+        PageFormat::Photo10RPortrait => PageFormat::Photo10RLandscape,
         // There is no TabloidLandscape preset; use the equivalent custom size.
         PageFormat::Tabloid => PageFormat::Custom {
             width_pt: dim.y,
@@ -8837,16 +8862,14 @@ impl OxidePublisherApp {
 
                             ui.add_space(4.0_f32);
 
-                            // 3d. Paper Size Dropdown (Matches Publisher's paper dropdown with dimensions)
-                            let cur_paper = self.print_setup_settings.target_paper;
-                            let paper_dim = cur_paper.dimensions_pt();
-                            let paper_label = format!("{} ({:.2} × {:.2} in)", cur_paper.label(), paper_dim.x / POINTS_PER_INCH, paper_dim.y / POINTS_PER_INCH);
+                            // 3d. Paper Size Dropdown
+                            let paper_label = self.print_setup_settings.target_paper.label();
 
                             ui_kit::combo_box("pub_print_paper_cb")
                                 .selected_text(paper_label)
                                 .width(left_w - 20.0_f32)
                                 .show_ui(ui, |ui| {
-                                    let presets = [
+                                    let standard_presets = [
                                         PageFormat::A4Portrait,
                                         PageFormat::A4Landscape,
                                         PageFormat::LetterPortrait,
@@ -8859,20 +8882,97 @@ impl OxidePublisherApp {
                                         PageFormat::A3Landscape,
                                         PageFormat::Tabloid,
                                     ];
-                                    for p in &presets {
-                                        let is_sel = self.print_setup_settings.target_paper.is_same_preset(p);
-                                        let p_dim = p.dimensions_pt();
-                                        let desc = format!("{} ({:.2} × {:.2} in)", p.label(), p_dim.x / POINTS_PER_INCH, p_dim.y / POINTS_PER_INCH);
-                                        if ui.selectable_label(is_sel, desc).clicked() {
+                                    for p in &standard_presets {
+                                        let is_sel = self.print_setup_settings.target_paper == *p;
+                                        if ui.selectable_label(is_sel, p.label()).clicked() {
                                             self.print_setup_settings.target_paper = *p;
                                             self.print_preview_sheet_idx = 0;
                                         }
                                     }
+                                    ui.separator();
+                                    ui.label(ui_kit::text_caption("Photo & small formats"));
+                                    let small_presets = [
+                                        PageFormat::Photo3RPortrait,
+                                        PageFormat::Photo3RLandscape,
+                                        PageFormat::Photo4RPortrait,
+                                        PageFormat::Photo4RLandscape,
+                                        PageFormat::Photo5RPortrait,
+                                        PageFormat::Photo5RLandscape,
+                                        PageFormat::Photo8RPortrait,
+                                        PageFormat::Photo8RLandscape,
+                                        PageFormat::Photo10RPortrait,
+                                        PageFormat::Photo10RLandscape,
+                                        PageFormat::A5Portrait,
+                                        PageFormat::A5Landscape,
+                                        PageFormat::A6Portrait,
+                                        PageFormat::A6Landscape,
+                                    ];
+                                    for p in &small_presets {
+                                        let is_sel = self.print_setup_settings.target_paper == *p;
+                                        if ui.selectable_label(is_sel, p.label()).clicked() {
+                                            self.print_setup_settings.target_paper = *p;
+                                            self.print_preview_sheet_idx = 0;
+                                        }
+                                    }
+                                    ui.separator();
+                                    let custom_selected = matches!(
+                                        self.print_setup_settings.target_paper,
+                                        PageFormat::Custom { .. }
+                                    );
+                                    if ui.selectable_label(custom_selected, "Custom Size...").clicked() {
+                                        if !custom_selected {
+                                            let dim = self.print_setup_settings.target_paper.dimensions_pt();
+                                            self.print_setup_settings.target_paper =
+                                                PageFormat::Custom {
+                                                    width_pt: dim.x,
+                                                    height_pt: dim.y,
+                                                };
+                                        }
+                                        self.print_preview_sheet_idx = 0;
+                                    }
                                 });
+
+                            if let PageFormat::Custom { width_pt, height_pt } =
+                                self.print_setup_settings.target_paper
+                            {
+                                let mut custom_w_in = width_pt / POINTS_PER_INCH;
+                                let mut custom_h_in = height_pt / POINTS_PER_INCH;
+                                ui.add_space(4.0_f32);
+                                ui.label(ui_kit::text_label("Custom sheet size (inches):"));
+                                ui.horizontal(|ui| {
+                                    ui.label("W:");
+                                    let w_changed = ui
+                                        .add(
+                                            egui::DragValue::new(&mut custom_w_in)
+                                                .speed(0.05_f32)
+                                                .clamp_range(0.25_f32..=120.0_f32)
+                                                .max_decimals(3)
+                                                .suffix(" in"),
+                                        )
+                                        .changed();
+                                    ui.label("H:");
+                                    let h_changed = ui
+                                        .add(
+                                            egui::DragValue::new(&mut custom_h_in)
+                                                .speed(0.05_f32)
+                                                .clamp_range(0.25_f32..=120.0_f32)
+                                                .max_decimals(3)
+                                                .suffix(" in"),
+                                        )
+                                        .changed();
+                                    if w_changed || h_changed {
+                                        self.print_setup_settings.target_paper =
+                                            print_custom_paper_format(custom_w_in, custom_h_in);
+                                        self.print_preview_sheet_idx = 0;
+                                    }
+                                });
+                            }
 
                             ui.add_space(4.0_f32);
 
                             // 3e. Orientation Dropdown
+                            let cur_paper = self.print_setup_settings.target_paper;
+                            let paper_dim = cur_paper.dimensions_pt();
                             let is_portrait = paper_dim.y >= paper_dim.x;
                             ui_kit::combo_box("pub_print_orient_cb")
                                 .selected_text(if is_portrait { "Portrait Orientation" } else { "Landscape Orientation" })
@@ -8881,10 +8981,17 @@ impl OxidePublisherApp {
                                     if ui.selectable_label(is_portrait, "Portrait Orientation").clicked() {
                                         self.print_setup_settings.target_paper = match cur_paper {
                                             PageFormat::A4Landscape => PageFormat::A4Portrait,
+                                            PageFormat::A5Landscape => PageFormat::A5Portrait,
+                                            PageFormat::A6Landscape => PageFormat::A6Portrait,
                                             PageFormat::LetterLandscape => PageFormat::LetterPortrait,
                                             PageFormat::FolioLandscape => PageFormat::FolioPortrait,
                                             PageFormat::LegalLandscape => PageFormat::LegalPortrait,
                                             PageFormat::A3Landscape => PageFormat::A3Portrait,
+                                            PageFormat::Photo3RLandscape => PageFormat::Photo3RPortrait,
+                                            PageFormat::Photo4RLandscape => PageFormat::Photo4RPortrait,
+                                            PageFormat::Photo5RLandscape => PageFormat::Photo5RPortrait,
+                                            PageFormat::Photo8RLandscape => PageFormat::Photo8RPortrait,
+                                            PageFormat::Photo10RLandscape => PageFormat::Photo10RPortrait,
                                             PageFormat::Custom { width_pt, height_pt } if width_pt > height_pt => {
                                                 PageFormat::Custom { width_pt: height_pt, height_pt: width_pt }
                                             }
@@ -8895,10 +9002,17 @@ impl OxidePublisherApp {
                                     if ui.selectable_label(!is_portrait, "Landscape Orientation").clicked() {
                                         self.print_setup_settings.target_paper = match cur_paper {
                                             PageFormat::A4Portrait => PageFormat::A4Landscape,
+                                            PageFormat::A5Portrait => PageFormat::A5Landscape,
+                                            PageFormat::A6Portrait => PageFormat::A6Landscape,
                                             PageFormat::LetterPortrait => PageFormat::LetterLandscape,
                                             PageFormat::FolioPortrait => PageFormat::FolioLandscape,
                                             PageFormat::LegalPortrait => PageFormat::LegalLandscape,
                                             PageFormat::A3Portrait => PageFormat::A3Landscape,
+                                            PageFormat::Photo3RPortrait => PageFormat::Photo3RLandscape,
+                                            PageFormat::Photo4RPortrait => PageFormat::Photo4RLandscape,
+                                            PageFormat::Photo5RPortrait => PageFormat::Photo5RLandscape,
+                                            PageFormat::Photo8RPortrait => PageFormat::Photo8RLandscape,
+                                            PageFormat::Photo10RPortrait => PageFormat::Photo10RLandscape,
                                             PageFormat::Custom { width_pt, height_pt } if height_pt > width_pt => {
                                                 PageFormat::Custom { width_pt: height_pt, height_pt: width_pt }
                                             }
@@ -12305,7 +12419,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.180.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.181.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12344,6 +12458,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry in inches.");
                         ui.label("• v1.180.0 — The Aspect Ratio menu now includes Custom (width : height) fields. Enter a ratio such as 21:9 or 2.39:1 and click Apply to lock the crop handles without immediately cropping.");
                         ui.label("• v1.179.0 — Selecting a crop aspect ratio now locks the crop handles and enters crop mode without immediately cropping. Adjust the locked handles, then confirm with Done Cropping or a canvas click; Free (unlocked) restores free cropping.");
                         ui.label("• v1.178.0 — Crop is now one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector has a matching Crop & Aspect Ratio section.");
@@ -12616,7 +12731,7 @@ impl OxidePublisherApp {
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
-                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent",
+                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet",
                 "shortcuts keyboard hotkeys ctrl f1",
                 "preferences settings defaults measurement units aspect ratio theme appearance autosave recovery update",
                 "limits limitations troubleshooting known issues missing fonts toc headings index footnotes endnotes open type color management mesh gradient shape builder diagnostics support",
@@ -12696,7 +12811,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.180.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.181.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12732,6 +12847,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry in inches.");
                                         ui.label("• v1.180.0 — The Aspect Ratio menu now includes Custom (width : height) fields. Enter a ratio such as 21:9 or 2.39:1 and click Apply to lock the crop handles without immediately cropping.");
                                         ui.label("• v1.179.0 — Selecting a crop aspect ratio now locks the crop handles and enters crop mode without immediately cropping. Adjust the locked handles, then confirm with Done Cropping or a canvas click; Free (unlocked) restores free cropping.");
                                         ui.label("• v1.178.0 — Crop is one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector → Crop & Aspect Ratio exposes the same presets.");
@@ -12990,6 +13106,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Print & Multi-Up Layout Setup").font(semibold_font(12.5_f32)));
                                         ui.label("• Modes: One page per sheet (1:1), Multiple copies per sheet (Step & Repeat), or Multiple pages per sheet (Sequential N-Up).");
+                                        ui.label("• Paper Sizes: A4, Letter, Folio/Long Bond, Legal, A3, Tabloid, A5, A6, and photo paper 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), with portrait and landscape variants. Choose Custom Size... to enter a custom sheet width and height in inches; the Orientation control swaps width and height.");
                                         ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste.");
                                         ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cut borders, and crop marks.");
                                         ui.label("• Output Options: Choose 300 DPI (Fast Press) or 600 DPI (Ultra), and enable 'Mirror Output' for inside-glass decals or heat-transfer/sublimation printing.");
@@ -13570,6 +13687,40 @@ mod ui_helper_tests {
     }
 
     #[test]
+    fn print_custom_paper_format_clamps_inches_to_points() {
+        match print_custom_paper_format(4.0_f32, 6.0_f32) {
+            PageFormat::Custom {
+                width_pt,
+                height_pt,
+            } => {
+                assert!((width_pt - 4.0_f32 * POINTS_PER_INCH).abs() < 1e-3_f32);
+                assert!((height_pt - 6.0_f32 * POINTS_PER_INCH).abs() < 1e-3_f32);
+            }
+            other => panic!("expected custom format, got {other:?}"),
+        }
+        match print_custom_paper_format(0.0_f32, f32::NAN) {
+            PageFormat::Custom {
+                width_pt,
+                height_pt,
+            } => {
+                assert!((width_pt - 0.25_f32 * POINTS_PER_INCH).abs() < 1e-3_f32);
+                assert!((height_pt - 11.0_f32 * POINTS_PER_INCH).abs() < 1e-3_f32);
+            }
+            other => panic!("expected custom format, got {other:?}"),
+        }
+        match print_custom_paper_format(9999.0_f32, 0.1_f32) {
+            PageFormat::Custom {
+                width_pt,
+                height_pt,
+            } => {
+                assert!((width_pt - 120.0_f32 * POINTS_PER_INCH).abs() < 1e-3_f32);
+                assert!((height_pt - 0.25_f32 * POINTS_PER_INCH).abs() < 1e-3_f32);
+            }
+            other => panic!("expected custom format, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn custom_crop_aspect_accepts_only_positive_finite_dimensions() {
         assert_eq!(
             custom_crop_aspect(21.0_f32, 9.0_f32),
@@ -14012,6 +14163,22 @@ mod ui_helper_tests {
         assert_eq!(
             booklet_landscape_target(PageFormat::A4Landscape),
             PageFormat::A4Landscape
+        );
+        assert_eq!(
+            booklet_landscape_target(PageFormat::A5Portrait),
+            PageFormat::A5Landscape
+        );
+        assert_eq!(
+            booklet_landscape_target(PageFormat::A6Portrait),
+            PageFormat::A6Landscape
+        );
+        assert_eq!(
+            booklet_landscape_target(PageFormat::Photo3RPortrait),
+            PageFormat::Photo3RLandscape
+        );
+        assert_eq!(
+            booklet_landscape_target(PageFormat::Photo10RPortrait),
+            PageFormat::Photo10RLandscape
         );
         match booklet_landscape_target(PageFormat::Tabloid) {
             PageFormat::Custom {

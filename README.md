@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.180.0**
+# **Oxide Studio Publisher 1.181.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -29,6 +29,7 @@ The source code is open source under the **Apache License 2.0**. Donations remai
 
 ## **Recent Updates**
 
+* **v1.181.0 — Photo paper sizes and custom sheets:** Print & Multi-Up Layout Setup now includes A5, A6, and photo sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry. The paper labels show native dimensions without repeating imperial conversions.
 * **v1.180.0 — Custom crop aspect ratio:** The Aspect Ratio menu now accepts a custom width:height value (for example 21:9 or 2.39:1). Click Apply to lock the crop handles to that ratio without immediately cropping the image.
 * **v1.179.0 — Aspect-locked crop handles:** Choosing a crop aspect ratio now locks the crop handles and enters crop mode without immediately cropping the picture. Adjust the locked handles, then confirm with Done Cropping or by clicking the canvas. Free (unlocked) returns to unrestricted cropping.
 * **v1.178.0 — Unified Crop controls:** Crop is now a single menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone. Inspector now has a Crop & Aspect Ratio section with the same aspect-ratio presets.
@@ -264,6 +265,7 @@ SignPath Foundation signing is being applied for; until it is configured, releas
 
 ## **Print & PDF Behavior**
 
+* **Paper Sizes (v1.181.0):** Print & Multi-Up Layout Setup offers A4, Letter, Folio/Long Bond, Legal, A3, and Tabloid plus A5, A6, and photo paper sizes 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), in portrait and landscape. Choose Custom Size... to enter a custom sheet width and height in inches (0.25–120 in); the Orientation control swaps width and height. Paper labels show their native dimensions without appending a duplicate imperial conversion.
 * **Windows Raster PDF (PDF 1.7):** Single-page and N-up PDFs render via GDI+ at 300 or 600 DPI, embed JPEG pages, and write Media, Crop, Trim, and Bleed boxes. Any page/sheet failure aborts export; a 200 MP raster cap prevents out-of-memory crashes with a clear error.  
 * **PDF Export Options:** JPEG quality presets (Auto / Compact / High / Maximum), document metadata (title, author, creator), page range (all, custom, or current previewed page—single-page honors page range; N-up/Booklet honor side/sheet range), crop marks, and an experimental **Vector PDF** builder in Print Setup.  
 * **Movable Print Setup Window:** The Print Setup dialog keeps a bounded height and can move across the full app-screen rectangle, including over the top menus and bottom status bar. It can be dragged vertically as well as horizontally; the settings sidebar scrolls and the preview sizes to the dialog.

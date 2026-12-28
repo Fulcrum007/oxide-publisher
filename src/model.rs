@@ -207,6 +207,20 @@ pub enum PageFormat {
     Tabloid,
     BusinessCardUS,
     VehicleDecal, // 4.5 × 4.0 in (324 × 288 pt) Commercial Sticker / Decal
+    A5Portrait,
+    A5Landscape,
+    A6Portrait,
+    A6Landscape,
+    Photo3RPortrait,
+    Photo3RLandscape,
+    Photo4RPortrait,
+    Photo4RLandscape,
+    Photo5RPortrait,
+    Photo5RLandscape,
+    Photo8RPortrait,
+    Photo8RLandscape,
+    Photo10RPortrait,
+    Photo10RLandscape,
     Custom {
         #[serde(default = "default_page_width_pt")]
         width_pt: f32,
@@ -231,6 +245,40 @@ impl PageFormat {
             Self::Tabloid => egui::vec2(792.0_f32, 1224.0_f32),
             Self::BusinessCardUS => egui::vec2(252.0_f32, 144.0_f32),
             Self::VehicleDecal => egui::vec2(324.0_f32, 288.0_f32), // 4.5 × 4.0 in
+            Self::A5Portrait => egui::vec2(148.0_f32 * POINTS_PER_MM, 210.0_f32 * POINTS_PER_MM),
+            Self::A5Landscape => egui::vec2(210.0_f32 * POINTS_PER_MM, 148.0_f32 * POINTS_PER_MM),
+            Self::A6Portrait => egui::vec2(105.0_f32 * POINTS_PER_MM, 148.0_f32 * POINTS_PER_MM),
+            Self::A6Landscape => egui::vec2(148.0_f32 * POINTS_PER_MM, 105.0_f32 * POINTS_PER_MM),
+            Self::Photo3RPortrait => {
+                egui::vec2(3.5_f32 * POINTS_PER_INCH, 5.0_f32 * POINTS_PER_INCH)
+            }
+            Self::Photo3RLandscape => {
+                egui::vec2(5.0_f32 * POINTS_PER_INCH, 3.5_f32 * POINTS_PER_INCH)
+            }
+            Self::Photo4RPortrait => {
+                egui::vec2(4.0_f32 * POINTS_PER_INCH, 6.0_f32 * POINTS_PER_INCH)
+            }
+            Self::Photo4RLandscape => {
+                egui::vec2(6.0_f32 * POINTS_PER_INCH, 4.0_f32 * POINTS_PER_INCH)
+            }
+            Self::Photo5RPortrait => {
+                egui::vec2(5.0_f32 * POINTS_PER_INCH, 7.0_f32 * POINTS_PER_INCH)
+            }
+            Self::Photo5RLandscape => {
+                egui::vec2(7.0_f32 * POINTS_PER_INCH, 5.0_f32 * POINTS_PER_INCH)
+            }
+            Self::Photo8RPortrait => {
+                egui::vec2(8.0_f32 * POINTS_PER_INCH, 10.0_f32 * POINTS_PER_INCH)
+            }
+            Self::Photo8RLandscape => {
+                egui::vec2(10.0_f32 * POINTS_PER_INCH, 8.0_f32 * POINTS_PER_INCH)
+            }
+            Self::Photo10RPortrait => {
+                egui::vec2(10.0_f32 * POINTS_PER_INCH, 12.0_f32 * POINTS_PER_INCH)
+            }
+            Self::Photo10RLandscape => {
+                egui::vec2(12.0_f32 * POINTS_PER_INCH, 10.0_f32 * POINTS_PER_INCH)
+            }
             Self::Custom {
                 width_pt,
                 height_pt,
@@ -258,6 +306,20 @@ impl PageFormat {
             Self::A3Portrait,
             Self::A3Landscape,
             Self::Tabloid,
+            Self::A5Portrait,
+            Self::A5Landscape,
+            Self::A6Portrait,
+            Self::A6Landscape,
+            Self::Photo3RPortrait,
+            Self::Photo3RLandscape,
+            Self::Photo4RPortrait,
+            Self::Photo4RLandscape,
+            Self::Photo5RPortrait,
+            Self::Photo5RLandscape,
+            Self::Photo8RPortrait,
+            Self::Photo8RLandscape,
+            Self::Photo10RPortrait,
+            Self::Photo10RLandscape,
         ];
         for cand in candidates {
             let d = cand.dimensions_pt();
@@ -283,6 +345,20 @@ impl PageFormat {
             Self::Tabloid => "Tabloid (11 × 17 in)".to_string(),
             Self::BusinessCardUS => "US Calling Card (3.5 × 2.0 in)".to_string(),
             Self::VehicleDecal => "Delivery Vehicle Decal (4.5 × 4.0 in)".to_string(),
+            Self::A5Portrait => "A5 Portrait (148 × 210 mm)".to_string(),
+            Self::A5Landscape => "A5 Landscape (210 × 148 mm)".to_string(),
+            Self::A6Portrait => "A6 Portrait (105 × 148 mm)".to_string(),
+            Self::A6Landscape => "A6 Landscape (148 × 105 mm)".to_string(),
+            Self::Photo3RPortrait => "3R Photo (3.5 × 5 in)".to_string(),
+            Self::Photo3RLandscape => "3R Photo Landscape (5 × 3.5 in)".to_string(),
+            Self::Photo4RPortrait => "4R Photo (4 × 6 in)".to_string(),
+            Self::Photo4RLandscape => "4R Photo Landscape (6 × 4 in)".to_string(),
+            Self::Photo5RPortrait => "5R Photo (5 × 7 in)".to_string(),
+            Self::Photo5RLandscape => "5R Photo Landscape (7 × 5 in)".to_string(),
+            Self::Photo8RPortrait => "8R Photo (8 × 10 in)".to_string(),
+            Self::Photo8RLandscape => "8R Photo Landscape (10 × 8 in)".to_string(),
+            Self::Photo10RPortrait => "10R Photo (10 × 12 in)".to_string(),
+            Self::Photo10RLandscape => "10R Photo Landscape (12 × 10 in)".to_string(),
             Self::Custom {
                 width_pt,
                 height_pt,
@@ -301,10 +377,26 @@ impl PageFormat {
                     "Square Note / Decal (3.5 × 3.5 in)".to_string()
                 } else if (w_in - 4.0).abs() < 0.05 && (h_in - 4.0).abs() < 0.05 {
                     "Square Format (4 × 4 in)".to_string()
+                } else if (w_in - 3.5).abs() < 0.05 && (h_in - 5.0).abs() < 0.05 {
+                    "3R Photo (3.5 × 5 in)".to_string()
+                } else if (w_in - 5.0).abs() < 0.05 && (h_in - 3.5).abs() < 0.05 {
+                    "3R Photo Landscape (5 × 3.5 in)".to_string()
                 } else if (w_in - 4.0).abs() < 0.05 && (h_in - 6.0).abs() < 0.05 {
-                    "Photo Card (4 × 6 in)".to_string()
+                    "4R Photo (4 × 6 in)".to_string()
+                } else if (w_in - 6.0).abs() < 0.05 && (h_in - 4.0).abs() < 0.05 {
+                    "4R Photo Landscape (6 × 4 in)".to_string()
                 } else if (w_in - 5.0).abs() < 0.05 && (h_in - 7.0).abs() < 0.05 {
-                    "Greeting / Invitation (5 × 7 in)".to_string()
+                    "5R Photo (5 × 7 in)".to_string()
+                } else if (w_in - 7.0).abs() < 0.05 && (h_in - 5.0).abs() < 0.05 {
+                    "5R Photo Landscape (7 × 5 in)".to_string()
+                } else if (w_in - 8.0).abs() < 0.05 && (h_in - 10.0).abs() < 0.05 {
+                    "8R Photo (8 × 10 in)".to_string()
+                } else if (w_in - 10.0).abs() < 0.05 && (h_in - 8.0).abs() < 0.05 {
+                    "8R Photo Landscape (10 × 8 in)".to_string()
+                } else if (w_in - 10.0).abs() < 0.05 && (h_in - 12.0).abs() < 0.05 {
+                    "10R Photo (10 × 12 in)".to_string()
+                } else if (w_in - 12.0).abs() < 0.05 && (h_in - 10.0).abs() < 0.05 {
+                    "10R Photo Landscape (12 × 10 in)".to_string()
                 } else {
                     format!("Custom ({:.2} × {:.2} in)", w_in, h_in)
                 }
@@ -3591,6 +3683,20 @@ impl PrintSetupSettings {
             PageFormat::LegalLandscape => PageFormat::LegalPortrait,
             PageFormat::A3Portrait => PageFormat::A3Landscape,
             PageFormat::A3Landscape => PageFormat::A3Portrait,
+            PageFormat::A5Portrait => PageFormat::A5Landscape,
+            PageFormat::A5Landscape => PageFormat::A5Portrait,
+            PageFormat::A6Portrait => PageFormat::A6Landscape,
+            PageFormat::A6Landscape => PageFormat::A6Portrait,
+            PageFormat::Photo3RPortrait => PageFormat::Photo3RLandscape,
+            PageFormat::Photo3RLandscape => PageFormat::Photo3RPortrait,
+            PageFormat::Photo4RPortrait => PageFormat::Photo4RLandscape,
+            PageFormat::Photo4RLandscape => PageFormat::Photo4RPortrait,
+            PageFormat::Photo5RPortrait => PageFormat::Photo5RLandscape,
+            PageFormat::Photo5RLandscape => PageFormat::Photo5RPortrait,
+            PageFormat::Photo8RPortrait => PageFormat::Photo8RLandscape,
+            PageFormat::Photo8RLandscape => PageFormat::Photo8RPortrait,
+            PageFormat::Photo10RPortrait => PageFormat::Photo10RLandscape,
+            PageFormat::Photo10RLandscape => PageFormat::Photo10RPortrait,
             PageFormat::Tabloid => PageFormat::Tabloid,
             PageFormat::Custom {
                 width_pt,
@@ -10203,6 +10309,132 @@ mod tests {
                 .push(DocumentPage::new((i + 1) as u64, format!("Page {}", i + 1)));
         }
         doc
+    }
+
+    #[test]
+    fn photo_and_small_paper_formats_have_expected_dimensions_and_labels() {
+        let inch = POINTS_PER_INCH;
+        let mm = POINTS_PER_MM;
+        let cases = [
+            (
+                PageFormat::Photo3RPortrait,
+                3.5_f32 * inch,
+                5.0_f32 * inch,
+                "3R Photo",
+            ),
+            (
+                PageFormat::Photo3RLandscape,
+                5.0_f32 * inch,
+                3.5_f32 * inch,
+                "3R Photo Landscape",
+            ),
+            (
+                PageFormat::Photo4RPortrait,
+                4.0_f32 * inch,
+                6.0_f32 * inch,
+                "4R Photo",
+            ),
+            (
+                PageFormat::Photo4RLandscape,
+                6.0_f32 * inch,
+                4.0_f32 * inch,
+                "4R Photo Landscape",
+            ),
+            (
+                PageFormat::Photo5RPortrait,
+                5.0_f32 * inch,
+                7.0_f32 * inch,
+                "5R Photo",
+            ),
+            (
+                PageFormat::Photo5RLandscape,
+                7.0_f32 * inch,
+                5.0_f32 * inch,
+                "5R Photo Landscape",
+            ),
+            (
+                PageFormat::Photo8RPortrait,
+                8.0_f32 * inch,
+                10.0_f32 * inch,
+                "8R Photo",
+            ),
+            (
+                PageFormat::Photo8RLandscape,
+                10.0_f32 * inch,
+                8.0_f32 * inch,
+                "8R Photo Landscape",
+            ),
+            (
+                PageFormat::Photo10RPortrait,
+                10.0_f32 * inch,
+                12.0_f32 * inch,
+                "10R Photo",
+            ),
+            (
+                PageFormat::Photo10RLandscape,
+                12.0_f32 * inch,
+                10.0_f32 * inch,
+                "10R Photo Landscape",
+            ),
+            (
+                PageFormat::A5Portrait,
+                148.0_f32 * mm,
+                210.0_f32 * mm,
+                "A5 Portrait",
+            ),
+            (
+                PageFormat::A5Landscape,
+                210.0_f32 * mm,
+                148.0_f32 * mm,
+                "A5 Landscape",
+            ),
+            (
+                PageFormat::A6Portrait,
+                105.0_f32 * mm,
+                148.0_f32 * mm,
+                "A6 Portrait",
+            ),
+            (
+                PageFormat::A6Landscape,
+                148.0_f32 * mm,
+                105.0_f32 * mm,
+                "A6 Landscape",
+            ),
+        ];
+        for (format, width, height, label) in cases {
+            let dim = format.dimensions_pt();
+            assert!((dim.x - width).abs() < 1e-3_f32, "{format:?} width");
+            assert!((dim.y - height).abs() < 1e-3_f32, "{format:?} height");
+            assert!(
+                format.label().contains(label),
+                "{format:?} label {}",
+                format.label()
+            );
+        }
+        assert_eq!(
+            PageFormat::Custom {
+                width_pt: 4.0_f32 * inch,
+                height_pt: 6.0_f32 * inch,
+            }
+            .normalize_standard(),
+            PageFormat::Photo4RPortrait
+        );
+        assert_eq!(
+            PageFormat::Custom {
+                width_pt: 148.0_f32 * mm,
+                height_pt: 210.0_f32 * mm,
+            }
+            .normalize_standard(),
+            PageFormat::A5Portrait
+        );
+        assert_eq!(
+            PageFormat::Custom {
+                width_pt: 105.0_f32 * mm,
+                height_pt: 148.0_f32 * mm,
+            }
+            .normalize_standard(),
+            PageFormat::A6Portrait
+        );
     }
 
     fn numbering(
