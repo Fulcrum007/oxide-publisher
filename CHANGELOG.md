@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.182.0] — Measurements follow selected unit (2026-12-28)
+
+- Print & Multi-Up custom sheet width/height, duplex registration offsets, booklet creep,
+  paper labels, preview rulers, and bottom summaries now use the document's selected unit
+  (in/mm/cm/pt).
+- Page Setup presets, toolbar and Inspector format summaries, Data Merge print summaries,
+  auto-yield advice, and booklet target notifications use the selected unit.
+- Added unit-aware page-format names/labels and `UnitSystem::format_pair`; the custom sheet
+  size bounds remain 0.25–120 in physically.
+- Added tests for pair formatting and unit-aware page-format labels.
+- 906 tests pass; fmt/clippy clean.
+
 ## [1.181.0] — Photo paper sizes and custom sheets (2026-12-28)
 
 - Added A5, A6, and photo paper sizes 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in),

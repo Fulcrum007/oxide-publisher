@@ -102,21 +102,31 @@ fn drop_overlay_content_width(screen_width: f32) -> f32 {
     (screen_width - 120.0_f32).clamp(240.0_f32, 340.0_f32)
 }
 
-/// Build a bounded custom print-sheet format from width/height values entered in inches.
-fn print_custom_paper_format(width_in: f32, height_in: f32) -> PageFormat {
-    let width_in = if width_in.is_finite() {
-        width_in.clamp(0.25_f32, 120.0_f32)
+/// Drag speed for measurements entered in the document's selected unit.
+fn unit_drag_speed(u: UnitSystem) -> f32 {
+    match u {
+        UnitSystem::Inches => 0.05_f32,
+        UnitSystem::Millimeters => 0.5_f32,
+        UnitSystem::Centimeters => 0.05_f32,
+        UnitSystem::Points => 1.0_f32,
+    }
+}
+
+/// Build a bounded custom print-sheet format from width/height values in points.
+fn print_custom_paper_format(width_pt: f32, height_pt: f32) -> PageFormat {
+    let width_pt = if width_pt.is_finite() {
+        width_pt.clamp(0.25_f32 * POINTS_PER_INCH, 120.0_f32 * POINTS_PER_INCH)
     } else {
-        8.5_f32
+        8.5_f32 * POINTS_PER_INCH
     };
-    let height_in = if height_in.is_finite() {
-        height_in.clamp(0.25_f32, 120.0_f32)
+    let height_pt = if height_pt.is_finite() {
+        height_pt.clamp(0.25_f32 * POINTS_PER_INCH, 120.0_f32 * POINTS_PER_INCH)
     } else {
-        11.0_f32
+        11.0_f32 * POINTS_PER_INCH
     };
     PageFormat::Custom {
-        width_pt: width_in * POINTS_PER_INCH,
-        height_pt: height_in * POINTS_PER_INCH,
+        width_pt,
+        height_pt,
     }
 }
 
@@ -4337,7 +4347,7 @@ impl OxidePublisherApp {
                     )
                         .on_hover_text(&self.doc.title);
                     ui_kit::toolbar_separator(ui);
-                    ui.label(ui_kit::text_muted(&pal, self.doc.format.label()));
+                    ui.label(ui_kit::text_muted(&pal, self.doc.format.label_in_unit(self.doc.unit_system)));
                     ui_kit::toolbar_separator(ui);
                     ui.label(ui_kit::text_muted(&pal, format!("Bleed: {}", self.doc.unit_system.format(self.doc.margins.bleed))));
                     ui_kit::toolbar_separator(ui);
@@ -6805,7 +6815,7 @@ impl OxidePublisherApp {
                                     ui_kit::section_rule(ui);
                                     ui.label(ui_kit::text_section(format!("{}  Page Setup", icons::PAGE_SETUP)));
                                     ui.add_space(SPACE_1);
-                                    ui.label(ui_kit::text_muted(&pal, format!("Format: {}", self.doc.format.label())));
+                                    ui.label(ui_kit::text_muted(&pal, format!("Format: {}", self.doc.format.label_in_unit(self.doc.unit_system))));
                                     let u = self.doc.unit_system;
                                     let cur_dim = self.doc.format.dimensions_pt();
                                     let mut w_val = u.from_points(cur_dim.x);
@@ -7551,7 +7561,7 @@ impl OxidePublisherApp {
                                     if is_booklet_deck { "Booklet Imposition (2-Up Sides)" } else { "Multi-Up Tiled Imposition" }
                                 )));
                                 let grid_summary = self.print_setup_settings.calculate_grid(&self.doc);
-                                ui.label(ui_kit::text_label(format!("Sheet: {}", self.print_setup_settings.target_paper.label())));
+                                ui.label(ui_kit::text_label(format!("Sheet: {}", self.print_setup_settings.target_paper.label_in_unit(self.doc.unit_system))));
                                 if self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet {
                                     ui.label(ui_kit::text_muted(&pal, format!("Booklet: 2 pages per side — {} side(s) total", grid_summary.total_sheets)));
                                 } else {
@@ -8398,6 +8408,7 @@ impl OxidePublisherApp {
         if self.show_print_setup_dialog {
             let mut open = true;
             let u = self.doc.unit_system;
+            let unit_step = unit_drag_speed(u);
             let grid = self.print_setup_settings.calculate_grid(&self.doc);
             self.print_preview_sheet_idx = self
                 .print_preview_sheet_idx
@@ -8632,19 +8643,22 @@ impl OxidePublisherApp {
                                 .on_hover_text(
                                     "Shifts every odd output sheet index (the back side of a duplex sheet). Turn off for single-sided jobs.",
                                 );
-                                let mut offset_x_mm =
-                                    self.print_setup_settings.back_side_offset_x_pt / POINTS_PER_MM;
-                                let mut offset_y_mm =
-                                    self.print_setup_settings.back_side_offset_y_pt / POINTS_PER_MM;
+                                let mut offset_x =
+                                    u.from_points(self.print_setup_settings.back_side_offset_x_pt);
+                                let mut offset_y =
+                                    u.from_points(self.print_setup_settings.back_side_offset_y_pt);
                                 ui.horizontal(|ui| {
                                     ui.label(ui_kit::text_label("Back X:"));
                                     let x_changed = ui
                                         .add_enabled(
                                             self.print_setup_settings.back_side_offset_enabled,
-                                            egui::DragValue::new(&mut offset_x_mm)
-                                                .speed(0.1_f32)
-                                                .clamp_range(-25.4_f32..=25.4_f32)
-                                                .suffix(" mm"),
+                                            egui::DragValue::new(&mut offset_x)
+                                                .speed(unit_step)
+                                                .clamp_range(
+                                                    -u.from_points(POINTS_PER_INCH)
+                                                        ..=u.from_points(POINTS_PER_INCH),
+                                                )
+                                                .suffix(format!(" {}", u.label())),
                                         )
                                         .on_hover_text(
                                             "Positive moves back-side content right; negative moves it left.",
@@ -8654,10 +8668,13 @@ impl OxidePublisherApp {
                                     let y_changed = ui
                                         .add_enabled(
                                             self.print_setup_settings.back_side_offset_enabled,
-                                            egui::DragValue::new(&mut offset_y_mm)
-                                                .speed(0.1_f32)
-                                                .clamp_range(-25.4_f32..=25.4_f32)
-                                                .suffix(" mm"),
+                                            egui::DragValue::new(&mut offset_y)
+                                                .speed(unit_step)
+                                                .clamp_range(
+                                                    -u.from_points(POINTS_PER_INCH)
+                                                        ..=u.from_points(POINTS_PER_INCH),
+                                                )
+                                                .suffix(format!(" {}", u.label())),
                                         )
                                         .on_hover_text(
                                             "Positive moves back-side content down; negative moves it up.",
@@ -8665,11 +8682,11 @@ impl OxidePublisherApp {
                                         .changed();
                                     if x_changed {
                                         self.print_setup_settings.back_side_offset_x_pt =
-                                            offset_x_mm * POINTS_PER_MM;
+                                            u.to_points(offset_x);
                                     }
                                     if y_changed {
                                         self.print_setup_settings.back_side_offset_y_pt =
-                                            offset_y_mm * POINTS_PER_MM;
+                                            u.to_points(offset_y);
                                     }
                                 });
                                 ui.label(ui_kit::text_caption(
@@ -8794,7 +8811,7 @@ impl OxidePublisherApp {
                                                 self.print_setup_settings.target_paper = target;
                                                 self.notify(format!(
                                                     "Booklet: target paper switched to {}",
-                                                    self.print_setup_settings.target_paper.label()
+                                                    self.print_setup_settings.target_paper.label_in_unit(u)
                                                 ));
                                             }
                                         }
@@ -8808,13 +8825,22 @@ impl OxidePublisherApp {
                                     ui.label(ui_kit::text_section(format!("{}  Saddle-Stitch Booklet", icons::SPREAD)).color(pal.accent));
                                     ui.horizontal(|ui| {
                                         ui.label(ui_kit::text_label("Creep compensation:"));
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.print_setup_settings.booklet_creep_pt)
-                                                .speed(0.1_f32)
-                                                .clamp_range(0.0_f32..=72.0_f32)
-                                                .suffix(" pt"),
-                                        )
-                                        .on_hover_text("Maximum inner-page shift toward the spine (0 = off). Compensates for folded paper thickness; outermost sheet is not shifted.");
+                                        let mut creep =
+                                            u.from_points(self.print_setup_settings.booklet_creep_pt);
+                                        let creep_response = ui
+                                            .add(
+                                                egui::DragValue::new(&mut creep)
+                                                    .speed(unit_step)
+                                                    .clamp_range(
+                                                        0.0_f32..=u.from_points(72.0_f32),
+                                                    )
+                                                    .suffix(format!(" {}", u.label())),
+                                            )
+                                            .on_hover_text("Maximum inner-page shift toward the spine (0 = off). Compensates for folded paper thickness; outermost sheet is not shifted.");
+                                        if creep_response.changed() {
+                                            self.print_setup_settings.booklet_creep_pt =
+                                                u.to_points(creep);
+                                        }
                                     });
                                     ui.label(ui_kit::text_muted(&pal, "Duplex: each output side is one booklet side (front/back alternate per physical sheet). Print duplex — flip on short edge — and fold along the spine; the printer dialog controls duplexing."));
                                     ui.label(ui_kit::text_muted(&pal, "Fixed 2-up grid: Auto-Yield, Auto-fit grid, margins and First-Sheet start row/column are ignored for Booklet."));
@@ -8824,12 +8850,10 @@ impl OxidePublisherApp {
                                     if !fits_sheet {
                                         ui.label(
                                             ui_kit::text_caption(format!(
-                                                "{} Two {:.2} × {:.2} in pages do not fit the {:.2} × {:.2} in target sheet. Choose a larger landscape sheet (e.g., A3 landscape for A4 pages, Tabloid for Letter pages) before printing/exporting.",
+                                                "{} Two {} pages do not fit the {} target sheet. Choose a larger landscape sheet (e.g., A3 landscape for A4 pages, Tabloid for Letter pages) before printing/exporting.",
                                                 icons::WARNING,
-                                                grid.page_dim.x / POINTS_PER_INCH,
-                                                grid.page_dim.y / POINTS_PER_INCH,
-                                                grid.sheet_dim.x / POINTS_PER_INCH,
-                                                grid.sheet_dim.y / POINTS_PER_INCH,
+                                                u.format_pair(grid.page_dim.x, grid.page_dim.y),
+                                                u.format_pair(grid.sheet_dim.x, grid.sheet_dim.y),
                                             ))
                                             .color(pal.danger),
                                         );
@@ -8863,7 +8887,7 @@ impl OxidePublisherApp {
                             ui.add_space(4.0_f32);
 
                             // 3d. Paper Size Dropdown
-                            let paper_label = self.print_setup_settings.target_paper.label();
+                            let paper_label = self.print_setup_settings.target_paper.label_in_unit(u);
 
                             ui_kit::combo_box("pub_print_paper_cb")
                                 .selected_text(paper_label)
@@ -8884,7 +8908,7 @@ impl OxidePublisherApp {
                                     ];
                                     for p in &standard_presets {
                                         let is_sel = self.print_setup_settings.target_paper == *p;
-                                        if ui.selectable_label(is_sel, p.label()).clicked() {
+                                        if ui.selectable_label(is_sel, p.label_in_unit(u)).clicked() {
                                             self.print_setup_settings.target_paper = *p;
                                             self.print_preview_sheet_idx = 0;
                                         }
@@ -8909,7 +8933,7 @@ impl OxidePublisherApp {
                                     ];
                                     for p in &small_presets {
                                         let is_sel = self.print_setup_settings.target_paper == *p;
-                                        if ui.selectable_label(is_sel, p.label()).clicked() {
+                                        if ui.selectable_label(is_sel, p.label_in_unit(u)).clicked() {
                                             self.print_setup_settings.target_paper = *p;
                                             self.print_preview_sheet_idx = 0;
                                         }
@@ -8935,34 +8959,43 @@ impl OxidePublisherApp {
                             if let PageFormat::Custom { width_pt, height_pt } =
                                 self.print_setup_settings.target_paper
                             {
-                                let mut custom_w_in = width_pt / POINTS_PER_INCH;
-                                let mut custom_h_in = height_pt / POINTS_PER_INCH;
+                                let mut custom_w = u.from_points(width_pt);
+                                let mut custom_h = u.from_points(height_pt);
                                 ui.add_space(4.0_f32);
-                                ui.label(ui_kit::text_label("Custom sheet size (inches):"));
+                                ui.label(ui_kit::text_label("Custom sheet size:"));
                                 ui.horizontal(|ui| {
                                     ui.label("W:");
                                     let w_changed = ui
                                         .add(
-                                            egui::DragValue::new(&mut custom_w_in)
-                                                .speed(0.05_f32)
-                                                .clamp_range(0.25_f32..=120.0_f32)
+                                            egui::DragValue::new(&mut custom_w)
+                                                .speed(unit_step)
+                                                .clamp_range(
+                                                    0.25_f32 * POINTS_PER_INCH
+                                                        ..=120.0_f32 * POINTS_PER_INCH,
+                                                )
                                                 .max_decimals(3)
-                                                .suffix(" in"),
+                                                .suffix(format!(" {}", u.label())),
                                         )
                                         .changed();
                                     ui.label("H:");
                                     let h_changed = ui
                                         .add(
-                                            egui::DragValue::new(&mut custom_h_in)
-                                                .speed(0.05_f32)
-                                                .clamp_range(0.25_f32..=120.0_f32)
+                                            egui::DragValue::new(&mut custom_h)
+                                                .speed(unit_step)
+                                                .clamp_range(
+                                                    0.25_f32 * POINTS_PER_INCH
+                                                        ..=120.0_f32 * POINTS_PER_INCH,
+                                                )
                                                 .max_decimals(3)
-                                                .suffix(" in"),
+                                                .suffix(format!(" {}", u.label())),
                                         )
                                         .changed();
                                     if w_changed || h_changed {
                                         self.print_setup_settings.target_paper =
-                                            print_custom_paper_format(custom_w_in, custom_h_in);
+                                            print_custom_paper_format(
+                                                u.to_points(custom_w),
+                                                u.to_points(custom_h),
+                                            );
                                         self.print_preview_sheet_idx = 0;
                                     }
                                 });
@@ -9038,7 +9071,7 @@ impl OxidePublisherApp {
                                     .on_disabled_hover_text("Auto-Yield is disabled while Saddle-Stitch Booklet layout is selected");
                                 });
                             } else {
-                                let (opt_format, opt_tiles, _opt_sheets, _opt_cov, opt_advice) = self.print_setup_settings.find_optimal_yield(&self.doc);
+                                let (opt_format, opt_tiles, _opt_sheets, _opt_cov, opt_advice) = self.print_setup_settings.find_optimal_yield(&self.doc, u);
                                 let is_already_optimal = opt_format == self.print_setup_settings.target_paper;
 
                                 let _ = ui_kit::card(ui, &pal, |ui| {
@@ -9059,7 +9092,7 @@ impl OxidePublisherApp {
                                             self.print_setup_settings.target_paper = opt_format;
                                             self.print_setup_settings.auto_calculate_grid = true;
                                             self.print_preview_sheet_idx = 0;
-                                            self.notify(format!("Applied optimal layout: {} ({} tiles/sheet)", opt_format.label(), opt_tiles));
+                                            self.notify(format!("Applied optimal layout: {} ({} tiles/sheet)", opt_format.label_in_unit(u), opt_tiles));
                                         }
                                     }
                                 });
@@ -9171,8 +9204,8 @@ impl OxidePublisherApp {
                             let sheet_rect = egui::Rect::from_center_size(p_rect.center(), egui::vec2(sw, sh));
 
                             // 1. Publisher Top & Left Dimension Rulers
-                            let w_in_str = format!("{:.2}\"", sheet_dim.x / POINTS_PER_INCH);
-                            let h_in_str = format!("{:.2}\"", sheet_dim.y / POINTS_PER_INCH);
+                            let w_str = u.format(sheet_dim.x);
+                            let h_str = u.format(sheet_dim.y);
                             let ruler_col = if self.dark_mode { egui::Color32::from_rgb(140, 155, 175) } else { egui::Color32::from_rgb(110, 120, 135) };
                             let ruler_stroke = egui::Stroke::new(1.0_f32, ruler_col);
 
@@ -9181,14 +9214,14 @@ impl OxidePublisherApp {
                             painter.line_segment([egui::pos2(sheet_rect.left(), ry_top), egui::pos2(sheet_rect.right(), ry_top)], ruler_stroke);
                             painter.line_segment([egui::pos2(sheet_rect.left(), ry_top - 4.0), egui::pos2(sheet_rect.left(), ry_top + 4.0)], ruler_stroke);
                             painter.line_segment([egui::pos2(sheet_rect.right(), ry_top - 4.0), egui::pos2(sheet_rect.right(), ry_top + 4.0)], ruler_stroke);
-                            painter.text(egui::pos2(sheet_rect.center().x, ry_top - 8.0), egui::Align2::CENTER_CENTER, w_in_str, egui::FontId::proportional(10.0_f32), ruler_col);
+                            painter.text(egui::pos2(sheet_rect.center().x, ry_top - 8.0), egui::Align2::CENTER_CENTER, w_str, egui::FontId::proportional(10.0_f32), ruler_col);
 
                             // Left height dimension line
                             let rx_left = sheet_rect.left() - 14.0_f32;
                             painter.line_segment([egui::pos2(rx_left, sheet_rect.top()), egui::pos2(rx_left, sheet_rect.bottom())], ruler_stroke);
                             painter.line_segment([egui::pos2(rx_left - 4.0, sheet_rect.top()), egui::pos2(rx_left + 4.0, sheet_rect.top())], ruler_stroke);
                             painter.line_segment([egui::pos2(rx_left - 4.0, sheet_rect.bottom()), egui::pos2(rx_left + 4.0, sheet_rect.bottom())], ruler_stroke);
-                            painter.text(egui::pos2(rx_left - 16.0, sheet_rect.center().y), egui::Align2::CENTER_CENTER, h_in_str, egui::FontId::proportional(10.0_f32), ruler_col);
+                            painter.text(egui::pos2(rx_left - 16.0, sheet_rect.center().y), egui::Align2::CENTER_CENTER, h_str, egui::FontId::proportional(10.0_f32), ruler_col);
 
                             // 2. Physical Sheet Drop Shadow & Pure White Paper
                             painter.rect_filled(sheet_rect.translate(egui::vec2(4.0, 5.0)), 2.0_f32, egui::Color32::from_black_alpha(45));
@@ -9454,10 +9487,9 @@ impl OxidePublisherApp {
                             };
                             ui.horizontal(|ui| {
                                 ui.label(ui_kit::text_muted(&pal, format!(
-                                    "Paper: {} ({} × {})  |  Page: {} × {}  |  {}",
-                                    self.print_setup_settings.target_paper.label(),
-                                    u.format(sheet_dim.x), u.format(sheet_dim.y),
-                                    u.format(grid.page_dim.x), u.format(grid.page_dim.y),
+                                    "Paper: {}  |  Page: {}  |  {}",
+                                    self.print_setup_settings.target_paper.label_in_unit(u),
+                                    u.format_pair(grid.page_dim.x, grid.page_dim.y),
                                     range_summary
                                 )));
                             });
@@ -9866,7 +9898,7 @@ impl OxidePublisherApp {
                     .show(ui, |ui| {
                         for p in presets {
                             let is_sel = self.doc.format.is_same_preset(&p);
-                            if ui.selectable_label(is_sel, p.label()).clicked() {
+                            if ui.selectable_label(is_sel, p.label_in_unit(u)).clicked() {
                                 self.snapshot_for_undo();
                                 self.doc.format = p;
                                 self.first_frame_fit = true;
@@ -12419,7 +12451,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.181.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.182.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12458,7 +12490,8 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
-                        ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry in inches.");
+                        ui.label("• v1.182.0 — Print & Multi-Up measurements, custom sheet dimensions, duplex offsets, booklet creep, paper labels, Page Setup presets, and print summaries now follow the document's selected measurement unit.");
+                        ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry.");
                         ui.label("• v1.180.0 — The Aspect Ratio menu now includes Custom (width : height) fields. Enter a ratio such as 21:9 or 2.39:1 and click Apply to lock the crop handles without immediately cropping.");
                         ui.label("• v1.179.0 — Selecting a crop aspect ratio now locks the crop handles and enters crop mode without immediately cropping. Adjust the locked handles, then confirm with Done Cropping or a canvas click; Free (unlocked) restores free cropping.");
                         ui.label("• v1.178.0 — Crop is now one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector has a matching Crop & Aspect Ratio section.");
@@ -12731,7 +12764,7 @@ impl OxidePublisherApp {
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
-                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet",
+                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet measurement units inches mm cm pt",
                 "shortcuts keyboard hotkeys ctrl f1",
                 "preferences settings defaults measurement units aspect ratio theme appearance autosave recovery update",
                 "limits limitations troubleshooting known issues missing fonts toc headings index footnotes endnotes open type color management mesh gradient shape builder diagnostics support",
@@ -12811,7 +12844,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.181.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.182.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12847,7 +12880,8 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
-                                        ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry in inches.");
+                                        ui.label("• v1.182.0 — Print & Multi-Up measurements, custom sheet dimensions, duplex offsets, booklet creep, paper labels, Page Setup presets, and print summaries now follow the document's selected measurement unit.");
+                                        ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry.");
                                         ui.label("• v1.180.0 — The Aspect Ratio menu now includes Custom (width : height) fields. Enter a ratio such as 21:9 or 2.39:1 and click Apply to lock the crop handles without immediately cropping.");
                                         ui.label("• v1.179.0 — Selecting a crop aspect ratio now locks the crop handles and enters crop mode without immediately cropping. Adjust the locked handles, then confirm with Done Cropping or a canvas click; Free (unlocked) restores free cropping.");
                                         ui.label("• v1.178.0 — Crop is one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector → Crop & Aspect Ratio exposes the same presets.");
@@ -12909,7 +12943,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("• Right Studio Inspector (Ctrl+\\):").strong());
                         ui.label("  Four switchable decks: Props (detailed object/page settings), Pages (thumbnail sorter & Master Page), Layers (4-tier layout layers & object list), and Print (Preflight audit & PDF/Imposition summary).");
                                         ui.label(egui::RichText::new("• Bottom Color Palette & Status Bar:").strong());
-                                        ui.label("  1-click Fill/Outline swatches, recent colors, active page indicator, cursor coordinates, unit switcher (in / mm / pt), and zoom slider.");
+                                        ui.label("  1-click Fill/Outline swatches, recent colors, active page indicator, cursor coordinates, unit switcher (in / mm / cm / pt), and zoom slider.");
                                     }
                                     2 => {
                                         ui.heading(egui::RichText::new("Pages & Master Pages").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -12917,7 +12951,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Page Setup & Units").font(semibold_font(12.5_f32)));
                                         ui.label("• Open Page -> Setup & Output -> Page Setup & Margins to pick standard presets (Letter, A4, A3, Tabloid, US Calling Card, Vehicle Decal, 3.5×3.5, 4×6, 5×7) or enter custom Width/Height.");
-                                        ui.label("• Click 'Swap W↔H' to flip orientation, or click the top-left ruler corner to cycle between Inches (in), Millimeters (mm), Centimeters (cm), and Points (pt).");
+                                        ui.label("• Click 'Swap W↔H' to flip orientation, or click the top-left ruler corner to cycle between Inches (in), Millimeters (mm), Centimeters (cm), and Points (pt). Page, paper, margin, and Print & Multi-Up measurements follow the selected unit.");
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Multi-Page Management").font(semibold_font(12.5_f32)));
@@ -13106,11 +13140,11 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Print & Multi-Up Layout Setup").font(semibold_font(12.5_f32)));
                                         ui.label("• Modes: One page per sheet (1:1), Multiple copies per sheet (Step & Repeat), or Multiple pages per sheet (Sequential N-Up).");
-                                        ui.label("• Paper Sizes: A4, Letter, Folio/Long Bond, Legal, A3, Tabloid, A5, A6, and photo paper 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), with portrait and landscape variants. Choose Custom Size... to enter a custom sheet width and height in inches; the Orientation control swaps width and height.");
+                                        ui.label("• Paper Sizes: A4, Letter, Folio/Long Bond, Legal, A3, Tabloid, A5, A6, and photo paper 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), with portrait and landscape variants. Choose Custom Size... to enter a custom sheet width and height in the document's selected unit (in/mm/cm/pt); the Orientation control swaps width and height.");
                                         ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste.");
                                         ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cut borders, and crop marks.");
                                         ui.label("• Output Options: Choose 300 DPI (Fast Press) or 600 DPI (Ultra), and enable 'Mirror Output' for inside-glass decals or heat-transfer/sublimation printing.");
-                                        ui.label("• Duplex Registration: enable back-side compensation and set X/Y in mm. Positive X shifts the back right; positive Y shifts it down. Applies to odd output sheet indices (back sides) in Print and Print Preview; PDF exports are not shifted. Practical range ±25.4 mm; use only for duplex/manual-duplex jobs.");
+                                        ui.label("• Duplex Registration: enable back-side compensation and set X/Y in the document's selected unit. Positive X shifts the back right; positive Y shifts it down. Applies to odd output sheet indices (back sides) in Print and Print Preview; PDF exports are not shifted. Practical range ±1 in (25.4 mm); use only for duplex/manual-duplex jobs.");
                                         ui.label("• Use Export PDF or Close in the pinned footer below the scrolling settings; printer selection is handled by the standard Windows print dialog.");
                                         ui.label("• Print Setup keeps a bounded height and can move across the full app screen, including over the top menus and bottom status bar; it is draggable vertically and horizontally, the settings sidebar scrolls, and the preview fits the dialog.");
                                         ui.label("• The Windows print dialog preserves the application's Copies of print job value when you switch printers or apply a driver preset. The driver's own Printing Preferences window may still show the preset's saved copy count while open, but the native Print dialog and the job use the app value.");
@@ -13687,8 +13721,8 @@ mod ui_helper_tests {
     }
 
     #[test]
-    fn print_custom_paper_format_clamps_inches_to_points() {
-        match print_custom_paper_format(4.0_f32, 6.0_f32) {
+    fn print_custom_paper_format_clamps_to_bounded_points() {
+        match print_custom_paper_format(4.0_f32 * POINTS_PER_INCH, 6.0_f32 * POINTS_PER_INCH) {
             PageFormat::Custom {
                 width_pt,
                 height_pt,
@@ -13708,7 +13742,7 @@ mod ui_helper_tests {
             }
             other => panic!("expected custom format, got {other:?}"),
         }
-        match print_custom_paper_format(9999.0_f32, 0.1_f32) {
+        match print_custom_paper_format(9999.0_f32 * POINTS_PER_INCH, 0.1_f32 * POINTS_PER_INCH) {
             PageFormat::Custom {
                 width_pt,
                 height_pt,

@@ -54,6 +54,27 @@ impl UnitSystem {
             Self::Points => format!("{:.1} pt", pt),
         }
     }
+
+    pub fn format_pair(self, x_pt: f32, y_pt: f32) -> String {
+        match self {
+            Self::Inches => format!(
+                "{:.2} × {:.2} in",
+                self.from_points(x_pt),
+                self.from_points(y_pt)
+            ),
+            Self::Millimeters => format!(
+                "{:.1} × {:.1} mm",
+                self.from_points(x_pt),
+                self.from_points(y_pt)
+            ),
+            Self::Centimeters => format!(
+                "{:.2} × {:.2} cm",
+                self.from_points(x_pt),
+                self.from_points(y_pt)
+            ),
+            Self::Points => format!("{:.1} × {:.1} pt", x_pt, y_pt),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -80,6 +101,26 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<UnitSystem>(&json).unwrap(),
             UnitSystem::Centimeters
+        );
+    }
+
+    #[test]
+    fn format_pair_uses_the_selected_unit_once() {
+        assert_eq!(
+            UnitSystem::Inches.format_pair(POINTS_PER_INCH, 2.0_f32 * POINTS_PER_INCH),
+            "1.00 × 2.00 in"
+        );
+        assert_eq!(
+            UnitSystem::Millimeters.format_pair(10.0_f32 * POINTS_PER_MM, 20.0_f32 * POINTS_PER_MM),
+            "10.0 × 20.0 mm"
+        );
+        assert_eq!(
+            UnitSystem::Centimeters.format_pair(POINTS_PER_CM, 2.0_f32 * POINTS_PER_CM),
+            "1.00 × 2.00 cm"
+        );
+        assert_eq!(
+            UnitSystem::Points.format_pair(12.0_f32, 24.0_f32),
+            "12.0 × 24.0 pt"
         );
     }
 }

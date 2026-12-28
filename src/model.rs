@@ -229,6 +229,48 @@ pub enum PageFormat {
     },
 }
 
+/// Descriptive name for a custom page size that matches a common physical paper format.
+fn custom_page_format_name(width_pt: f32, height_pt: f32) -> &'static str {
+    let w_in = width_pt / POINTS_PER_INCH;
+    let h_in = height_pt / POINTS_PER_INCH;
+    let eq = |a: f32, b: f32| (a - b).abs() < 0.05_f32;
+    if eq(w_in, 8.5) && eq(h_in, 13.0) {
+        "Folio / Long Bond"
+    } else if eq(w_in, 13.0) && eq(h_in, 8.5) {
+        "Folio Landscape"
+    } else if eq(w_in, 8.5) && eq(h_in, 14.0) {
+        "Legal Portrait"
+    } else if eq(w_in, 14.0) && eq(h_in, 8.5) {
+        "Legal Landscape"
+    } else if eq(w_in, 3.5) && eq(h_in, 3.5) {
+        "Square Note / Decal"
+    } else if eq(w_in, 4.0) && eq(h_in, 4.0) {
+        "Square Format"
+    } else if eq(w_in, 3.5) && eq(h_in, 5.0) {
+        "3R Photo"
+    } else if eq(w_in, 5.0) && eq(h_in, 3.5) {
+        "3R Photo Landscape"
+    } else if eq(w_in, 4.0) && eq(h_in, 6.0) {
+        "4R Photo"
+    } else if eq(w_in, 6.0) && eq(h_in, 4.0) {
+        "4R Photo Landscape"
+    } else if eq(w_in, 5.0) && eq(h_in, 7.0) {
+        "5R Photo"
+    } else if eq(w_in, 7.0) && eq(h_in, 5.0) {
+        "5R Photo Landscape"
+    } else if eq(w_in, 8.0) && eq(h_in, 10.0) {
+        "8R Photo"
+    } else if eq(w_in, 10.0) && eq(h_in, 8.0) {
+        "8R Photo Landscape"
+    } else if eq(w_in, 10.0) && eq(h_in, 12.0) {
+        "10R Photo"
+    } else if eq(w_in, 12.0) && eq(h_in, 10.0) {
+        "10R Photo Landscape"
+    } else {
+        "Custom"
+    }
+}
+
 impl PageFormat {
     pub fn dimensions_pt(self) -> egui::Vec2 {
         match self {
@@ -363,45 +405,58 @@ impl PageFormat {
                 width_pt,
                 height_pt,
             } => {
-                let w_in = width_pt / POINTS_PER_INCH;
-                let h_in = height_pt / POINTS_PER_INCH;
-                if (w_in - 8.5).abs() < 0.05 && (h_in - 13.0).abs() < 0.05 {
-                    "Folio / Long Bond (8.5 × 13 in)".to_string()
-                } else if (w_in - 13.0).abs() < 0.05 && (h_in - 8.5).abs() < 0.05 {
-                    "Folio Landscape (13 × 8.5 in)".to_string()
-                } else if (w_in - 8.5).abs() < 0.05 && (h_in - 14.0).abs() < 0.05 {
-                    "Legal Portrait (8.5 × 14 in)".to_string()
-                } else if (w_in - 14.0).abs() < 0.05 && (h_in - 8.5).abs() < 0.05 {
-                    "Legal Landscape (14 × 8.5 in)".to_string()
-                } else if (w_in - 3.5).abs() < 0.05 && (h_in - 3.5).abs() < 0.05 {
-                    "Square Note / Decal (3.5 × 3.5 in)".to_string()
-                } else if (w_in - 4.0).abs() < 0.05 && (h_in - 4.0).abs() < 0.05 {
-                    "Square Format (4 × 4 in)".to_string()
-                } else if (w_in - 3.5).abs() < 0.05 && (h_in - 5.0).abs() < 0.05 {
-                    "3R Photo (3.5 × 5 in)".to_string()
-                } else if (w_in - 5.0).abs() < 0.05 && (h_in - 3.5).abs() < 0.05 {
-                    "3R Photo Landscape (5 × 3.5 in)".to_string()
-                } else if (w_in - 4.0).abs() < 0.05 && (h_in - 6.0).abs() < 0.05 {
-                    "4R Photo (4 × 6 in)".to_string()
-                } else if (w_in - 6.0).abs() < 0.05 && (h_in - 4.0).abs() < 0.05 {
-                    "4R Photo Landscape (6 × 4 in)".to_string()
-                } else if (w_in - 5.0).abs() < 0.05 && (h_in - 7.0).abs() < 0.05 {
-                    "5R Photo (5 × 7 in)".to_string()
-                } else if (w_in - 7.0).abs() < 0.05 && (h_in - 5.0).abs() < 0.05 {
-                    "5R Photo Landscape (7 × 5 in)".to_string()
-                } else if (w_in - 8.0).abs() < 0.05 && (h_in - 10.0).abs() < 0.05 {
-                    "8R Photo (8 × 10 in)".to_string()
-                } else if (w_in - 10.0).abs() < 0.05 && (h_in - 8.0).abs() < 0.05 {
-                    "8R Photo Landscape (10 × 8 in)".to_string()
-                } else if (w_in - 10.0).abs() < 0.05 && (h_in - 12.0).abs() < 0.05 {
-                    "10R Photo (10 × 12 in)".to_string()
-                } else if (w_in - 12.0).abs() < 0.05 && (h_in - 10.0).abs() < 0.05 {
-                    "10R Photo Landscape (12 × 10 in)".to_string()
-                } else {
-                    format!("Custom ({:.2} × {:.2} in)", w_in, h_in)
-                }
+                let name = custom_page_format_name(width_pt, height_pt);
+                format!(
+                    "{} ({:.2} × {:.2} in)",
+                    name,
+                    width_pt / POINTS_PER_INCH,
+                    height_pt / POINTS_PER_INCH
+                )
             }
         }
+    }
+
+    /// Short format name without dimensions, used when dimensions are shown in a chosen unit.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LetterPortrait => "Letter Portrait",
+            Self::LetterLandscape => "Letter Landscape",
+            Self::FolioPortrait => "Folio / Long Bond",
+            Self::FolioLandscape => "Folio Landscape",
+            Self::LegalPortrait => "Legal Portrait",
+            Self::LegalLandscape => "Legal Landscape",
+            Self::A4Portrait => "A4 Portrait",
+            Self::A4Landscape => "A4 Landscape",
+            Self::A3Portrait => "A3 Commercial",
+            Self::A3Landscape => "A3 Landscape",
+            Self::Tabloid => "Tabloid",
+            Self::BusinessCardUS => "US Calling Card",
+            Self::VehicleDecal => "Delivery Vehicle Decal",
+            Self::A5Portrait => "A5 Portrait",
+            Self::A5Landscape => "A5 Landscape",
+            Self::A6Portrait => "A6 Portrait",
+            Self::A6Landscape => "A6 Landscape",
+            Self::Photo3RPortrait => "3R Photo",
+            Self::Photo3RLandscape => "3R Photo Landscape",
+            Self::Photo4RPortrait => "4R Photo",
+            Self::Photo4RLandscape => "4R Photo Landscape",
+            Self::Photo5RPortrait => "5R Photo",
+            Self::Photo5RLandscape => "5R Photo Landscape",
+            Self::Photo8RPortrait => "8R Photo",
+            Self::Photo8RLandscape => "8R Photo Landscape",
+            Self::Photo10RPortrait => "10R Photo",
+            Self::Photo10RLandscape => "10R Photo Landscape",
+            Self::Custom {
+                width_pt,
+                height_pt,
+            } => custom_page_format_name(width_pt, height_pt),
+        }
+    }
+
+    /// Label with dimensions rendered in the document's selected measurement unit.
+    pub fn label_in_unit(self, unit: UnitSystem) -> String {
+        let dim = self.dimensions_pt();
+        format!("{} ({})", self.name(), unit.format_pair(dim.x, dim.y))
     }
 
     pub fn is_same_preset(&self, other: &PageFormat) -> bool {
@@ -3670,6 +3725,7 @@ impl PrintSetupSettings {
     pub fn find_optimal_yield(
         &self,
         doc: &PublisherDocument,
+        unit: UnitSystem,
     ) -> (PageFormat, usize, usize, f32, String) {
         let cur_format = self.target_paper;
         let alt_format = match cur_format {
@@ -3736,14 +3792,14 @@ impl PrintSetupSettings {
             let advice = if sheets_saved > 0 {
                 format!(
                     "Switch to {} ({} tiles/sheet, saves {} sheet(s))",
-                    alt_format.label(),
+                    alt_format.label_in_unit(unit),
                     grid_alt.tiles_per_sheet,
                     sheets_saved
                 )
             } else {
                 format!(
                     "Switch to {} ({} tiles/sheet, {:.0}% coverage)",
-                    alt_format.label(),
+                    alt_format.label_in_unit(unit),
                     grid_alt.tiles_per_sheet,
                     cov_alt * 100.0
                 )
@@ -3758,7 +3814,7 @@ impl PrintSetupSettings {
         } else {
             let advice = format!(
                 "Current {} is optimal: {} tiles/sheet ({:.0}% coverage)",
-                cur_format.label(),
+                cur_format.label_in_unit(unit),
                 grid_cur.tiles_per_sheet,
                 cov_cur * 100.0
             );
@@ -10435,6 +10491,30 @@ mod tests {
             .normalize_standard(),
             PageFormat::A6Portrait
         );
+        assert_eq!(
+            PageFormat::A4Portrait.label_in_unit(UnitSystem::Millimeters),
+            "A4 Portrait (210.0 × 297.0 mm)"
+        );
+        assert_eq!(
+            PageFormat::Photo3RPortrait.label_in_unit(UnitSystem::Inches),
+            "3R Photo (3.50 × 5.00 in)"
+        );
+        assert_eq!(
+            PageFormat::Custom {
+                width_pt: 4.0_f32 * inch,
+                height_pt: 6.0_f32 * inch,
+            }
+            .name(),
+            "4R Photo"
+        );
+        assert_eq!(
+            PageFormat::Custom {
+                width_pt: 4.0_f32 * inch,
+                height_pt: 6.0_f32 * inch,
+            }
+            .label_in_unit(UnitSystem::Centimeters),
+            "4R Photo (10.16 × 15.24 cm)"
+        );
     }
 
     fn numbering(
@@ -14048,7 +14128,7 @@ mod tests {
                 "grid total_sheets out of range for {:?}",
                 mode
             );
-            let _ = setup.find_optimal_yield(&doc);
+            let _ = setup.find_optimal_yield(&doc, UnitSystem::Inches);
         }
         (true, true, validated && content_ok && roundtrip_ok)
     }

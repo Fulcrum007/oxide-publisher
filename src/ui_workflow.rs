@@ -382,6 +382,7 @@ fn data_merge_settings_summary(
     settings: &PrintSetupSettings,
     export_crop_marks: bool,
     total_units: usize,
+    unit: UnitSystem,
 ) -> String {
     let one_page = settings.layout_mode == PrintLayoutMode::OnePagePerSheet;
     let layout = if one_page {
@@ -413,7 +414,7 @@ fn data_merge_settings_summary(
     // on; show the effective value so the hint matches what will be rendered.
     let crop_marks = export_crop_marks || settings.draw_crop_marks;
     let mut parts = vec![
-        format!("Paper: {}", settings.target_paper.label()),
+        format!("Paper: {}", settings.target_paper.label_in_unit(unit)),
         format!("Layout: {}", layout),
         format!("Print DPI: {:.0}", settings.print_dpi),
         format!("Range: {}", range),
@@ -1339,6 +1340,7 @@ fn render_data_merge_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pa
         &app.print_setup_settings,
         app.export_crop_marks,
         total_units,
+        app.doc.unit_system,
     );
     let export_label = merge_export_button_label(row_count);
 
@@ -5580,7 +5582,7 @@ mod tests {
             draw_crop_marks: false,
             ..PrintSetupSettings::default()
         };
-        let summary = data_merge_settings_summary(&setup, false, 3);
+        let summary = data_merge_settings_summary(&setup, false, 3, UnitSystem::Inches);
         assert!(summary.contains("300"));
         assert!(summary.contains("One page per sheet"));
         assert!(summary.contains("All pages (3)"));
@@ -5589,7 +5591,7 @@ mod tests {
         setup.print_all_pages = false;
         setup.page_range_text = "1-2".to_string();
         setup.layout_mode = PrintLayoutMode::MultiplePagesPerSheet;
-        let summary = data_merge_settings_summary(&setup, true, 3);
+        let summary = data_merge_settings_summary(&setup, true, 3, UnitSystem::Inches);
         assert!(summary.contains("Multiple pages per sheet (N-up)"));
         assert!(summary.contains("Custom range '1-2'"));
         assert!(summary.contains("Crop marks: on"));
@@ -5597,27 +5599,27 @@ mod tests {
         // N-up/booklet ranges count sheets, not pages.
         setup.print_all_pages = true;
         setup.page_range_text = String::new();
-        let summary = data_merge_settings_summary(&setup, false, 4);
+        let summary = data_merge_settings_summary(&setup, false, 4, UnitSystem::Inches);
         assert!(summary.contains("All sheets (4)"));
         assert!(!summary.contains("All pages"));
 
         // Crop marks are on when the Print Setup option is on, even if the export toggle is off.
         setup.draw_crop_marks = true;
-        let summary = data_merge_settings_summary(&setup, false, 4);
+        let summary = data_merge_settings_summary(&setup, false, 4, UnitSystem::Inches);
         assert!(summary.contains("Crop marks: on"));
         setup.draw_crop_marks = false;
 
         // An empty custom range must not claim "all pages".
         setup.print_all_pages = false;
         setup.page_range_text = "   ".to_string();
-        let summary = data_merge_settings_summary(&setup, false, 3);
+        let summary = data_merge_settings_summary(&setup, false, 3, UnitSystem::Inches);
         assert!(summary.contains("Custom range (not set)"));
         assert!(!summary.contains("All pages"));
 
         // v1.3 booklet mode and PDF quality/vector options are reflected in the hint.
         setup.layout_mode = PrintLayoutMode::Booklet;
         setup.pdf_vector = true;
-        let summary = data_merge_settings_summary(&setup, false, 8);
+        let summary = data_merge_settings_summary(&setup, false, 8, UnitSystem::Inches);
         assert!(summary.contains("Saddle-stitch booklet"));
         assert!(summary.contains("PDF vector: on (experimental)"));
         assert!(summary.contains("JPEG quality: Auto (DPI-based)"));
