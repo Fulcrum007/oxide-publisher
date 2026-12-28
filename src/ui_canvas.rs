@@ -14676,6 +14676,26 @@ mod tests {
     }
 
     #[test]
+    fn crop_drag_aspect_lock_supports_a_custom_ratio() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let full = picture_full_rect(rect, &ImageCrop::default(), false, false);
+        let target = 21.0_f32 / 9.0_f32;
+        let update = crop_drag_update(
+            rect,
+            0.0,
+            full,
+            false,
+            false,
+            ResizeHandle::BottomRight,
+            egui::pos2(80.0, 90.0),
+            Some(target),
+        );
+        let visible_w = (1.0_f32 - update.crop.left - update.crop.right) * 100.0_f32;
+        let visible_h = (1.0_f32 - update.crop.top - update.crop.bottom) * 100.0_f32;
+        assert!(approx(visible_w / visible_h, target, 1e-3));
+    }
+
+    #[test]
     fn crop_drag_flip_horizontal_maps_displayed_edges() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
         let crop0 = ImageCrop::default();

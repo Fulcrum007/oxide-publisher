@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.180.0] — Custom crop aspect ratio (2026-12-28)
+
+- The Aspect Ratio menu now accepts a custom **width : height** value, such as 21:9 or
+  2.39:1. Click Apply to lock the crop handles to that ratio without immediately cropping
+  the image.
+- The custom fields persist in app state, accept up to four decimal places, and reject
+  non-positive or non-finite dimensions.
+- Added tests for custom-ratio validation and aspect-locked crop dragging at a non-preset
+  ratio.
+- 903 tests pass; fmt/clippy clean.
+
 ## [1.179.0] — Aspect-locked crop handles (2026-12-27)
 
 - Selecting a crop aspect ratio now sets a crop-mode aspect lock and enters crop mode; it

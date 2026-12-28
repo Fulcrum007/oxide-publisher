@@ -883,6 +883,17 @@ pub(crate) const CROP_ASPECT_PRESETS: [(&str, Option<f32>); 9] = [
     ("Portrait 9:16", Some(9.0_f32 / 16.0_f32)),
 ];
 
+/// Validate an entered custom width:height ratio.
+fn custom_crop_aspect(width: f32, height: f32) -> Option<f32> {
+    if width.is_finite() && height.is_finite() && width > 0.0_f32 && height > 0.0_f32 {
+        let aspect = width / height;
+        if aspect.is_finite() && aspect > 0.0_f32 {
+            return Some(aspect);
+        }
+    }
+    None
+}
+
 /// Aspect-ratio controls in the Crop menu and Inspector. Selecting a ratio enters crop mode
 /// with that ratio locked; it does not immediately alter the stored crop. The user then drags
 /// the aspect-locked handles and commits with Done Cropping or a canvas click.
@@ -891,6 +902,7 @@ fn crop_aspect_ratio_menu(
     source_size: Option<(usize, usize)>,
     crop_aspect_lock: &mut Option<f32>,
     crop_mode: &mut bool,
+    custom_aspect: &mut [f32; 2],
 ) {
     let free_selected = crop_aspect_lock.is_none();
     let free_icon = if free_selected {
@@ -924,6 +936,57 @@ fn crop_aspect_ratio_menu(
             "Load a picture to use aspect-ratio presets.",
         ));
     }
+    let active = *crop_aspect_lock;
+    let preset_selected = active.is_some_and(|locked| {
+        source_size.is_some_and(|(source_w, source_h)| {
+            let source_aspect = source_w as f32 / source_h as f32;
+            CROP_ASPECT_PRESETS.iter().any(|(_, target_aspect)| {
+                let aspect = target_aspect.unwrap_or(source_aspect);
+                (locked - aspect).abs() <= 1e-4_f32
+            })
+        })
+    });
+    let custom_selected = active.is_some() && !preset_selected;
+    ui.separator();
+    let custom_label = if custom_selected {
+        format!("{}  Custom (width : height)", icons::CHECK)
+    } else {
+        "Custom (width : height)".to_string()
+    };
+    ui.label(ui_kit::text_caption(custom_label));
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [58.0_f32, ui.spacing().interact_size.y],
+            egui::DragValue::new(&mut custom_aspect[0])
+                .speed(0.1_f32)
+                .clamp_range(0.01_f32..=1000.0_f32)
+                .min_decimals(1)
+                .max_decimals(4),
+        )
+        .on_hover_text("Custom aspect ratio width");
+        ui.label(":");
+        ui.add_sized(
+            [58.0_f32, ui.spacing().interact_size.y],
+            egui::DragValue::new(&mut custom_aspect[1])
+                .speed(0.1_f32)
+                .clamp_range(0.01_f32..=1000.0_f32)
+                .min_decimals(1)
+                .max_decimals(4),
+        )
+        .on_hover_text("Custom aspect ratio height");
+        let aspect = custom_crop_aspect(custom_aspect[0], custom_aspect[1]);
+        if ui
+            .add_enabled(aspect.is_some(), egui::Button::new("Apply"))
+            .clicked()
+        {
+            if let Some(aspect) = aspect {
+                *crop_aspect_lock = Some(aspect);
+                *crop_mode = true;
+                ui.ctx().request_repaint();
+                ui.close_menu();
+            }
+        }
+    });
 }
 
 fn os_clipboard_text() -> Option<String> {
@@ -4054,7 +4117,7 @@ impl OxidePublisherApp {
                                     }
                                     ui.separator();
                                     ui.menu_button("Aspect Ratio", |ui| {
-                                        crop_aspect_ratio_menu(ui, crop_source_size, &mut self.crop_aspect_lock, &mut self.is_crop_mode);
+                                        crop_aspect_ratio_menu(ui, crop_source_size, &mut self.crop_aspect_lock, &mut self.is_crop_mode, &mut self.crop_custom_aspect);
                                     });
                                     ui.separator();
                                     let margins_enabled = self.crop_aspect_lock.is_none();
@@ -6322,7 +6385,7 @@ impl OxidePublisherApp {
                                                             self.crop_initial_full_rect = None;
                                                         }
                                                         ui.menu_button(ui_kit::dropdown_label("Aspect Ratio"), |ui| {
-                                                            crop_aspect_ratio_menu(ui, crop_source_size, &mut self.crop_aspect_lock, &mut self.is_crop_mode);
+                                                            crop_aspect_ratio_menu(ui, crop_source_size, &mut self.crop_aspect_lock, &mut self.is_crop_mode, &mut self.crop_custom_aspect);
                                                         });
                                                     });
                                                     let margins_enabled = self.crop_aspect_lock.is_none();
@@ -12242,7 +12305,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.179.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.180.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12281,6 +12344,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.180.0 — The Aspect Ratio menu now includes Custom (width : height) fields. Enter a ratio such as 21:9 or 2.39:1 and click Apply to lock the crop handles without immediately cropping.");
                         ui.label("• v1.179.0 — Selecting a crop aspect ratio now locks the crop handles and enters crop mode without immediately cropping. Adjust the locked handles, then confirm with Done Cropping or a canvas click; Free (unlocked) restores free cropping.");
                         ui.label("• v1.178.0 — Crop is now one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector has a matching Crop & Aspect Ratio section.");
                         ui.label("• v1.177.0 — The drag-and-drop hint is now a compact centered card with two short lines instead of a full-width banner.");
@@ -12548,7 +12612,7 @@ impl OxidePublisherApp {
                 "start first document new open save print export pages text images guides pages master preflight what's new recent updates changelog dropdown chevron slider layout grouped adjustments live editor drag drop overlay drop card",
                 "workspace tools inspector panels layers pages master guides snapping rulers zoom dropdown chevron slider layout",
                 "pages master page insert duplicate rename move delete page numbers sections",
-                "text heading paragraph style character style table cell image picture caption alt text shapes live editor linked story image adjustments grouped sliders presets crop aspect ratio trim lock locked handles free",
+                "text heading paragraph style character style table cell image picture caption alt text shapes live editor linked story image adjustments grouped sliders presets crop aspect ratio trim lock locked handles free custom width height",
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
@@ -12632,7 +12696,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.179.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.180.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12668,6 +12732,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.180.0 — The Aspect Ratio menu now includes Custom (width : height) fields. Enter a ratio such as 21:9 or 2.39:1 and click Apply to lock the crop handles without immediately cropping.");
                                         ui.label("• v1.179.0 — Selecting a crop aspect ratio now locks the crop handles and enters crop mode without immediately cropping. Adjust the locked handles, then confirm with Done Cropping or a canvas click; Free (unlocked) restores free cropping.");
                                         ui.label("• v1.178.0 — Crop is one menu with Crop on Canvas, Aspect Ratio, crop margins, and Reset All Cropping. The separate Trim entry is gone, and Inspector → Crop & Aspect Ratio exposes the same presets.");
                                         ui.label("• v1.177.0 — The drag-and-drop hint is now a compact centered card with two short lines instead of a full-width banner.");
@@ -12846,7 +12911,7 @@ impl OxidePublisherApp {
                                         ui.label("• Picture Mask Shapes (v1.150.0): Image Adjustments → Picture Mask offers Rectangle, Ellipse, Rounded Rectangle, Triangle, Diamond, and Star masks with Feather and Invert. Masks are raster picture adjustments, not layer/luminance masks.");
                                         ui.label("• Image Straighten (v1.152.0): Image Adjustments includes Straighten from -45° to 45°. Positive angles rotate clockwise and the picture zooms to cover the frame without transparent corners. It is non-destructive and applied through the shared canvas/print/PDF/copied-image pipeline; it is not perspective correction or content-aware cropping.");
                                         ui.label("• Image Perspective (v1.156.0): Image Adjustments adds Perspective Vertical and Perspective Horizontal sliders from -100 to 100. Positive values enlarge the bottom/right edge; negative values enlarge the top/left edge. Keystone homography keeps every sample inside the source frame and covers the frame without transparent corners. Values are stored non-destructively in ImageAdjustments and run through the shared canvas/print/PDF/copied-image pipeline; this is not a four-corner perspective crop or lens-distortion correction.");
-                                        ui.label("• Image Crop Aspect-Ratio Presets (v1.148.0, aspect-locked handles v1.179.0): The Crop menu → Aspect Ratio or Inspector → Crop & Aspect Ratio offers Original, Square 1:1, Landscape 4:3/3:2/16:9/5:4, Portrait 3:4/2:3/9:16, and Free (unlocked). Selecting a ratio enters crop mode with that ratio locked; it does not immediately crop the image. Drag the aspect-ratio-locked handles (corners preserve the opposite corner; edges centre the perpendicular axis), then confirm with Done Cropping or by clicking the canvas. While locked, crop margin sliders are disabled; choose Free (unlocked) to return to unrestricted cropping. The crop stays non-destructive; it is not subject-aware and not straighten/rotate.");
+                                        ui.label("• Image Crop Aspect-Ratio Presets (v1.148.0, aspect-locked handles v1.179.0, custom ratio v1.180.0): The Crop menu → Aspect Ratio or Inspector → Crop & Aspect Ratio offers Original, Square 1:1, Landscape 4:3/3:2/16:9/5:4, Portrait 3:4/2:3/9:16, Free (unlocked), and Custom (width : height). Enter any positive custom ratio such as 21:9 or 2.39:1 and click Apply to lock the handles without immediately cropping. Selecting or applying a ratio enters crop mode with that ratio locked; it does not immediately crop the image. Drag the aspect-ratio-locked handles (corners preserve the opposite corner; edges centre the perpendicular axis), then confirm with Done Cropping or by clicking the canvas. While locked, crop margin sliders are disabled; choose Free (unlocked) to return to unrestricted cropping. The crop stays non-destructive; it is not subject-aware and not straighten/rotate.");
                                     }
                                     4 => {
                                         ui.heading(egui::RichText::new("Guides, Layers & Assets").font(semibold_font(16.0_f32)).color(pal.accent));
@@ -13502,6 +13567,23 @@ mod ui_helper_tests {
         assert_eq!(drop_overlay_content_width(900.0_f32), 340.0_f32);
         assert_eq!(drop_overlay_content_width(400.0_f32), 280.0_f32);
         assert_eq!(drop_overlay_content_width(200.0_f32), 240.0_f32);
+    }
+
+    #[test]
+    fn custom_crop_aspect_accepts_only_positive_finite_dimensions() {
+        assert_eq!(
+            custom_crop_aspect(21.0_f32, 9.0_f32),
+            Some(21.0_f32 / 9.0_f32)
+        );
+        assert_eq!(
+            custom_crop_aspect(16.0_f32, 9.0_f32),
+            Some(16.0_f32 / 9.0_f32)
+        );
+        assert!(custom_crop_aspect(0.0_f32, 9.0_f32).is_none());
+        assert!(custom_crop_aspect(16.0_f32, 0.0_f32).is_none());
+        assert!(custom_crop_aspect(-1.0_f32, 9.0_f32).is_none());
+        assert!(custom_crop_aspect(f32::NAN, 9.0_f32).is_none());
+        assert!(custom_crop_aspect(f32::INFINITY, 9.0_f32).is_none());
     }
 
     #[test]
