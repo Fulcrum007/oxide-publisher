@@ -2599,7 +2599,9 @@ impl OxidePublisherApp {
                         let export_label = match self.print_setup_settings.layout_mode {
                             PrintLayoutMode::OnePagePerSheet => "Export PDF (Single Page)",
                             PrintLayoutMode::Booklet => "Export Booklet PDF",
-                            PrintLayoutMode::MultipleCopiesPerSheet | PrintLayoutMode::MultiplePagesPerSheet => "Export PDF (Multi-Up Tiled Layout)",
+                            PrintLayoutMode::MultipleCopiesPerSheet
+                            | PrintLayoutMode::MultiplePagesPerSheet
+                            | PrintLayoutMode::MixedTiles => "Export PDF (Multi-Up Tiled Layout)",
                         };
                         if ui
                             .add_enabled_ui(!job_active, |ui| {
@@ -7555,14 +7557,32 @@ impl OxidePublisherApp {
                                 ui.add_space(SPACE_3);
                                 ui_kit::section_rule(ui);
                                 let is_booklet_deck = self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet;
+                                let is_mixed_deck = self.print_setup_settings.layout_mode == PrintLayoutMode::MixedTiles;
                                 ui.label(ui_kit::text_section(format!(
                                     "{}  {}",
                                     icons::PRINT,
-                                    if is_booklet_deck { "Booklet Imposition (2-Up Sides)" } else { "Multi-Up Tiled Imposition" }
+                                    if is_booklet_deck {
+                                        "Booklet Imposition (2-Up Sides)"
+                                    } else if is_mixed_deck {
+                                        "Mixed-Size Tile Imposition"
+                                    } else {
+                                        "Multi-Up Tiled Imposition"
+                                    }
                                 )));
                                 let grid_summary = self.print_setup_settings.calculate_grid(&self.doc);
+                                let mixed_deck = if is_mixed_deck {
+                                    Some(self.print_setup_settings.calculate_mixed_layout(&self.doc))
+                                } else {
+                                    None
+                                };
                                 ui.label(ui_kit::text_label(format!("Sheet: {}", self.print_setup_settings.target_paper.label_in_unit(self.doc.unit_system))));
-                                if self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet {
+                                if let Some(mixed) = &mixed_deck {
+                                    if let Some(err) = &mixed.error {
+                                        ui.label(ui_kit::text_caption(format!("{} {}", icons::WARNING, err)).color(pal.danger));
+                                    } else {
+                                        ui.label(ui_kit::text_muted(&pal, format!("Mixed tiles: {} tile(s) across {} sheet(s)", mixed.total_tiles, mixed.sheets.len())));
+                                    }
+                                } else if is_booklet_deck {
                                     ui.label(ui_kit::text_muted(&pal, format!("Booklet: 2 pages per side — {} side(s) total", grid_summary.total_sheets)));
                                 } else {
                                     ui.label(ui_kit::text_muted(&pal, format!("Fitted Grid: {} × {} = {} tiles/sheet", grid_summary.cols, grid_summary.rows, grid_summary.tiles_per_sheet)));
@@ -7572,6 +7592,7 @@ impl OxidePublisherApp {
                                     PrintLayoutMode::MultipleCopiesPerSheet => "Multiple copies of single page",
                                     PrintLayoutMode::MultiplePagesPerSheet => "Multiple pages per sheet (N-Up)",
                                     PrintLayoutMode::Booklet => "Saddle-stitch booklet (2-up sides; print duplex)",
+                                    PrintLayoutMode::MixedTiles => "Mixed-size tiles (Rush ID / photo sheet)",
                                 };
                                 ui.label(ui_kit::text_muted(&pal, format!("Mode: {}", mode_str)));
                                 ui.add_space(SPACE_1);
@@ -7579,7 +7600,7 @@ impl OxidePublisherApp {
                                     self.open_print_setup_dialog();
                                 }
                                 let range_check = self.print_setup_settings.validate_page_range(grid_summary.total_sheets);
-                                let tiled_export_label = if is_booklet_deck { "Export Booklet PDF" } else { "Export Tiled PDF" };
+                                let tiled_export_label = if is_booklet_deck { "Export Booklet PDF" } else if is_mixed_deck { "Export Mixed-Size PDF" } else { "Export Tiled PDF" };
                                 let print_sheets_label = if is_booklet_deck { "Print Sides" } else { "Print Sheets" };
                                 ui.horizontal(|ui| {
                                     if ui
@@ -8479,10 +8500,12 @@ impl OxidePublisherApp {
                                     ui.label(ui_kit::text_label("Copies of print job:"));
                                     ui.horizontal(|ui| {
                                         ui.add(egui::DragValue::new(&mut self.print_setup_settings.print_job_copies).clamp_range(1..=999).speed(1));
-                                        let fill = grid.tiles_per_sheet;
-                                        let fit_label = format!("Fit ({})", fill);
-                                        if ui_kit::ghost_button(ui, &pal, None, &fit_label).on_hover_text(format!("Set {} tiles to fill sheet", fill)).clicked() {
-                                            self.print_setup_settings.copies_count = fill;
+                                        if self.print_setup_settings.layout_mode != PrintLayoutMode::MixedTiles {
+                                            let fill = grid.tiles_per_sheet;
+                                            let fit_label = format!("Fit ({})", fill);
+                                            if ui_kit::ghost_button(ui, &pal, None, &fit_label).on_hover_text(format!("Set {} tiles to fill sheet", fill)).clicked() {
+                                                self.print_setup_settings.copies_count = fill;
+                                            }
                                         }
                                     });
                                 });
@@ -8726,36 +8749,48 @@ impl OxidePublisherApp {
                             .on_hover_text(
                                 "Before export/print, create missing Page Footnotes frames on pages that contain endnote markers, then refresh existing note frames",
                             );
-                            ui.checkbox(
-                                &mut self.print_setup_settings.pdf_anchor_bookmarks,
-                                "Include Named Anchors as PDF Bookmarks",
-                            )
-                            .on_hover_text(
-                                "Add each named anchor as a top-level PDF bookmark alongside heading bookmarks",
-                            );
-                            let vector_toggle = ui.checkbox(
-                                &mut self.print_setup_settings.pdf_vector,
-                                "Vector PDF (experimental)",
-                            )
-                            .on_hover_text("Uses the vector PDF builder even on Windows. Experimental: complex effects may still rasterize. Applies to PDF exports, not to printer output.");
-                            if vector_toggle.changed() && !self.print_setup_settings.pdf_vector {
-                                // Vector PDF is a prerequisite for tagged PDF: clearing it also
-                                // clears the tagged option so the two can never disagree.
+                            let is_mixed_pdf = self.print_setup_settings.layout_mode == PrintLayoutMode::MixedTiles;
+                            if is_mixed_pdf {
+                                // Mixed-size tiles use the Windows raster builder in this release.
+                                self.print_setup_settings.pdf_vector = false;
                                 self.print_setup_settings.pdf_tagged = false;
+                                self.print_setup_settings.pdf_anchor_bookmarks = false;
                             }
-                            let tagged_toggle = ui.checkbox(
-                                &mut self.print_setup_settings.pdf_tagged,
-                                "Tagged PDF (experimental, requires Vector PDF)",
-                            )
-                            .on_hover_text("Adds a tagged-PDF structure tree and marked content for screen readers: linked paragraph styles named Heading 1-6/Title/Subtitle produce /H1../H6/Title/Subtitle roles, and tables produce /Table -> /TR -> /TH or /TD (with merged-cell spans). Requires Vector PDF and single-page exports (One page per sheet). Not PDF/UA: fonts stay base-14/not embedded, heading detection is style-name-only, and shapes are artifacts. Applies to PDF exports, not to printer output.");
-                            if tagged_toggle.changed() && self.print_setup_settings.pdf_tagged {
-                                // Checking Tagged PDF auto-enables Vector PDF.
-                                self.print_setup_settings.pdf_vector = true;
-                            }
-                            if self.print_setup_settings.pdf_tagged {
-                                // Repair an inconsistent loaded/crafted state: tagged always
-                                // implies vector, so the two options can never disagree.
-                                self.print_setup_settings.pdf_vector = true;
+                            let _ = ui.add_enabled_ui(!is_mixed_pdf, |ui| {
+                                ui.checkbox(
+                                    &mut self.print_setup_settings.pdf_anchor_bookmarks,
+                                    "Include Named Anchors as PDF Bookmarks",
+                                )
+                                .on_hover_text(
+                                    "Add each named anchor as a top-level PDF bookmark alongside heading bookmarks",
+                                );
+                                let vector_toggle = ui.checkbox(
+                                    &mut self.print_setup_settings.pdf_vector,
+                                    "Vector PDF (experimental)",
+                                )
+                                .on_hover_text("Uses the vector PDF builder even on Windows. Experimental: complex effects may still rasterize. Applies to PDF exports, not to printer output.");
+                                if vector_toggle.changed() && !self.print_setup_settings.pdf_vector {
+                                    // Vector PDF is a prerequisite for tagged PDF: clearing it also
+                                    // clears the tagged option so the two can never disagree.
+                                    self.print_setup_settings.pdf_tagged = false;
+                                }
+                                let tagged_toggle = ui.checkbox(
+                                    &mut self.print_setup_settings.pdf_tagged,
+                                    "Tagged PDF (experimental, requires Vector PDF)",
+                                )
+                                .on_hover_text("Adds a tagged-PDF structure tree and marked content for screen readers: linked paragraph styles named Heading 1-6/Title/Subtitle produce /H1../H6/Title/Subtitle roles, and tables produce /Table -> /TR -> /TH or /TD (with merged-cell spans). Requires Vector PDF and single-page exports (One page per sheet). Not PDF/UA: fonts stay base-14/not embedded, heading detection is style-name-only, and shapes are artifacts. Applies to PDF exports, not to printer output.");
+                                if tagged_toggle.changed() && self.print_setup_settings.pdf_tagged {
+                                    // Checking Tagged PDF auto-enables Vector PDF.
+                                    self.print_setup_settings.pdf_vector = true;
+                                }
+                                if self.print_setup_settings.pdf_tagged {
+                                    // Repair an inconsistent loaded/crafted state: tagged always
+                                    // implies vector, so the two options can never disagree.
+                                    self.print_setup_settings.pdf_vector = true;
+                                }
+                            });
+                            if is_mixed_pdf {
+                                ui.label(ui_kit::text_caption("Mixed-size tiles export as raster PDF; vector/tagged PDF and PDF bookmark options are not available in this mode."));
                             }
                             ui.horizontal(|ui| {
                                 ui.label(ui_kit::text_label("PDF language:"));
@@ -8777,6 +8812,7 @@ impl OxidePublisherApp {
                                 PrintLayoutMode::MultipleCopiesPerSheet => "Multiple copies per sheet",
                                 PrintLayoutMode::OnePagePerSheet => "One page per sheet",
                                 PrintLayoutMode::Booklet => "Saddle-stitch booklet (2-up sides; duplex)",
+                                PrintLayoutMode::MixedTiles => "Mixed-size tiles (Rush ID / photo sheet)",
                             };
 
                             ui_kit::combo_box("pub_print_layout_mode_cb")
@@ -8799,6 +8835,31 @@ impl OxidePublisherApp {
                                         self.print_setup_settings.layout_mode = PrintLayoutMode::OnePagePerSheet;
                                         self.print_preview_sheet_idx = 0;
                                     }
+                                    if ui.selectable_label(self.print_setup_settings.layout_mode == PrintLayoutMode::MixedTiles, "Mixed-size tiles (Rush ID / photo sheet)").clicked() {
+                                        let previous_mode = self.print_setup_settings.layout_mode;
+                                        self.print_setup_settings.layout_mode = PrintLayoutMode::MixedTiles;
+                                        if self.print_setup_settings.mixed_tiles.is_empty() {
+                                            let dim = self.doc.format.dimensions_pt();
+                                            let copies = if previous_mode == PrintLayoutMode::MultipleCopiesPerSheet {
+                                                self.print_setup_settings.copies_count
+                                            } else {
+                                                1
+                                            };
+                                            let source_page_idx = self.print_setup_settings.source_page_idx.min(self.doc.pages.len().saturating_sub(1));
+                                            self.print_setup_settings.mixed_tiles.push(MixedTileSpec {
+                                                source_page_idx,
+                                                width_pt: dim.x,
+                                                height_pt: dim.y,
+                                                copies: copies.clamp(1, MAX_MIXED_TILE_COPIES),
+                                                fill: false,
+                                            });
+                                        }
+                                        self.print_setup_settings.ensure_mixed_tiles(&self.doc);
+                                        self.print_setup_settings.pdf_vector = false;
+                                        self.print_setup_settings.pdf_tagged = false;
+                                        self.print_setup_settings.pdf_anchor_bookmarks = false;
+                                        self.print_preview_sheet_idx = 0;
+                                    }
                                     if ui.selectable_label(self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet, "Saddle-stitch booklet (2-up sides; print duplex)").clicked() {
                                         let entering_booklet = self.print_setup_settings.layout_mode != PrintLayoutMode::Booklet;
                                         self.print_setup_settings.layout_mode = PrintLayoutMode::Booklet;
@@ -8817,6 +8878,157 @@ impl OxidePublisherApp {
                                         }
                                     }
                                 });
+
+                            if self.print_setup_settings.layout_mode == PrintLayoutMode::MixedTiles {
+                                ui.add_space(SPACE_1);
+                                self.print_setup_settings.ensure_mixed_tiles(&self.doc);
+                                let total_pages = self.doc.pages.len().max(1);
+                                let source_default = self
+                                    .print_setup_settings
+                                    .source_page_idx
+                                    .min(total_pages.saturating_sub(1));
+                                let mut tile_changed = false;
+                                let mut remove_tile_idx: Option<usize> = None;
+                                let mut add_tile: Option<(f32, f32)> = None;
+                                {
+                                    let tiles = &mut self.print_setup_settings.mixed_tiles;
+                                    let tile_count = tiles.len();
+                                    let _ = ui_kit::card(ui, &pal, |ui| {
+                                        ui.set_width(left_w - 38.0_f32);
+                                        ui.label(ui_kit::text_section(format!("{}  Mixed-Size Tiles", icons::IMAGE)).color(pal.accent));
+                                        ui.label(ui_kit::text_muted(&pal, "Each tile can use its own source page and physical size. Tiles are packed automatically; turn Fill on to scale and crop a page to cover the tile."));
+                                        ui.add_space(SPACE_1);
+                                        for (idx, tile) in tiles.iter_mut().enumerate() {
+                                            ui.separator();
+                                            ui.horizontal(|ui| {
+                                                ui.label(ui_kit::text_label(format!("Tile {}", idx + 1)));
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if tile_count > 1
+                                                        && ui_kit::icon_button(ui, &pal, icons::TRASH, "Remove tile", false)
+                                                    {
+                                                        remove_tile_idx = Some(idx);
+                                                    }
+                                                });
+                                            });
+                                            ui.horizontal(|ui| {
+                                                ui.label("Page:");
+                                                if total_pages > 1 {
+                                                    let mut page_num = tile.source_page_idx.min(total_pages - 1) + 1;
+                                                    if ui
+                                                        .add(egui::DragValue::new(&mut page_num).clamp_range(1..=total_pages))
+                                                        .changed()
+                                                    {
+                                                        tile.source_page_idx = page_num.saturating_sub(1);
+                                                        tile_changed = true;
+                                                    }
+                                                } else {
+                                                    tile.source_page_idx = 0;
+                                                    ui.label("1");
+                                                }
+                                                ui.label("Copies:");
+                                                if ui
+                                                    .add(egui::DragValue::new(&mut tile.copies).clamp_range(1..=MAX_MIXED_TILE_COPIES))
+                                                    .changed()
+                                                {
+                                                    tile_changed = true;
+                                                }
+                                            });
+                                            let min_tile = u.from_points(MIN_MIXED_TILE_PT);
+                                            let max_tile = u.from_points(MAX_MIXED_TILE_PT);
+                                            let mut w = u.from_points(tile.width_pt);
+                                            let mut h = u.from_points(tile.height_pt);
+                                            ui.horizontal(|ui| {
+                                                ui.label("W:");
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(&mut w)
+                                                            .speed(unit_step)
+                                                            .clamp_range(min_tile..=max_tile)
+                                                            .max_decimals(3)
+                                                            .suffix(format!(" {}", u.label())),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    tile.width_pt = u.to_points(w);
+                                                    tile_changed = true;
+                                                }
+                                                ui.label("H:");
+                                                if ui
+                                                    .add(
+                                                        egui::DragValue::new(&mut h)
+                                                            .speed(unit_step)
+                                                            .clamp_range(min_tile..=max_tile)
+                                                            .max_decimals(3)
+                                                            .suffix(format!(" {}", u.label())),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    tile.height_pt = u.to_points(h);
+                                                    tile_changed = true;
+                                                }
+                                            });
+                                            if ui
+                                                .checkbox(&mut tile.fill, "Fill tile (crop overflow)")
+                                                .on_hover_text("Off: fit the whole source page inside the tile. On: scale to cover the tile and clip the overflow.")
+                                                .changed()
+                                            {
+                                                tile_changed = true;
+                                            }
+                                        }
+                                        ui.separator();
+                                        ui.horizontal_wrapped(|ui| {
+                                            let add_enabled = tile_count < MAX_MIXED_TILE_SPECS;
+                                            if ui.add_enabled(add_enabled, egui::Button::new("+ 1×1").small()).clicked() {
+                                                add_tile = Some((72.0_f32, 72.0_f32));
+                                            }
+                                            if ui.add_enabled(add_enabled, egui::Button::new("+ 2×2 (Passport)").small()).clicked() {
+                                                add_tile = Some((144.0_f32, 144.0_f32));
+                                            }
+                                            if ui.add_enabled(add_enabled, egui::Button::new("+ Custom").small()).clicked() {
+                                                add_tile = Some((72.0_f32, 72.0_f32));
+                                            }
+                                        });
+                                        ui.label(ui_kit::text_caption("Use W and H for custom measurements. Each spec can have multiple copies."));
+                                    });
+                                }
+                                if let Some(idx) = remove_tile_idx {
+                                    if idx < self.print_setup_settings.mixed_tiles.len()
+                                        && self.print_setup_settings.mixed_tiles.len() > 1
+                                    {
+                                        self.print_setup_settings.mixed_tiles.remove(idx);
+                                        tile_changed = true;
+                                    }
+                                }
+                                if let Some((w, h)) = add_tile {
+                                    if self.print_setup_settings.mixed_tiles.len() < MAX_MIXED_TILE_SPECS {
+                                        self.print_setup_settings.mixed_tiles.push(MixedTileSpec {
+                                            source_page_idx: source_default,
+                                            width_pt: w,
+                                            height_pt: h,
+                                            copies: 1,
+                                            fill: false,
+                                        });
+                                        tile_changed = true;
+                                    }
+                                }
+                                if tile_changed {
+                                    self.print_preview_sheet_idx = 0;
+                                    self.print_preview_tex = None;
+                                }
+                                let probe = self.print_setup_settings.calculate_mixed_layout(&self.doc);
+                                if let Some(err) = &probe.error {
+                                    ui.label(
+                                        ui_kit::text_caption(format!("{} {}", icons::WARNING, err))
+                                            .color(pal.danger),
+                                    );
+                                } else {
+                                    ui.label(ui_kit::text_caption(format!(
+                                        "Mixed layout: {} tile(s) on {} sheet(s).",
+                                        probe.total_tiles,
+                                        probe.sheets.len()
+                                    )));
+                                }
+                            }
 
                             if self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet {
                                 ui.add_space(SPACE_1);
@@ -9070,6 +9282,17 @@ impl OxidePublisherApp {
                                     .inner
                                     .on_disabled_hover_text("Auto-Yield is disabled while Saddle-Stitch Booklet layout is selected");
                                 });
+                            } else if self.print_setup_settings.layout_mode == PrintLayoutMode::MixedTiles {
+                                let _ = ui_kit::card(ui, &pal, |ui| {
+                                    ui.set_width(left_w - 38.0_f32);
+                                    ui.label(ui_kit::text_label(format!("{}  Auto-Yield Optimizer", icons::MAGIC)).color(pal.text_muted));
+                                    ui.label(ui_kit::text_muted(&pal, "Disabled for Mixed-size tiles: the tile list and automatic packer determine the layout."));
+                                    ui.add_enabled_ui(false, |ui| {
+                                        ui_kit::secondary_button(ui, &pal, Some(icons::MAGIC), "Apply Optimal Orientation")
+                                    })
+                                    .inner
+                                    .on_disabled_hover_text("Auto-Yield is disabled while Mixed-size tiles layout is selected");
+                                });
                             } else {
                                 let (opt_format, opt_tiles, _opt_sheets, _opt_cov, opt_advice) = self.print_setup_settings.find_optimal_yield(&self.doc, u);
                                 let is_already_optimal = opt_format == self.print_setup_settings.target_paper;
@@ -9142,6 +9365,19 @@ impl OxidePublisherApp {
                         // --------------------------------------------------------------------
                         ui.vertical(|ui| {
                             let is_booklet_preview = self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet;
+                            let is_mixed_preview = self.print_setup_settings.layout_mode == PrintLayoutMode::MixedTiles;
+                            let mixed_preview = if is_mixed_preview {
+                                Some(self.print_setup_settings.calculate_mixed_layout(&self.doc))
+                            } else {
+                                None
+                            };
+                            let preview_total_sheets = mixed_preview
+                                .as_ref()
+                                .map(|m| m.sheets.len().max(1))
+                                .unwrap_or(grid.total_sheets);
+                            if self.print_preview_sheet_idx >= preview_total_sheets {
+                                self.print_preview_sheet_idx = preview_total_sheets.saturating_sub(1);
+                            }
                             let preview_unit = if is_booklet_preview { "Side" } else { "Sheet" };
                             // Top Preview Toolbar: Sheet Navigation & Dimension Breadcrumb
                             ui.horizontal(|ui| {
@@ -9152,14 +9388,14 @@ impl OxidePublisherApp {
                                 if ui.add_enabled(can_prev, egui::Button::new(format!("{}  Prev", icons::ARROW_LEFT))).clicked() {
                                     self.print_preview_sheet_idx = self.print_preview_sheet_idx.saturating_sub(1);
                                 }
-                                ui.label(ui_kit::text_label(format!("{} {} of {}", preview_unit, self.print_preview_sheet_idx + 1, grid.total_sheets)));
-                                let can_next = self.print_preview_sheet_idx + 1 < grid.total_sheets;
+                                ui.label(ui_kit::text_label(format!("{} {} of {}", preview_unit, self.print_preview_sheet_idx + 1, preview_total_sheets)));
+                                let can_next = self.print_preview_sheet_idx + 1 < preview_total_sheets;
                                 if ui.add_enabled(can_next, egui::Button::new(format!("Next  {}", icons::ARROW_RIGHT))).clicked() {
                                     self.print_preview_sheet_idx += 1;
                                 }
 
                                 if !self.print_setup_settings.print_all_pages {
-                                    match self.print_setup_settings.validate_page_range(grid.total_sheets) {
+                                    match self.print_setup_settings.validate_page_range(preview_total_sheets) {
                                         Ok(indices) => {
                                             if indices.contains(&self.print_preview_sheet_idx) {
                                                 ui_kit::badge(ui, &pal, &format!("{}  Will Print", icons::CHECK), BadgeTone::Success);
@@ -9175,7 +9411,13 @@ impl OxidePublisherApp {
 
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let grid_label = if is_booklet_preview {
-                                        format!("Booklet: 2 pages/side — {} side(s)", grid.total_sheets)
+                                        format!("Booklet: 2 pages/side — {} side(s)", preview_total_sheets)
+                                    } else if let Some(mixed) = &mixed_preview {
+                                        if mixed.error.is_some() {
+                                            "Mixed-size tiles: layout error".to_string()
+                                        } else {
+                                            format!("Mixed: {} tile(s) max/sheet", mixed.max_tiles_per_sheet)
+                                        }
                                     } else {
                                         format!(
                                             "Grid: {} cols × {} rows = {} tiles/sheet",
@@ -9228,7 +9470,7 @@ impl OxidePublisherApp {
                             painter.rect_filled(sheet_rect, 0.0_f32, egui::Color32::WHITE);
                             painter.rect_stroke(sheet_rect, 0.0_f32, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(170, 180, 195)));
 
-                            let cur_sheet = self.print_preview_sheet_idx.min(grid.total_sheets.saturating_sub(1));
+                            let cur_sheet = self.print_preview_sheet_idx.min(preview_total_sheets.saturating_sub(1));
 
                             // True WYSIWYG 96-DPI Print Preview. The cache key covers document
                             // content (via per-page thumbnail hashes), format, layers, CSV, page
@@ -9264,6 +9506,13 @@ impl OxidePublisherApp {
                                 self.print_setup_settings.manual_rows.hash(&mut hasher);
                                 self.print_setup_settings.copies_count.hash(&mut hasher);
                                 self.print_setup_settings.source_page_idx.hash(&mut hasher);
+                                for tile in &self.print_setup_settings.mixed_tiles {
+                                    tile.source_page_idx.hash(&mut hasher);
+                                    tile.width_pt.to_bits().hash(&mut hasher);
+                                    tile.height_pt.to_bits().hash(&mut hasher);
+                                    tile.copies.hash(&mut hasher);
+                                    tile.fill.hash(&mut hasher);
+                                }
                                 self.print_setup_settings.start_row.hash(&mut hasher);
                                 self.print_setup_settings.start_col.hash(&mut hasher);
                                 self.print_setup_settings.draw_cut_guides.hash(&mut hasher);
@@ -9307,6 +9556,8 @@ impl OxidePublisherApp {
                                         let color_img = egui::ColorImage::from_rgb([w_px as usize, h_px as usize], &rgb);
                                         let tex = ctx.load_texture("oxide_wysiwyg_print_preview", color_img, egui::TextureOptions::LINEAR);
                                         self.print_preview_tex = Some((preview_key, tex));
+                                    } else if is_mixed_preview {
+                                        self.print_preview_tex = None;
                                     }
                                 }
                                 if let Some((_, ref tex)) = self.print_preview_tex {
@@ -9347,6 +9598,94 @@ impl OxidePublisherApp {
                                     + (self.print_setup_settings.start_col.clamp(1, grid.cols) - 1)
                             };
 
+                            if let Some(mixed) = &mixed_preview {
+                                if let Some(sheet) = mixed.sheets.get(cur_sheet) {
+                                    for p in &sheet.placements {
+                                        let tile_rect = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                sheet_rect.left() + p.x_pt * scale,
+                                                sheet_rect.top() + p.y_pt * scale,
+                                            ),
+                                            egui::vec2(p.width_pt * scale, p.height_pt * scale),
+                                        );
+                                        if self.print_preview_tex.is_none() {
+                                            painter.rect_filled(tile_rect, 0.0_f32, egui::Color32::WHITE);
+                                            if let Some(pg) = self.doc.pages.get(p.source_page_idx) {
+                                                let page_w = grid.page_dim.x.max(0.01_f32);
+                                                let page_h = grid.page_dim.y.max(0.01_f32);
+                                                let sx = p.width_pt / page_w;
+                                                let sy = p.height_pt / page_h;
+                                                let content_scale = if p.fill { sx.max(sy) } else { sx.min(sy) };
+                                                let drawn_w = page_w * content_scale;
+                                                let drawn_h = page_h * content_scale;
+                                                let off_x = (p.width_pt - drawn_w) * 0.5_f32;
+                                                let off_y = (p.height_pt - drawn_h) * 0.5_f32;
+                                                let content_origin = tile_rect.min
+                                                    + egui::vec2(off_x * scale, off_y * scale);
+                                                let tile_painter = painter.with_clip_rect(tile_rect);
+                                                let master_iter = &self.doc.master_page.elements;
+                                                let mirrored = self.print_setup_settings.mirror_image;
+                                                for elem in master_iter.values().chain(pg.elements.values()) {
+                                                    let layer_ok = self.doc.layers.iter()
+                                                        .find(|l| l.id == elem.layer_id)
+                                                        .map(|l| l.visible && l.printable)
+                                                        .unwrap_or(true);
+                                                    if !elem.visible || !layer_ok {
+                                                        continue;
+                                                    }
+                                                    let ex = if mirrored {
+                                                        (page_w - elem.x - elem.width) * content_scale
+                                                    } else {
+                                                        elem.x * content_scale
+                                                    };
+                                                    let mini_r = egui::Rect::from_min_size(
+                                                        content_origin
+                                                            + egui::vec2(
+                                                                ex * scale,
+                                                                elem.y * content_scale * scale,
+                                                            ),
+                                                        egui::vec2(
+                                                            (elem.width * content_scale * scale).max(1.0_f32),
+                                                            (elem.height * content_scale * scale).max(1.0_f32),
+                                                        ),
+                                                    );
+                                                    let col = match &elem.payload {
+                                                        ElementPayload::TextFrame { .. } => egui::Color32::from_rgb(0, 102, 204),
+                                                        ElementPayload::PictureFrame { .. } => egui::Color32::from_rgb(20, 160, 120),
+                                                        ElementPayload::Table { .. } => egui::Color32::from_rgb(140, 100, 190),
+                                                        ElementPayload::Shape { .. } => egui::Color32::from_rgb(230, 140, 20),
+                                                    };
+                                                    tile_painter.rect_filled(mini_r, 1.0_f32, col);
+                                                }
+                                            }
+                                        }
+
+                                        let badge = format!("P{}", p.source_page_idx + 1);
+                                        painter.rect_filled(egui::Rect::from_min_size(tile_rect.left_top(), egui::vec2(22.0, 13.0)), 1.0_f32, egui::Color32::from_black_alpha(130));
+                                        painter.text(tile_rect.left_top() + egui::vec2(11.0, 6.5), egui::Align2::CENTER_CENTER, badge, egui::FontId::monospace(8.0_f32), egui::Color32::WHITE);
+
+                                        if self.print_setup_settings.draw_cut_guides {
+                                            painter.rect_stroke(tile_rect, 0.0_f32, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0, 120, 215)));
+                                        } else {
+                                            painter.rect_stroke(tile_rect, 0.0_f32, egui::Stroke::new(0.5_f32, egui::Color32::from_rgb(215, 220, 230)));
+                                        }
+
+                                        if self.print_setup_settings.draw_crop_marks {
+                                            let tl = (9.0_f32 * scale).max(3.5_f32);
+                                            let cs = egui::Stroke::new(0.8_f32, egui::Color32::BLACK);
+                                            let (x0, x1, y0, y1) = (tile_rect.left(), tile_rect.right(), tile_rect.top(), tile_rect.bottom());
+                                            painter.line_segment([egui::pos2(x0 - tl, y0), egui::pos2(x0, y0)], cs);
+                                            painter.line_segment([egui::pos2(x0, y0 - tl), egui::pos2(x0, y0)], cs);
+                                            painter.line_segment([egui::pos2(x1, y0), egui::pos2(x1 + tl, y0)], cs);
+                                            painter.line_segment([egui::pos2(x1, y0 - tl), egui::pos2(x1, y0)], cs);
+                                            painter.line_segment([egui::pos2(x0 - tl, y1), egui::pos2(x0, y1)], cs);
+                                            painter.line_segment([egui::pos2(x0, y1), egui::pos2(x0, y1 + tl)], cs);
+                                            painter.line_segment([egui::pos2(x1, y1), egui::pos2(x1 + tl, y1)], cs);
+                                            painter.line_segment([egui::pos2(x1, y1), egui::pos2(x1, y1 + tl)], cs);
+                                        }
+                                    }
+                                }
+                            } else {
                             for r in 0..grid.rows {
                                 for c in 0..grid.cols {
                                     let slot = r * grid.cols + c;
@@ -9399,6 +9738,7 @@ impl OxidePublisherApp {
                                                 if item_idx < total_pages { Some(item_idx) } else { None }
                                             }
                                             PrintLayoutMode::Booklet => None,
+                                            PrintLayoutMode::MixedTiles => None,
                                         };
                                         (p, item_idx)
                                     };
@@ -9474,9 +9814,10 @@ impl OxidePublisherApp {
                                     }
                                 }
                             }
+                            }
 
                             // Bottom Status Line
-                            let range_summary = match self.print_setup_settings.validate_page_range(grid.total_sheets) {
+                            let range_summary = match self.print_setup_settings.validate_page_range(preview_total_sheets) {
                                 Ok(indices) => format!(
                                     "{} {}{}",
                                     indices.len(),
@@ -9520,8 +9861,11 @@ impl OxidePublisherApp {
                     ui.set_width(360.0_f32);
                     ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
                     let lo_booklet = self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet;
+                    let lo_mixed = self.print_setup_settings.layout_mode == PrintLayoutMode::MixedTiles;
                     if lo_booklet {
                         ui.label(ui_kit::text_caption("Booklet layout: First-Sheet start and auto/manual grid controls are ignored (fixed 2-up sides).").color(pal.accent));
+                    } else if lo_mixed {
+                        ui.label(ui_kit::text_caption("Mixed-size tiles: First-Sheet start and grid controls are ignored; margins and gaps apply to automatic packing.").color(pal.accent));
                     }
 
                     ui.horizontal(|ui| {
@@ -9533,14 +9877,14 @@ impl OxidePublisherApp {
                             egui::Grid::new("lo_first_sheet_grid").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
                                 ui.label("Start row:");
                                 ui.add_enabled(
-                                    !lo_booklet,
+                                    !lo_booklet && !lo_mixed,
                                     egui::DragValue::new(&mut self.print_setup_settings.start_row).clamp_range(1..=12),
                                 );
                                 ui.end_row();
 
                                 ui.label("Start column:");
                                 ui.add_enabled(
-                                    !lo_booklet,
+                                    !lo_booklet && !lo_mixed,
                                     egui::DragValue::new(&mut self.print_setup_settings.start_col).clamp_range(1..=12),
                                 );
                                 ui.end_row();
@@ -9598,13 +9942,15 @@ impl OxidePublisherApp {
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.add_enabled(
-                            !lo_booklet,
+                            !lo_booklet && !lo_mixed,
                             egui::Checkbox::new(&mut self.print_setup_settings.auto_calculate_grid, "Auto-fit grid"),
                         )
                         .on_hover_text("Automatically choose the column/row grid that fits the most pages/tiles on each sheet")
-                        .on_disabled_hover_text("Auto-fit grid is disabled for Booklet (fixed 2 × 1 sides)");
+                        .on_disabled_hover_text("Auto-fit grid is disabled for Booklet and Mixed-size tiles");
                         if lo_booklet {
                             ui.label(ui_kit::text_muted(&pal, "Booklet: fixed 2 × 1 grid"));
+                        } else if lo_mixed {
+                            ui.label(ui_kit::text_muted(&pal, "Mixed-size tiles: packed automatically"));
                         } else if !self.print_setup_settings.auto_calculate_grid {
                             ui.label(ui_kit::text_label("Cols:"));
                             ui.add(egui::DragValue::new(&mut self.print_setup_settings.manual_cols).clamp_range(1..=12));
@@ -12454,7 +12800,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.183.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.184.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12493,6 +12839,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.184.0 — Print & Multi-Up Layout Setup adds Mixed-size tiles (Rush ID / photo sheet): per-tile source pages, sizes, copies, Fit/Fill, automatic packing, and a shared preview/print/raster-PDF layout.");
                         ui.label("• v1.183.0 — The Save Changes Before Closing prompt now sizes to its content, removing the large blank area above its buttons.");
                         ui.label("• v1.182.0 — Print & Multi-Up measurements, custom sheet dimensions, duplex offsets, booklet creep, paper labels, Page Setup presets, and print summaries now follow the document's selected measurement unit.");
                         ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry.");
@@ -12768,7 +13115,7 @@ impl OxidePublisherApp {
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
-                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet measurement units inches mm cm pt",
+                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport",
                 "shortcuts keyboard hotkeys ctrl f1",
                 "preferences settings defaults measurement units aspect ratio theme appearance autosave recovery update",
                 "limits limitations troubleshooting known issues missing fonts toc headings index footnotes endnotes open type color management mesh gradient shape builder diagnostics support",
@@ -12848,7 +13195,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.183.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.184.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12884,6 +13231,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.184.0 — Print & Multi-Up Layout Setup adds Mixed-size tiles (Rush ID / photo sheet): per-tile source pages, sizes, copies, Fit/Fill, automatic packing, and a shared preview/print/raster-PDF layout.");
                                         ui.label("• v1.183.0 — The Save Changes Before Closing prompt now sizes to its content, removing the large blank area above its buttons.");
                                         ui.label("• v1.182.0 — Print & Multi-Up measurements, custom sheet dimensions, duplex offsets, booklet creep, paper labels, Page Setup presets, and print summaries now follow the document's selected measurement unit.");
                                         ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry.");
@@ -12911,7 +13259,7 @@ impl OxidePublisherApp {
                                         ui.label(egui::RichText::new("What makes the workspace different").strong());
                                         ui.label("• Precise page layout: physical rulers, guides, snapping, master pages, layers, and multi-page tools keep objects exactly where you place them.");
                                         ui.label("• Real publishing workflows: linked text frames, paragraph and character styles, tables, image crop/fill controls, and preflight checks.");
-                                        ui.label("• Print-ready output: one-page, N-up, and saddle-stitch booklet layouts; PDF export with optional tagged structure for accessible single-page documents.");
+                                        ui.label("• Print-ready output: one-page, N-up, mixed-size tile, and saddle-stitch booklet layouts; PDF export with optional tagged structure for accessible single-page documents.");
                                         ui.label("• Local and private: documents, images, and fonts stay on your computer. No account or internet connection is required.");
                                         ui.add_space(6.0_f32);
 
@@ -13144,10 +13492,12 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Print & Multi-Up Layout Setup").font(semibold_font(12.5_f32)));
-                                        ui.label("• Modes: One page per sheet (1:1), Multiple copies per sheet (Step & Repeat), or Multiple pages per sheet (Sequential N-Up).");
+                                        ui.label("• Modes: One page per sheet (1:1), Multiple copies per sheet (Step & Repeat), Multiple pages per sheet (Sequential N-Up), or Mixed-size tiles (Rush ID / photo sheet).");
+                                        ui.label("• Mixed-Size Tiles: Choose Mixed-size tiles (Rush ID / photo sheet) to place different tile sizes on one sheet. Add tile types with a source page, width/height in the selected unit, copy count, and Fit (whole page inside the tile) or Fill (scale and crop). Quick-add buttons create 1×1, 2×2/Passport, and Custom tiles.");
+                                        ui.label("• Mixed Tiles Output: Tiles are sorted tallest-first and packed into centered rows using the sheet margins and gaps; up to 64 tile types, 999 copies each, 10,000 tiles total, and 0.25–120 in per side. Preview, Windows printing, and raster PDF use the same placement. Mixed mode is raster-only on Windows in this release (no vector/tagged PDF or PDF bookmarks/links), and per-tile manual positioning/rotation is not included yet. Existing uniform N-up and booklet modes are unchanged.");
                                         ui.label("• Paper Sizes: A4, Letter, Folio/Long Bond, Legal, A3, Tabloid, A5, A6, and photo paper 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), with portrait and landscape variants. Choose Custom Size... to enter a custom sheet width and height in the document's selected unit (in/mm/cm/pt); the Orientation control swaps width and height.");
-                                        ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste.");
-                                        ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cut borders, and crop marks.");
+                                        ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste. Disabled for Booklet and Mixed-size tiles.");
+                                        ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cut borders, and crop marks. In Mixed-size tiles mode, margins and gaps apply to automatic packing; start row/column and grid controls are ignored.");
                                         ui.label("• Output Options: Choose 300 DPI (Fast Press) or 600 DPI (Ultra), and enable 'Mirror Output' for inside-glass decals or heat-transfer/sublimation printing.");
                                         ui.label("• Duplex Registration: enable back-side compensation and set X/Y in the document's selected unit. Positive X shifts the back right; positive Y shifts it down. Applies to odd output sheet indices (back sides) in Print and Print Preview; PDF exports are not shifted. Practical range ±1 in (25.4 mm); use only for duplex/manual-duplex jobs.");
                                         ui.label("• Use Export PDF or Close in the pinned footer below the scrolling settings; printer selection is handled by the standard Windows print dialog.");

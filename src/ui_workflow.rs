@@ -393,6 +393,8 @@ fn data_merge_settings_summary(
         "Multiple copies per sheet"
     } else if settings.layout_mode == PrintLayoutMode::Booklet {
         "Saddle-stitch booklet (2-up sides)"
+    } else if settings.layout_mode == PrintLayoutMode::MixedTiles {
+        "Mixed-size tiles (Rush ID / photo sheet)"
     } else {
         "Multi-up layout"
     };

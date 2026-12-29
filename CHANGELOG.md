@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.184.0] — Mixed-size tile layout (2026-12-29)
+
+- Added **Mixed-size tiles (Rush ID / photo sheet)** to Print & Multi-Up Layout Setup.
+  Each tile type has its own source page, physical width/height, copy count, and Fit/Fill
+  behavior; quick-add presets create 1×1, 2×2/Passport, and Custom tiles.
+- Tiles are sorted tallest-first and packed into automatically centered rows on one or
+  more sheets using the configured margins and gaps. Supports up to 64 tile types, 999
+  copies each, 10,000 total placements, and 0.25–120 in per side.
+- Print Preview, Windows printing, and raster PDF share the same mixed placement.
+  Vector/tagged PDF and PDF bookmarks/links are disabled for mixed mode on Windows in
+  this release; non-Windows mixed PDF is rejected. Existing uniform N-up and booklet
+  modes are unchanged.
+- Per-tile manual positioning and rotation are not included in this first release.
+- Added layout, packing, repair, serialization, raster rendering, and PDF regression
+  tests.
+- 911 tests pass; fmt/clippy clean.
+
 ## [1.183.0] — Compact tab-close prompt (2026-12-29)
 
 - The **Save Changes Before Closing?** prompt now starts at its content height instead

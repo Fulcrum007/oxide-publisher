@@ -3553,6 +3553,15 @@ impl NativePageRasterizer {
         dpi: f32,
         apply_duplex_compensation: bool,
     ) -> Option<(u32, u32, Vec<u8>)> {
+        if settings.layout_mode == PrintLayoutMode::MixedTiles {
+            return Self::render_mixed_sheet_to_rgb(
+                doc,
+                settings,
+                sheet_idx,
+                dpi,
+                apply_duplex_compensation,
+            );
+        }
         if !ensure_gdiplus_started() {
             return None;
         }
@@ -3804,6 +3813,274 @@ impl NativePageRasterizer {
                 return None;
             }
 
+            let mut rgb_bytes = Vec::with_capacity((pixel_count as usize).saturating_mul(3));
+            for y in 0..h_px {
+                let row_ptr = bdata.scan0.offset((y as isize) * (bdata.stride as isize));
+                for x in 0..w_px {
+                    let px = row_ptr.offset((x * 4) as isize);
+                    let b = *px;
+                    let g_val = *px.offset(1);
+                    let r = *px.offset(2);
+                    rgb_bytes.push(r);
+                    rgb_bytes.push(g_val);
+                    rgb_bytes.push(b);
+                }
+            }
+            GdipBitmapUnlockBits(gdi_bmp, &mut bdata);
+            GdipDeleteGraphics(g);
+            GdipDisposeImage(gdi_bmp);
+
+            if settings.mirror_image {
+                let row_stride = (w_px * 3) as usize;
+                for y in 0..h_px as usize {
+                    let row_start = y * row_stride;
+                    let row_slice = &mut rgb_bytes[row_start..row_start + row_stride];
+                    for x in 0..(w_px as usize / 2) {
+                        let left_idx = x * 3;
+                        let right_idx = (w_px as usize - 1 - x) * 3;
+                        row_slice.swap(left_idx, right_idx);
+                        row_slice.swap(left_idx + 1, right_idx + 1);
+                        row_slice.swap(left_idx + 2, right_idx + 2);
+                    }
+                }
+            }
+
+            Some((w_px, h_px, rgb_bytes))
+        }
+    }
+    pub fn render_mixed_sheet_to_rgb(
+        doc: &PublisherDocument,
+        settings: &PrintSetupSettings,
+        sheet_idx: usize,
+        dpi: f32,
+        apply_duplex_compensation: bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        if !ensure_gdiplus_started() {
+            return None;
+        }
+        let layout = settings.calculate_mixed_layout(doc);
+        if layout.error.is_some() {
+            return None;
+        }
+        let sheet = layout.sheets.get(sheet_idx)?;
+        let sheet_dim = layout.sheet_dim;
+        if !sheet_dim.x.is_finite()
+            || !sheet_dim.y.is_finite()
+            || sheet_dim.x <= 0.0_f32
+            || sheet_dim.y <= 0.0_f32
+        {
+            return None;
+        }
+        let dpi = if dpi.is_finite() && dpi > 0.0_f32 {
+            dpi.clamp(16.0_f32, 600.0_f32)
+        } else {
+            300.0_f32
+        };
+        let scale = dpi / POINTS_PER_INCH;
+        let w_f = (sheet_dim.x * scale).round();
+        let h_f = (sheet_dim.y * scale).round();
+        if !w_f.is_finite()
+            || !h_f.is_finite()
+            || w_f <= 0.0_f32
+            || h_f <= 0.0_f32
+            || w_f > i32::MAX as f32
+            || h_f > i32::MAX as f32
+        {
+            return None;
+        }
+        let w_px = w_f as u32;
+        let h_px = h_f as u32;
+        let pixel_count = (w_px as u64).checked_mul(h_px as u64)?;
+        if pixel_count > MAX_RASTER_PIXELS {
+            return None;
+        }
+
+        unsafe {
+            let mut gdi_bmp: *mut std::ffi::c_void = std::ptr::null_mut();
+            if GdipCreateBitmapFromScan0(
+                w_px as i32,
+                h_px as i32,
+                0,
+                0x26200A,
+                std::ptr::null_mut(),
+                &mut gdi_bmp,
+            ) != 0
+                || gdi_bmp.is_null()
+            {
+                return None;
+            }
+            let mut g: *mut std::ffi::c_void = std::ptr::null_mut();
+            if GdipGetImageGraphicsContext(gdi_bmp, &mut g) != 0 || g.is_null() {
+                GdipDisposeImage(gdi_bmp);
+                return None;
+            }
+            GdipSetSmoothingMode(g, 2);
+            GdipSetTextRenderingHint(g, gdi_text_rendering_hint_for_dpi(dpi));
+            GdipSetInterpolationMode(g, 7);
+            GdipGraphicsClear(g, 0xFFFFFFFF);
+            if apply_duplex_compensation && settings.back_side_offset_enabled && sheet_idx % 2 == 1
+            {
+                let dx = settings.back_side_offset_x_pt
+                    * scale
+                    * if settings.mirror_image {
+                        -1.0_f32
+                    } else {
+                        1.0_f32
+                    };
+                let dy = settings.back_side_offset_y_pt * scale;
+                if dx != 0.0_f32 || dy != 0.0_f32 {
+                    GdipTranslateWorldTransform(g, dx, dy, 0);
+                }
+            }
+
+            let page_dim = layout.page_dim;
+            let margin_left = settings.sheet_margin_left.max(0.0_f32);
+            let margin_right = settings.sheet_margin_right.max(0.0_f32);
+            let margin_top = settings.sheet_margin_top.max(0.0_f32);
+            let margin_bottom = settings.sheet_margin_bottom.max(0.0_f32);
+            let gap_h = settings.tile_gap_h.max(0.0_f32);
+            let gap_v = settings.tile_gap_v.max(0.0_f32);
+            let mark_limit = 9.0_f32;
+            let mut img_cache: HashMap<ImageCacheKey, (usize, usize, Vec<u8>)> = HashMap::new();
+
+            for p in &sheet.placements {
+                let Some(page) = doc.pages.get(p.source_page_idx) else {
+                    continue;
+                };
+                let sx = p.width_pt / page_dim.x;
+                let sy = p.height_pt / page_dim.y;
+                let content_scale = if p.fill { sx.max(sy) } else { sx.min(sy) };
+                if !content_scale.is_finite() || content_scale <= 0.0_f32 {
+                    continue;
+                }
+                let drawn_w = page_dim.x * content_scale;
+                let drawn_h = page_dim.y * content_scale;
+                let off_x = (p.width_pt - drawn_w) * 0.5_f32;
+                let off_y = (p.height_pt - drawn_h) * 0.5_f32;
+
+                let mut tile_state = 0u32;
+                if GdipSaveGraphics(g, &mut tile_state) == 0 {
+                    GdipTranslateWorldTransform(
+                        g,
+                        (p.x_pt + off_x) * scale,
+                        (p.y_pt + off_y) * scale,
+                        0,
+                    );
+                    GdipSetClipRect(
+                        g,
+                        -off_x * scale,
+                        -off_y * scale,
+                        p.width_pt * scale,
+                        p.height_pt * scale,
+                        0,
+                    );
+                    let mut elems = Vec::new();
+                    for el in doc.master_page.elements.values() {
+                        elems.push(el);
+                    }
+                    for el in page.elements.values() {
+                        elems.push(el);
+                    }
+                    Self::render_elements_to_graphics(
+                        doc,
+                        &elems,
+                        p.source_page_idx,
+                        scale * content_scale,
+                        g,
+                        &mut img_cache,
+                    );
+                    GdipRestoreGraphics(g, tile_state);
+                }
+
+                if settings.draw_cut_guides {
+                    if let Some(pen) = Self::create_pen(0xFFB4B9C8, 1.0_f32) {
+                        GdipDrawRectangle(
+                            g,
+                            pen,
+                            p.x_pt * scale,
+                            p.y_pt * scale,
+                            p.width_pt * scale,
+                            p.height_pt * scale,
+                        );
+                        GdipDeletePen(pen);
+                    }
+                }
+
+                if settings.draw_crop_marks {
+                    let x0 = p.x_pt * scale;
+                    let x1 = (p.x_pt + p.width_pt) * scale;
+                    let y0 = p.y_pt * scale;
+                    let y1 = (p.y_pt + p.height_pt) * scale;
+                    let left = if p.x_pt <= margin_left + 0.01_f32 {
+                        margin_left.min(mark_limit)
+                    } else {
+                        (gap_h * 0.5_f32).min(mark_limit)
+                    };
+                    let right = if p.x_pt + p.width_pt >= sheet_dim.x - margin_right - 0.01_f32 {
+                        margin_right.min(mark_limit)
+                    } else {
+                        (gap_h * 0.5_f32).min(mark_limit)
+                    };
+                    let top = if p.y_pt <= margin_top + 0.01_f32 {
+                        margin_top.min(mark_limit)
+                    } else {
+                        (gap_v * 0.5_f32).min(mark_limit)
+                    };
+                    let bottom = if p.y_pt + p.height_pt >= sheet_dim.y - margin_bottom - 0.01_f32 {
+                        margin_bottom.min(mark_limit)
+                    } else {
+                        (gap_v * 0.5_f32).min(mark_limit)
+                    };
+                    if left > 0.0_f32 || right > 0.0_f32 || top > 0.0_f32 || bottom > 0.0_f32 {
+                        if let Some(pen) =
+                            Self::create_pen(0xFF000000, (0.5_f32 * scale).max(1.0_f32))
+                        {
+                            let mut marks: Vec<((f32, f32), (f32, f32))> = Vec::with_capacity(8);
+                            if left > 0.0_f32 {
+                                let l = left * scale;
+                                marks.push(((x0 - l, y0), (x0, y0)));
+                                marks.push(((x0 - l, y1), (x0, y1)));
+                            }
+                            if right > 0.0_f32 {
+                                let r = right * scale;
+                                marks.push(((x1, y0), (x1 + r, y0)));
+                                marks.push(((x1, y1), (x1 + r, y1)));
+                            }
+                            if top > 0.0_f32 {
+                                let t = top * scale;
+                                marks.push(((x0, y0 - t), (x0, y0)));
+                                marks.push(((x1, y0 - t), (x1, y0)));
+                            }
+                            if bottom > 0.0_f32 {
+                                let b = bottom * scale;
+                                marks.push(((x0, y1), (x0, y1 + b)));
+                                marks.push(((x1, y1), (x1, y1 + b)));
+                            }
+                            for (a, b) in marks {
+                                Self::gdip_render_poly(g, None, Some(pen), &[a, b], false);
+                            }
+                            GdipDeletePen(pen);
+                        }
+                    }
+                }
+            }
+
+            let rect = GDIRect {
+                x: 0,
+                y: 0,
+                width: w_px as i32,
+                height: h_px as i32,
+            };
+            let mut bdata: BitmapData = std::mem::zeroed();
+            let lock_res = GdipBitmapLockBits(gdi_bmp, &rect, 1, 0x26200A, &mut bdata);
+            if lock_res != 0 || bdata.scan0.is_null() || bdata.stride <= 0 {
+                if lock_res == 0 {
+                    GdipBitmapUnlockBits(gdi_bmp, &mut bdata);
+                }
+                GdipDeleteGraphics(g);
+                GdipDisposeImage(gdi_bmp);
+                return None;
+            }
             let mut rgb_bytes = Vec::with_capacity((pixel_count as usize).saturating_mul(3));
             for y in 0..h_px {
                 let row_ptr = bdata.scan0.offset((y as isize) * (bdata.stride as isize));
@@ -6122,6 +6399,8 @@ fn nup_slot_plan(
         }
         // Booklet handled by the early return above.
         PrintLayoutMode::Booklet => None,
+        // Mixed-size tiles use their own placement list, not the uniform grid.
+        PrintLayoutMode::MixedTiles => None,
     };
     Some(NupSlotPlan {
         page,
@@ -8011,6 +8290,12 @@ impl NativePdfExport {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(usize, usize, &str),
     ) -> Result<Vec<u8>, String> {
+        if settings.layout_mode == PrintLayoutMode::MixedTiles {
+            return Err(
+                "Mixed-size tile layout is not supported by the vector PDF builder in this release. Use raster PDF output."
+                    .to_string(),
+            );
+        }
         boxes.validate()?;
         if target_sheets.is_empty() {
             return Err("No sheets selected to print".to_string());
@@ -8562,6 +8847,7 @@ pub fn build_nup_pdf_stream_with_options(
         return Err("No pages to print".to_string());
     }
     let grid = settings.calculate_grid(doc);
+    let mixed = settings.layout_mode == PrintLayoutMode::MixedTiles;
     let target_sheets = settings.parse_range_indices(grid.total_sheets);
     if target_sheets.is_empty() {
         return Err("No sheets selected to print".to_string());
@@ -8576,15 +8862,17 @@ pub fn build_nup_pdf_stream_with_options(
     let boxes = PdfPageBoxes::full(grid.sheet_dim.x, grid.sheet_dim.y);
     boxes.validate()?;
     let mut metadata = PdfMetadata::from_options(opts);
-    metadata.bookmarks = pdf_bookmarks_for_nup_sheets(doc, settings, &grid, &target_sheets);
-    metadata.links =
-        pdf_links_for_nup_sheets(doc, settings, &grid, &target_sheets, grid.sheet_dim.x);
-    metadata.named_destinations =
-        pdf_named_destinations_for_nup_sheets(doc, settings, &grid, &target_sheets);
+    if !mixed {
+        metadata.bookmarks = pdf_bookmarks_for_nup_sheets(doc, settings, &grid, &target_sheets);
+        metadata.links =
+            pdf_links_for_nup_sheets(doc, settings, &grid, &target_sheets, grid.sheet_dim.x);
+        metadata.named_destinations =
+            pdf_named_destinations_for_nup_sheets(doc, settings, &grid, &target_sheets);
+    }
 
     #[cfg(target_os = "windows")]
     {
-        if opts.vector && !opts.grayscale {
+        if opts.vector && !opts.grayscale && !mixed {
             return NativePdfExport::build_vector_nup_pdf_stream_inner(
                 doc,
                 settings,
@@ -8638,6 +8926,12 @@ pub fn build_nup_pdf_stream_with_options(
 
     #[cfg(not(target_os = "windows"))]
     {
+        if mixed {
+            return Err(
+                "Mixed-size tile layout requires Windows raster PDF output in this release."
+                    .to_string(),
+            );
+        }
         NativePdfExport::build_vector_nup_pdf_stream_inner(
             doc,
             settings,
@@ -10287,6 +10581,118 @@ mod tests {
                 (3, 3, "Finalizing PDF".to_string()),
             ]
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn mixed_tile_raster_pdf_uses_sheet_count_and_forces_raster() {
+        let doc = text_page_doc(
+            PageFormat::Custom {
+                width_pt: 72.0,
+                height_pt: 72.0,
+            },
+            1,
+            "ID {#page}",
+        );
+        let settings = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::MixedTiles,
+            target_paper: PageFormat::Photo3RPortrait,
+            mixed_tiles: vec![
+                MixedTileSpec {
+                    source_page_idx: 0,
+                    width_pt: 72.0,
+                    height_pt: 72.0,
+                    copies: 4,
+                    fill: false,
+                },
+                MixedTileSpec {
+                    source_page_idx: 0,
+                    width_pt: 144.0,
+                    height_pt: 144.0,
+                    copies: 1,
+                    fill: true,
+                },
+            ],
+            ..PrintSetupSettings::default()
+        };
+        let opts = PdfExportOptions {
+            vector: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_nup_pdf_stream_with_options(&doc, &settings, &opts, &cancel, &mut noop)
+            .expect("mixed-size raster PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/Type /Page ").count(), 1);
+        assert!(text.contains("/MediaBox [0 0 252.00 360.00]"));
+        assert!(
+            text.contains("/Subtype /Image"),
+            "mixed-size output must force raster pages"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn mixed_tile_raster_renderer_draws_each_tile_at_its_own_size() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::Custom {
+            width_pt: 72.0,
+            height_pt: 72.0,
+        });
+        let mut shape = simple_text_frame(1, "");
+        shape.x = 0.0_f32;
+        shape.y = 0.0_f32;
+        shape.width = 72.0_f32;
+        shape.height = 72.0_f32;
+        shape.payload = ElementPayload::Shape {
+            kind: ShapeKind::Rectangle { corner_radius: 0.0 },
+            fill: FillStyle::Solid([255, 0, 0, 255]),
+            stroke: StrokeStyle::default(),
+            shadow: ShadowEffect::default(),
+        };
+        doc.pages[0].elements.insert(1, shape);
+        let settings = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::MixedTiles,
+            target_paper: PageFormat::Photo3RPortrait,
+            mixed_tiles: vec![
+                MixedTileSpec {
+                    source_page_idx: 0,
+                    width_pt: 72.0,
+                    height_pt: 72.0,
+                    copies: 4,
+                    fill: false,
+                },
+                MixedTileSpec {
+                    source_page_idx: 0,
+                    width_pt: 144.0,
+                    height_pt: 144.0,
+                    copies: 1,
+                    fill: false,
+                },
+            ],
+            ..PrintSetupSettings::default()
+        };
+        let (w, h, rgb) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 0, 72.0_f32, false)
+                .expect("mixed raster sheet");
+        assert_eq!((w, h), (252, 360));
+        for (x, y) in [
+            (126usize, 108usize),
+            (90, 216),
+            (162, 216),
+            (90, 288),
+            (162, 288),
+        ] {
+            let idx = (y * w as usize + x) * 3;
+            assert!(
+                rgb[idx] > 200,
+                "tile pixel should be red: {:?}",
+                &rgb[idx..idx + 3]
+            );
+            assert!(rgb[idx + 1] < 50);
+            assert!(rgb[idx + 2] < 50);
+        }
     }
 
     #[test]

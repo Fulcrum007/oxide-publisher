@@ -3103,6 +3103,14 @@ impl OxidePublisherApp {
     /// paper; when the user explicitly saved a smaller target sheet, refuse
     /// rather than clipping content.
     pub fn ensure_print_job_fits_document(&mut self) -> bool {
+        if self.print_setup_settings.layout_mode == PrintLayoutMode::MixedTiles {
+            let layout = self.print_setup_settings.calculate_mixed_layout(&self.doc);
+            if let Some(err) = layout.error {
+                self.notify(format!("Cannot print: {}", err));
+                return false;
+            }
+            return true;
+        }
         let page_dim = self.doc.format.dimensions_pt();
         let booklet = self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet;
         // Booklet sides place two document pages side by side; everything else
