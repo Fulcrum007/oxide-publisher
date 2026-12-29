@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.182.0**
+# **Oxide Studio Publisher 1.183.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -29,6 +29,7 @@ The source code is open source under the **Apache License 2.0**. Donations remai
 
 ## **Recent Updates**
 
+* **v1.183.0 — Compact tab-close prompt:** The Save Changes Before Closing prompt now sizes to its content instead of keeping egui's default 420 pt height, removing the large blank area above its buttons in full-screen and normal windows.
 * **v1.182.0 — Measurements follow selected unit:** Print & Multi-Up custom sheet dimensions, duplex registration offsets, booklet creep, paper labels, and preview rulers now use the document's selected unit (in/mm/cm/pt). Page Setup presets, toolbar/Inspector format summaries, and Data Merge print summaries follow the same unit.
 * **v1.181.0 — Photo paper sizes and custom sheets:** Print & Multi-Up Layout Setup now includes A5, A6, and photo sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry. Paper labels show dimensions once without repeating conversions.
 * **v1.180.0 — Custom crop aspect ratio:** The Aspect Ratio menu now accepts a custom width:height value (for example 21:9 or 2.39:1). Click Apply to lock the crop handles to that ratio without immediately cropping the image.
@@ -121,7 +122,7 @@ SignPath Foundation signing is being applied for; until it is configured, releas
   * **View → Facing Pages** (session-only) shows the active page alongside its facing page at the same zoom (paired 1&2, 3&4, etc., matching Spread Preview) with a 24 pt gap and a cached 96-DPI preview. The active page remains editable; clicking the facing preview switches active pages in place with pan compensation and clears selection/editors.  
   * Fit Page / Fit to Window switches to **Fit Spread** while active. Unpaired final pages show a *"No facing page"* placeholder. Hidden in master view; preview textures refresh by page-content hash and clear when unused.  
   * A read-only **Spread Preview** is also available.  
-* **UI Design System (v1.4, dialog sizing v1.141.0, slider/dropdown layout v1.173.0–v1.175.0):** Unified Phosphor icon family, contrast-tested light/dark semantic palette, 4 pt spacing/type tokens, tooltips, focus rings, keyboard-activatable icon buttons, two-row contextual toolbar with a "More" overflow menu, icon section headers, and consistent dialog framing. Multi-section child windows use a shared sized-dialog frame with viewport-clamped width/height, centered initial placement, and a fixed proportional layout instead of stretching to fill the screen. Blocking save/exit and recovery prompts stay centered and fixed; other compact utility windows use movable default positions, so they can be dragged anywhere within the screen edges. Inspector and dialog sliders use label-above cells with width-aware tracks, so long labels and value boxes do not overlap in narrow panels (v1.173.0). Dropdown controls share one Phosphor chevron across combo boxes, toolbar menus, and the dash-pattern picker; submenu rows show only the automatic right arrow, without duplicate manual chevrons (v1.175.0).
+* **UI Design System (v1.4, dialog sizing v1.141.0, slider/dropdown layout v1.173.0–v1.175.0):** Unified Phosphor icon family, contrast-tested light/dark semantic palette, 4 pt spacing/type tokens, tooltips, focus rings, keyboard-activatable icon buttons, two-row contextual toolbar with a "More" overflow menu, icon section headers, and consistent dialog framing. Multi-section child windows use a shared sized-dialog frame with viewport-clamped width/height, centered initial placement, and a fixed proportional layout instead of stretching to fill the screen. Blocking save/exit and recovery prompts stay centered and fixed; compact tab-close, save, and exit prompts size to their content, while other compact utility windows use movable default positions and can be dragged anywhere within the screen edges. Inspector and dialog sliders use label-above cells with width-aware tracks, so long labels and value boxes do not overlap in narrow panels (v1.173.0). Dropdown controls share one Phosphor chevron across combo boxes, toolbar menus, and the dash-pattern picker; submenu rows show only the automatic right arrow, without duplicate manual chevrons (v1.175.0).
 
 ### **2\. Direct & WYSIWYG Text Editing**
 

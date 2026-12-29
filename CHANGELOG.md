@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.183.0] — Compact tab-close prompt (2026-12-29)
+
+- The **Save Changes Before Closing?** prompt now starts at its content height instead
+  of egui's 420 pt default, removing the large blank area above its buttons in
+  full-screen and normal windows.
+- 906 tests pass; fmt/clippy clean.
+
 ## [1.182.0] — Measurements follow selected unit (2026-12-28)
 
 - Print & Multi-Up custom sheet width/height, duplex registration offsets, booklet creep,

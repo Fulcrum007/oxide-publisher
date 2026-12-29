@@ -10330,6 +10330,9 @@ impl OxidePublisherApp {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0_f32, 0.0_f32))
                 .default_width(400.0_f32)
+                // Start at the content height instead of egui's 420pt default; otherwise the
+                // short tab-close prompt keeps a large blank strip above its buttons.
+                .default_height(0.0_f32)
                 .show(ctx, |ui| {
                     ui.add_space(SPACE_2);
                     ui.horizontal(|ui| {
@@ -12451,7 +12454,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.182.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.183.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12490,6 +12493,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.183.0 — The Save Changes Before Closing prompt now sizes to its content, removing the large blank area above its buttons.");
                         ui.label("• v1.182.0 — Print & Multi-Up measurements, custom sheet dimensions, duplex offsets, booklet creep, paper labels, Page Setup presets, and print summaries now follow the document's selected measurement unit.");
                         ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry.");
                         ui.label("• v1.180.0 — The Aspect Ratio menu now includes Custom (width : height) fields. Enter a ratio such as 21:9 or 2.39:1 and click Apply to lock the crop handles without immediately cropping.");
@@ -12844,7 +12848,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.182.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.183.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -12880,6 +12884,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.183.0 — The Save Changes Before Closing prompt now sizes to its content, removing the large blank area above its buttons.");
                                         ui.label("• v1.182.0 — Print & Multi-Up measurements, custom sheet dimensions, duplex offsets, booklet creep, paper labels, Page Setup presets, and print summaries now follow the document's selected measurement unit.");
                                         ui.label("• v1.181.0 — Print & Multi-Up Layout Setup now includes A5, A6, and photo paper sizes 3R, 4R, 5R, 8R, and 10R in portrait and landscape, plus a Custom Size option with width/height entry.");
                                         ui.label("• v1.180.0 — The Aspect Ratio menu now includes Custom (width : height) fields. Enter a ratio such as 21:9 or 2.39:1 and click Apply to lock the crop handles without immediately cropping.");
@@ -13156,7 +13161,7 @@ impl OxidePublisherApp {
                                         ui.add_space(8.0_f32);
                                         ui.label("Open Preferences with Edit → Preferences... or Ctrl+,");
                                         ui.label("Changes apply immediately and are saved to the per-user app-data folder.");
-                                        ui.label("Dialogs and multi-section windows use consistent sized frames; long content scrolls inside the window using the available body height with bottom padding, and compact save/exit prompts size to their content. Utility compact windows have title bars and can be dragged to any screen edge; blocking save/exit and recovery prompts stay centered and fixed.");
+                                        ui.label("Dialogs and multi-section windows use consistent sized frames; long content scrolls inside the window using the available body height with bottom padding, and compact tab-close, save, and exit prompts size to their content. Utility compact windows have title bars and can be dragged to any screen edge; blocking save/exit and recovery prompts stay centered and fixed.");
                                         ui.add_space(6.0_f32);
                                         ui.label(egui::RichText::new("General").strong());
                                         ui.label("• Prompt before closing with unsaved documents.");
