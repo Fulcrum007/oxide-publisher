@@ -80,6 +80,12 @@ pub const MAX_MIXED_TILE_COPIES: usize = 999;
 pub const MAX_MIXED_TILE_PLACEMENTS: usize = 10_000;
 pub const MIN_MIXED_TILE_PT: f32 = 18.0;
 pub const MAX_MIXED_TILE_PT: f32 = 120.0 * POINTS_PER_INCH;
+/// Quick-add tile presets for the mixed-size layout.
+pub const MIXED_TILE_ONE_INCH_PT: f32 = POINTS_PER_INCH;
+pub const MIXED_TILE_TWO_INCH_PT: f32 = 2.0 * POINTS_PER_INCH;
+/// Philippine passport photo size: 35 × 45 mm.
+pub const MIXED_TILE_PASSPORT_W_PT: f32 = 35.0 * POINTS_PER_MM;
+pub const MIXED_TILE_PASSPORT_H_PT: f32 = 45.0 * POINTS_PER_MM;
 /// Maximum booklet creep compensation accepted from a file/UI (1 inch).
 const MAX_BOOKLET_CREEP_PT: f32 = 72.0;
 /// Maximum back-side duplex registration offset accepted from a file/UI (1 inch).
@@ -13450,6 +13456,14 @@ mod tests {
         // Legacy JSON without the field still loads.
         let loaded: PrintSetupSettings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(loaded.mixed_tiles.is_empty());
+    }
+
+    #[test]
+    fn mixed_tile_quick_add_presets_match_physical_sizes() {
+        assert!((MIXED_TILE_ONE_INCH_PT - POINTS_PER_INCH).abs() < 1e-4_f32);
+        assert!((MIXED_TILE_TWO_INCH_PT - 2.0_f32 * POINTS_PER_INCH).abs() < 1e-4_f32);
+        assert!((MIXED_TILE_PASSPORT_W_PT - 35.0_f32 * POINTS_PER_MM).abs() < 1e-4_f32);
+        assert!((MIXED_TILE_PASSPORT_H_PT - 45.0_f32 * POINTS_PER_MM).abs() < 1e-4_f32);
     }
 
     // ------------------------------------------------------------------

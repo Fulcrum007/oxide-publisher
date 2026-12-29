@@ -8978,14 +8978,17 @@ impl OxidePublisherApp {
                                         ui.separator();
                                         ui.horizontal_wrapped(|ui| {
                                             let add_enabled = tile_count < MAX_MIXED_TILE_SPECS;
-                                            if ui.add_enabled(add_enabled, egui::Button::new("+ 1×1").small()).clicked() {
-                                                add_tile = Some((72.0_f32, 72.0_f32));
+                                            if ui.add_enabled(add_enabled, egui::Button::new("+ 1×1").small()).on_hover_text("Add a 1 × 1 in tile").clicked() {
+                                                add_tile = Some((MIXED_TILE_ONE_INCH_PT, MIXED_TILE_ONE_INCH_PT));
                                             }
-                                            if ui.add_enabled(add_enabled, egui::Button::new("+ 2×2 (Passport)").small()).clicked() {
-                                                add_tile = Some((144.0_f32, 144.0_f32));
+                                            if ui.add_enabled(add_enabled, egui::Button::new("+ 2×2").small()).on_hover_text("Add a 2 × 2 in tile").clicked() {
+                                                add_tile = Some((MIXED_TILE_TWO_INCH_PT, MIXED_TILE_TWO_INCH_PT));
                                             }
-                                            if ui.add_enabled(add_enabled, egui::Button::new("+ Custom").small()).clicked() {
-                                                add_tile = Some((72.0_f32, 72.0_f32));
+                                            if ui.add_enabled(add_enabled, egui::Button::new("+ Passport (35×45 mm)").small()).on_hover_text("Add a Philippine passport 35 × 45 mm tile").clicked() {
+                                                add_tile = Some((MIXED_TILE_PASSPORT_W_PT, MIXED_TILE_PASSPORT_H_PT));
+                                            }
+                                            if ui.add_enabled(add_enabled, egui::Button::new("+ Custom").small()).on_hover_text("Add a custom tile (starts at 1 × 1 in; edit W/H)").clicked() {
+                                                add_tile = Some((MIXED_TILE_ONE_INCH_PT, MIXED_TILE_ONE_INCH_PT));
                                             }
                                         });
                                         ui.label(ui_kit::text_caption("Use W and H for custom measurements. Each spec can have multiple copies."));
@@ -12800,7 +12803,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.184.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.185.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12839,6 +12842,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.185.0 — Corrected the Passport tile preset to 35×45 mm (Philippine standard); 2×2 is now a separate square tile.");
                         ui.label("• v1.184.0 — Print & Multi-Up Layout Setup adds Mixed-size tiles (Rush ID / photo sheet): per-tile source pages, sizes, copies, Fit/Fill, automatic packing, and a shared preview/print/raster-PDF layout.");
                         ui.label("• v1.183.0 — The Save Changes Before Closing prompt now sizes to its content, removing the large blank area above its buttons.");
                         ui.label("• v1.182.0 — Print & Multi-Up measurements, custom sheet dimensions, duplex offsets, booklet creep, paper labels, Page Setup presets, and print summaries now follow the document's selected measurement unit.");
@@ -13115,7 +13119,7 @@ impl OxidePublisherApp {
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
-                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport",
+                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport 35mm 45mm 35x45",
                 "shortcuts keyboard hotkeys ctrl f1",
                 "preferences settings defaults measurement units aspect ratio theme appearance autosave recovery update",
                 "limits limitations troubleshooting known issues missing fonts toc headings index footnotes endnotes open type color management mesh gradient shape builder diagnostics support",
@@ -13195,7 +13199,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.184.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.185.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -13231,6 +13235,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.185.0 — Corrected the Passport tile preset to 35×45 mm (Philippine standard); 2×2 is now a separate square tile.");
                                         ui.label("• v1.184.0 — Print & Multi-Up Layout Setup adds Mixed-size tiles (Rush ID / photo sheet): per-tile source pages, sizes, copies, Fit/Fill, automatic packing, and a shared preview/print/raster-PDF layout.");
                                         ui.label("• v1.183.0 — The Save Changes Before Closing prompt now sizes to its content, removing the large blank area above its buttons.");
                                         ui.label("• v1.182.0 — Print & Multi-Up measurements, custom sheet dimensions, duplex offsets, booklet creep, paper labels, Page Setup presets, and print summaries now follow the document's selected measurement unit.");
@@ -13493,7 +13498,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Print & Multi-Up Layout Setup").font(semibold_font(12.5_f32)));
                                         ui.label("• Modes: One page per sheet (1:1), Multiple copies per sheet (Step & Repeat), Multiple pages per sheet (Sequential N-Up), or Mixed-size tiles (Rush ID / photo sheet).");
-                                        ui.label("• Mixed-Size Tiles: Choose Mixed-size tiles (Rush ID / photo sheet) to place different tile sizes on one sheet. Add tile types with a source page, width/height in the selected unit, copy count, and Fit (whole page inside the tile) or Fill (scale and crop). Quick-add buttons create 1×1, 2×2/Passport, and Custom tiles.");
+                                        ui.label("• Mixed-Size Tiles: Choose Mixed-size tiles (Rush ID / photo sheet) to place different tile sizes on one sheet. Add tile types with a source page, width/height in the selected unit, copy count, and Fit (whole page inside the tile) or Fill (scale and crop). Quick-add buttons create 1×1, 2×2, Passport (35×45 mm, Philippine standard), and Custom tiles.");
                                         ui.label("• Mixed Tiles Output: Tiles are sorted tallest-first and packed into centered rows using the sheet margins and gaps; up to 64 tile types, 999 copies each, 10,000 tiles total, and 0.25–120 in per side. Preview, Windows printing, and raster PDF use the same placement. Mixed mode is raster-only on Windows in this release (no vector/tagged PDF or PDF bookmarks/links), and per-tile manual positioning/rotation is not included yet. Existing uniform N-up and booklet modes are unchanged.");
                                         ui.label("• Paper Sizes: A4, Letter, Folio/Long Bond, Legal, A3, Tabloid, A5, A6, and photo paper 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), with portrait and landscape variants. Choose Custom Size... to enter a custom sheet width and height in the document's selected unit (in/mm/cm/pt); the Orientation control swaps width and height.");
                                         ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste. Disabled for Booklet and Mixed-size tiles.");

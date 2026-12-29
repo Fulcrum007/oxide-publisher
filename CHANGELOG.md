@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.185.0] — Correct Passport tile preset (2026-12-30)
+
+- Replaced the incorrect 2×2 "Passport" quick-add tile with separate **1×1**,
+  **2×2**, **Passport (35×45 mm, Philippine standard)**, and **Custom** presets.
+- Added preset dimension constants and a regression test for the physical sizes.
+- 912 tests pass; fmt/clippy clean.
+
 ## [1.184.0] — Mixed-size tile layout (2026-12-29)
 
 - Added **Mixed-size tiles (Rush ID / photo sheet)** to Print & Multi-Up Layout Setup.
