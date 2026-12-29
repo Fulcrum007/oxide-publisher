@@ -10693,6 +10693,42 @@ mod tests {
             assert!(rgb[idx + 1] < 50);
             assert!(rgb[idx + 2] < 50);
         }
+
+        // A Passport tile with Fill enabled must center-crop instead of letterboxing.
+        let passport_settings = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::MixedTiles,
+            target_paper: PageFormat::Photo3RPortrait,
+            mixed_tiles: vec![MixedTileSpec {
+                source_page_idx: 0,
+                width_pt: MIXED_TILE_PASSPORT_W_PT,
+                height_pt: MIXED_TILE_PASSPORT_H_PT,
+                copies: 1,
+                fill: true,
+            }],
+            ..PrintSetupSettings::default()
+        };
+        let layout = passport_settings.calculate_mixed_layout(&doc);
+        let placement = layout.sheets[0].placements[0];
+        let (pw, ph, prgb) = NativePageRasterizer::render_sheet_layout_to_rgb(
+            &doc,
+            &passport_settings,
+            0,
+            72.0_f32,
+            false,
+        )
+        .expect("passport raster sheet");
+        assert_eq!((pw, ph), (252, 360));
+        let sample_x =
+            ((placement.x_pt + placement.width_pt * 0.5_f32).round() as usize).min(pw as usize - 1);
+        let sample_y = ((placement.y_pt + 8.0_f32).round() as usize).min(ph as usize - 1);
+        let idx = (sample_y * pw as usize + sample_x) * 3;
+        assert!(
+            prgb[idx] > 200,
+            "passport fill-crop top edge should be red: {:?}",
+            &prgb[idx..idx + 3]
+        );
+        assert!(prgb[idx + 1] < 50);
+        assert!(prgb[idx + 2] < 50);
     }
 
     #[test]

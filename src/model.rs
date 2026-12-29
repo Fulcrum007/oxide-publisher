@@ -86,6 +86,14 @@ pub const MIXED_TILE_TWO_INCH_PT: f32 = 2.0 * POINTS_PER_INCH;
 /// Philippine passport photo size: 35 × 45 mm.
 pub const MIXED_TILE_PASSPORT_W_PT: f32 = 35.0 * POINTS_PER_MM;
 pub const MIXED_TILE_PASSPORT_H_PT: f32 = 45.0 * POINTS_PER_MM;
+
+fn is_passport_tile_size(width_pt: f32, height_pt: f32) -> bool {
+    let tolerance = 1.0_f32;
+    ((width_pt - MIXED_TILE_PASSPORT_W_PT).abs() < tolerance
+        && (height_pt - MIXED_TILE_PASSPORT_H_PT).abs() < tolerance)
+        || ((width_pt - MIXED_TILE_PASSPORT_H_PT).abs() < tolerance
+            && (height_pt - MIXED_TILE_PASSPORT_W_PT).abs() < tolerance)
+}
 /// Maximum booklet creep compensation accepted from a file/UI (1 inch).
 const MAX_BOOKLET_CREEP_PT: f32 = 72.0;
 /// Maximum back-side duplex registration offset accepted from a file/UI (1 inch).
@@ -3548,6 +3556,9 @@ pub struct PrintSetupSettings {
     /// Tile types for `PrintLayoutMode::MixedTiles`.
     #[serde(default)]
     pub mixed_tiles: Vec<MixedTileSpec>,
+    /// One-time migration marker: older mixed tile lists had Fill off for the Passport preset.
+    #[serde(default)]
+    pub mixed_passport_autocrop_migrated: bool,
     pub draw_cut_guides: bool,
     pub draw_crop_marks: bool,
     pub center_on_sheet: bool,
@@ -3626,6 +3637,7 @@ impl Default for PrintSetupSettings {
             copies_count: 1,
             source_page_idx: 0,
             mixed_tiles: Vec::new(),
+            mixed_passport_autocrop_migrated: false,
             draw_cut_guides: true,
             draw_crop_marks: false,
             center_on_sheet: true,
@@ -6501,6 +6513,14 @@ impl PublisherDocument {
                 setup.pdf_vector = false;
                 setup.pdf_tagged = false;
                 setup.pdf_anchor_bookmarks = false;
+            }
+            if !setup.mixed_passport_autocrop_migrated {
+                for tile in &mut setup.mixed_tiles {
+                    if is_passport_tile_size(tile.width_pt, tile.height_pt) {
+                        tile.fill = true;
+                    }
+                }
+                setup.mixed_passport_autocrop_migrated = true;
             }
             setup.start_row = setup.start_row.clamp(1, MAX_START_ROW_COL);
             setup.start_col = setup.start_col.clamp(1, MAX_START_ROW_COL);
@@ -13464,6 +13484,36 @@ mod tests {
         assert!((MIXED_TILE_TWO_INCH_PT - 2.0_f32 * POINTS_PER_INCH).abs() < 1e-4_f32);
         assert!((MIXED_TILE_PASSPORT_W_PT - 35.0_f32 * POINTS_PER_MM).abs() < 1e-4_f32);
         assert!((MIXED_TILE_PASSPORT_H_PT - 45.0_f32 * POINTS_PER_MM).abs() < 1e-4_f32);
+    }
+
+    #[test]
+    fn passport_tile_auto_crop_migration_runs_once() {
+        let passport = MixedTileSpec {
+            width_pt: MIXED_TILE_PASSPORT_W_PT,
+            height_pt: MIXED_TILE_PASSPORT_H_PT,
+            fill: false,
+            ..Default::default()
+        };
+        let mut doc = blank_doc();
+        let mut setup = PrintSetupSettings::default();
+        setup.mixed_tiles = vec![passport];
+        doc.print_setup = Some(setup);
+        doc.repair_loaded_document().unwrap();
+        let repaired = doc.print_setup.as_ref().unwrap();
+        assert!(repaired.mixed_tiles[0].fill);
+        assert!(repaired.mixed_passport_autocrop_migrated);
+
+        // After the migration marker is set, an explicit Fill-off choice stays off.
+        let mut second = blank_doc();
+        let mut setup = PrintSetupSettings::default();
+        setup.mixed_passport_autocrop_migrated = true;
+        setup.mixed_tiles = vec![MixedTileSpec {
+            fill: false,
+            ..passport
+        }];
+        second.print_setup = Some(setup);
+        second.repair_loaded_document().unwrap();
+        assert!(!second.print_setup.as_ref().unwrap().mixed_tiles[0].fill);
     }
 
     // ------------------------------------------------------------------

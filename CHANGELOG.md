@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.186.0] — Passport auto-crop (2026-12-30)
+
+- The **Passport** quick-add tile now enables **Fill** automatically, so a 1×1 or 2×2
+  source page is center-cropped to fill the 35×45 mm passport frame.
+- Existing saved 35×45 mm tiles are migrated to Fill once. After that migration, an explicit
+  Fill-off choice is preserved.
+- Auto-crop is centered fill cropping, not face detection.
+- Added preset and migration regression tests.
+- 914 tests pass; fmt/clippy clean.
+
 ## [1.185.0] — Correct Passport tile preset (2026-12-30)
 
 - Replaced the incorrect 2×2 "Passport" quick-add tile with separate **1×1**,

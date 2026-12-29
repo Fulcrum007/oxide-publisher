@@ -130,6 +130,42 @@ fn print_custom_paper_format(width_pt: f32, height_pt: f32) -> PageFormat {
     }
 }
 
+/// Quick-add presets for the mixed-size tile list. Passport is pre-set to Fill so a square
+/// 1x1 or 2x2 source page is automatically center-cropped to the 35 x 45 mm passport frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MixedTilePreset {
+    OneInch,
+    TwoInch,
+    Passport,
+    Custom,
+}
+
+impl MixedTilePreset {
+    fn size_pt(self) -> (f32, f32) {
+        match self {
+            Self::OneInch => (MIXED_TILE_ONE_INCH_PT, MIXED_TILE_ONE_INCH_PT),
+            Self::TwoInch => (MIXED_TILE_TWO_INCH_PT, MIXED_TILE_TWO_INCH_PT),
+            Self::Passport => (MIXED_TILE_PASSPORT_W_PT, MIXED_TILE_PASSPORT_H_PT),
+            Self::Custom => (MIXED_TILE_ONE_INCH_PT, MIXED_TILE_ONE_INCH_PT),
+        }
+    }
+
+    fn fill(self) -> bool {
+        matches!(self, Self::Passport)
+    }
+
+    fn to_spec(self, source_page_idx: usize) -> MixedTileSpec {
+        let (width_pt, height_pt) = self.size_pt();
+        MixedTileSpec {
+            source_page_idx,
+            width_pt,
+            height_pt,
+            copies: 1,
+            fill: self.fill(),
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn os_cursor_viewport_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
     #[repr(C)]
@@ -8889,14 +8925,14 @@ impl OxidePublisherApp {
                                     .min(total_pages.saturating_sub(1));
                                 let mut tile_changed = false;
                                 let mut remove_tile_idx: Option<usize> = None;
-                                let mut add_tile: Option<(f32, f32)> = None;
+                                let mut add_tile: Option<MixedTilePreset> = None;
                                 {
                                     let tiles = &mut self.print_setup_settings.mixed_tiles;
                                     let tile_count = tiles.len();
                                     let _ = ui_kit::card(ui, &pal, |ui| {
                                         ui.set_width(left_w - 38.0_f32);
                                         ui.label(ui_kit::text_section(format!("{}  Mixed-Size Tiles", icons::IMAGE)).color(pal.accent));
-                                        ui.label(ui_kit::text_muted(&pal, "Each tile can use its own source page and physical size. Tiles are packed automatically; turn Fill on to scale and crop a page to cover the tile."));
+                                        ui.label(ui_kit::text_muted(&pal, "Each tile can use its own source page and physical size. Tiles are packed automatically; turn Fill on to scale and crop a page to cover the tile. The Passport preset enables Fill automatically."));
                                         ui.add_space(SPACE_1);
                                         for (idx, tile) in tiles.iter_mut().enumerate() {
                                             ui.separator();
@@ -8969,7 +9005,7 @@ impl OxidePublisherApp {
                                             });
                                             if ui
                                                 .checkbox(&mut tile.fill, "Fill tile (crop overflow)")
-                                                .on_hover_text("Off: fit the whole source page inside the tile. On: scale to cover the tile and clip the overflow.")
+                                                .on_hover_text("Off: fit the whole source page inside the tile. On: scale to cover the tile and clip the overflow. Passport tiles start with this on.")
                                                 .changed()
                                             {
                                                 tile_changed = true;
@@ -8979,16 +9015,16 @@ impl OxidePublisherApp {
                                         ui.horizontal_wrapped(|ui| {
                                             let add_enabled = tile_count < MAX_MIXED_TILE_SPECS;
                                             if ui.add_enabled(add_enabled, egui::Button::new("+ 1×1").small()).on_hover_text("Add a 1 × 1 in tile").clicked() {
-                                                add_tile = Some((MIXED_TILE_ONE_INCH_PT, MIXED_TILE_ONE_INCH_PT));
+                                                add_tile = Some(MixedTilePreset::OneInch);
                                             }
                                             if ui.add_enabled(add_enabled, egui::Button::new("+ 2×2").small()).on_hover_text("Add a 2 × 2 in tile").clicked() {
-                                                add_tile = Some((MIXED_TILE_TWO_INCH_PT, MIXED_TILE_TWO_INCH_PT));
+                                                add_tile = Some(MixedTilePreset::TwoInch);
                                             }
-                                            if ui.add_enabled(add_enabled, egui::Button::new("+ Passport (35×45 mm)").small()).on_hover_text("Add a Philippine passport 35 × 45 mm tile").clicked() {
-                                                add_tile = Some((MIXED_TILE_PASSPORT_W_PT, MIXED_TILE_PASSPORT_H_PT));
+                                            if ui.add_enabled(add_enabled, egui::Button::new("+ Passport (35×45 mm)").small()).on_hover_text("Add a Philippine passport 35 × 45 mm tile. Auto-crop is enabled so a 1×1 or 2×2 source is center-cropped to fit.").clicked() {
+                                                add_tile = Some(MixedTilePreset::Passport);
                                             }
                                             if ui.add_enabled(add_enabled, egui::Button::new("+ Custom").small()).on_hover_text("Add a custom tile (starts at 1 × 1 in; edit W/H)").clicked() {
-                                                add_tile = Some((MIXED_TILE_ONE_INCH_PT, MIXED_TILE_ONE_INCH_PT));
+                                                add_tile = Some(MixedTilePreset::Custom);
                                             }
                                         });
                                         ui.label(ui_kit::text_caption("Use W and H for custom measurements. Each spec can have multiple copies."));
@@ -9002,15 +9038,11 @@ impl OxidePublisherApp {
                                         tile_changed = true;
                                     }
                                 }
-                                if let Some((w, h)) = add_tile {
+                                if let Some(preset) = add_tile {
                                     if self.print_setup_settings.mixed_tiles.len() < MAX_MIXED_TILE_SPECS {
-                                        self.print_setup_settings.mixed_tiles.push(MixedTileSpec {
-                                            source_page_idx: source_default,
-                                            width_pt: w,
-                                            height_pt: h,
-                                            copies: 1,
-                                            fill: false,
-                                        });
+                                        self.print_setup_settings
+                                            .mixed_tiles
+                                            .push(preset.to_spec(source_default));
                                         tile_changed = true;
                                     }
                                 }
@@ -12803,7 +12835,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.185.0  •  Local desktop application  •  No account required"));
+                                ui.label(ui_kit::text_muted(&pal, "Version 1.186.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12842,6 +12874,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.186.0 — Passport tiles now auto-crop: the Passport quick-add enables Fill automatically so a 1×1 or 2×2 source is center-cropped to 35×45 mm; existing Passport tiles migrate once.");
                         ui.label("• v1.185.0 — Corrected the Passport tile preset to 35×45 mm (Philippine standard); 2×2 is now a separate square tile.");
                         ui.label("• v1.184.0 — Print & Multi-Up Layout Setup adds Mixed-size tiles (Rush ID / photo sheet): per-tile source pages, sizes, copies, Fit/Fill, automatic packing, and a shared preview/print/raster-PDF layout.");
                         ui.label("• v1.183.0 — The Save Changes Before Closing prompt now sizes to its content, removing the large blank area above its buttons.");
@@ -13119,7 +13152,7 @@ impl OxidePublisherApp {
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
-                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport 35mm 45mm 35x45",
+                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport 35mm 45mm 35x45 auto crop",
                 "shortcuts keyboard hotkeys ctrl f1",
                 "preferences settings defaults measurement units aspect ratio theme appearance autosave recovery update",
                 "limits limitations troubleshooting known issues missing fonts toc headings index footnotes endnotes open type color management mesh gradient shape builder diagnostics support",
@@ -13199,7 +13232,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.185.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.186.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -13235,6 +13268,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.186.0 — Passport tiles now auto-crop: the Passport quick-add enables Fill automatically so a 1×1 or 2×2 source is center-cropped to 35×45 mm; existing Passport tiles migrate once.");
                                         ui.label("• v1.185.0 — Corrected the Passport tile preset to 35×45 mm (Philippine standard); 2×2 is now a separate square tile.");
                                         ui.label("• v1.184.0 — Print & Multi-Up Layout Setup adds Mixed-size tiles (Rush ID / photo sheet): per-tile source pages, sizes, copies, Fit/Fill, automatic packing, and a shared preview/print/raster-PDF layout.");
                                         ui.label("• v1.183.0 — The Save Changes Before Closing prompt now sizes to its content, removing the large blank area above its buttons.");
@@ -13498,7 +13532,7 @@ impl OxidePublisherApp {
 
                                         ui.label(egui::RichText::new("Print & Multi-Up Layout Setup").font(semibold_font(12.5_f32)));
                                         ui.label("• Modes: One page per sheet (1:1), Multiple copies per sheet (Step & Repeat), Multiple pages per sheet (Sequential N-Up), or Mixed-size tiles (Rush ID / photo sheet).");
-                                        ui.label("• Mixed-Size Tiles: Choose Mixed-size tiles (Rush ID / photo sheet) to place different tile sizes on one sheet. Add tile types with a source page, width/height in the selected unit, copy count, and Fit (whole page inside the tile) or Fill (scale and crop). Quick-add buttons create 1×1, 2×2, Passport (35×45 mm, Philippine standard), and Custom tiles.");
+                                        ui.label("• Mixed-Size Tiles: Choose Mixed-size tiles (Rush ID / photo sheet) to place different tile sizes on one sheet. Add tile types with a source page, width/height in the selected unit, copy count, and Fit (whole page inside the tile) or Fill (scale and crop). Quick-add buttons create 1×1, 2×2, Passport (35×45 mm, Philippine standard), and Custom tiles. The Passport quick-add enables Fill automatically so a 1×1 or 2×2 source page is center-cropped to fill the 35×45 mm frame; existing 35×45 mm tiles are migrated to Fill once. Auto-crop is centered fill cropping, not face detection.");
                                         ui.label("• Mixed Tiles Output: Tiles are sorted tallest-first and packed into centered rows using the sheet margins and gaps; up to 64 tile types, 999 copies each, 10,000 tiles total, and 0.25–120 in per side. Preview, Windows printing, and raster PDF use the same placement. Mixed mode is raster-only on Windows in this release (no vector/tagged PDF or PDF bookmarks/links), and per-tile manual positioning/rotation is not included yet. Existing uniform N-up and booklet modes are unchanged.");
                                         ui.label("• Paper Sizes: A4, Letter, Folio/Long Bond, Legal, A3, Tabloid, A5, A6, and photo paper 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), with portrait and landscape variants. Choose Custom Size... to enter a custom sheet width and height in the document's selected unit (in/mm/cm/pt); the Orientation control swaps width and height.");
                                         ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste. Disabled for Booklet and Mixed-size tiles.");
@@ -14112,6 +14146,23 @@ mod ui_helper_tests {
             }
             other => panic!("expected custom format, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn mixed_tile_passport_preset_auto_crops() {
+        assert_eq!(
+            MixedTilePreset::Passport.size_pt(),
+            (MIXED_TILE_PASSPORT_W_PT, MIXED_TILE_PASSPORT_H_PT)
+        );
+        assert!(MixedTilePreset::Passport.fill());
+        let spec = MixedTilePreset::Passport.to_spec(2);
+        assert_eq!(spec.source_page_idx, 2);
+        assert_eq!(spec.width_pt, MIXED_TILE_PASSPORT_W_PT);
+        assert_eq!(spec.height_pt, MIXED_TILE_PASSPORT_H_PT);
+        assert!(spec.fill);
+        assert!(!MixedTilePreset::OneInch.fill());
+        assert!(!MixedTilePreset::TwoInch.fill());
+        assert!(!MixedTilePreset::Custom.fill());
     }
 
     #[test]
