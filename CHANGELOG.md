@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.187.0] — Tighter mixed-size tile packing (2026-12-30)
+
+- Replaced the shelf/row packer for mixed-size tiles with a skyline bottom-left packer.
+  Short tiles, including 1×1, now tuck into gaps alongside larger tiles instead of
+  starting centered lone rows.
+- The used block is centered on each sheet; margins, gaps, Passport auto-crop, and
+  multi-sheet behavior are preserved.
+- Added a regression test for a 5R landscape passport + 1×1 mix (one sheet, no overlaps,
+  final 1×1 tucked against the block edge).
+- 915 tests pass; fmt/clippy clean.
+
 ## [1.186.0] — Passport auto-crop (2026-12-30)
 
 - The **Passport** quick-add tile now enables **Fill** automatically, so a 1×1 or 2×2

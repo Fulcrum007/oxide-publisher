@@ -3743,10 +3743,11 @@ impl PrintSetupSettings {
             height: f32,
             fill: bool,
         }
-        struct PackRow {
-            items: Vec<PackItem>,
+        #[derive(Clone, Copy)]
+        struct SkylineSegment {
+            x: f32,
             width: f32,
-            height: f32,
+            y: f32,
         }
 
         let max_page_idx = doc.pages.len().saturating_sub(1);
@@ -3796,78 +3797,167 @@ impl PrintSetupSettings {
                 .then_with(|| a.spec_idx.cmp(&b.spec_idx))
         });
 
-        let mut item_idx = 0usize;
-        while item_idx < items.len() {
-            let mut rows: Vec<PackRow> = Vec::new();
-            let mut used_h = 0.0_f32;
-            while item_idx < items.len() {
-                let first = items[item_idx];
-                if !rows.is_empty() && used_h + gap_v + first.height > avail_h + 0.001_f32 {
-                    break;
-                }
-                let mut row = PackRow {
-                    items: Vec::new(),
-                    width: 0.0_f32,
-                    height: first.height,
-                };
-                while item_idx < items.len() {
-                    let item = items[item_idx];
-                    let next_w = if row.items.is_empty() {
-                        item.width
-                    } else {
-                        row.width + gap_h + item.width
-                    };
-                    if next_w > avail_w + 0.001_f32 {
-                        break;
-                    }
-                    row.items.push(item);
-                    row.width = next_w;
-                    item_idx += 1;
-                }
-                if row.items.is_empty() {
-                    layout.error = Some(
-                        "Mixed-size tiles: a tile is wider than the printable sheet area."
-                            .to_string(),
-                    );
+        // Skyline bottom-left packing keeps short tiles tight against tall tiles and lets
+        // later 1x1 copies fill leftover gaps instead of starting a centered lone row.
+        // Footprints include one gap on the right/bottom; the container includes that same
+        // trailing gap so actual tiles still fit exactly inside the printable margins.
+        let container_w = avail_w + gap_h;
+        let container_h = avail_h + gap_v;
+        let mut remaining_start = 0usize;
+        while remaining_start < items.len() {
+            let mut skyline = vec![SkylineSegment {
+                x: 0.0_f32,
+                width: container_w,
+                y: 0.0_f32,
+            }];
+            let mut placements: Vec<MixedTilePlacement> = Vec::new();
+            let mut placed_any = false;
+
+            while remaining_start < items.len() {
+                let item = items[remaining_start];
+                let footprint_w = item.width + gap_h;
+                let footprint_h = item.height + gap_v;
+                if footprint_w > container_w + 0.001_f32 || footprint_h > container_h + 0.001_f32 {
+                    layout.error = Some(format!(
+                        "Mixed-size tiles: tile {} is larger than the printable sheet area.",
+                        item.spec_idx + 1
+                    ));
                     return layout;
                 }
-                if rows.is_empty() {
-                    used_h += row.height;
-                } else {
-                    used_h += gap_v + row.height;
+
+                let mut best: Option<(f32, f32)> = None;
+                for (i, seg) in skyline.iter().enumerate() {
+                    let x = seg.x;
+                    let x_end = x + footprint_w;
+                    if x_end > container_w + 0.001_f32 {
+                        continue;
+                    }
+                    let mut required_y = 0.0_f32;
+                    let mut j = i;
+                    while j < skyline.len() {
+                        let s = skyline[j];
+                        if s.x >= x_end - 0.001_f32 {
+                            break;
+                        }
+                        required_y = required_y.max(s.y);
+                        if s.x + s.width >= x_end - 0.001_f32 {
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if required_y + footprint_h > container_h + 0.001_f32 {
+                        continue;
+                    }
+                    let better = match best {
+                        None => true,
+                        Some((best_x, best_y)) => {
+                            required_y < best_y - 0.001_f32
+                                || ((required_y - best_y).abs() <= 0.001_f32 && x < best_x)
+                        }
+                    };
+                    if better {
+                        best = Some((x, required_y));
+                    }
                 }
-                rows.push(row);
-            }
-            if rows.is_empty() {
-                break;
+                let Some((px, py)) = best else {
+                    if !placed_any {
+                        layout.error = Some(format!(
+                            "Mixed-size tiles: tile {} could not be placed on the sheet.",
+                            item.spec_idx + 1
+                        ));
+                        return layout;
+                    }
+                    break;
+                };
+
+                placements.push(MixedTilePlacement {
+                    spec_idx: item.spec_idx,
+                    source_page_idx: item.source_page_idx,
+                    x_pt: px,
+                    y_pt: py,
+                    width_pt: item.width,
+                    height_pt: item.height,
+                    fill: item.fill,
+                });
+                placed_any = true;
+
+                // Raise the skyline over this tile's footprint, splitting any crossed segments.
+                let x_end = px + footprint_w;
+                let new_y = py + footprint_h;
+                let mut split: Vec<SkylineSegment> = Vec::with_capacity(skyline.len() + 2);
+                for s in skyline.drain(..) {
+                    let s_end = s.x + s.width;
+                    if s_end <= px + 0.001_f32 || s.x >= x_end - 0.001_f32 {
+                        split.push(s);
+                    } else {
+                        if s.x < px - 0.001_f32 {
+                            split.push(SkylineSegment {
+                                x: s.x,
+                                width: px - s.x,
+                                y: s.y,
+                            });
+                        }
+                        let overlap_start = s.x.max(px);
+                        let overlap_end = s_end.min(x_end);
+                        if overlap_end - overlap_start > 0.001_f32 {
+                            split.push(SkylineSegment {
+                                x: overlap_start,
+                                width: overlap_end - overlap_start,
+                                y: new_y,
+                            });
+                        }
+                        if s_end > x_end + 0.001_f32 {
+                            split.push(SkylineSegment {
+                                x: x_end,
+                                width: s_end - x_end,
+                                y: s.y,
+                            });
+                        }
+                    }
+                }
+                let mut merged: Vec<SkylineSegment> = Vec::with_capacity(split.len());
+                for s in split {
+                    if let Some(last) = merged.last_mut() {
+                        if (last.x + last.width - s.x).abs() <= 0.001_f32
+                            && (last.y - s.y).abs() <= 0.001_f32
+                        {
+                            last.width += s.width;
+                            continue;
+                        }
+                    }
+                    merged.push(s);
+                }
+                skyline = merged;
+                remaining_start += 1;
             }
 
-            let block_y = if self.center_on_sheet {
-                margin_top + ((avail_h - used_h) * 0.5_f32).max(0.0_f32)
-            } else {
-                margin_top
-            };
-            let mut placements = Vec::new();
-            let mut y = block_y;
-            for row in rows {
-                let mut x = if self.center_on_sheet {
-                    margin_left + ((avail_w - row.width) * 0.5_f32).max(0.0_f32)
+            if placements.is_empty() {
+                layout.error = Some("Mixed-size tiles: no tiles could be placed.".to_string());
+                return layout;
+            }
+
+            // Center the actual used block, not each individual row.
+            let mut used_w = 0.0_f32;
+            let mut used_h = 0.0_f32;
+            for p in &placements {
+                used_w = used_w.max(p.x_pt + p.width_pt);
+                used_h = used_h.max(p.y_pt + p.height_pt);
+            }
+            let offset_x = margin_left
+                + if self.center_on_sheet {
+                    (avail_w - used_w).max(0.0_f32) * 0.5_f32
                 } else {
-                    margin_left
+                    0.0_f32
                 };
-                for item in row.items {
-                    placements.push(MixedTilePlacement {
-                        spec_idx: item.spec_idx,
-                        source_page_idx: item.source_page_idx,
-                        x_pt: x,
-                        y_pt: y,
-                        width_pt: item.width,
-                        height_pt: item.height,
-                        fill: item.fill,
-                    });
-                    x += item.width + gap_h;
-                }
-                y += row.height + gap_v;
+            let offset_y = margin_top
+                + if self.center_on_sheet {
+                    (avail_h - used_h).max(0.0_f32) * 0.5_f32
+                } else {
+                    0.0_f32
+                };
+            for p in &mut placements {
+                p.x_pt += offset_x;
+                p.y_pt += offset_y;
             }
             layout.max_tiles_per_sheet = layout.max_tiles_per_sheet.max(placements.len());
             layout.sheets.push(MixedSheetLayout { placements });
@@ -13429,6 +13519,81 @@ mod tests {
         setup.mixed_tiles.clear();
         let empty = setup.calculate_mixed_layout(&doc);
         assert!(empty.error.is_some());
+    }
+
+    #[test]
+    fn mixed_tile_layout_tucks_short_tiles_into_gaps() {
+        let doc = blank_doc();
+        let mut setup = PrintSetupSettings::default();
+        setup.layout_mode = PrintLayoutMode::MixedTiles;
+        setup.target_paper = PageFormat::Photo5RLandscape;
+        setup.mixed_tiles = vec![
+            MixedTileSpec {
+                source_page_idx: 0,
+                width_pt: MIXED_TILE_PASSPORT_W_PT,
+                height_pt: MIXED_TILE_PASSPORT_H_PT,
+                copies: 4,
+                fill: true,
+            },
+            MixedTileSpec {
+                source_page_idx: 0,
+                width_pt: MIXED_TILE_ONE_INCH_PT,
+                height_pt: MIXED_TILE_ONE_INCH_PT,
+                copies: 7,
+                fill: false,
+            },
+        ];
+        let layout = setup.calculate_mixed_layout(&doc);
+        assert!(
+            layout.error.is_none(),
+            "unexpected error: {:?}",
+            layout.error
+        );
+        assert_eq!(layout.total_tiles, 11);
+        assert_eq!(layout.sheets.len(), 1);
+        let placements = &layout.sheets[0].placements;
+        assert_eq!(placements.len(), 11);
+        for (i, a) in placements.iter().enumerate() {
+            assert!(a.x_pt >= setup.sheet_margin_left - 0.01_f32);
+            assert!(a.y_pt >= setup.sheet_margin_top - 0.01_f32);
+            assert!(
+                a.x_pt + a.width_pt <= layout.sheet_dim.x - setup.sheet_margin_right + 0.01_f32
+            );
+            assert!(
+                a.y_pt + a.height_pt <= layout.sheet_dim.y - setup.sheet_margin_bottom + 0.01_f32
+            );
+            for b in &placements[i + 1..] {
+                let overlap_x = (a.x_pt + a.width_pt).min(b.x_pt + b.width_pt) - a.x_pt.max(b.x_pt);
+                let overlap_y =
+                    (a.y_pt + a.height_pt).min(b.y_pt + b.height_pt) - a.y_pt.max(b.y_pt);
+                assert!(
+                    overlap_x <= 0.01_f32 || overlap_y <= 0.01_f32,
+                    "tiles overlap: {a:?} and {b:?}"
+                );
+            }
+        }
+
+        // The final 1x1 copy tucks under the first 1x1 row instead of becoming a centered
+        // lone row at the bottom of the sheet.
+        let one_inch: Vec<_> = placements
+            .iter()
+            .filter(|p| (p.width_pt - MIXED_TILE_ONE_INCH_PT).abs() < 0.01_f32)
+            .collect();
+        assert_eq!(one_inch.len(), 7);
+        let max_y = one_inch.iter().map(|p| p.y_pt).fold(f32::MIN, f32::max);
+        let bottom: Vec<_> = one_inch
+            .iter()
+            .filter(|p| (p.y_pt - max_y).abs() < 0.01_f32)
+            .collect();
+        assert_eq!(bottom.len(), 1);
+        let block_left = placements
+            .iter()
+            .map(|p| p.x_pt)
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            (bottom[0].x_pt - block_left).abs() < 0.01_f32,
+            "bottom 1x1 tile should tuck against the block edge, not center alone"
+        );
     }
 
     #[test]
