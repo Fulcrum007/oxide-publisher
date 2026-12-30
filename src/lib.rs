@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod asset_manager;
+pub mod builtin_templates;
 pub mod charts;
 pub mod connectors;
 pub mod curved_text;

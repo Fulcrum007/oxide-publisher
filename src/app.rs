@@ -18760,6 +18760,28 @@ impl OxidePublisherApp {
         }
     }
 
+    /// Open an embedded Rush ID template as a new document tab.
+    pub fn open_builtin_rush_id_template(
+        &mut self,
+        template: &crate::builtin_templates::BuiltinTemplate,
+    ) -> Result<(), String> {
+        let cache_root = crate::project_file::embedded_assets_root();
+        match crate::builtin_templates::load_rush_id_template(template, &cache_root) {
+            Ok(doc) => {
+                self.new_document_tab(
+                    doc,
+                    format!("New Document from Built-in Template: {}", template.name),
+                );
+                self.notify(format!("Opened built-in template \"{}\".", template.name));
+                Ok(())
+            }
+            Err(err) => {
+                self.notify(format!("Built-in template load failed: {}", err));
+                Err(err)
+            }
+        }
+    }
+
     pub fn delete_template_named(&mut self, name: &str) -> bool {
         match library::delete_template(name) {
             Ok(()) => {

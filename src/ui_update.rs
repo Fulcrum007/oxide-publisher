@@ -2507,9 +2507,24 @@ impl OxidePublisherApp {
                             self.new_blank_document_with_preferences();
                             ui.close_menu();
                         }
+                        ui.separator();
+                        ui.menu_button(format!("{}  Rush ID Templates", icons::PAGES), |ui| {
+                            for template in crate::builtin_templates::RUSH_ID_TEMPLATES {
+                                if ui_kit::menu_item(ui, icons::PAGE, template.name, None)
+                                    .on_hover_text(template.description)
+                                    .clicked()
+                                {
+                                    if let Err(err) = self.open_builtin_rush_id_template(template) {
+                                        self.notify(format!("Could not open Rush ID template: {}", err));
+                                    }
+                                    ui.close_menu();
+                                }
+                            }
+                        });
                         let custom_templates = library::list_templates();
                         if !custom_templates.is_empty() {
                             ui.separator();
+                            ui.label(egui::RichText::new("Custom Templates").size(10.5_f32).color(pal.text_muted));
                             for entry in custom_templates {
                                 let name = entry.name.clone();
                                 let label = format!(
@@ -12835,7 +12850,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                                ui.label(ui_kit::text_muted(&pal, "Version 1.187.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.188.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12874,6 +12889,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.188.0 — Six built-in Rush ID sheet templates are available under File → New → Rush ID Templates (1×1, 2×2, Passport, and Combos A–C). Each opens with its print setup and a replaceable embedded sample photo.");
                         ui.label("• v1.187.0 — Mixed-size tiles now use skyline bottom-left packing, so 1×1 and other short tiles tuck into gaps alongside larger tiles; the used block is centered per sheet.");
                         ui.label("• v1.186.0 — Passport tiles now auto-crop: the Passport quick-add enables Fill automatically so a 1×1 or 2×2 source is center-cropped to 35×45 mm; existing Passport tiles migrate once.");
                         ui.label("• v1.185.0 — Corrected the Passport tile preset to 35×45 mm (Philippine standard); 2×2 is now a separate square tile.");
@@ -13146,14 +13162,14 @@ impl OxidePublisherApp {
                 (icons::INFO, "11. Limits & Troubleshooting"),
             ];
             const HELP_KEYWORDS: [&str; 11] = [
-                "start first document new open save print export pages text images guides pages master preflight what's new recent updates changelog dropdown chevron slider layout grouped adjustments live editor drag drop overlay drop card",
+                "start first document new open save print export pages text images guides pages master preflight what's new recent updates changelog dropdown chevron slider layout grouped adjustments live editor drag drop overlay drop card templates template rush id built-in",
                 "workspace tools inspector panels layers pages master guides snapping rulers zoom dropdown chevron slider layout",
                 "pages master page insert duplicate rename move delete page numbers sections",
                 "text heading paragraph style character style table cell image picture caption alt text shapes live editor linked story image adjustments grouped sliders presets crop aspect ratio trim lock locked handles free custom width height",
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
-                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport 35mm 45mm 35x45 auto crop skyline packing compact",
+                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport 35mm 45mm 35x45 auto crop skyline packing compact built-in templates rush id templates",
                 "shortcuts keyboard hotkeys ctrl f1",
                 "preferences settings defaults measurement units aspect ratio theme appearance autosave recovery update",
                 "limits limitations troubleshooting known issues missing fonts toc headings index footnotes endnotes open type color management mesh gradient shape builder diagnostics support",
@@ -13233,7 +13249,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.187.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.188.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -13269,6 +13285,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.188.0 — Six built-in Rush ID sheet templates are available under File → New → Rush ID Templates (1×1, 2×2, Passport, and Combos A–C). Each opens with its print setup and a replaceable embedded sample photo.");
                                         ui.label("• v1.187.0 — Mixed-size tiles now use skyline bottom-left packing, so 1×1 and other short tiles tuck into gaps alongside larger tiles; the used block is centered per sheet.");
                                         ui.label("• v1.186.0 — Passport tiles now auto-crop: the Passport quick-add enables Fill automatically so a 1×1 or 2×2 source is center-cropped to 35×45 mm; existing Passport tiles migrate once.");
                                         ui.label("• v1.185.0 — Corrected the Passport tile preset to 35×45 mm (Philippine standard); 2×2 is now a separate square tile.");
@@ -13304,8 +13321,13 @@ impl OxidePublisherApp {
                                         ui.label("• Local and private: documents, images, and fonts stay on your computer. No account or internet connection is required.");
                                         ui.add_space(6.0_f32);
 
+                                        ui.label(egui::RichText::new("Built-in Rush ID templates").strong());
+                                        ui.label("File -> New -> Rush ID Templates provides six embedded Rush ID sheet presets: 1x1 (3R, 8 copies), 2x2 (5R, 6 copies), Passport (5R landscape, 8 copies), and Combos A-C. Each opens with its sheet setup and a replaceable sample photo; no local template files are needed.");
+                                        ui.label("Combo C was saved with four 35x45 mm Passport tiles and six 1x1 tiles even though its filename says 2x2; its menu tooltip notes the actual tile mix.");
+                                        ui.add_space(6.0_f32);
+
                                         ui.label(egui::RichText::new("Custom templates").strong());
-                                        ui.label("Save any document as a reusable template in Templates & Snippets... (File -> New or Insert). Custom templates appear in File -> New.");
+                                        ui.label("Save any document as a reusable template in Templates & Snippets... (File -> New or Insert). Custom templates appear under File -> New -> Custom Templates.");
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("Worth knowing").strong());
@@ -13536,6 +13558,7 @@ impl OxidePublisherApp {
                                         ui.label("• Modes: One page per sheet (1:1), Multiple copies per sheet (Step & Repeat), Multiple pages per sheet (Sequential N-Up), or Mixed-size tiles (Rush ID / photo sheet).");
                                         ui.label("• Mixed-Size Tiles: Choose Mixed-size tiles (Rush ID / photo sheet) to place different tile sizes on one sheet. Add tile types with a source page, width/height in the selected unit, copy count, and Fit (whole page inside the tile) or Fill (scale and crop). Quick-add buttons create 1×1, 2×2, Passport (35×45 mm, Philippine standard), and Custom tiles. The Passport quick-add enables Fill automatically so a 1×1 or 2×2 source page is center-cropped to fill the 35×45 mm frame; existing 35×45 mm tiles are migrated to Fill once. Auto-crop is centered fill cropping, not face detection.");
                                         ui.label("• Mixed Tiles Output: Tiles are sorted tallest-first and packed with a skyline bottom-left packer so short tiles—including 1×1—tuck into gaps alongside larger tiles; the used block is centered on each sheet using the sheet margins and gaps; up to 64 tile types, 999 copies each, 10,000 tiles total, and 0.25–120 in per side. Preview, Windows printing, and raster PDF use the same placement. Mixed mode is raster-only on Windows in this release (no vector/tagged PDF or PDF bookmarks/links), and per-tile manual positioning/rotation is not included yet. Existing uniform N-up and booklet modes are unchanged.");
+                                        ui.label("• Built-in Rush ID Templates: File -> New -> Rush ID Templates opens the six embedded Rush ID presets with their sheet setup and replaceable sample photo.");
                                         ui.label("• Paper Sizes: A4, Letter, Folio/Long Bond, Legal, A3, Tabloid, A5, A6, and photo paper 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), with portrait and landscape variants. Choose Custom Size... to enter a custom sheet width and height in the document's selected unit (in/mm/cm/pt); the Orientation control swaps width and height.");
                                         ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste. Disabled for Booklet and Mixed-size tiles.");
                                         ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cut borders, and crop marks. In Mixed-size tiles mode, margins and gaps apply to automatic packing; start row/column and grid controls are ignored.");

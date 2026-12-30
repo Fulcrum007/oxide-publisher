@@ -4789,7 +4789,7 @@ fn render_library_dialog(app: &mut OxidePublisherApp, ctx: &egui::Context, pal: 
                 ui.add(
                     egui::Label::new(ui_kit::text_muted_body(
                         &pal,
-        "Save the whole document as a custom template, then start a new document from it. Custom templates also appear under File → New from Custom Template.",
+                        "Save the whole document as a custom template, then start a new document from it. Custom templates appear under File → New → Custom Templates. Six built-in Rush ID templates are under File → New → Rush ID Templates.",
                     ))
                     .wrap(true),
                 );

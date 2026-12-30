@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.188.0] — Built-in Rush ID templates (2026-12-30)
+
+- Added six embedded Rush ID sheet templates under **File → New → Rush ID Templates**:
+  1×1 (3R, 8 copies), 2×2 (5R, 6 copies), Passport 35×45 mm (5R landscape, 8 copies),
+  and Combos A (3R), B (5R), and C (4R).
+- Each preset opens as a new document with the saved sheet layout, margins, gaps,
+  crop marks, and a replaceable embedded sample portrait; no `%APPDATA%` image paths
+  or local custom-template files are required.
+- Corrected stale document titles, normalized duplicate mixed-tile specs into copy
+  counts, and added the sample photo inside each `.oxpub` container.
+- Added a built-in template load test covering print setup, tile counts, mixed layout
+  calculation, and extracted embedded images.
+- 916 tests pass; fmt/clippy clean.
+
 ## [1.187.0] — Tighter mixed-size tile packing (2026-12-30)
 
 - Replaced the shelf/row packer for mixed-size tiles with a skyline bottom-left packer.
