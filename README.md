@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.188.0**
+# **Oxide Studio Publisher 1.188.1**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -29,6 +29,7 @@ The source code is open source under the **Apache License 2.0**. Donations remai
 
 ## **Recent Updates**
 
+* **v1.188.1 — Combo C label corrected:** The built-in Rush ID Combo C template is now labeled **4pcs Passport + 6pcs 1x1**, matching its saved tile mix; layout and output are unchanged.
 * **v1.188.0 — Built-in Rush ID templates:** Six Rush ID sheet presets now ship inside the app under **File → New → Rush ID Templates**: 1×1 (3R, 8 copies), 2×2 (5R, 6 copies), Passport 35×45 mm (5R landscape, 8 copies), and Combos A/B/C. Each opens as a new document with its sheet setup and an embedded, replaceable sample photo, so no local template files are required.
 * **v1.187.0 — Tighter mixed-size tile packing:** Mixed-size tiles now use skyline bottom-left placement, so 1×1 and other short tiles tuck into gaps alongside larger tiles; the used block is centered per sheet. This reduces wasted space when passport, 2×2, and 1×1 tiles are combined.
 * **v1.186.0 — Passport auto-crop:** The Passport quick-add tile now enables Fill automatically, center-cropping a 1×1 or 2×2 source page to the 35×45 mm frame; existing Passport tiles are migrated once. Auto-crop is centered fill cropping, not face detection.
@@ -264,7 +265,7 @@ SignPath Foundation signing is being applied for; until it is configured, releas
 * **Assets & Fonts Diagnostics (**View → Managers → Assets & Fonts…**, v1.11):** Lists missing image files (pages and master; skips empty placeholders) and missing font families (frame base styles, paragraph styles, character overlays). Auto-relinks unique same-name matches in the project folder, \<stem\>\_assets, or app-data asset folders (ambiguous matches are reported, not guessed; opening a project auto-relinks before recording the saved baseline so files aren't marked dirty). Includes per-row **Locate…** (one undo) and explicit font **Apply Replacement** across all affected styles/overrides (one undo).  
 * **Undo/Redo History Window (**View → Managers → History…**, v1.11):** Shows up to 40 session undo/redo states for the active tab with page/object summaries. Clicking a state jumps via the standard undo/redo path to keep view state, preflight, and selection consistent.  
 * **Snippets & Custom Templates (v1.5, File/Insert → Templates & Snippets…):** Save selections as reusable snippets (preserving relative positions and groups with fresh IDs on insert) or save full documents as named templates (available under **File → New → Custom Templates**). Stored locally in app data.  
-* **Built-in Rush ID Templates (v1.188.0, File → New → Rush ID Templates):** Six embedded sheet presets ship with the app: 1×1 (3R, 8 copies), 2×2 (5R, 6 copies), Passport 35×45 mm (5R landscape, 8 copies), and Combos A (3R), B (5R), and C (4R). Each opens as a new document with its print setup and a replaceable embedded sample photo, so it does not depend on local custom-template files.  
+* **Built-in Rush ID Templates (v1.188.0, File → New → Rush ID Templates):** Six embedded sheet presets ship with the app: 1×1 (3R, 8 copies), 2×2 (5R, 6 copies), Passport 35×45 mm (5R landscape, 8 copies), and Combos A (3R, 2 × 2×2 + 4 × 1×1), B (5R, 4 × 2×2 + 8 × 1×1), and C (4R, 4 × 35×45 mm Passport + 6 × 1×1). Each opens as a new document with its print setup and a replaceable embedded sample photo, so it does not depend on local custom-template files.  
 * **Data Merge & Batch Export:** Uses {\#column} tokens with CSV preview and **Data Merge & Batch Export** to generate one PDF per row.  
 * **Automatic Updates (v1.53.0):** **Help → Check for Updates...** (or the button in About) checks public GitHub Releases, compares versions, shows release notes and installer size, downloads the installer over HTTPS, verifies its SHA-256 digest, and can **Install and Restart**. Startup checks are opt-in in Preferences → General or About and cached for 24 hours; the app remains offline unless checking. Release installers are currently unsigned, so Install and Restart requires explicit acknowledgment.  
 * **On-Demand Preflight:** Checks overset text, missing/low-DPI images, missing alt text, hairlines, bleed, and master content per page after token expansion.  

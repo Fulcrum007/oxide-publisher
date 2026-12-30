@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.188.1] — Correct built-in Rush ID Combo C label (2026-12-30)
+
+- Renamed the built-in Rush ID Combo C template from "4pcs 2x2" to
+  "4pcs Passport + 6pcs 1x1" so its menu label, document title, and tooltip match
+  the saved 4 × 35×45 mm Passport + 6 × 1×1 tile mix.
+- Layout, margins, gaps, and print setup are unchanged.
+- 916 tests pass; fmt/clippy clean.
+
 ## [1.188.0] — Built-in Rush ID templates (2026-12-30)
 
 - Added six embedded Rush ID sheet templates under **File → New → Rush ID Templates**:

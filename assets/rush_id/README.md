@@ -17,7 +17,8 @@ Contents:
 * Rush ID Passport - 5R - 8pcs
 * Rush ID Combo A - 3R - 2pcs 2x2 - 4pcs 1x1
 * Rush ID Combo B - 5R - 4pcs 2x2 - 8pcs 1x1
-* Rush ID Combo C - 4R - 4pcs 2x2 - 6pcs 1x1
+* Rush ID Combo C - 4R - 4pcs Passport + 6pcs 1x1
 
-Note: the saved Combo C template uses four 35×45 mm Passport tiles plus six
-1×1 tiles; its original filename (kept as the menu label) says 2×2.
+The original custom file was named 2×2, but Combo C's saved tiles are four
+35×45 mm Passport tiles plus six 1×1 tiles. The built-in label and tooltip now
+match that actual mix.

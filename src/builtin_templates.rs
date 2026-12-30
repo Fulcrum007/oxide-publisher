@@ -48,9 +48,8 @@ pub const RUSH_ID_TEMPLATES: &[BuiltinTemplate] = &[
     },
     BuiltinTemplate {
         id: "rush-id-combo-c-4r-4passport-6x1x1",
-        name: "Rush ID Combo C - 4R - 4pcs 2x2 - 6pcs 1x1",
-        description:
-            "4R portrait; 4 × 35×45 mm passport + 6 × 1×1 (saved content; filename says 2×2)",
+        name: "Rush ID Combo C - 4R - 4pcs Passport + 6pcs 1x1",
+        description: "4R portrait; 4 × 35×45 mm Passport + 6 × 1×1",
         bytes: include_bytes!("../assets/rush_id/rush_id_combo_c_4r_4passport_6x1x1.oxpub"),
     },
 ];
@@ -132,7 +131,7 @@ mod tests {
                     assert_eq!(setup.layout_mode, PrintLayoutMode::MixedTiles);
                     assert_eq!(mixed_sum, 12);
                 }
-                "Rush ID Combo C - 4R - 4pcs 2x2 - 6pcs 1x1" => {
+                "Rush ID Combo C - 4R - 4pcs Passport + 6pcs 1x1" => {
                     assert_eq!(setup.layout_mode, PrintLayoutMode::MixedTiles);
                     assert_eq!(mixed_sum, 10);
                 }
