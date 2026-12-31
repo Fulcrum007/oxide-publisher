@@ -40,12 +40,12 @@ For each printer, open the generated PDF in the default viewer and print it from
 **Pass / Fail / N/A** with notes.
 
 ### 1. Basic output
-- [ ] A4 portrait, 1 copy, 300 DPI: all four corner markers visible, nothing clipped.
+- [ ] A4 portrait, 1 copy, 300 DPI: corner markers visible where they fall inside the printer's printable area; no silent scaling.
 - [ ] A4 portrait, 1 copy, 600 DPI: text/crop marks crisp; no memory spike or crash.
 - [ ] A4 landscape, 1 copy: orientation matches the app's target paper.
 - [ ] Letter portrait, 1 copy: sheet is Letter (not silently A4 or vice versa).
 - [ ] Custom paper, e.g. 100×150 mm: paper size honored or a visible `[printer driver paper substitution]` warning appears.
-- [ ] Target paper smaller than document page: app refuses with a clear "does not fit" message (or scales with the printable-area warning), never clips silently.
+- [ ] Target paper smaller than document page: app refuses with a clear "does not fit" message; it does not silently scale or clip.
 
 ### 2. Copies / collation
 - [ ] 1 copy.
@@ -54,10 +54,10 @@ For each printer, open the generated PDF in the default viewer and print it from
 - [ ] 3 copies with collation disabled: pages are grouped by page (driver behavior documented).
 - [ ] Multi-page job with 2 copies: each copy contains every page.
 
-### 3. Printable area / scaling
-- [ ] Default margins: content is centered within the printable area, not clipped at the physical edge.
-- [ ] Printer with large unprintable margins: `[scaled to fit printable area]` warning appears when scaling is applied.
-- [ ] Borderless-capable printer: borderless mode selected in driver; app does not force clipping.
+### 3. Printable area / actual size
+- [ ] Default margins: content is centered on the physical page at actual size; sheet edges in the printer's unprintable margins may clip and the status names that condition.
+- [ ] Printer with large unprintable margins: `[actual size; printer margins may clip sheet edges]` warning appears; the output is not scaled down.
+- [ ] Borderless-capable printer: borderless mode selected in the driver for edge-to-edge output; the app does not scale the sheet.
 
 ### 4. N-up / imposition
 - [ ] Multiple Copies Per Sheet (e.g. 2×3 labels on A4): tile count matches preview; cut marks do not overprint neighboring tiles.
@@ -84,7 +84,7 @@ For each printer, open the generated PDF in the default viewer and print it from
 
 ### 7. Layout/orientation cross-checks
 - [ ] A4 document printed on A4 printer: 100% / actual size.
-- [ ] A4 document with custom target (A3) and printer A4: app scales to fit printable area or warns; no clipped content.
+- [ ] A4 document with custom target (A3) and printer A4: the A3 sheet is centered on the A4 physical page at actual size; content outside A4 clips and the clipping warning appears; no scaling.
 - [ ] Text, table, shape, rotated element, and picture crop match the PDF proof.
 - [ ] Crop marks are outside the trim and inside the sheet margin.
 - [ ] Single-page PDF with `Include Crop & Bleed Marks`: MediaBox = page + 2×bleed, TrimBox = page inset.

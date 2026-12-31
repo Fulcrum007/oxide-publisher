@@ -3468,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-studio-publisher"
-version = "1.189.1"
+version = "1.190.0"
 dependencies = [
  "ab_glyph",
  "eframe",

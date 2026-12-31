@@ -3137,18 +3137,19 @@ impl OxidePublisherApp {
                 return true;
             }
         }
-        let dims_in = |d: egui::Vec2| (d.x / POINTS_PER_INCH, d.y / POINTS_PER_INCH);
-        let (pw, ph) = dims_in(page_dim);
-        let (sw, sh) = dims_in(sheet_dim);
+        let unit = self.doc.unit_system;
+        let page_label = unit.format_pair(page_dim.x, page_dim.y);
+        let sheet_label = unit.format_pair(sheet_dim.x, sheet_dim.y);
+        let required_label = unit.format_pair(required_dim.x, required_dim.y);
         if booklet {
             self.notify(format!(
-                "Booklet layout needs a target sheet at least {:.2} × {:.2} in (two {:.2} × {:.2} in pages side by side). Choose a larger landscape sheet (for example A3 landscape for A4 portrait pages).",
-                pw * 2.0, ph, pw, ph
+                "Booklet layout needs a target sheet at least {} (two {} pages side by side). Choose a larger landscape sheet (for example A3 landscape for A4 portrait pages).",
+                required_label, page_label
             ));
         } else {
             self.notify(format!(
-                "Print Setup target sheet ({:.2} × {:.2} in) is smaller than the document page ({:.2} × {:.2} in). Choose a larger target paper before printing/exporting.",
-                sw, sh, pw, ph
+                "Print Setup target sheet ({}) is smaller than the document page ({}). Choose a larger target paper before printing/exporting.",
+                sheet_label, page_label
             ));
         }
         false
@@ -10297,8 +10298,11 @@ impl OxidePublisherApp {
                         self.print_setup_settings.print_job_copies.clamp(1, 999) as i16;
                     unsafe {
                         // Clear stale DM_FORMNAME (0x10000), DM_PAPERLENGTH (0x4), DM_PAPERWIDTH (0x8)
-                        let base_fields = std::ptr::read_unaligned(dm_ptr.add(72) as *const u32)
-                            & !(0x0001_0000 | 0x0000_0004 | 0x0000_0008);
+                        // and force DM_SCALE (0x10) at 100% so the driver does not shrink the sheet.
+                        let base_fields = (std::ptr::read_unaligned(dm_ptr.add(72) as *const u32)
+                            & !(0x0001_0000 | 0x0000_0004 | 0x0000_0008))
+                            | 0x0000_0010;
+                        std::ptr::write_unaligned(dm_ptr.add(84) as *mut i16, 100);
 
                         match driver_lookup {
                             PrinterPaperLookup::Matched(driver_paper_id) => {
@@ -10535,6 +10539,30 @@ impl OxidePublisherApp {
                 }
             }
 
+            // Keep physical output at 1:1 even if the printer preset or native dialog
+            // changed the driver's scale percentage.
+            if !pd.hDevMode.is_null() {
+                unsafe {
+                    let dm_ptr = GlobalLock(pd.hDevMode) as *mut u8;
+                    if !dm_ptr.is_null() {
+                        let fields = std::ptr::read_unaligned(dm_ptr.add(72) as *const u32);
+                        let scale = std::ptr::read_unaligned(dm_ptr.add(84) as *const i16);
+                        if fields & 0x0000_0010 == 0 || scale != 100 {
+                            std::ptr::write_unaligned(
+                                dm_ptr.add(72) as *mut u32,
+                                fields | 0x0000_0010,
+                            );
+                            std::ptr::write_unaligned(dm_ptr.add(84) as *mut i16, 100);
+                            let reset = ResetDCW(hdc, dm_ptr as *const std::ffi::c_void);
+                            if !reset.is_null() {
+                                hdc = reset;
+                            }
+                        }
+                        GlobalUnlock(pd.hDevMode);
+                    }
+                }
+            }
+
             // Check if user selected custom page range in the native Windows Print Dialog
             let sheets_to_print: Vec<usize> = if (pd.Flags & 0x00000002/* PD_PAGENUMS */) != 0 {
                 let from = (pd.nFromPage as usize).saturating_sub(1);
@@ -10554,10 +10582,11 @@ impl OxidePublisherApp {
             // deliberately NOT called here: the worker owns the print job and
             // calls StartDoc exactly once on the DC it receives.
 
-            // Derive the real printable area from the printer DC. The DC origin
-            // is the top-left of the printable area, so fit/center the sheet
-            // inside HORZRES x VERTRES instead of assuming the full physical
-            // page is drawable (which caused clipping on many drivers).
+            // Print at actual size. The raster image is sized from the printer's
+            // device resolution and placed at 1:1 on the physical page; it is
+            // never scaled down to fit the printable area. DC coordinates start
+            // at the printable-area origin, so PHYSICALOFFSETX/Y are subtracted
+            // when converting physical-page coordinates to DC coordinates.
             let horz_res = unsafe {
                 GetDeviceCaps(hdc, 8 /* HORZRES */)
             };
@@ -10570,50 +10599,36 @@ impl OxidePublisherApp {
             let dpi_y = unsafe {
                 GetDeviceCaps(hdc, 90 /* LOGPIXELSY */)
             };
-            // PHYSICALOFFSETX/Y describe the unprintable margins; the DC origin
-            // already starts at the printable area, so they are informational.
-            let _physical_offset = (
-                unsafe {
-                    GetDeviceCaps(hdc, 112 /* PHYSICALOFFSETX */)
-                },
-                unsafe {
-                    GetDeviceCaps(hdc, 113 /* PHYSICALOFFSETY */)
-                },
+            let physical_w = unsafe {
+                GetDeviceCaps(hdc, 110 /* PHYSICALWIDTH */)
+            };
+            let physical_h = unsafe {
+                GetDeviceCaps(hdc, 111 /* PHYSICALHEIGHT */)
+            };
+            let physical_offset_x = unsafe {
+                GetDeviceCaps(hdc, 112 /* PHYSICALOFFSETX */)
+            };
+            let physical_offset_y = unsafe {
+                GetDeviceCaps(hdc, 113 /* PHYSICALOFFSETY */)
+            };
+            let dpi_x = if dpi_x > 0 { dpi_x as f32 } else { 96.0_f32 };
+            let dpi_y = if dpi_y > 0 { dpi_y as f32 } else { 96.0_f32 };
+            let exact_w = (grid.sheet_dim.x / POINTS_PER_INCH * dpi_x)
+                .round()
+                .max(1.0_f32) as i32;
+            let exact_h = (grid.sheet_dim.y / POINTS_PER_INCH * dpi_y)
+                .round()
+                .max(1.0_f32) as i32;
+            let (dest_x, dest_y, dest_w, dest_h) = actual_size_print_destination(
+                exact_w,
+                exact_h,
+                physical_w,
+                physical_h,
+                physical_offset_x,
+                physical_offset_y,
             );
-            let usable_w = if horz_res > 0 {
-                horz_res
-            } else {
-                (grid.sheet_dim.x / POINTS_PER_INCH * 96.0_f32)
-                    .round()
-                    .max(1.0_f32) as i32
-            };
-            let usable_h = if vert_res > 0 {
-                vert_res
-            } else {
-                (grid.sheet_dim.y / POINTS_PER_INCH * 96.0_f32)
-                    .round()
-                    .max(1.0_f32) as i32
-            };
-            let (exact_w, exact_h) = if dpi_x > 0 && dpi_y > 0 {
-                (
-                    (grid.sheet_dim.x / POINTS_PER_INCH * dpi_x as f32)
-                        .round()
-                        .max(1.0_f32) as i32,
-                    (grid.sheet_dim.y / POINTS_PER_INCH * dpi_y as f32)
-                        .round()
-                        .max(1.0_f32) as i32,
-                )
-            } else {
-                (usable_w, usable_h)
-            };
-            let fit_scale = (usable_w as f32 / exact_w as f32)
-                .min(usable_h as f32 / exact_h as f32)
-                .min(1.0_f32);
-            let fitted_to_printable = fit_scale < 0.999_f32;
-            let dest_w = ((exact_w as f32 * fit_scale).round().max(1.0_f32)) as i32;
-            let dest_h = ((exact_h as f32 * fit_scale).round().max(1.0_f32)) as i32;
-            let dest_x = ((usable_w - dest_w) / 2).max(0);
-            let dest_y = ((usable_h - dest_h) / 2).max(0);
+            let clipped_to_printable =
+                (horz_res > 0 && exact_w > horz_res) || (vert_res > 0 && exact_h > vert_res);
 
             let dpi = self
                 .print_setup_settings
@@ -10650,7 +10665,7 @@ impl OxidePublisherApp {
             let sheets_job = sheets_to_print;
             let dest = (dest_x, dest_y, dest_w, dest_h);
             let reported_copies_job = reported_copies;
-            let fitted_job = fitted_to_printable;
+            let clipped_job = clipped_to_printable;
             let substituted_job = paper_substituted;
             let title_job = if self.doc.title.is_empty() {
                 "Oxide Studio Publisher".to_string()
@@ -10817,8 +10832,8 @@ impl OxidePublisherApp {
                         }
                     )
                 };
-                if fitted_job {
-                    msg.push_str(" [scaled to fit printable area]");
+                if clipped_job {
+                    msg.push_str(" [actual size; printer margins may clip sheet edges]");
                 }
                 if substituted_job {
                     msg.push_str(" [printer driver paper substitution]");
@@ -20088,6 +20103,41 @@ impl OxidePublisherApp {
     }
 }
 
+/// Compute the destination rectangle, in printer DC device units, for actual-size output.
+///
+/// The sheet is centered on the physical page and is never scaled. `physical_offset_x/y`
+/// describe the unprintable margins between the physical page origin and the DC origin
+/// (the printable-area origin), so they are subtracted when converting physical-page
+/// coordinates to DC coordinates.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn actual_size_print_destination(
+    sheet_w: i32,
+    sheet_h: i32,
+    physical_w: i32,
+    physical_h: i32,
+    physical_offset_x: i32,
+    physical_offset_y: i32,
+) -> (i32, i32, i32, i32) {
+    let sheet_w = sheet_w.max(1);
+    let sheet_h = sheet_h.max(1);
+    let page_x = if physical_w > 0 {
+        (physical_w - sheet_w) / 2
+    } else {
+        0
+    };
+    let page_y = if physical_h > 0 {
+        (physical_h - sheet_h) / 2
+    } else {
+        0
+    };
+    (
+        page_x - physical_offset_x,
+        page_y - physical_offset_y,
+        sheet_w,
+        sheet_h,
+    )
+}
+
 #[cfg(test)]
 mod app_tests {
     use super::*;
@@ -20105,6 +20155,26 @@ mod app_tests {
         ));
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
+    }
+
+    #[test]
+    fn actual_size_print_destination_centers_on_the_physical_page() {
+        assert_eq!(
+            actual_size_print_destination(1000, 1500, 1000, 1500, 50, 60),
+            (-50, -60, 1000, 1500)
+        );
+        assert_eq!(
+            actual_size_print_destination(1000, 1500, 1200, 1600, 50, 60),
+            (50, -10, 1000, 1500)
+        );
+        assert_eq!(
+            actual_size_print_destination(1200, 1600, 1000, 1500, 50, 60),
+            (-150, -110, 1200, 1600)
+        );
+        assert_eq!(
+            actual_size_print_destination(72, 72, 0, 0, 0, 0),
+            (0, 0, 72, 72)
+        );
     }
 
     #[test]

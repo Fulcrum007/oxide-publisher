@@ -12879,7 +12879,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.189.1  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.190.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12918,6 +12918,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.190.0 — Windows printing now outputs at actual size (1:1) instead of scaling sheets to fit the printable area; PDF output was already exact.");
                         ui.label("• v1.189.1 — Choosing Landscape for PVC ID Sheet in Print & Multi-Up Layout Setup now stays on the named PVC ID Sheet Landscape (300 × 200 mm) preset instead of Custom Size.");
                         ui.label("• v1.189.0 — Added the PVC ID Sheet page size (200 × 300 mm) to Page Setup and Print & Multi-Up target sheets.");
                         ui.label("• v1.188.1 — Renamed the built-in Rush ID Combo C template to 4pcs Passport + 6pcs 1x1 so its label matches the saved tile mix.");
@@ -12958,6 +12959,7 @@ impl OxidePublisherApp {
                         ui.label("The Print Setup window is height-bounded and can be moved across the full app screen, both vertically and horizontally.");
                         ui.label("The native Print dialog keeps the application's print-copy count when switching printers or applying printer presets.");
                         ui.label("The final printer dialog prefers the modern Windows Print property sheet; the legacy dialog is used only if both modern attempts fail.");
+                        ui.label("Windows printing outputs sheets at actual size (1:1) and requests 100% driver scaling; content in the printer's unprintable margins can be clipped.");
                         ui.label("Print Setup includes back-side duplex registration offsets for duplex jobs.");
                         ui.label("Offline by default: no network request is made on first launch or during normal editing. Update checks are the only network feature, and startup checks are off until you enable them.");
                         ui.label("Released under the Apache License 2.0: free to use, modify, and redistribute, including commercial use; donations are optional.");
@@ -13201,7 +13203,7 @@ impl OxidePublisherApp {
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
-                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 pvc id sheet pvc id sheet landscape pvc sheet 200mm 300mm custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport 35mm 45mm 35x45 auto crop skyline packing compact built-in templates rush id templates combo a combo b combo c",
+                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 pvc id sheet pvc id sheet landscape pvc sheet 200mm 300mm actual size 1:1 no scaling printable margins clip custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport 35mm 45mm 35x45 auto crop skyline packing compact built-in templates rush id templates combo a combo b combo c",
                 "shortcuts keyboard hotkeys ctrl f1",
                 "preferences settings defaults measurement units aspect ratio theme appearance autosave recovery update",
                 "limits limitations troubleshooting known issues missing fonts toc headings index footnotes endnotes open type color management mesh gradient shape builder diagnostics support",
@@ -13281,7 +13283,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.189.1\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.190.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -13317,6 +13319,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.190.0 — Windows printing now outputs at actual size (1:1) instead of scaling sheets to fit the printable area; PDF output was already exact.");
                                         ui.label("• v1.189.1 — Choosing Landscape for PVC ID Sheet in Print & Multi-Up Layout Setup now stays on the named PVC ID Sheet Landscape (300 × 200 mm) preset instead of Custom Size.");
                                         ui.label("• v1.189.0 — Added the PVC ID Sheet page size (200 × 300 mm) to Page Setup and Print & Multi-Up target sheets.");
                                         ui.label("• v1.188.1 — Renamed the built-in Rush ID Combo C template to 4pcs Passport + 6pcs 1x1 so its label matches the saved tile mix.");
@@ -13603,6 +13606,7 @@ impl OxidePublisherApp {
                                         ui.label("• Print Setup keeps a bounded height and can move across the full app screen, including over the top menus and bottom status bar; it is draggable vertically and horizontally, the settings sidebar scrolls, and the preview fits the dialog.");
                                         ui.label("• The Windows print dialog preserves the application's Copies of print job value when you switch printers or apply a driver preset. The driver's own Printing Preferences window may still show the preset's saved copy count while open, but the native Print dialog and the job use the app value.");
                                         ui.label("• The final printer dialog prefers the modern Windows Print property sheet (PrintDlgEx). The legacy PrintDlg dialog is only the last-resort fallback if both modern attempts fail.");
+                                        ui.label("• Actual-size printing: Windows output is 1:1 and centered on the physical page, with 100% driver scaling requested. The app no longer scales sheets to the printable area; sheet edges inside the printer's unprintable margins can be clipped and the job status notes it.");
                                     }
                                     9 => {
                                         ui.heading(egui::RichText::new("Preferences & Customization").font(semibold_font(16.0_f32)).color(pal.accent));

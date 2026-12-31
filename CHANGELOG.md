@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.190.0] — Actual-size Windows printing (2026-12-31)
+
+- Removed Windows print fit-to-printable-area scaling. Sheets now print at
+  actual size (1:1), sized from the printer's device DPI and centered on the
+  physical page.
+- Forced DEVMODE `DM_SCALE` to 100% before and after the native print dialog so
+  driver presets or dialog changes do not shrink output.
+- The `[scaled to fit printable area]` status is gone. If the selected sheet
+  extends into the printer's unprintable margins, sheet edges may clip and the
+  job status reports `[actual size; printer margins may clip sheet edges]`.
+- Print Preview, PDF, N-up, Booklet, and Mixed-size tile geometry are unchanged
+  and remain at their exact point dimensions.
+- Target-sheet/document fit messages now show dimensions in the document's
+  selected unit instead of always using inches.
+- 920 tests pass; fmt/clippy clean.
+
 ## [1.189.1] — PVC ID Sheet landscape stays named (2026-12-31)
 
 - Added a paired **PVC ID Sheet Landscape (300 × 200 mm)** page format.
