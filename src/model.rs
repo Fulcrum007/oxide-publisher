@@ -13411,6 +13411,52 @@ mod tests {
     }
 
     #[test]
+    fn calculate_grid_uses_pvc_id_sheet_physical_dimensions() {
+        let mut setup = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::MultipleCopiesPerSheet,
+            target_paper: PageFormat::PvcIdSheet,
+            auto_calculate_grid: true,
+            ..PrintSetupSettings::default()
+        };
+
+        let mut one_inch = blank_doc();
+        one_inch.format = PageFormat::Custom {
+            width_pt: 72.0,
+            height_pt: 72.0,
+        };
+        let portrait = setup.calculate_grid(&one_inch);
+        assert!(
+            (portrait.sheet_dim.x - 200.0_f32 * POINTS_PER_MM).abs() < 1e-3_f32,
+            "PVC ID Sheet width must be 200 mm"
+        );
+        assert!(
+            (portrait.sheet_dim.y - 300.0_f32 * POINTS_PER_MM).abs() < 1e-3_f32,
+            "PVC ID Sheet height must be 300 mm"
+        );
+        assert_eq!((portrait.cols, portrait.rows), (7, 11));
+        assert_eq!(portrait.tiles_per_sheet, 77);
+
+        setup.target_paper = PageFormat::PvcIdSheetLandscape;
+        let landscape = setup.calculate_grid(&one_inch);
+        assert_eq!((landscape.cols, landscape.rows), (11, 7));
+        assert_eq!(landscape.tiles_per_sheet, 77);
+        assert!(
+            (landscape.sheet_dim.x - 300.0_f32 * POINTS_PER_MM).abs() < 1e-3_f32
+                && (landscape.sheet_dim.y - 200.0_f32 * POINTS_PER_MM).abs() < 1e-3_f32
+        );
+
+        let mut passport = blank_doc();
+        passport.format = PageFormat::Custom {
+            width_pt: MIXED_TILE_PASSPORT_W_PT,
+            height_pt: MIXED_TILE_PASSPORT_H_PT,
+        };
+        setup.target_paper = PageFormat::PvcIdSheet;
+        let passport_grid = setup.calculate_grid(&passport);
+        assert_eq!((passport_grid.cols, passport_grid.rows), (5, 6));
+        assert_eq!(passport_grid.tiles_per_sheet, 30);
+    }
+
+    #[test]
     fn calculate_grid_clamps_pathological_inputs() {
         // Tiny custom page with no margins: auto grid would be thousands of tiles; it is capped.
         let mut doc = blank_doc();

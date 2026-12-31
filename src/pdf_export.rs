@@ -10635,6 +10635,47 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
+    fn pvc_id_sheet_uses_exact_physical_sheet_and_raster_dimensions() {
+        let doc = text_page_doc(
+            PageFormat::Custom {
+                width_pt: 72.0,
+                height_pt: 72.0,
+            },
+            1,
+            "ID",
+        );
+        let settings = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::MultipleCopiesPerSheet,
+            target_paper: PageFormat::PvcIdSheet,
+            auto_calculate_grid: true,
+            copies_count: 1,
+            ..PrintSetupSettings::default()
+        };
+        let grid = settings.calculate_grid(&doc);
+        assert!((grid.sheet_dim.x - 200.0_f32 * POINTS_PER_MM).abs() < 1e-3_f32);
+        assert!((grid.sheet_dim.y - 300.0_f32 * POINTS_PER_MM).abs() < 1e-3_f32);
+
+        let (preview_w, preview_h, _) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &settings, 0, 96.0_f32, false)
+                .expect("PVC ID sheet preview raster");
+        assert_eq!((preview_w, preview_h), (756, 1134));
+
+        let pdf = NativePdfExport::build_nup_pdf_stream(&doc, &settings)
+            .expect("PVC ID sheet raster PDF");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(
+            text.contains("/MediaBox [0 0 566.93 850.39]"),
+            "PVC ID Sheet PDF page must be 200 x 300 mm (566.93 x 850.39 pt)"
+        );
+        assert!(
+            text.contains("/Width 2362 /Height 3543"),
+            "300 DPI raster must match the 200 x 300 mm sheet"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
     fn mixed_tile_raster_renderer_draws_each_tile_at_its_own_size() {
         let mut doc = PublisherDocument::create_blank_document(PageFormat::Custom {
             width_pt: 72.0,
