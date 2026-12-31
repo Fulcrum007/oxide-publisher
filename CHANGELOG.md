@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.189.1] — PVC ID Sheet landscape stays named (2026-12-31)
+
+- Added a paired **PVC ID Sheet Landscape (300 × 200 mm)** page format.
+- In Print & Multi-Up Layout Setup, choosing Landscape for PVC ID Sheet now
+  selects the named landscape preset instead of switching to Custom Size.
+- Page Setup, the target-sheet list, booklet rotation, Auto-Yield orientation
+  comparison, and printer custom-form fallback recognize both PVC ID Sheet
+  orientations.
+- 917 tests pass; fmt/clippy clean.
+
 ## [1.189.0] — PVC ID Sheet page size (2026-12-31)
 
 - Added **PVC ID Sheet (200 × 300 mm)** to Page Setup and to the Print & Multi-Up

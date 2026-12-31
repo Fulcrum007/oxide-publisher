@@ -241,7 +241,8 @@ pub enum PageFormat {
     Photo8RLandscape,
     Photo10RPortrait,
     Photo10RLandscape,
-    PvcIdSheet, // 200 × 300 mm (567 × 850 pt) PVC ID sheet
+    PvcIdSheet,          // 200 × 300 mm (567 × 850 pt) PVC ID sheet
+    PvcIdSheetLandscape, // 300 × 200 mm (850 × 567 pt)
     Custom {
         #[serde(default = "default_page_width_pt")]
         width_pt: f32,
@@ -350,6 +351,9 @@ impl PageFormat {
                 egui::vec2(12.0_f32 * POINTS_PER_INCH, 10.0_f32 * POINTS_PER_INCH)
             }
             Self::PvcIdSheet => egui::vec2(200.0_f32 * POINTS_PER_MM, 300.0_f32 * POINTS_PER_MM),
+            Self::PvcIdSheetLandscape => {
+                egui::vec2(300.0_f32 * POINTS_PER_MM, 200.0_f32 * POINTS_PER_MM)
+            }
             Self::Custom {
                 width_pt,
                 height_pt,
@@ -392,6 +396,7 @@ impl PageFormat {
             Self::Photo10RPortrait,
             Self::Photo10RLandscape,
             Self::PvcIdSheet,
+            Self::PvcIdSheetLandscape,
         ];
         for cand in candidates {
             let d = cand.dimensions_pt();
@@ -432,6 +437,7 @@ impl PageFormat {
             Self::Photo10RPortrait => "10R Photo (10 × 12 in)".to_string(),
             Self::Photo10RLandscape => "10R Photo Landscape (12 × 10 in)".to_string(),
             Self::PvcIdSheet => "PVC ID Sheet (200 × 300 mm)".to_string(),
+            Self::PvcIdSheetLandscape => "PVC ID Sheet Landscape (300 × 200 mm)".to_string(),
             Self::Custom {
                 width_pt,
                 height_pt,
@@ -478,6 +484,7 @@ impl PageFormat {
             Self::Photo10RPortrait => "10R Photo",
             Self::Photo10RLandscape => "10R Photo Landscape",
             Self::PvcIdSheet => "PVC ID Sheet",
+            Self::PvcIdSheetLandscape => "PVC ID Sheet Landscape",
             Self::Custom {
                 width_pt,
                 height_pt,
@@ -4174,10 +4181,8 @@ impl PrintSetupSettings {
             PageFormat::Photo10RPortrait => PageFormat::Photo10RLandscape,
             PageFormat::Photo10RLandscape => PageFormat::Photo10RPortrait,
             PageFormat::Tabloid => PageFormat::Tabloid,
-            PageFormat::PvcIdSheet => PageFormat::Custom {
-                width_pt: 300.0_f32 * POINTS_PER_MM,
-                height_pt: 200.0_f32 * POINTS_PER_MM,
-            },
+            PageFormat::PvcIdSheet => PageFormat::PvcIdSheetLandscape,
+            PageFormat::PvcIdSheetLandscape => PageFormat::PvcIdSheet,
             PageFormat::Custom {
                 width_pt,
                 height_pt,
@@ -10922,6 +10927,12 @@ mod tests {
                 300.0_f32 * mm,
                 "PVC ID Sheet",
             ),
+            (
+                PageFormat::PvcIdSheetLandscape,
+                300.0_f32 * mm,
+                200.0_f32 * mm,
+                "PVC ID Sheet Landscape",
+            ),
         ];
         for (format, width, height, label) in cases {
             let dim = format.dimensions_pt();
@@ -10970,12 +10981,20 @@ mod tests {
                 width_pt: 300.0_f32 * mm,
                 height_pt: 200.0_f32 * mm,
             }
-            .name(),
-            "PVC ID Sheet Landscape"
+            .normalize_standard(),
+            PageFormat::PvcIdSheetLandscape
         );
         assert_eq!(
             PageFormat::PvcIdSheet.label_in_unit(UnitSystem::Millimeters),
             "PVC ID Sheet (200.0 × 300.0 mm)"
+        );
+        assert_eq!(
+            PageFormat::Custom {
+                width_pt: 300.0_f32 * mm,
+                height_pt: 200.0_f32 * mm,
+            }
+            .name(),
+            "PVC ID Sheet Landscape"
         );
         assert_eq!(
             PageFormat::A4Portrait.label_in_unit(UnitSystem::Millimeters),
