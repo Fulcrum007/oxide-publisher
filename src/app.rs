@@ -462,6 +462,7 @@ fn content_fingerprint(doc: &PublisherDocument, print_setup: &PrintSetupSettings
         PageFormat::Photo8RLandscape => 25u8.hash(&mut h),
         PageFormat::Photo10RPortrait => 26u8.hash(&mut h),
         PageFormat::Photo10RLandscape => 27u8.hash(&mut h),
+        PageFormat::PvcIdSheet => 28u8.hash(&mut h),
         PageFormat::Custom {
             width_pt,
             height_pt,
@@ -3069,6 +3070,7 @@ impl OxidePublisherApp {
                 | PageFormat::A3Portrait
                 | PageFormat::A3Landscape
                 | PageFormat::Tabloid
+                | PageFormat::PvcIdSheet
         ) || (doc_dim.x.min(doc_dim.y) >= 500.0_f32
             && doc_dim.x.max(doc_dim.y) >= 700.0_f32);
         if is_full_sheet {
@@ -10338,6 +10340,7 @@ impl OxidePublisherApp {
                                     target_fmt,
                                     PageFormat::FolioPortrait
                                         | PageFormat::FolioLandscape
+                                        | PageFormat::PvcIdSheet
                                         | PageFormat::Custom { .. }
                                 );
                                 let mut fields =

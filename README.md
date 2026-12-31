@@ -1,4 +1,4 @@
-# **Oxide Studio Publisher 1.188.1**
+# **Oxide Studio Publisher 1.189.0**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -29,6 +29,7 @@ The source code is open source under the **Apache License 2.0**. Donations remai
 
 ## **Recent Updates**
 
+* **v1.189.0 — PVC ID Sheet page size:** Added **PVC ID Sheet (200 × 300 mm)** as a document page preset in Page Setup and as a target sheet in Print & Multi-Up Layout Setup.
 * **v1.188.1 — Combo C label corrected:** The built-in Rush ID Combo C template is now labeled **4pcs Passport + 6pcs 1x1**, matching its saved tile mix; layout and output are unchanged.
 * **v1.188.0 — Built-in Rush ID templates:** Six Rush ID sheet presets now ship inside the app under **File → New → Rush ID Templates**: 1×1 (3R, 8 copies), 2×2 (5R, 6 copies), Passport 35×45 mm (5R landscape, 8 copies), and Combos A/B/C. Each opens as a new document with its sheet setup and an embedded, replaceable sample photo, so no local template files are required.
 * **v1.187.0 — Tighter mixed-size tile packing:** Mixed-size tiles now use skyline bottom-left placement, so 1×1 and other short tiles tuck into gaps alongside larger tiles; the used block is centered per sheet. This reduces wasted space when passport, 2×2, and 1×1 tiles are combined.
@@ -274,7 +275,8 @@ SignPath Foundation signing is being applied for; until it is configured, releas
 
 ## **Print & PDF Behavior**
 
-* **Paper Sizes (v1.181.0, unit-aware v1.182.0):** Print & Multi-Up Layout Setup offers A4, Letter, Folio/Long Bond, Legal, A3, and Tabloid plus A5, A6, and photo paper sizes 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), in portrait and landscape. Choose Custom Size... to enter a custom sheet width and height in the document's selected unit (in/mm/cm/pt), bounded to 0.25–120 in; the Orientation control swaps width and height. Paper labels show their dimensions in the selected unit without duplicate conversions.
+* **Paper Sizes (v1.181.0, unit-aware v1.182.0, PVC ID Sheet v1.189.0):** Print & Multi-Up Layout Setup offers A4, Letter, Folio/Long Bond, Legal, A3, and Tabloid plus A5, A6, PVC ID Sheet (200 × 300 mm; rotatable to 300 × 200 mm), and photo paper sizes 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), in portrait and landscape. Choose Custom Size... to enter a custom sheet width and height in the document's selected unit (in/mm/cm/pt), bounded to 0.25–120 in; the Orientation control swaps width and height. Paper labels show their dimensions in the selected unit without duplicate conversions.
+* **PVC ID Sheet Page Size (v1.189.0):** Page Setup and Print & Multi-Up Layout Setup include **PVC ID Sheet (200 × 300 mm)**. It can also be rotated to 300 × 200 mm through the standard orientation controls.
 * **Mixed-Size Tiles (v1.184.0, Passport auto-crop v1.186.0, compact packing v1.187.0):** Choose **Mixed-size tiles (Rush ID / photo sheet)** in Print & Multi-Up Layout Setup to place different tile sizes on one sheet. Add tile types with a source page, width/height in the selected unit, copy count, and **Fit** (whole page inside the tile) or **Fill** (scale and crop to cover); quick-add buttons create 1×1, 2×2, Passport (35×45 mm, Philippine standard), and Custom tiles. The Passport quick-add enables Fill automatically so a 1×1 or 2×2 source page is center-cropped to fill the 35×45 mm frame; existing 35×45 mm tiles are migrated to Fill once. Auto-crop is centered fill cropping, not face detection. Tiles are sorted tallest-first and packed with a skyline bottom-left packer so short tiles—including 1×1—tuck into gaps alongside larger tiles; the used block is centered on each sheet using the sheet margins and gaps (up to 64 tile types, 999 copies each, 10,000 tiles total, 0.25–120 in per side). Print Preview, Windows printing, and raster PDF use the same placement. Mixed mode is raster-only on Windows in this release (no vector/tagged PDF or PDF bookmarks/links), and per-tile manual positioning/rotation is not included yet; existing uniform N-up and booklet modes are unchanged.
 * **Windows Raster PDF (PDF 1.7):** Single-page and N-up PDFs render via GDI+ at 300 or 600 DPI, embed JPEG pages, and write Media, Crop, Trim, and Bleed boxes. Any page/sheet failure aborts export; a 200 MP raster cap prevents out-of-memory crashes with a clear error.  
 * **PDF Export Options:** JPEG quality presets (Auto / Compact / High / Maximum), document metadata (title, author, creator), page range (all, custom, or current previewed page—single-page honors page range; N-up/Booklet honor side/sheet range), crop marks, and an experimental **Vector PDF** builder in Print Setup.  

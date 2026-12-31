@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.189.0] — PVC ID Sheet page size (2026-12-31)
+
+- Added **PVC ID Sheet (200 × 300 mm)** to Page Setup and to the Print & Multi-Up
+  Layout Setup target sheet list.
+- Added matching custom-dimension naming, portrait/landscape rotation support,
+  page-setup normalization for existing 200 × 300 mm custom documents, booklet
+  target rotation, Auto-Yield orientation comparison, and custom printer-form
+  fallback for the new size.
+- 916 tests pass; fmt/clippy clean.
+
 ## [1.188.1] — Correct built-in Rush ID Combo C label (2026-12-30)
 
 - Renamed the built-in Rush ID Combo C template from "4pcs 2x2" to

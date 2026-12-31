@@ -241,6 +241,7 @@ pub enum PageFormat {
     Photo8RLandscape,
     Photo10RPortrait,
     Photo10RLandscape,
+    PvcIdSheet, // 200 × 300 mm (567 × 850 pt) PVC ID sheet
     Custom {
         #[serde(default = "default_page_width_pt")]
         width_pt: f32,
@@ -254,7 +255,14 @@ fn custom_page_format_name(width_pt: f32, height_pt: f32) -> &'static str {
     let w_in = width_pt / POINTS_PER_INCH;
     let h_in = height_pt / POINTS_PER_INCH;
     let eq = |a: f32, b: f32| (a - b).abs() < 0.05_f32;
-    if eq(w_in, 8.5) && eq(h_in, 13.0) {
+    let w_mm = width_pt / POINTS_PER_MM;
+    let h_mm = height_pt / POINTS_PER_MM;
+    let eq_mm = |a: f32, b: f32| (a - b).abs() < 0.5_f32;
+    if eq_mm(w_mm, 200.0) && eq_mm(h_mm, 300.0) {
+        "PVC ID Sheet"
+    } else if eq_mm(w_mm, 300.0) && eq_mm(h_mm, 200.0) {
+        "PVC ID Sheet Landscape"
+    } else if eq(w_in, 8.5) && eq(h_in, 13.0) {
         "Folio / Long Bond"
     } else if eq(w_in, 13.0) && eq(h_in, 8.5) {
         "Folio Landscape"
@@ -341,6 +349,7 @@ impl PageFormat {
             Self::Photo10RLandscape => {
                 egui::vec2(12.0_f32 * POINTS_PER_INCH, 10.0_f32 * POINTS_PER_INCH)
             }
+            Self::PvcIdSheet => egui::vec2(200.0_f32 * POINTS_PER_MM, 300.0_f32 * POINTS_PER_MM),
             Self::Custom {
                 width_pt,
                 height_pt,
@@ -382,6 +391,7 @@ impl PageFormat {
             Self::Photo8RLandscape,
             Self::Photo10RPortrait,
             Self::Photo10RLandscape,
+            Self::PvcIdSheet,
         ];
         for cand in candidates {
             let d = cand.dimensions_pt();
@@ -421,6 +431,7 @@ impl PageFormat {
             Self::Photo8RLandscape => "8R Photo Landscape (10 × 8 in)".to_string(),
             Self::Photo10RPortrait => "10R Photo (10 × 12 in)".to_string(),
             Self::Photo10RLandscape => "10R Photo Landscape (12 × 10 in)".to_string(),
+            Self::PvcIdSheet => "PVC ID Sheet (200 × 300 mm)".to_string(),
             Self::Custom {
                 width_pt,
                 height_pt,
@@ -466,6 +477,7 @@ impl PageFormat {
             Self::Photo8RLandscape => "8R Photo Landscape",
             Self::Photo10RPortrait => "10R Photo",
             Self::Photo10RLandscape => "10R Photo Landscape",
+            Self::PvcIdSheet => "PVC ID Sheet",
             Self::Custom {
                 width_pt,
                 height_pt,
@@ -4162,6 +4174,10 @@ impl PrintSetupSettings {
             PageFormat::Photo10RPortrait => PageFormat::Photo10RLandscape,
             PageFormat::Photo10RLandscape => PageFormat::Photo10RPortrait,
             PageFormat::Tabloid => PageFormat::Tabloid,
+            PageFormat::PvcIdSheet => PageFormat::Custom {
+                width_pt: 300.0_f32 * POINTS_PER_MM,
+                height_pt: 200.0_f32 * POINTS_PER_MM,
+            },
             PageFormat::Custom {
                 width_pt,
                 height_pt,
@@ -10900,6 +10916,12 @@ mod tests {
                 105.0_f32 * mm,
                 "A6 Landscape",
             ),
+            (
+                PageFormat::PvcIdSheet,
+                200.0_f32 * mm,
+                300.0_f32 * mm,
+                "PVC ID Sheet",
+            ),
         ];
         for (format, width, height, label) in cases {
             let dim = format.dimensions_pt();
@@ -10934,6 +10956,26 @@ mod tests {
             }
             .normalize_standard(),
             PageFormat::A6Portrait
+        );
+        assert_eq!(
+            PageFormat::Custom {
+                width_pt: 200.0_f32 * mm,
+                height_pt: 300.0_f32 * mm,
+            }
+            .normalize_standard(),
+            PageFormat::PvcIdSheet
+        );
+        assert_eq!(
+            PageFormat::Custom {
+                width_pt: 300.0_f32 * mm,
+                height_pt: 200.0_f32 * mm,
+            }
+            .name(),
+            "PVC ID Sheet Landscape"
+        );
+        assert_eq!(
+            PageFormat::PvcIdSheet.label_in_unit(UnitSystem::Millimeters),
+            "PVC ID Sheet (200.0 × 300.0 mm)"
         );
         assert_eq!(
             PageFormat::A4Portrait.label_in_unit(UnitSystem::Millimeters),
