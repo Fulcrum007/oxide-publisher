@@ -1,0 +1,6 @@
+# Oxide Studio Publisher v1.191.0 — SHA-256 checksums
+# Computed from the official GitHub release assets on 2 January 2027.
+# Release: https://github.com/Fulcrum007/oxide-publisher/releases/tag/v1.191.0
+# Verify page: https://fulcrum007.github.io/oxide-publisher/verify.html
+3d1cd2f714761b1b46190b6cec19f0ff538efe1f4a3a06c63070290147985e98  oxide-studio-publisher-1.191.0-setup.exe
+1d6d45b4a9f22f6a84d7b34957f2946bc7d5585d4f32c7c1a89dd9768073258b  oxide-studio-publisher-1.191.0-win64.zip

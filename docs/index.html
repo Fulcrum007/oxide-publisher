@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Oxide Studio Publisher — Free offline Rush ID &amp; PVC ID sheet maker</title>
+  <meta name="description" content="Free offline Windows app for print shops. Print 1×1, 2×2 and 35×45 mm passport photos on one sheet, lay out PVC ID Sheet 200×300 mm, add cutting bleed and export PDF. No account.">
+  <meta name="robots" content="index,follow">
+  <meta name="theme-color" content="#071a33">
+  <link rel="canonical" href="https://fulcrum007.github.io/oxide-publisher/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Oxide Studio Publisher">
+  <meta property="og:title" content="Free offline Rush ID &amp; PVC ID sheet maker for print shops">
+  <meta property="og:description" content="Print 1×1, 2×2 and 35×45 mm passport photos on one sheet. Lay out PVC ID Sheet 200×300 mm. Add cutting bleed. Offline, free, no account.">
+  <meta property="og:url" content="https://fulcrum007.github.io/oxide-publisher/">
+  <meta property="og:image" content="https://fulcrum007.github.io/oxide-publisher/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Oxide Studio Publisher — print 1×1, 2×2 and 35×45 mm passport photos on one sheet.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Free offline Rush ID &amp; PVC ID sheet maker for print shops">
+  <meta name="twitter:description" content="Mix 1×1, 2×2 and 35×45 mm passport photos on one sheet. PVC ID Sheet 200×300 mm. Cutting bleed. Free, offline, no account.">
+  <meta name="twitter:image" content="https://fulcrum007.github.io/oxide-publisher/assets/og-card.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Oxide Studio Publisher",
+    "operatingSystem": "Windows 10, Windows 11 (64-bit)",
+    "applicationCategory": "GraphicsApplication",
+    "softwareVersion": "1.191.0",
+    "datePublished": "2027-01-02",
+    "isAccessibleForFree": true,
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "downloadUrl": "https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe",
+    "url": "https://fulcrum007.github.io/oxide-publisher/",
+    "sameAs": ["https://github.com/Fulcrum007/oxide-publisher"],
+    "author": {
+      "@type": "Person",
+      "name": "Dan Borja",
+      "url": "https://github.com/Fulcrum007"
+    },
+    "screenshot": [
+      "https://fulcrum007.github.io/oxide-publisher/assets/screenshots/print-multi-up-mixed-bleed.png",
+      "https://fulcrum007.github.io/oxide-publisher/assets/screenshots/rush-id-templates.png",
+      "https://fulcrum007.github.io/oxide-publisher/assets/screenshots/layout-options-cutting-bleed.png"
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Is Oxide Studio Publisher really free?",
+        "acceptedAnswer": {"@type": "Answer", "text": "Yes. It is open source under the Apache License 2.0. There is no account, license key or subscription. Donations are optional and do not unlock features."}
+      },
+      {
+        "@type": "Question",
+        "name": "Can I print 1×1, 2×2 and 35×45 mm passport photos together?",
+        "acceptedAnswer": {"@type": "Answer", "text": "Yes. Use the built-in combos (Combo A or B for 2×2 and 1×1, Combo C for 35×45 mm and 1×1), or add all three tile types in Mixed-size tiles. The preview shows how many sheets the mix needs."}
+      },
+      {
+        "@type": "Question",
+        "name": "Can different customers' photos go on one sheet?",
+        "acceptedAnswer": {"@type": "Answer", "text": "Yes. Add one page per photo, then set the Page for each tile row in Mixed-size tiles. The built-in templates repeat one source page, which is fastest when every tile uses the same photo."}
+      },
+      {
+        "@type": "Question",
+        "name": "Does it detect faces or crop passport photos automatically?",
+        "acceptedAnswer": {"@type": "Answer", "text": "No. The Passport quick-add enables Fill and center-crops the source to 35×45 mm. It does not detect faces. Check the preview; if the crop cuts the head, use a better-composed source photo."}
+      },
+      {
+        "@type": "Question",
+        "name": "Does it upload my customer photos?",
+        "acceptedAnswer": {"@type": "Answer", "text": "No. There is no account, cloud sync or telemetry. Documents, images, fonts and settings stay on your PC. The only network access is an update check you trigger manually or opt into; it does not upload documents or photos."}
+      },
+      {
+        "@type": "Question",
+        "name": "Why does Windows warn about the installer?",
+        "acceptedAnswer": {"@type": "Answer", "text": "The installer is currently unsigned, so Windows SmartScreen may warn you. Verify the SHA-256 and download only from the official Releases page. We do not ask you to disable antivirus or Windows Security."}
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" aria-label="Oxide Studio Publisher home">
+        <img src="assets/oxide-icon.png" alt="" width="38" height="38">
+        <span>Oxide Studio Publisher</span>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="rush-id-sheet.html">Rush ID sheets</a>
+        <a href="pvc-id-sheet.html">PVC ID sheet</a>
+        <a href="rush-id-60-seconds.html">60-second setup</a>
+        <a href="verify.html">Verify download</a>
+      </nav>
+      <a class="btn btn-primary btn-small header-download" href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe" aria-label="Download Oxide Studio Publisher for Windows, version 1.191.0">
+        <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="7" height="7" rx="1"/><rect x="11" y="3" width="7" height="7" rx="1"/><rect x="2" y="12" width="7" height="7" rx="1"/><rect x="11" y="12" width="7" height="7" rx="1"/></svg>
+        Download
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Free offline Windows app for print shops</p>
+          <h1>Print 1×1, 2×2, and 35×45&nbsp;mm passport photos on one sheet.</h1>
+          <p class="lede">Oxide Studio Publisher is a free, offline Windows desktop publisher with a straight-to-the-point Rush ID and PVC ID sheet maker built in. Made for owner-operated Philippine photo and ID print shops.</p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe">
+              <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="7" height="7" rx="1"/><rect x="11" y="3" width="7" height="7" rx="1"/><rect x="2" y="12" width="7" height="7" rx="1"/><rect x="11" y="12" width="7" height="7" rx="1"/></svg>
+              Download for Windows
+            </a>
+            <a class="btn btn-ghost" href="#demo">Watch the 25-second demo</a>
+          </div>
+          <p class="fineprint">Windows 10/11 (64-bit) · v1.191.0 · Unsigned installer — <a href="verify.html">check the SHA-256</a> · <a href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-win64.zip">Portable ZIP</a></p>
+          <ul class="trust-list">
+            <li>No account</li>
+            <li>No upload</li>
+            <li>Open source (Apache-2.0)</li>
+            <li>Works offline</li>
+          </ul>
+        </div>
+        <figure class="hero-shot">
+          <img src="assets/screenshots/print-multi-up-mixed-bleed.png" width="930" height="603" alt="Oxide Studio Publisher Print &amp; Multi-Up Layout Setup showing a mixed-size 4R sheet with 1×1 and 35×45 mm tiles, Cutting bleed at 1 mm, and the preview showing 7 tiles on sheet 1 of 2.">
+          <figcaption>Real app screen: Combo C at 1 mm per side, using the built-in stock sample photo.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="value-strip" aria-label="At a glance">
+      <div class="wrap value-grid">
+        <div>
+          <strong>6 built-in templates</strong>
+          <span>1×1, 2×2, passport and combos</span>
+        </div>
+        <div>
+          <strong>Mixed-size tiles</strong>
+          <span>1×1 in, 2×2 in, 35×45 mm, custom</span>
+        </div>
+        <div>
+          <strong>PVC ID Sheet 200×300 mm</strong>
+          <span>Portrait or landscape sheet preset</span>
+        </div>
+        <div>
+          <strong>Cutting bleed</strong>
+          <span>Per side, with 1 mm quick-set</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="workflow">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">The 60-second workflow</p>
+          <h2>From template to print-ready sheet in about a minute.</h2>
+          <p>Open a built-in Rush ID sheet, swap in the customer photo, check the mix and preview. The app steps are quick; installation, choosing the photo and cutting the prints are extra.</p>
+        </div>
+        <div class="steps">
+          <article class="step">
+            <div class="step-num">1</div>
+            <h3>Open a template</h3>
+            <p><strong>File → New → Rush ID Templates.</strong> Pick a 1×1, 2×2, Passport or Combo sheet. Paper size, tile mix and copies are already set.</p>
+          </article>
+          <article class="step">
+            <div class="step-num">2</div>
+            <h3>Replace the sample photo</h3>
+            <p>Double-click the stock photo on the page (or right-click → <strong>Choose Image…</strong>) and select your client's photo. The template repeats one source page, so every tile updates.</p>
+          </article>
+          <article class="step">
+            <div class="step-num">3</div>
+            <h3>Set the mix and sheet</h3>
+            <p>Open <strong>File → Print &amp; Multi-Up Layout Setup</strong>. Add 1×1, 2×2, Passport or custom tiles; set copies, paper and Fit or Fill.</p>
+          </article>
+          <article class="step">
+            <div class="step-num">4</div>
+            <h3>Preview, print or export</h3>
+            <p>Check the sheet count, cut marks and bleed. Print at actual size, or use <strong>Export Imposed PDF…</strong>.</p>
+          </article>
+        </div>
+        <p class="note"><strong>No face detection.</strong> The Passport tile uses centered Fill cropping, not facial recognition. Check the preview — especially the top of the head — before printing.</p>
+        <div class="section-foot">
+          <a class="btn btn-primary" href="rush-id-60-seconds.html">Read the full 60-second guide</a>
+          <a class="btn btn-ghost" href="rush-id-sheet.html">See 1×1, 2×2 and passport layouts</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section demo" id="demo">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">25-second demo</p>
+          <h2>A real app tour, not a mockup.</h2>
+          <p>Five slides from the actual Windows app: templates, mixed-size packing, cutting bleed and the download. The only person shown is the built-in stock sample photo — no customer data.</p>
+        </div>
+        <div class="demo-frame">
+          <img src="assets/rush-id-demo.gif" width="1280" height="720" loading="lazy" decoding="async" alt="25-second demo of Oxide Studio Publisher: open a built-in Rush ID template, view a mixed-size 4R preview at 1 mm cutting bleed, see the per-side bleed controls, and download the app for Windows.">
+        </div>
+        <div class="demo-meta">
+          <span>25 seconds · 1280×720 · stock sample photo only</span>
+          <span class="demo-actions">
+            <a href="assets/rush-id-demo.gif" download>Download GIF</a>
+            <a href="assets/rush-id-demo-poster.png" download>Download poster</a>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section alt" id="screenshots">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Inside the app</p>
+          <h2>The three screens that do the work.</h2>
+          <p>Built-in templates, the mixed-size print preview, and the per-side cutting bleed. These are real screenshots, not renders.</p>
+        </div>
+        <div class="gallery">
+          <figure class="shot wide">
+            <a href="assets/screenshots/print-multi-up-mixed-bleed.png" title="Open full-size image"><img src="assets/screenshots/print-multi-up-mixed-bleed.png" width="930" height="603" loading="lazy" alt="Print &amp; Multi-Up Layout Setup at 1 mm cutting bleed. Combo C shows 10 tiles on 2 sheets of 4R photo paper, with 7 tiles on the first sheet."></a>
+            <figcaption><strong>Print &amp; Multi-Up Layout Setup</strong>Combo C at 1 mm per side. The preview shows 7 tiles on sheet 1 of 2; the status reads 25.4 mm final → 27.4 mm printed.</figcaption>
+          </figure>
+          <figure class="shot">
+            <a href="assets/screenshots/rush-id-templates.png" title="Open full-size image"><img src="assets/screenshots/rush-id-templates.png" width="668" height="242" loading="lazy" alt="File → New → Rush ID Templates menu with six built-in presets."></a>
+            <figcaption><strong>File → New → Rush ID Templates</strong>Six sheet presets, each with paper, tile mix and copies already set.</figcaption>
+          </figure>
+          <figure class="shot narrow">
+            <a href="assets/screenshots/layout-options-cutting-bleed.png" title="Open full-size image"><img src="assets/screenshots/layout-options-cutting-bleed.png" width="424" height="449" loading="lazy" alt="Layout Options dialog showing Cutting bleed at 1 mm per side and the final trim explanation."></a>
+            <figcaption><strong>Layout Options → Cutting bleed</strong>1 mm per side; final trim stays 25.4 × 25.4 mm while the printed tile grows to 27.4 × 27.4 mm.</figcaption>
+          </figure>
+        </div>
+        <p class="small muted">Every screenshot and the GIF use the app's embedded stock sample photo. No customer ID, name or photo is shown on this site.</p>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">What it does</p>
+          <h2>Rush ID and PVC ID tools, not a generic design app.</h2>
+          <p>Oxide is a full offline desktop publisher, but these are the jobs it was tuned for.</p>
+        </div>
+        <div class="features">
+          <article class="feature">
+            <span class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            </span>
+            <h3>Six built-in Rush ID templates</h3>
+            <p>1×1 (3R, 8 pcs), 2×2 (5R, 6 pcs), 35×45 mm Passport (5R, 8 pcs), and Combos A, B and C. Open one and go.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="9" width="11" height="11" rx="2"/><path d="M8 5h10a2 2 0 0 1 2 2v10"/></svg>
+            </span>
+            <h3>Mixed-size tiles, auto-packed</h3>
+            <p>Put 1×1 in, 2×2 in, 35×45 mm passport and custom sizes on one sheet. The packer fills gaps and tells you how many sheets you need.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="8" cy="12" r="2.2"/><path d="M12.5 10.5h6M12.5 14h4.5"/></svg>
+            </span>
+            <h3>PVC ID Sheet 200×300 mm</h3>
+            <p>Portrait and landscape sheet presets, with actual-size N-up for 200×300 mm PVC sheets. Check your printer and sheet supplier for compatibility.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><rect x="8" y="8" width="8" height="8" rx="1.5"/></svg>
+            </span>
+            <h3>Per-side cutting bleed</h3>
+            <p>Optional bleed for multiple-copy, N-up and mixed-size jobs. Set 1 mm and a 25.4 mm tile prints at 27.4 mm while trim stays 25.4 mm.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 8V4h10v4"/><rect x="3" y="8" width="18" height="9" rx="2"/><path d="M7 14h10v6H7z"/></svg>
+            </span>
+            <h3>1:1 Windows printing + PDF</h3>
+            <p>Prints are centered at actual size, with driver scaling forced to 100%. Export imposed raster PDF; mixed-size mode is raster-only.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15" r="1.2" fill="currentColor" stroke="none"/></svg>
+            </span>
+            <h3>Offline and private by default</h3>
+            <p>No account, no cloud upload, no telemetry. Update checks are manual or opt-in. Customer photos stay in your project and on your PC.</p>
+          </article>
+        </div>
+        <div class="section-foot">
+          <a class="btn btn-primary" href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe">Download for Windows</a>
+          <a class="btn btn-ghost" href="https://github.com/Fulcrum007/oxide-publisher/blob/main/README.md">Full feature list on GitHub</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section alt" id="verify">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Before you run it</p>
+          <h2>The installer is unsigned. Check it before you run it.</h2>
+          <p>Oxide Studio Publisher is a small open-source project. The Windows installer is not code-signed yet, so SmartScreen may warn you. That is a reason to verify the file — not to switch off your security.</p>
+        </div>
+        <div class="callout">
+          <h3>Don't disable antivirus or Windows Security.</h3>
+          <p>We will never ask you to turn off antivirus, add a folder exclusion, or ignore a security warning. Download only from the official Releases page, compare the SHA-256, and if you are not sure, ask someone you trust to help you check it.</p>
+          <p>The source is <a href="https://github.com/Fulcrum007/oxide-publisher">public on GitHub</a> under Apache-2.0, and release builds are produced by <a href="https://github.com/Fulcrum007/oxide-publisher/actions/workflows/release.yml">GitHub Actions</a> from the tagged source.</p>
+          <span class="hash-label">SHA-256 — setup installer (EXE, 30.9 MB)</span>
+          <code class="hash">3d1cd2f714761b1b46190b6cec19f0ff538efe1f4a3a06c63070290147985e98</code>
+          <span class="hash-label">SHA-256 — portable ZIP (39.9 MB)</span>
+          <code class="hash">1d6d45b4a9f22f6a84d7b34957f2946bc7d5585d4f32c7c1a89dd9768073258b</code>
+          <p style="margin-top:16px">Check the download in PowerShell with <code>Get-FileHash .\oxide-studio-publisher-1.191.0-setup.exe -Algorithm SHA256</code>. The result should match exactly. Full steps, including the source and build links, are on the <a href="verify.html">verify a download</a> page.</p>
+        </div>
+        <div class="section-foot">
+          <a class="btn btn-primary" href="verify.html">Verify a download</a>
+          <a class="btn btn-ghost" href="https://github.com/Fulcrum007/oxide-publisher/releases/tag/v1.191.0">Open the official release</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="limits">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Before you download</p>
+          <h2>What it does — and what it doesn't do.</h2>
+          <p>No software is perfect for every shop. Here is the short version so you can decide quickly.</p>
+        </div>
+        <div class="limits">
+          <div class="limit"><span><strong>Windows only.</strong> Windows 10 or 11 (64-bit). The app and print/PDF engine are Windows-specific.</span></div>
+          <div class="limit"><span><strong>No face detection.</strong> Passport 35×45 mm tiles use centered Fill cropping, not facial recognition. Check the preview.</span></div>
+          <div class="limit"><span><strong>Mixed-size PDF is raster.</strong> Mixed-size tiles export as a raster PDF on Windows. Vector/tagged PDF and bookmarks are not available in that mode.</span></div>
+          <div class="limit"><span><strong>Printer margins can clip.</strong> Windows printing is actual-size (1:1) and does not shrink the sheet. If the sheet extends into the printer's unprintable margins, edges may clip.</span></div>
+          <div class="limit"><span><strong>PVC printing depends on your hardware.</strong> Use a printer and PVC sheet that your supplier supports. The app lays out the sheet; it does not make an unsupported printer accept PVC.</span></div>
+          <div class="limit"><span><strong>ID rules vary.</strong> The app helps with layout, not compliance. Check the size, background and acceptance rules for each customer or office.</span></div>
+        </div>
+        <p style="margin-top:24px">It is also a full desktop publisher for flyers, brochures, newsletters, certificates, labels, tickets and short print runs — saved as one local <code>.oxpub</code> file, with no cloud account.</p>
+      </div>
+    </section>
+
+    <section class="section alt" id="faq">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Questions print shops ask</p>
+          <h2>Short answers, no fine print.</h2>
+        </div>
+        <details class="faq" open>
+          <summary>Is Oxide Studio Publisher really free?</summary>
+          <div class="faq-body"><p>Yes. It is open source under the Apache License 2.0. There is no account, license key or subscription. Donations are optional and do not unlock features.</p></div>
+        </details>
+        <details class="faq">
+          <summary>Can I print 1×1, 2×2 and 35×45 mm passport photos together?</summary>
+          <div class="faq-body"><p>Yes. Use the built-in combos (Combo A or B for 2×2 and 1×1, Combo C for 35×45 mm and 1×1), or add all three tile types in Mixed-size tiles. The preview shows how many sheets the mix needs.</p></div>
+        </details>
+        <details class="faq">
+          <summary>Can different customers' photos go on one sheet?</summary>
+          <div class="faq-body"><p>Yes. Add one page per photo, then set the Page for each tile row in Mixed-size tiles. The built-in templates repeat one source page, which is fastest when every tile uses the same photo.</p></div>
+        </details>
+        <details class="faq">
+          <summary>Does it detect faces or crop passport photos automatically?</summary>
+          <div class="faq-body"><p>No. The Passport quick-add enables Fill and center-crops the source to 35×45 mm. It does not detect faces. Check the preview; if the crop cuts the head, use a better-composed source photo.</p></div>
+        </details>
+        <details class="faq">
+          <summary>Does it upload my customer photos?</summary>
+          <div class="faq-body"><p>No. There is no account, cloud sync or telemetry. Documents, images, fonts and settings stay on your PC. The only network access is an update check you trigger manually or opt into; it does not upload documents or photos.</p></div>
+        </details>
+        <details class="faq">
+          <summary>Why does Windows warn about the installer?</summary>
+          <div class="faq-body"><p>The installer is currently unsigned, so Windows SmartScreen may warn you. Verify the SHA-256 and download only from the official Releases page. We do not ask you to disable antivirus or Windows Security.</p></div>
+        </details>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <section class="cta-band" aria-label="Download">
+        <div>
+          <h2>Ready to print your first Rush ID sheet?</h2>
+          <p>Free, offline, no account. Windows 10/11 (64-bit).</p>
+        </div>
+        <div class="actions">
+          <a class="btn btn-light" href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe">Download for Windows</a>
+          <a class="btn btn-outline-light" href="rush-id-60-seconds.html">See the 60-second guide</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <a class="footer-brand" href="index.html">
+            <img src="assets/oxide-icon.png" alt="" width="34" height="34">
+            <span>Oxide Studio Publisher</span>
+          </a>
+          <p>Free offline Rush ID and PVC ID sheet tools for print shops. Open source under Apache-2.0. Made by Dan Borja.</p>
+        </div>
+        <div>
+          <h3>Guides</h3>
+          <ul class="footer-links">
+            <li><a href="rush-id-sheet.html">1×1, 2×2 + passport sheet</a></li>
+            <li><a href="pvc-id-sheet.html">PVC ID Sheet 200×300 mm</a></li>
+            <li><a href="rush-id-60-seconds.html">Rush ID in 60 seconds</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Project</h3>
+          <ul class="footer-links">
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher">Source on GitHub</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/releases/tag/v1.191.0">v1.191.0 release</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/CHANGELOG.md">Changelog</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/LICENSE">Apache-2.0 license</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Trust</h3>
+          <ul class="footer-links">
+            <li><a href="verify.html">Verify a download</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/docs/PRIVACY.md">Privacy policy</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/docs/CODE_SIGNING.md">Code signing policy</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/issues">Report an issue</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© 2027 Oxide Studio Publisher · Apache-2.0 · Free to use; donations optional.</span>
+        <span>Only download from the official Releases page. Never disable antivirus to run software.</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

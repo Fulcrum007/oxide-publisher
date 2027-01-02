@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PVC ID Sheet 200×300 mm layout: 9-up and 10-up cards — Oxide Studio Publisher</title>
+  <meta name="description" content="Set up a PVC ID Sheet 200×300 mm layout in a free offline Windows app. 54×86 mm portrait cards: 3×3 = 9; 86×54 mm landscape cards: 2×5 = 10. Cutting bleed, margins and 1:1 printing.">
+  <meta name="robots" content="index,follow">
+  <meta name="theme-color" content="#071a33">
+  <link rel="canonical" href="https://fulcrum007.github.io/oxide-publisher/pvc-id-sheet.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Oxide Studio Publisher">
+  <meta property="og:title" content="PVC ID Sheet 200×300 mm layout: 9-up and 10-up cards">
+  <meta property="og:description" content="54×86 mm portrait cards: 3×3 = 9. 86×54 mm landscape cards: 2×5 = 10. Free offline Windows app with cutting bleed and 1:1 printing.">
+  <meta property="og:url" content="https://fulcrum007.github.io/oxide-publisher/pvc-id-sheet.html">
+  <meta property="og:image" content="https://fulcrum007.github.io/oxide-publisher/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="PVC ID Sheet 200×300 mm layout: 9-up and 10-up cards">
+  <meta name="twitter:description" content="54×86 mm cards: 9 per sheet. 86×54 mm cards: 10 per sheet. Free offline Windows app with cutting bleed.">
+  <meta name="twitter:image" content="https://fulcrum007.github.io/oxide-publisher/assets/og-card.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "HowTo",
+    "name": "How to lay out PVC ID cards on a 200×300 mm sheet",
+    "description": "Set a PVC ID card page size, choose PVC ID Sheet 200×300 mm as the target paper in Oxide Studio Publisher, step-and-repeat the card, add optional cutting bleed, then preview and print.",
+    "tool": [
+      {"@type": "HowToTool", "name": "Oxide Studio Publisher v1.191.0 for Windows"},
+      {"@type": "HowToTool", "name": "A Windows 10 or 11 (64-bit) PC and a printer that supports your PVC sheet"}
+    ],
+    "step": [
+      {
+        "@type": "HowToStep",
+        "name": "Set the card page size",
+        "text": "In Page Setup, use Custom Size to set the card page to 54 × 86 mm for a portrait card or 86 × 54 mm (for example a CR80 85.6 × 54 mm card) for landscape. Confirm the exact card size and bleed with your PVC sheet supplier."
+      },
+      {
+        "@type": "HowToStep",
+        "name": "Create or place the card design",
+        "text": "Build the ID card on the card-sized page, or place a finished card image. Keep the photo and text inside the final trim."
+      },
+      {
+        "@type": "HowToStep",
+        "name": "Choose PVC ID Sheet as target paper",
+        "text": "Open File → Print & Multi-Up Layout Setup. Set Paper to PVC ID Sheet (200 × 300 mm) or PVC ID Sheet Landscape (300 × 200 mm), choose Multiple copies per sheet and keep Auto-fit grid on."
+      },
+      {
+        "@type": "HowToStep",
+        "name": "Set copies, margins and optional cutting bleed",
+        "text": "Set Copies to the number of cards you want (9 for 54 × 86 mm portrait cards, or 10 for 86 × 54 mm landscape cards, with default margins). Open Layout Options to set sheet margins, gaps and cutting bleed."
+      },
+      {
+        "@type": "HowToStep",
+        "name": "Preview, then print at actual size or export",
+        "text": "Check the grid and sheet count in Print Preview. Print at actual size, or use Export Imposed PDF. If the printer's unprintable margins clip the sheet, increase the sheet margins or use a printer that supports the sheet."
+      }
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Does the app have a PVC ID Sheet 200×300 mm preset?",
+        "acceptedAnswer": {"@type": "Answer", "text": "Yes. PVC ID Sheet (200 × 300 mm) and PVC ID Sheet Landscape (300 × 200 mm) are available as document page presets and as target paper in Print & Multi-Up Layout Setup."}
+      },
+      {
+        "@type": "Question",
+        "name": "How many PVC cards fit on a 200×300 mm sheet?",
+        "acceptedAnswer": {"@type": "Answer", "text": "With default margins and auto-fit grid: 54 × 86 mm portrait cards fit 3 × 3 = 9, and 86 × 54 mm landscape cards fit 2 × 5 = 10. At 1 mm cutting bleed per side the counts stay the same; the printed footprint grows to 56 × 88 mm or 88 × 56 mm."}
+      },
+      {
+        "@type": "Question",
+        "name": "Should the page size be PVC ID Sheet or the card size?",
+        "acceptedAnswer": {"@type": "Answer", "text": "For multiple cards, set the document page to the card size and choose PVC ID Sheet as the target paper in Print & Multi-Up. The PVC ID Sheet page preset is also available if you want to design the full sheet as one page."}
+      },
+      {
+        "@type": "Question",
+        "name": "Why are the edges of my PVC sheet clipped?",
+        "acceptedAnswer": {"@type": "Answer", "text": "The app prints at actual size (1:1) and does not shrink the sheet to fit. If the sheet falls inside the printer's unprintable margins, the edges can clip. Increase the sheet margins in Layout Options or use a printer that supports the sheet."}
+      },
+      {
+        "@type": "Question",
+        "name": "Can I print PVC sheets on any printer?",
+        "acceptedAnswer": {"@type": "Answer", "text": "No. Use a printer and PVC sheet that your supplier supports. The app lays out the sheet; it does not change what your printer can feed or print."}
+      },
+      {
+        "@type": "Question",
+        "name": "Can I mix different card sizes on one PVC sheet?",
+        "acceptedAnswer": {"@type": "Answer", "text": "Yes. Use Mixed-size tiles for different card sizes or custom tiles. For identical cards, Multiple copies per sheet is simpler and faster."}
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" aria-label="Oxide Studio Publisher home">
+        <img src="assets/oxide-icon.png" alt="" width="38" height="38">
+        <span>Oxide Studio Publisher</span>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="rush-id-sheet.html">Rush ID sheets</a>
+        <a href="pvc-id-sheet.html" aria-current="page">PVC ID sheet</a>
+        <a href="rush-id-60-seconds.html">60-second setup</a>
+        <a href="verify.html">Verify download</a>
+      </nav>
+      <a class="btn btn-primary btn-small header-download" href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe" aria-label="Download Oxide Studio Publisher for Windows, version 1.191.0">
+        <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="7" height="7" rx="1"/><rect x="11" y="3" width="7" height="7" rx="1"/><rect x="2" y="12" width="7" height="7" rx="1"/><rect x="11" y="12" width="7" height="7" rx="1"/></svg>
+        Download
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero">
+      <div class="wrap">
+        <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Home</a> / PVC ID sheet</nav>
+        <p class="eyebrow">PVC ID sheet guide</p>
+        <h1>PVC ID Sheet 200×300 mm layout: print a full sheet of PVC cards from Windows</h1>
+        <p class="lede">Set the card page to your card size, choose PVC ID Sheet as the target paper, and let Oxide Studio Publisher repeat the card across a 200×300 mm sheet. Here is the layout workflow, verified card counts and the printer settings to check.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe">
+            <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="7" height="7" rx="1"/><rect x="11" y="3" width="7" height="7" rx="1"/><rect x="2" y="12" width="7" height="7" rx="1"/><rect x="11" y="12" width="7" height="7" rx="1"/></svg>
+            Download for Windows
+          </a>
+          <a class="btn btn-ghost" href="rush-id-60-seconds.html">Rush ID in 60 seconds</a>
+        </div>
+        <p class="fineprint">Windows 10/11 (64-bit) · v1.191.0 · free, offline, no account · unsigned installer, SHA-256 published</p>
+      </div>
+    </section>
+
+    <article class="article">
+      <div class="answer-box">
+        <p><strong>Quick answer.</strong> Use <strong>PVC ID Sheet</strong> as the <em>target paper</em>, not as the card's page size. Set the card page to 54×86 mm portrait or 86×54 mm landscape, then open <strong>File → Print &amp; Multi-Up Layout Setup</strong>, set Paper to <strong>PVC ID Sheet (200 × 300 mm)</strong>, choose <strong>Multiple copies per sheet</strong> and keep <strong>Auto-fit grid</strong> on.</p>
+        <p>With default margins: <strong>54×86 mm → 3×3 = 9 cards</strong>; <strong>86×54 mm → 2×5 = 10 cards</strong>. At 1 mm cutting bleed per side, both layouts keep the same counts; the printed footprint grows to 56×88 mm or 88×56 mm while final trim stays at card size.</p>
+        <p>Card sizes and required bleed can vary by supplier. Confirm the exact size and bleed with your PVC sheet supplier before printing a batch.</p>
+      </div>
+
+      <figure class="article-figure">
+        <a href="assets/pvc-id-sheet-layouts.svg" title="Open the diagram at full size"><img src="assets/pvc-id-sheet-layouts.svg" width="1040" height="640" alt="Two 200×300 mm PVC ID sheet layouts. Left: nine 54×86 mm portrait cards in a 3×3 grid. Right: ten 86×54 mm landscape cards in a 2×5 grid. Both use default sheet margins and no gaps."></a>
+        <figcaption>Verified with v1.191.0: default sheet margins (7.62 mm left/right, 6.35 mm top/bottom), no gaps and 0 mm bleed. At 1 mm cutting bleed per side, these two card sizes still fit the same grids. Click the diagram to open it at full size.</figcaption>
+      </figure>
+
+      <h2>The five-step layout</h2>
+      <ol class="article-steps">
+        <li><strong>Set the card page size.</strong> Open <strong>Page Setup</strong> and use <strong>Custom Size</strong> for the card: 54 × 86 mm for a portrait card, or 86 × 54 mm for landscape (for example a CR80 85.6 × 54 mm card). Confirm the exact size and bleed your PVC sheet supplier requires.</li>
+        <li><strong>Create or place the card design.</strong> Build the ID card on that card-sized page, or place a finished card image. Keep the photo, name and important text inside the final trim.</li>
+        <li><strong>Choose PVC ID Sheet as target paper.</strong> Open <strong>File → Print &amp; Multi-Up Layout Setup</strong>. Set <strong>Paper</strong> to <strong>PVC ID Sheet (200 × 300 mm)</strong> (or <strong>PVC ID Sheet Landscape (300 × 200 mm)</strong>). Choose <strong>Multiple copies per sheet (Step &amp; Repeat)</strong> and keep <strong>Auto-fit grid</strong> on.</li>
+        <li><strong>Set copies, margins and optional cutting bleed.</strong> Set <strong>Copies</strong> to the number of cards you need per job (the app adds sheets as needed). Open <strong>Layout Options…</strong> for sheet margins, gaps and <strong>Cutting bleed</strong> per side. Default margins are 7.62 mm left/right and 6.35 mm top/bottom; change them if your printer's unprintable area is larger.</li>
+        <li><strong>Preview, then print at actual size or export.</strong> Check the grid and sheet count in <strong>Print Preview</strong>. Print at actual size, or use <strong>Export Imposed PDF…</strong>. The app prints 1:1 and centers the sheet; it does not shrink the sheet to fit the printer's printable area.</li>
+      </ol>
+
+      <h2>How many PVC cards fit on a 200×300 mm sheet?</h2>
+      <p>These counts were verified with v1.191.0 using default sheet margins (7.62 mm left/right, 6.35 mm top/bottom), zero gaps, the auto-fit grid and the portrait 200×300 mm sheet unless noted. The printed size column shows the footprint at <strong>1 mm cutting bleed per side</strong>; the final trim stays at the card size.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Sheet</th><th>Card size</th><th>Auto-fit grid</th><th>Cards per sheet</th><th>Printed at 1 mm bleed</th></tr>
+          </thead>
+          <tbody>
+            <tr><td data-label="Sheet">200×300 mm</td><td data-label="Card size">54×86 mm portrait</td><td data-label="Auto-fit grid">3×3</td><td data-label="Cards per sheet">9</td><td data-label="Printed at 1 mm bleed">56×88 mm</td></tr>
+            <tr><td data-label="Sheet">200×300 mm</td><td data-label="Card size">86×54 mm landscape</td><td data-label="Auto-fit grid">2×5</td><td data-label="Cards per sheet">10</td><td data-label="Printed at 1 mm bleed">88×56 mm</td></tr>
+            <tr><td data-label="Sheet">200×300 mm</td><td data-label="Card size">85.6×54 mm landscape (CR80)</td><td data-label="Auto-fit grid">2×5</td><td data-label="Cards per sheet">10</td><td data-label="Printed at 1 mm bleed">87.6×56 mm</td></tr>
+            <tr><td data-label="Sheet">200×300 mm</td><td data-label="Card size">54×85.6 mm portrait</td><td data-label="Auto-fit grid">3×3</td><td data-label="Cards per sheet">9</td><td data-label="Printed at 1 mm bleed">56×87.6 mm</td></tr>
+            <tr><td data-label="Sheet">300×200 mm landscape</td><td data-label="Card size">54×86 mm portrait</td><td data-label="Auto-fit grid">5×2</td><td data-label="Cards per sheet">10</td><td data-label="Printed at 1 mm bleed">56×88 mm</td></tr>
+            <tr><td data-label="Sheet">300×200 mm landscape</td><td data-label="Card size">86×54 mm landscape</td><td data-label="Auto-fit grid">3×3</td><td data-label="Cards per sheet">9</td><td data-label="Printed at 1 mm bleed">88×56 mm</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small muted">Changing margins, gaps, bleed or card size can change capacity. The preview and the <strong>Sheets</strong> count are the source of truth for your setup.</p>
+
+      <h2>Cutting bleed for PVC cards</h2>
+      <p>Cutting bleed gives your trimmer a little artwork beyond the final card edge. At <strong>1 mm per side</strong>:</p>
+      <ul>
+        <li>A final <strong>54×86 mm</strong> card prints at <strong>56×88 mm</strong>.</li>
+        <li>A final <strong>86×54 mm</strong> card prints at <strong>88×56 mm</strong>.</li>
+        <li>The <strong>final trim size, cut borders and crop marks</strong> stay at the card size.</li>
+        <li>Tiles are packed by the enlarged printed footprint, so gaps apply between printed bleed edges. With default margins, the 200×300 mm counts above stay the same at 1 mm per side.</li>
+      </ul>
+      <p>Enable it under <strong>Print &amp; Multi-Up Layout Setup → Layout Options… → Cutting bleed</strong>. The quick-set is 1 mm; the value is per side. If you change the bleed, margins or gaps, check the preview for the new sheet count.</p>
+
+      <h2>Printer settings that matter</h2>
+      <ul>
+        <li><strong>Print at 1:1.</strong> The app prints at actual size, centered on the physical page, and forces driver scaling to 100%. The sheet is not shrunk to fit the printable area. If the sheet falls inside the printer's unprintable margins, the edges may clip.</li>
+        <li><strong>Choose the right paper in the driver.</strong> Your printer must support 200×300 mm (or 300×200 mm) sheet stock and be able to feed and print your PVC sheet. Check your printer and PVC sheet supplier's guidance. The app does not make an unsupported printer accept PVC.</li>
+        <li><strong>Give the grid safe margins.</strong> Default sheet margins are 7.62 mm left/right and 6.35 mm top/bottom. If your printer has a larger unprintable edge, increase the margins in Layout Options and use Print Preview to confirm every card stays inside.</li>
+        <li><strong>Test first.</strong> Print a sample on plain paper or a spare sheet and check the grid against your PVC stock before running a full batch.</li>
+        <li><strong>PDF output.</strong> Export Imposed PDF for a print-ready file. Uniform multiple-copy N-up supports the vector PDF option; Mixed-size tiles are raster-only on Windows.</li>
+      </ul>
+
+      <div class="note"><strong>Design page vs. target paper.</strong> For a multi-card sheet, the document page is the card and the target paper is the PVC sheet. If you instead want to design the full 200×300 mm sheet as a single page, choose the <strong>PVC ID Sheet</strong> page preset in Page Setup. The app does not shrink or auto-align a pre-printed sheet; check alignment on a test print.</div>
+
+      <h2>Questions print shops ask</h2>
+      <details class="faq" open>
+        <summary>Does the app have a PVC ID Sheet 200×300 mm preset?</summary>
+        <div class="faq-body"><p>Yes. PVC ID Sheet (200 × 300 mm) and PVC ID Sheet Landscape (300 × 200 mm) are available as document page presets and as target paper in Print &amp; Multi-Up Layout Setup.</p></div>
+      </details>
+      <details class="faq">
+        <summary>How many PVC cards fit on a 200×300 mm sheet?</summary>
+        <div class="faq-body"><p>With default margins and auto-fit grid: 54 × 86 mm portrait cards fit 3 × 3 = 9, and 86 × 54 mm landscape cards fit 2 × 5 = 10. At 1 mm cutting bleed per side the counts stay the same; the printed footprint grows to 56 × 88 mm or 88 × 56 mm.</p></div>
+      </details>
+      <details class="faq">
+        <summary>Should the page size be PVC ID Sheet or the card size?</summary>
+        <div class="faq-body"><p>For multiple cards, set the document page to the card size and choose PVC ID Sheet as the target paper in Print &amp; Multi-Up. The PVC ID Sheet page preset is also available if you want to design the full sheet as one page.</p></div>
+      </details>
+      <details class="faq">
+        <summary>Why are the edges of my PVC sheet clipped?</summary>
+        <div class="faq-body"><p>The app prints at actual size (1:1) and does not shrink the sheet to fit. If the sheet falls inside the printer's unprintable margins, the edges can clip. Increase the sheet margins in Layout Options or use a printer that supports the sheet.</p></div>
+      </details>
+      <details class="faq">
+        <summary>Can I print PVC sheets on any printer?</summary>
+        <div class="faq-body"><p>No. Use a printer and PVC sheet that your supplier supports. The app lays out the sheet; it does not change what your printer can feed or print.</p></div>
+      </details>
+      <details class="faq">
+        <summary>Can I mix different card sizes on one PVC sheet?</summary>
+        <div class="faq-body"><p>Yes. Use Mixed-size tiles for different card sizes or custom tiles. For identical cards, Multiple copies per sheet is simpler and faster.</p></div>
+      </details>
+
+      <h2>Related guides</h2>
+      <div class="related">
+        <a href="rush-id-sheet.html">1×1, 2×2 + 35×45 mm on one sheet<span>Built-in Rush ID templates, mixed-size tiles and an all-three example.</span></a>
+        <a href="rush-id-60-seconds.html">Rush ID in 60 seconds<span>The fastest template-to-preview path, step by step.</span></a>
+        <a href="verify.html">Verify the unsigned installer<span>SHA-256 for the EXE and ZIP, plus the PowerShell check.</span></a>
+      </div>
+    </article>
+
+    <div class="wrap">
+      <section class="cta-band" aria-label="Download">
+        <div>
+          <h2>Lay out your own PVC ID sheet.</h2>
+          <p>Free, offline, no account. PVC ID Sheet 200×300 mm and landscape presets are included.</p>
+        </div>
+        <div class="actions">
+          <a class="btn btn-light" href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe">Download for Windows</a>
+          <a class="btn btn-outline-light" href="rush-id-60-seconds.html">Read the 60-second guide</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <a class="footer-brand" href="index.html">
+            <img src="assets/oxide-icon.png" alt="" width="34" height="34">
+            <span>Oxide Studio Publisher</span>
+          </a>
+          <p>Free offline Rush ID and PVC ID sheet tools for print shops. Open source under Apache-2.0. Made by Dan Borja.</p>
+        </div>
+        <div>
+          <h3>Guides</h3>
+          <ul class="footer-links">
+            <li><a href="rush-id-sheet.html">1×1, 2×2 + passport sheet</a></li>
+            <li><a href="pvc-id-sheet.html">PVC ID Sheet 200×300 mm</a></li>
+            <li><a href="rush-id-60-seconds.html">Rush ID in 60 seconds</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Project</h3>
+          <ul class="footer-links">
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher">Source on GitHub</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/releases/tag/v1.191.0">v1.191.0 release</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/CHANGELOG.md">Changelog</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/LICENSE">Apache-2.0 license</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Trust</h3>
+          <ul class="footer-links">
+            <li><a href="verify.html">Verify a download</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/docs/PRIVACY.md">Privacy policy</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/docs/CODE_SIGNING.md">Code signing policy</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/issues">Report an issue</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© 2027 Oxide Studio Publisher · Apache-2.0 · Free to use; donations optional.</span>
+        <span>Only download from the official Releases page. Never disable antivirus to run software.</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,4 +1,74 @@
-# **Oxide Studio Publisher 1.191.0**
+<div align="center">
+  <img src="assets/oxide-icon.png" alt="Oxide Studio Publisher icon" width="96" height="96">
+  <h1>Oxide Studio Publisher</h1>
+  <p><strong>Print 1×1, 2×2, and 35×45 mm passport photos on one sheet — offline, free, no account.</strong></p>
+  <p>
+    <a href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe">
+      <img src="docs/assets/download-windows.svg" alt="Download for Windows" width="480" height="104">
+    </a>
+  </p>
+  <p><sub>Windows 10/11 (64-bit) · v1.191.0 · <a href="https://fulcrum007.github.io/oxide-publisher/verify.html">Unsigned installer — verify SHA-256</a> · <a href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-win64.zip">Portable ZIP</a> · <a href="https://fulcrum007.github.io/oxide-publisher/">Website</a></sub></p>
+</div>
+
+**Free offline Rush ID and PVC ID sheet maker for print shops.** Mix 1×1 in, 2×2 in and 35×45 mm passport photos on one sheet, lay out **PVC ID Sheet 200×300 mm**, add per-side cutting bleed, and print at actual size or export PDF. It is also a full offline desktop publisher for flyers, brochures, newsletters, certificates, labels, tickets and short print runs.
+
+## **Rush ID in 60 seconds**
+
+Built for owner-operated Philippine photo and ID print shops that already print Rush IDs. The app steps can take about a minute once Oxide is installed and the photo is ready; installation, choosing the photo, printing and cutting are extra.
+
+1. **Open a template.** **File → New → Rush ID Templates** → choose 1×1, 2×2, Passport 35×45 mm, or Combo A, B, or C. Paper, tile mix and copies are already set.
+2. **Replace the sample photo.** Double-click the stock photo on the page (or right-click → **Choose Image…**) and choose your client's photo. The built-in templates repeat one source page, so every tile updates.
+3. **Set the mix and paper.** **File → Print & Multi-Up Layout Setup** → **Mixed-size tiles**. Add **+ 1×1**, **+ 2×2**, **+ Passport (35×45 mm)** or **+ Custom**, then set copies, paper and Fit or Fill. The 1×1 and 2×2 quick-adds are inches; Passport is 35×45 mm.
+4. **Add cutting bleed if your cutter needs it.** **Layout Options…** → **Cutting bleed** → **1 mm** per side. A final 25.4 mm tile then prints at 27.4 mm; trim, cut borders and crop marks stay at the final size. Capacity can drop: Combo C at 1 mm per side moves from 10 tiles on one 4R sheet to 7 tiles per sheet on two sheets. Check the **Sheets** count.
+5. **Preview, then print or export.** Check the crops, sheet count and cut marks in **Print Preview**. Print at actual size, or **Export Imposed PDF…**. Mixed-size PDF export is raster-only on Windows.
+
+**No face detection:** Passport tiles use centered Fill cropping, not facial recognition. Check the preview, especially the top of the head.
+
+Detailed guides: **[Rush ID in 60 seconds](https://fulcrum007.github.io/oxide-publisher/rush-id-60-seconds.html)** · **[How to print 1×1, 2×2 and 35×45 mm on one sheet](https://fulcrum007.github.io/oxide-publisher/rush-id-sheet.html)** · **[PVC ID Sheet 200×300 mm layout](https://fulcrum007.github.io/oxide-publisher/pvc-id-sheet.html)**
+
+**25-second demo** — real app screens, built-in stock sample photo only. [Open the demo](https://fulcrum007.github.io/oxide-publisher/#demo)
+
+<p align="center">
+  <a href="https://fulcrum007.github.io/oxide-publisher/#demo"><img src="docs/assets/rush-id-demo.gif" alt="25-second demo: open a built-in Rush ID template, review a mixed-size 4R preview at 1 mm cutting bleed, see the per-side bleed controls, and download the app." width="880"></a>
+</p>
+
+### Screenshots
+
+<p align="center">
+  <img src="docs/assets/screenshots/print-multi-up-mixed-bleed.png" alt="Print & Multi-Up Layout Setup at 1 mm cutting bleed. Combo C shows 10 tiles on 2 sheets of 4R photo paper." width="820">
+  <br><sub><strong>Print & Multi-Up Layout Setup</strong> — Combo C at 1 mm per side: 10 tiles on 2 × 4R sheets (7 tiles on sheet 1).</sub>
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshots/rush-id-templates.png" alt="File → New → Rush ID Templates menu with six built-in presets." width="640">
+  <br><sub><strong>File → New → Rush ID Templates</strong> — six built-in sheet presets.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshots/layout-options-cutting-bleed.png" alt="Layout Options dialog with Cutting bleed at 1 mm per side." width="400">
+  <br><sub><strong>Layout Options</strong> — Cutting bleed per side. Final trim stays 25.4 × 25.4 mm; printed tile grows to 27.4 × 27.4 mm.</sub>
+</p>
+
+<sub>Every screenshot and the GIF use the app's embedded stock sample photo. No real customer ID, name or photo is shown.</sub>
+
+## **Unsigned installer: verify before you run**
+
+Release artifacts are currently unsigned, so Windows SmartScreen may warn you. **We do not ask you to disable antivirus or Windows Security, add an exclusion, or ignore a security warning.** Download only from the GitHub Releases page and check the SHA-256 before running the file. The source is public under Apache-2.0 and the release is built by GitHub Actions from the tagged source.
+
+| File | Size | SHA-256 |
+| :--- | ---: | :--- |
+| Setup installer | 30.9 MB | `3d1cd2f714761b1b46190b6cec19f0ff538efe1f4a3a06c63070290147985e98` |
+| Portable ZIP | 39.9 MB | `1d6d45b4a9f22f6a84d7b34957f2946bc7d5585d4f32c7c1a89dd9768073258b` |
+
+Verify in PowerShell (the result must match exactly; if it doesn't, don't run the file):
+
+```powershell
+Get-FileHash .\oxide-studio-publisher-1.191.0-setup.exe -Algorithm SHA256
+```
+
+Full steps, the ZIP check, source/build links and what "unsigned" means: **[Verify a download](https://fulcrum007.github.io/oxide-publisher/verify.html)**. The same hashes are in [`docs/SHA256SUMS.txt`](docs/SHA256SUMS.txt).
+
+## **About Oxide Studio Publisher**
 
 **Offline-first Windows desktop publishing for offices, schools, LGUs, MSMEs, and small publishers.**
 
@@ -14,6 +84,9 @@ The source code is open source under the **Apache License 2.0**. Donations remai
 
 ## **Contents**
 
+* [Rush ID in 60 seconds](#rush-id-in-60-seconds)
+* [Unsigned installer: verify before you run](#unsigned-installer-verify-before-you-run)
+* [About Oxide Studio Publisher](#about-oxide-studio-publisher)
 * [Overview, Network & Privacy, Donations & License](#overview-network--privacy-donations--license)  
 * [Code signing policy](#code-signing-policy)  
 * [Privacy policy](docs/PRIVACY.md)  
@@ -86,7 +159,7 @@ Released under the [Apache License 2.0](LICENSE):
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-SignPath Foundation signing is being applied for; until it is configured, release artifacts remain unsigned.
+SignPath Foundation signing is being applied for; until it is configured, release artifacts remain unsigned. Each release publishes SHA-256 checksums and a verification guide at [Verify a download](https://fulcrum007.github.io/oxide-publisher/verify.html); the same hashes are in [`docs/SHA256SUMS.txt`](docs/SHA256SUMS.txt).
 
 * Authors, committers, and reviewers: Dan Borja ([@Fulcrum007](https://github.com/Fulcrum007))
 * Approvers: Dan Borja ([@Fulcrum007](https://github.com/Fulcrum007))

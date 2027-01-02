@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verify the unsigned Windows installer — Oxide Studio Publisher</title>
+  <meta name="description" content="Verify Oxide Studio Publisher v1.191.0 before running it. Official download links, SHA-256 checksums for the installer and ZIP, and the PowerShell check. We never ask you to disable antivirus.">
+  <meta name="robots" content="index,follow">
+  <meta name="theme-color" content="#071a33">
+  <link rel="canonical" href="https://fulcrum007.github.io/oxide-publisher/verify.html">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Oxide Studio Publisher">
+  <meta property="og:title" content="Verify the unsigned Windows installer">
+  <meta property="og:description" content="Official v1.191.0 download links, SHA-256 checksums for the EXE and ZIP, and the PowerShell check. We never ask you to disable antivirus.">
+  <meta property="og:url" content="https://fulcrum007.github.io/oxide-publisher/verify.html">
+  <meta property="og:image" content="https://fulcrum007.github.io/oxide-publisher/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Verify the unsigned Windows installer">
+  <meta name="twitter:description" content="Official v1.191.0 links, SHA-256 checksums and the PowerShell check.">
+  <meta name="twitter:image" content="https://fulcrum007.github.io/oxide-publisher/assets/og-card.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Is the portable ZIP safer than the installer?",
+        "acceptedAnswer": {"@type": "Answer", "text": "No. The ZIP contains unsigned executables too. It is a portable package, not a security bypass. The same SHA-256 verification applies."}
+      },
+      {
+        "@type": "Question",
+        "name": "What if SmartScreen warns me?",
+        "acceptedAnswer": {"@type": "Answer", "text": "That is expected for an unsigned installer. We do not tell users to turn off antivirus, Windows Security or SmartScreen. Verify the SHA-256 and download only from the official Releases page. If you are not comfortable, ask someone you trust to help you check it or wait for a signed release."}
+      },
+      {
+        "@type": "Question",
+        "name": "What if the SHA-256 does not match?",
+        "acceptedAnswer": {"@type": "Answer", "text": "Don't run the file. Delete it and download it again from the official GitHub release. If the hash still does not match, report it on the project's GitHub issues without sharing customer data."}
+      },
+      {
+        "@type": "Question",
+        "name": "Do I need to disable antivirus?",
+        "acceptedAnswer": {"@type": "Answer", "text": "No. We never ask you to disable antivirus or Windows Security, or to add an exclusion. If your security software blocks the file, don't override it blindly; verify the hash and get help or wait for a signed release."}
+      },
+      {
+        "@type": "Question",
+        "name": "Will you ask for customer IDs or photos?",
+        "acceptedAnswer": {"@type": "Answer", "text": "No. Use dummy photos when testing or asking for help. The app has no account or cloud upload, and this site does not collect customer documents or photos."}
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" aria-label="Oxide Studio Publisher home">
+        <img src="assets/oxide-icon.png" alt="" width="38" height="38">
+        <span>Oxide Studio Publisher</span>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="rush-id-sheet.html">Rush ID sheets</a>
+        <a href="pvc-id-sheet.html">PVC ID sheet</a>
+        <a href="rush-id-60-seconds.html">60-second setup</a>
+        <a href="verify.html" aria-current="page">Verify download</a>
+      </nav>
+      <a class="btn btn-primary btn-small header-download" href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe" aria-label="Download Oxide Studio Publisher for Windows, version 1.191.0">
+        <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="7" height="7" rx="1"/><rect x="11" y="3" width="7" height="7" rx="1"/><rect x="2" y="12" width="7" height="7" rx="1"/><rect x="11" y="12" width="7" height="7" rx="1"/></svg>
+        Download
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero">
+      <div class="wrap">
+        <nav class="breadcrumb" aria-label="Breadcrumb"><a href="index.html">Home</a> / Verify download</nav>
+        <p class="eyebrow">Download verification</p>
+        <h1>Verify the unsigned Windows installer</h1>
+        <p class="lede">The installer is not code-signed yet, so Windows SmartScreen may warn you. Here is how to confirm you have the official v1.191.0 file, compare its SHA-256, and decide safely.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/Fulcrum007/oxide-publisher/releases/tag/v1.191.0">Open the official release</a>
+          <a class="btn btn-ghost" href="SHA256SUMS.txt">Download checksum file</a>
+        </div>
+      </div>
+    </section>
+
+    <article class="article">
+      <div class="note"><strong>We will never ask you to disable antivirus or Windows Security, or to add a folder exclusion.</strong> If a download or a person asks you to turn off protection, stop. Download only from the official GitHub Releases page, verify the SHA-256, and ask someone you trust if you are unsure.</div>
+
+      <h2>1. Download from the official release</h2>
+      <p>Only use the GitHub Releases page for <strong>Fulcrum007/oxide-publisher</strong>. If someone sends you a copy from a mirror, a file-sharing link or a chat attachment, treat it as unverified.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>File</th><th>Size</th><th>Official source</th></tr>
+          </thead>
+          <tbody>
+            <tr><td data-label="File">Setup installer (EXE)</td><td data-label="Size">30.9 MB</td><td data-label="Official source"><a href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe">Download v1.191.0 installer</a></td></tr>
+            <tr><td data-label="File">Portable ZIP</td><td data-label="Size">39.9 MB</td><td data-label="Official source"><a href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-win64.zip">Download v1.191.0 ZIP</a></td></tr>
+            <tr><td data-label="File">Release page</td><td data-label="Size">—</td><td data-label="Official source"><a href="https://github.com/Fulcrum007/oxide-publisher/releases/tag/v1.191.0">Open the v1.191.0 release</a></td></tr>
+            <tr><td data-label="File">Source at tag</td><td data-label="Size">—</td><td data-label="Official source"><a href="https://github.com/Fulcrum007/oxide-publisher/tree/v1.191.0">Browse the v1.191.0 source</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The portable ZIP contains the same unsigned application executables. It is a different package, not a security bypass, and the same checks apply.</p>
+
+      <h2>2. Compare the SHA-256</h2>
+      <p>A SHA-256 is a fingerprint of a file. If the file you downloaded has the same hash as the official release, it is byte-for-byte the published file.</p>
+      <span class="hash-label">SHA-256 — setup installer (EXE, 30.9 MB)</span>
+      <code class="hash">3d1cd2f714761b1b46190b6cec19f0ff538efe1f4a3a06c63070290147985e98</code>
+      <span class="hash-label">SHA-256 — portable ZIP (39.9 MB)</span>
+      <code class="hash">1d6d45b4a9f22f6a84d7b34957f2946bc7d5585d4f32c7c1a89dd9768073258b</code>
+      <p style="margin-top:16px">These digests were computed from the assets attached to the GitHub v1.191.0 release on 2 January 2027. Windows may show uppercase letters; uppercase and lowercase are equivalent for hexadecimal hashes. The same hashes are in the <a href="SHA256SUMS.txt">checksum file</a>.</p>
+
+      <h2>3. Run the PowerShell check</h2>
+      <ol class="article-steps">
+        <li><strong>Open the folder with the downloaded file.</strong> In File Explorer, click the address bar, type <code>powershell</code> and press Enter. PowerShell opens in that folder.</li>
+        <li><strong>Run the hash command.</strong>
+          <pre class="cmd"><code>Get-FileHash .\oxide-studio-publisher-1.191.0-setup.exe -Algorithm SHA256</code></pre>
+          For the portable ZIP:
+          <pre class="cmd"><code>Get-FileHash .\oxide-studio-publisher-1.191.0-win64.zip -Algorithm SHA256</code></pre>
+        </li>
+        <li><strong>Compare the Hash value.</strong> It must match the value above character for character. <code>certutil -hashfile .\oxide-studio-publisher-1.191.0-setup.exe SHA256</code> is an alternative on Windows.</li>
+      </ol>
+      <div class="note"><strong>If the hash does not match, don't run the file.</strong> Delete it, download it again from the official release, and check again. If it still does not match, <a href="https://github.com/Fulcrum007/oxide-publisher/issues">open an issue</a> with the filename and the hash you see — do not share customer data.</div>
+
+      <h2>What "unsigned" means</h2>
+      <p>Code signing uses a certificate from a trusted authority to tie a file to a publisher. A signed app can show its publisher and is less likely to trigger SmartScreen warnings. Oxide Studio Publisher does not have a code-signing certificate configured yet, so the installer and executables are unsigned.</p>
+      <p>Unsigned does not mean unsafe; it means Windows cannot verify the publisher for you. That is why the source is public, the release is built by GitHub Actions, and these hashes are published. The project is applying for free code signing through <a href="https://about.signpath.io">SignPath.io</a> with a certificate from the <a href="https://signpath.org">SignPath Foundation</a>; until that is configured, release artifacts remain unsigned. See the <a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/docs/CODE_SIGNING.md">code signing policy</a>.</p>
+      <p>Some security tools may flag new or unsigned executables. We do not ask you to disable antivirus, add an exclusion, or ignore a warning. If your security software blocks the file, do not override it blindly: verify the hash, ask someone you trust for help, or wait for a signed release.</p>
+
+      <h2>What we will never ask</h2>
+      <ul>
+        <li>To turn off antivirus, Windows Security or SmartScreen, or to add a folder exclusion.</li>
+        <li>To download from a mirror, file-sharing link or DM attachment instead of the official GitHub Releases page.</li>
+        <li>To send customer ID photos, names or ID numbers to prove the software works. Use dummy photos for testing and support.</li>
+        <li>To pay for a "verified" copy. The app is free and open source; donations are optional.</li>
+      </ul>
+
+      <h2>Source and build</h2>
+      <p>The v1.191.0 installer and ZIP were built by the <a href="https://github.com/Fulcrum007/oxide-publisher/actions/workflows/release.yml">Release workflow</a> on GitHub Actions from the source at <a href="https://github.com/Fulcrum007/oxide-publisher/tree/v1.191.0">tag v1.191.0</a>. The repository's main branch may be ahead of the tag with documentation or website updates; the release binaries correspond to the tagged source.</p>
+      <ul>
+        <li><a href="https://github.com/Fulcrum007/oxide-publisher">Source code on GitHub</a></li>
+        <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/LICENSE">Apache-2.0 license</a></li>
+        <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/docs/PRIVACY.md">Privacy policy</a></li>
+        <li><a href="https://github.com/Fulcrum007/oxide-publisher/releases/tag/v1.191.0">v1.191.0 release and assets</a></li>
+      </ul>
+
+      <h2>Questions</h2>
+      <details class="faq" open>
+        <summary>Is the portable ZIP safer than the installer?</summary>
+        <div class="faq-body"><p>No. The ZIP contains unsigned executables too. It is a portable package, not a security bypass. The same SHA-256 verification applies.</p></div>
+      </details>
+      <details class="faq">
+        <summary>What if SmartScreen warns me?</summary>
+        <div class="faq-body"><p>That is expected for an unsigned installer. We do not tell users to turn off antivirus, Windows Security or SmartScreen. Verify the SHA-256 and download only from the official Releases page. If you are not comfortable, ask someone you trust to help you check it or wait for a signed release.</p></div>
+      </details>
+      <details class="faq">
+        <summary>What if the SHA-256 does not match?</summary>
+        <div class="faq-body"><p>Don't run the file. Delete it and download it again from the official GitHub release. If the hash still does not match, report it on the project's GitHub issues without sharing customer data.</p></div>
+      </details>
+      <details class="faq">
+        <summary>Do I need to disable antivirus?</summary>
+        <div class="faq-body"><p>No. We never ask you to disable antivirus or Windows Security, or to add an exclusion. If your security software blocks the file, don't override it blindly; verify the hash and get help or wait for a signed release.</p></div>
+      </details>
+      <details class="faq">
+        <summary>Will you ask for customer IDs or photos?</summary>
+        <div class="faq-body"><p>No. Use dummy photos when testing or asking for help. The app has no account or cloud upload, and this site does not collect customer documents or photos.</p></div>
+      </details>
+
+      <h2>Related guides</h2>
+      <div class="related">
+        <a href="rush-id-sheet.html">1×1, 2×2 + 35×45 mm on one sheet<span>Built-in Rush ID templates, mixed-size tiles and the all-three-sizes example.</span></a>
+        <a href="pvc-id-sheet.html">PVC ID Sheet 200×300 mm layout<span>9-up and 10-up card grids, margins and cutting bleed.</span></a>
+        <a href="rush-id-60-seconds.html">Rush ID in 60 seconds<span>The fastest template-to-preview path, step by step.</span></a>
+      </div>
+    </article>
+
+    <div class="wrap">
+      <section class="cta-band" aria-label="Download">
+        <div>
+          <h2>Verified the file?</h2>
+          <p>Download the v1.191.0 installer and read the 60-second guide.</p>
+        </div>
+        <div class="actions">
+          <a class="btn btn-light" href="https://github.com/Fulcrum007/oxide-publisher/releases/download/v1.191.0/oxide-studio-publisher-1.191.0-setup.exe">Download for Windows</a>
+          <a class="btn btn-outline-light" href="rush-id-60-seconds.html">Read the 60-second guide</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <a class="footer-brand" href="index.html">
+            <img src="assets/oxide-icon.png" alt="" width="34" height="34">
+            <span>Oxide Studio Publisher</span>
+          </a>
+          <p>Free offline Rush ID and PVC ID sheet tools for print shops. Open source under Apache-2.0. Made by Dan Borja.</p>
+        </div>
+        <div>
+          <h3>Guides</h3>
+          <ul class="footer-links">
+            <li><a href="rush-id-sheet.html">1×1, 2×2 + passport sheet</a></li>
+            <li><a href="pvc-id-sheet.html">PVC ID Sheet 200×300 mm</a></li>
+            <li><a href="rush-id-60-seconds.html">Rush ID in 60 seconds</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Project</h3>
+          <ul class="footer-links">
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher">Source on GitHub</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/releases/tag/v1.191.0">v1.191.0 release</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/CHANGELOG.md">Changelog</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/LICENSE">Apache-2.0 license</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Trust</h3>
+          <ul class="footer-links">
+            <li><a href="verify.html">Verify a download</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/docs/PRIVACY.md">Privacy policy</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/blob/main/docs/CODE_SIGNING.md">Code signing policy</a></li>
+            <li><a href="https://github.com/Fulcrum007/oxide-publisher/issues">Report an issue</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© 2027 Oxide Studio Publisher · Apache-2.0 · Free to use; donations optional.</span>
+        <span>Only download from the official Releases page. Never disable antivirus to run software.</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
