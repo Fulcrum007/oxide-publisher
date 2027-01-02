@@ -765,6 +765,29 @@ fn print_orientation_target(paper: PageFormat, portrait: bool) -> PageFormat {
     }
 }
 
+/// Final trim size, enlarged print size, and whether the example is for the first mixed tile.
+fn cutting_bleed_preview_sizes(
+    settings: &PrintSetupSettings,
+    doc: &PublisherDocument,
+) -> (egui::Vec2, egui::Vec2, bool) {
+    let mixed = settings.layout_mode == PrintLayoutMode::MixedTiles;
+    let final_dim = if mixed {
+        settings
+            .mixed_tiles
+            .first()
+            .map(|tile| egui::vec2(tile.width_pt, tile.height_pt))
+            .unwrap_or_else(|| doc.format.dimensions_pt())
+    } else {
+        doc.format.dimensions_pt()
+    };
+    let bleed = settings.effective_cutting_bleed_pt();
+    (
+        final_dim,
+        egui::vec2(final_dim.x + bleed * 2.0_f32, final_dim.y + bleed * 2.0_f32),
+        mixed,
+    )
+}
+
 /// Validates a page label for the rename dialog: non-empty after trimming.
 fn page_rename_valid_name(buffer: &str) -> Result<String, &'static str> {
     let trimmed = buffer.trim();
@@ -9183,7 +9206,7 @@ impl OxidePublisherApp {
                             ui.add_space(SPACE_1);
                             ui.horizontal(|ui| {
                                 // 3c. Dedicated "Layout Options" button
-                                if ui_kit::secondary_button(ui, &pal, Some(icons::SETTINGS), "Layout Options...").on_hover_text("Open Multi-Up Layout Options dialog (Gaps, Margins, First Sheet Start)").clicked() {
+                                if ui_kit::secondary_button(ui, &pal, Some(icons::SETTINGS), "Layout Options...").on_hover_text("Open Multi-Up Layout Options dialog (Gaps, Margins, Cutting Bleed, First Sheet Start)").clicked() {
                                     self.show_print_layout_options_subdialog = true;
                                 }
 
@@ -9202,6 +9225,51 @@ impl OxidePublisherApp {
                                     }
                                 }
                             });
+
+                            if self.print_setup_settings.supports_cutting_bleed() {
+                                ui.horizontal(|ui| {
+                                    ui.label(ui_kit::text_label("Cutting bleed:"));
+                                    let mut bleed =
+                                        u.from_points(self.print_setup_settings.cutting_bleed_pt);
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut bleed)
+                                                .speed(unit_step)
+                                                .clamp_range(
+                                                    0.0..=u.from_points(MAX_CUTTING_BLEED_PT),
+                                                )
+                                                .max_decimals(2)
+                                                .suffix(format!(" {}", u.label())),
+                                        )
+                                        .on_hover_text(
+                                            "Per-side bleed added around each printed tile for cutting. The listed page/tile size stays the final trim size.",
+                                        )
+                                        .changed()
+                                    {
+                                        self.print_setup_settings.cutting_bleed_pt =
+                                            u.to_points(bleed);
+                                    }
+                                    if ui
+                                        .small_button("1 mm")
+                                        .on_hover_text("Set 1.0 mm per side")
+                                        .clicked()
+                                    {
+                                        self.print_setup_settings.cutting_bleed_pt = POINTS_PER_MM;
+                                    }
+                                });
+                                let (final_dim, print_dim, mixed_example) =
+                                    cutting_bleed_preview_sizes(
+                                        &self.print_setup_settings,
+                                        &self.doc,
+                                    );
+                                let prefix = if mixed_example { "First tile" } else { "Final" };
+                                ui.label(ui_kit::text_caption(format!(
+                                    "{} {} → print {}; trim remains the listed size.",
+                                    prefix,
+                                    u.format_pair(final_dim.x, final_dim.y),
+                                    u.format_pair(print_dim.x, print_dim.y),
+                                )));
+                            }
 
                             ui.add_space(4.0_f32);
 
@@ -9605,10 +9673,14 @@ impl OxidePublisherApp {
                                 (self.print_setup_settings.sheet_margin_bottom.to_bits()).hash(&mut hasher);
                                 (self.print_setup_settings.tile_gap_h.to_bits()).hash(&mut hasher);
                                 (self.print_setup_settings.tile_gap_v.to_bits()).hash(&mut hasher);
+                                (self.print_setup_settings.cutting_bleed_pt.to_bits())
+                                    .hash(&mut hasher);
                                 (grid.sheet_dim.x.to_bits()).hash(&mut hasher);
                                 (grid.sheet_dim.y.to_bits()).hash(&mut hasher);
                                 (grid.page_dim.x.to_bits()).hash(&mut hasher);
                                 (grid.page_dim.y.to_bits()).hash(&mut hasher);
+                                (grid.print_page_dim.x.to_bits()).hash(&mut hasher);
+                                (grid.print_page_dim.y.to_bits()).hash(&mut hasher);
                                 self.soft_proof_grayscale.hash(&mut hasher);
                                 self.soft_proof_icc_enabled.hash(&mut hasher);
                                 self.soft_proof_icc.hash(&mut hasher);
@@ -10015,6 +10087,64 @@ impl OxidePublisherApp {
                             });
                         });
                     });
+
+                    let lo_bleed_enabled = self.print_setup_settings.supports_cutting_bleed();
+                    ui.horizontal(|ui| {
+                        ui.label(ui_kit::text_label("Cutting bleed (per side):"));
+                        let mut bleed =
+                            u.from_points(self.print_setup_settings.cutting_bleed_pt);
+                        if ui
+                            .add_enabled(
+                                lo_bleed_enabled,
+                                egui::DragValue::new(&mut bleed)
+                                    .speed(unit_drag_speed(u))
+                                    .clamp_range(0.0..=u.from_points(MAX_CUTTING_BLEED_PT))
+                                    .max_decimals(2)
+                                    .suffix(format!(" {}", u.label())),
+                            )
+                            .on_hover_text(
+                                "Per-side bleed added around each printed tile for cutting. The listed page/tile size stays the final trim size.",
+                            )
+                            .changed()
+                        {
+                            self.print_setup_settings.cutting_bleed_pt = u.to_points(bleed);
+                        }
+                        if ui
+                            .add_enabled(lo_bleed_enabled, egui::Button::new("1 mm").small())
+                            .on_hover_text("Set 1.0 mm per side")
+                            .clicked()
+                        {
+                            self.print_setup_settings.cutting_bleed_pt = POINTS_PER_MM;
+                        }
+                        if ui
+                            .add_enabled(lo_bleed_enabled, egui::Button::new("0").small())
+                            .on_hover_text("Disable cutting bleed")
+                            .clicked()
+                        {
+                            self.print_setup_settings.cutting_bleed_pt = 0.0_f32;
+                        }
+                    });
+                    if lo_bleed_enabled {
+                        let (final_dim, print_dim, mixed_example) =
+                            cutting_bleed_preview_sizes(
+                                &self.print_setup_settings,
+                                &self.doc,
+                            );
+                        let prefix = if mixed_example { "First tile" } else { "Final" };
+                        ui.label(ui_kit::text_caption(format!(
+                            "{} {} → print {}; trim remains the listed size.",
+                            prefix,
+                            u.format_pair(final_dim.x, final_dim.y),
+                            u.format_pair(print_dim.x, print_dim.y),
+                        )));
+                        ui.label(ui_kit::text_caption(
+                            "Tiles are packed by their enlarged print footprint; gaps apply between printed bleed edges. Cut borders and crop marks mark the final trim.",
+                        ));
+                    } else {
+                        ui.label(ui_kit::text_caption(
+                            "Cutting bleed applies to Multiple Copies, Multiple Pages, and Mixed-size tiles.",
+                        ));
+                    }
 
                     ui.separator();
                     ui.horizontal(|ui| {
@@ -12879,7 +13009,7 @@ impl OxidePublisherApp {
                                     ui.vertical(|ui| {
                                         ui.label(ui_kit::text_display("Oxide Studio Publisher Pro").color(pal.accent));
                                         ui.label(ui_kit::text_body("Professional desktop publishing for print-ready documents"));
-                        ui.label(ui_kit::text_muted(&pal, "Version 1.190.0  •  Local desktop application  •  No account required"));
+                        ui.label(ui_kit::text_muted(&pal, "Version 1.191.0  •  Local desktop application  •  No account required"));
                         ui.label(ui_kit::text_caption(
                             "Edit → Preferences (Ctrl+,) controls measurement, aspect-ratio, appearance, snapping, and autosave defaults. F1 opens the searchable Help Center. Oxide Studio Publisher combines linked-story inline editing, rich typography, tables, vector shapes and symbols, non-destructive image adjustments, ICC soft-proof preview, and print/PDF export in one local application. Recent releases added live editor text painting, grouped and filterable Image Adjustments, label-above sliders that fit narrow panels, and consistent dropdown chevrons across combo boxes and menus.",
                         ));
@@ -12918,6 +13048,7 @@ impl OxidePublisherApp {
                         // Release highlights
                         ui.label(egui::RichText::new("What's New").font(semibold_font(13.5_f32)).color(pal.accent));
                         ui.add_space(4.0_f32);
+                        ui.label("• v1.191.0 — Layout Options adds a per-side Cutting bleed for multiple-copy, multiple-page, and mixed-size tiles, with a 1 mm quick-set; final trim sizes stay unchanged while printed tiles are enlarged.");
                         ui.label("• v1.190.0 — Windows printing now outputs at actual size (1:1) instead of scaling sheets to fit the printable area; PDF output was already exact.");
                         ui.label("• v1.189.1 — Choosing Landscape for PVC ID Sheet in Print & Multi-Up Layout Setup now stays on the named PVC ID Sheet Landscape (300 × 200 mm) preset instead of Custom Size.");
                         ui.label("• v1.189.0 — Added the PVC ID Sheet page size (200 × 300 mm) to Page Setup and Print & Multi-Up target sheets.");
@@ -12960,6 +13091,7 @@ impl OxidePublisherApp {
                         ui.label("The native Print dialog keeps the application's print-copy count when switching printers or applying printer presets.");
                         ui.label("The final printer dialog prefers the modern Windows Print property sheet; the legacy dialog is used only if both modern attempts fail.");
                         ui.label("Windows printing outputs sheets at actual size (1:1) and requests 100% driver scaling; content in the printer's unprintable margins can be clipped.");
+                        ui.label("Layout Options adds a per-side Cutting bleed for multiple-copy, multiple-page, and mixed-size tile output; final trim sizes stay unchanged.");
                         ui.label("Print Setup includes back-side duplex registration offsets for duplex jobs.");
                         ui.label("Offline by default: no network request is made on first launch or during normal editing. Update checks are the only network feature, and startup checks are off until you enable them.");
                         ui.label("Released under the Apache License 2.0: free to use, modify, and redistribute, including commercial use; donations are optional.");
@@ -13203,7 +13335,7 @@ impl OxidePublisherApp {
                 "guides margins bleed baseline grid layers assets fonts styles gallery symbols",
                 "color palette scheme eyedropper fill stroke gradient overlay images adjustments",
                 "serial numbers decals csv data merge auto page numbers",
-                "print pdf preflight booklet n-up imposition crop marks bleed tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 pvc id sheet pvc id sheet landscape pvc sheet 200mm 300mm actual size 1:1 no scaling printable margins clip custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport 35mm 45mm 35x45 auto crop skyline packing compact built-in templates rush id templates combo a combo b combo c",
+                "print pdf preflight booklet n-up imposition crop marks cutting bleed bleed per side 1mm enlarge trim tagged vector output intent paper sizes photo 3r 4r 5r 8r 10r a5 a6 pvc id sheet pvc id sheet landscape pvc sheet 200mm 300mm actual size 1:1 no scaling printable margins clip custom sheet measurement units inches mm cm pt mixed tiles rush id photo sheet 1x1 2x2 passport 35mm 45mm 35x45 auto crop skyline packing compact built-in templates rush id templates combo a combo b combo c",
                 "shortcuts keyboard hotkeys ctrl f1",
                 "preferences settings defaults measurement units aspect ratio theme appearance autosave recovery update",
                 "limits limitations troubleshooting known issues missing fonts toc headings index footnotes endnotes open type color management mesh gradient shape builder diagnostics support",
@@ -13283,7 +13415,7 @@ impl OxidePublisherApp {
                             ui.add_space(12.0_f32);
                             ui.separator();
                             ui.add_space(4.0_f32);
-                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.190.0\nAuthor: Dan Borja"));
+                                        ui.label(ui_kit::text_muted(&pal, "Oxide Studio Publisher Pro\nVersion 1.191.0\nAuthor: Dan Borja"));
                             ui.add_space(4.0_f32);
                             if ui_kit::ghost_button(ui, &pal, Some(icons::INFO), "About Oxide Publisher...").clicked() {
                                 self.author_name = self.doc.author.clone().unwrap_or_else(|| "Dan Borja".to_string());
@@ -13319,6 +13451,7 @@ impl OxidePublisherApp {
                                         ui.add_space(6.0_f32);
 
                                         ui.label(egui::RichText::new("What's New").strong());
+                                        ui.label("• v1.191.0 — Layout Options adds a per-side Cutting bleed for multiple-copy, multiple-page, and mixed-size tiles, with a 1 mm quick-set; final trim sizes stay unchanged while printed tiles are enlarged.");
                                         ui.label("• v1.190.0 — Windows printing now outputs at actual size (1:1) instead of scaling sheets to fit the printable area; PDF output was already exact.");
                                         ui.label("• v1.189.1 — Choosing Landscape for PVC ID Sheet in Print & Multi-Up Layout Setup now stays on the named PVC ID Sheet Landscape (300 × 200 mm) preset instead of Custom Size.");
                                         ui.label("• v1.189.0 — Added the PVC ID Sheet page size (200 × 300 mm) to Page Setup and Print & Multi-Up target sheets.");
@@ -13596,10 +13729,11 @@ impl OxidePublisherApp {
                                         ui.label("• Modes: One page per sheet (1:1), Multiple copies per sheet (Step & Repeat), Multiple pages per sheet (Sequential N-Up), or Mixed-size tiles (Rush ID / photo sheet).");
                                         ui.label("• Mixed-Size Tiles: Choose Mixed-size tiles (Rush ID / photo sheet) to place different tile sizes on one sheet. Add tile types with a source page, width/height in the selected unit, copy count, and Fit (whole page inside the tile) or Fill (scale and crop). Quick-add buttons create 1×1, 2×2, Passport (35×45 mm, Philippine standard), and Custom tiles. The Passport quick-add enables Fill automatically so a 1×1 or 2×2 source page is center-cropped to fill the 35×45 mm frame; existing 35×45 mm tiles are migrated to Fill once. Auto-crop is centered fill cropping, not face detection.");
                                         ui.label("• Mixed Tiles Output: Tiles are sorted tallest-first and packed with a skyline bottom-left packer so short tiles—including 1×1—tuck into gaps alongside larger tiles; the used block is centered on each sheet using the sheet margins and gaps; up to 64 tile types, 999 copies each, 10,000 tiles total, and 0.25–120 in per side. Preview, Windows printing, and raster PDF use the same placement. Mixed mode is raster-only on Windows in this release (no vector/tagged PDF or PDF bookmarks/links), and per-tile manual positioning/rotation is not included yet. Existing uniform N-up and booklet modes are unchanged.");
+                                        ui.label("• Cutting Bleed: Layout Options adds a per-side Cutting bleed for Multiple Copies, Multiple Pages, and Mixed-size tiles (default 0; quick-set 1 mm). A final 86 × 54 mm tile prints as 88 × 56 mm at 1 mm per side; final trim size, cut borders, and crop marks remain final. Tiles are packed by the enlarged printed footprint, gaps apply between printed bleed edges, and artwork that fills the tile scales to cover the bleed. One-page and Booklet outputs are unchanged.");
                                         ui.label("• Built-in Rush ID Templates: File -> New -> Rush ID Templates opens the six embedded Rush ID presets with their sheet setup and replaceable sample photo.");
                                         ui.label("• Paper Sizes: A4, Letter, Folio/Long Bond, Legal, A3, Tabloid, A5, A6, PVC ID Sheet (200 × 300 mm), PVC ID Sheet Landscape (300 × 200 mm), and photo paper 3R (3.5 × 5 in), 4R (4 × 6 in), 5R (5 × 7 in), 8R (8 × 10 in), and 10R (10 × 12 in), with portrait and landscape variants. Choose Custom Size... to enter a custom sheet width and height in the document's selected unit (in/mm/cm/pt); the Orientation control swaps width and height.");
                                         ui.label("• Auto-Yield Optimizer: Automatically tests Portrait vs. Landscape sheet orientation to maximize tiles per sheet and reduce paper waste. Disabled for Booklet and Mixed-size tiles.");
-                                        ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cut borders, and crop marks. In Mixed-size tiles mode, margins and gaps apply to automatic packing; start row/column and grid controls are ignored.");
+                                        ui.label("• Layout Options: Configure First Sheet start row/column (for partially used sticker sheets), side/top margins, tile gaps, cutting bleed, cut borders, and crop marks. In Mixed-size tiles mode, margins and gaps apply to automatic packing; start row/column and grid controls are ignored.");
                                         ui.label("• Output Options: Choose 300 DPI (Fast Press) or 600 DPI (Ultra), and enable 'Mirror Output' for inside-glass decals or heat-transfer/sublimation printing.");
                                         ui.label("• Duplex Registration: enable back-side compensation and set X/Y in the document's selected unit. Positive X shifts the back right; positive Y shifts it down. Applies to odd output sheet indices (back sides) in Print and Print Preview; PDF exports are not shifted. Practical range ±1 in (25.4 mm); use only for duplex/manual-duplex jobs.");
                                         ui.label("• Use Export PDF or Close in the pinned footer below the scrolling settings; printer selection is handled by the standard Windows print dialog.");
@@ -14747,6 +14881,47 @@ mod ui_helper_tests {
             ),
             PageFormat::PvcIdSheet
         );
+    }
+
+    #[test]
+    fn cutting_bleed_preview_shows_final_and_enlarged_print_sizes() {
+        let doc = PublisherDocument::create_blank_document(PageFormat::Custom {
+            width_pt: 86.0_f32 * POINTS_PER_MM,
+            height_pt: 54.0_f32 * POINTS_PER_MM,
+        });
+        let mut settings = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::MultipleCopiesPerSheet,
+            cutting_bleed_pt: POINTS_PER_MM,
+            ..PrintSetupSettings::default()
+        };
+        let (final_dim, print_dim, mixed) = cutting_bleed_preview_sizes(&settings, &doc);
+        assert!(!mixed);
+        assert!((final_dim.x / POINTS_PER_MM - 86.0).abs() < 1e-3);
+        assert!((final_dim.y / POINTS_PER_MM - 54.0).abs() < 1e-3);
+        assert!((print_dim.x / POINTS_PER_MM - 88.0).abs() < 1e-3);
+        assert!((print_dim.y / POINTS_PER_MM - 56.0).abs() < 1e-3);
+
+        settings.layout_mode = PrintLayoutMode::MixedTiles;
+        settings.mixed_tiles = vec![MixedTileSpec {
+            source_page_idx: 0,
+            width_pt: 86.0_f32 * POINTS_PER_MM,
+            height_pt: 54.0_f32 * POINTS_PER_MM,
+            copies: 1,
+            fill: true,
+        }];
+        let (_, print_dim, mixed) = cutting_bleed_preview_sizes(&settings, &doc);
+        assert!(mixed);
+        assert!((print_dim.x / POINTS_PER_MM - 88.0).abs() < 1e-3);
+        assert!((print_dim.y / POINTS_PER_MM - 56.0).abs() < 1e-3);
+
+        for mode in [PrintLayoutMode::OnePagePerSheet, PrintLayoutMode::Booklet] {
+            settings.layout_mode = mode;
+            let (final_dim, print_dim, _) = cutting_bleed_preview_sizes(&settings, &doc);
+            assert_eq!(
+                print_dim, final_dim,
+                "{mode:?} must not enlarge pages for cutting bleed"
+            );
+        }
     }
 
     #[test]

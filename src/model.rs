@@ -71,6 +71,8 @@ const MIN_BASELINE_SPACING_PT: f32 = 1.0;
 const MAX_BASELINE_SPACING_PT: f32 = 500.0;
 const MAX_SHEET_MARGIN_PT: f32 = 1_000.0;
 const MAX_TILE_GAP_PT: f32 = 1_000.0;
+/// Maximum per-side cutting bleed for tiled layouts (10 mm).
+pub const MAX_CUTTING_BLEED_PT: f32 = 10.0_f32 * POINTS_PER_MM;
 const MIN_PRINT_DPI: f32 = 150.0;
 const MAX_PRINT_DPI: f32 = 600.0;
 const MAX_START_ROW_COL: usize = 64;
@@ -3549,6 +3551,9 @@ pub struct MixedSheetLayout {
 pub struct MixedTileLayout {
     pub sheet_dim: egui::Vec2,
     pub page_dim: egui::Vec2,
+    /// Per-side cutting bleed already applied to the printed footprints; placement x/y are
+    /// the final trim positions.
+    pub bleed_pt: f32,
     pub sheets: Vec<MixedSheetLayout>,
     pub total_tiles: usize,
     pub max_tiles_per_sheet: usize,
@@ -3569,6 +3574,10 @@ pub struct PrintSetupSettings {
     pub sheet_margin_right: f32,
     pub tile_gap_h: f32,
     pub tile_gap_v: f32,
+    /// Per-side cutting bleed for tiled layouts. The printed tile footprint grows by this
+    /// amount on every side; the listed page/tile dimensions remain the final trim size.
+    #[serde(default)]
+    pub cutting_bleed_pt: f32,
     pub print_job_copies: usize, // Copies of physical print job (default 1)
     pub copies_count: usize,     // Total decal/sticker tiles to populate across sheets
     pub source_page_idx: usize,
@@ -3652,6 +3661,7 @@ impl Default for PrintSetupSettings {
             sheet_margin_right: 21.6_f32,
             tile_gap_h: 0.0_f32,
             tile_gap_v: 0.0_f32,
+            cutting_bleed_pt: 0.0_f32,
             print_job_copies: 1,
             copies_count: 1,
             source_page_idx: 0,
@@ -3683,7 +3693,11 @@ impl Default for PrintSetupSettings {
 #[derive(Clone, Copy, Debug)]
 pub struct CalculatedTiledGrid {
     pub sheet_dim: egui::Vec2,
+    /// Final document-page dimensions (trim size).
     pub page_dim: egui::Vec2,
+    /// Printed tile dimensions after adding cutting bleed on both sides.
+    pub print_page_dim: egui::Vec2,
+    pub cutting_bleed_pt: f32,
     pub cols: usize,
     pub rows: usize,
     pub tiles_per_sheet: usize,
@@ -3695,6 +3709,26 @@ pub struct CalculatedTiledGrid {
 }
 
 impl PrintSetupSettings {
+    /// Cutting bleed applies to tiled multi-up output. One-page and booklet layouts keep their
+    /// existing geometry and treat it as zero.
+    pub fn supports_cutting_bleed(&self) -> bool {
+        matches!(
+            self.layout_mode,
+            PrintLayoutMode::MultipleCopiesPerSheet
+                | PrintLayoutMode::MultiplePagesPerSheet
+                | PrintLayoutMode::MixedTiles
+        )
+    }
+
+    /// Effective per-side cutting bleed clamped to the supported range.
+    pub fn effective_cutting_bleed_pt(&self) -> f32 {
+        if self.supports_cutting_bleed() {
+            clamp_num(self.cutting_bleed_pt, 0.0, MAX_CUTTING_BLEED_PT)
+        } else {
+            0.0_f32
+        }
+    }
+
     /// Ensure a mixed-size layout has at least one tile and clamp loaded values to bounds.
     pub fn ensure_mixed_tiles(&mut self, doc: &PublisherDocument) {
         let max_page_idx = doc.pages.len().saturating_sub(1);
@@ -3723,9 +3757,11 @@ impl PrintSetupSettings {
     pub fn calculate_mixed_layout(&self, doc: &PublisherDocument) -> MixedTileLayout {
         let sheet_dim = safe_format_dimensions(self.target_paper);
         let page_dim = safe_format_dimensions(doc.format);
+        let bleed = self.effective_cutting_bleed_pt();
         let mut layout = MixedTileLayout {
             sheet_dim,
             page_dim,
+            bleed_pt: bleed,
             sheets: Vec::new(),
             total_tiles: 0,
             max_tiles_per_sheet: 0,
@@ -3780,9 +3816,11 @@ impl PrintSetupSettings {
         {
             let width = clamp_num(spec.width_pt, MIN_MIXED_TILE_PT, MAX_MIXED_TILE_PT);
             let height = clamp_num(spec.height_pt, MIN_MIXED_TILE_PT, MAX_MIXED_TILE_PT);
-            if width > avail_w + 0.001_f32 || height > avail_h + 0.001_f32 {
+            if width + bleed * 2.0_f32 > avail_w + 0.001_f32
+                || height + bleed * 2.0_f32 > avail_h + 0.001_f32
+            {
                 layout.error = Some(format!(
-                    "Mixed-size tiles: tile {} is larger than the printable sheet area ({} available).",
+                    "Mixed-size tiles: tile {} (including cutting bleed) is larger than the printable sheet area ({} available).",
                     spec_idx + 1,
                     unit.format_pair(avail_w, avail_h)
                 ));
@@ -3834,8 +3872,8 @@ impl PrintSetupSettings {
 
             while remaining_start < items.len() {
                 let item = items[remaining_start];
-                let footprint_w = item.width + gap_h;
-                let footprint_h = item.height + gap_v;
+                let footprint_w = item.width + bleed * 2.0_f32 + gap_h;
+                let footprint_h = item.height + bleed * 2.0_f32 + gap_v;
                 if footprint_w > container_w + 0.001_f32 || footprint_h > container_h + 0.001_f32 {
                     layout.error = Some(format!(
                         "Mixed-size tiles: tile {} is larger than the printable sheet area.",
@@ -3892,8 +3930,8 @@ impl PrintSetupSettings {
                 placements.push(MixedTilePlacement {
                     spec_idx: item.spec_idx,
                     source_page_idx: item.source_page_idx,
-                    x_pt: px,
-                    y_pt: py,
+                    x_pt: px + bleed,
+                    y_pt: py + bleed,
                     width_pt: item.width,
                     height_pt: item.height,
                     fill: item.fill,
@@ -3959,8 +3997,8 @@ impl PrintSetupSettings {
             let mut used_w = 0.0_f32;
             let mut used_h = 0.0_f32;
             for p in &placements {
-                used_w = used_w.max(p.x_pt + p.width_pt);
-                used_h = used_h.max(p.y_pt + p.height_pt);
+                used_w = used_w.max(p.x_pt + p.width_pt + bleed);
+                used_h = used_h.max(p.y_pt + p.height_pt + bleed);
             }
             let offset_x = margin_left
                 + if self.center_on_sheet {
@@ -3994,6 +4032,11 @@ impl PrintSetupSettings {
         // pathologically large grid (e.g. negative margins/gaps or a 1pt custom page).
         let sheet_dim = safe_format_dimensions(self.target_paper);
         let page_dim = safe_format_dimensions(doc.format);
+        let cutting_bleed_pt = self.effective_cutting_bleed_pt();
+        let print_page_dim = egui::vec2(
+            page_dim.x + cutting_bleed_pt * 2.0_f32,
+            page_dim.y + cutting_bleed_pt * 2.0_f32,
+        );
 
         if self.layout_mode == PrintLayoutMode::MixedTiles {
             let mixed = self.calculate_mixed_layout(doc);
@@ -4001,6 +4044,8 @@ impl PrintSetupSettings {
             return CalculatedTiledGrid {
                 sheet_dim,
                 page_dim,
+                print_page_dim,
+                cutting_bleed_pt,
                 cols: max_per_sheet,
                 rows: 1,
                 tiles_per_sheet: max_per_sheet,
@@ -4023,6 +4068,8 @@ impl PrintSetupSettings {
             return CalculatedTiledGrid {
                 sheet_dim,
                 page_dim,
+                print_page_dim,
+                cutting_bleed_pt,
                 cols: 2,
                 rows: 1,
                 tiles_per_sheet: 2,
@@ -4047,8 +4094,8 @@ impl PrintSetupSettings {
         let (cols, rows) = if self.layout_mode == PrintLayoutMode::OnePagePerSheet {
             (1, 1)
         } else if self.auto_calculate_grid {
-            let raw_cols = ((avail_w + gap_h) / (page_dim.x + gap_h)).floor();
-            let raw_rows = ((avail_h + gap_v) / (page_dim.y + gap_v)).floor();
+            let raw_cols = ((avail_w + gap_h) / (print_page_dim.x + gap_h)).floor();
+            let raw_rows = ((avail_h + gap_v) / (print_page_dim.y + gap_v)).floor();
             (
                 grid_count(raw_cols, MAX_AUTO_GRID_COLS),
                 grid_count(raw_rows, MAX_AUTO_GRID_ROWS),
@@ -4063,18 +4110,18 @@ impl PrintSetupSettings {
         let tiles_per_sheet = cols.saturating_mul(rows).max(1);
 
         let total_grid_w = finite_or(
-            (cols as f32) * page_dim.x + (cols.saturating_sub(1) as f32) * gap_h,
+            (cols as f32) * print_page_dim.x + (cols.saturating_sub(1) as f32) * gap_h,
             sheet_dim.x,
         );
         let total_grid_h = finite_or(
-            (rows as f32) * page_dim.y + (rows.saturating_sub(1) as f32) * gap_v,
+            (rows as f32) * print_page_dim.y + (rows.saturating_sub(1) as f32) * gap_v,
             sheet_dim.y,
         );
 
         let (start_x, start_y) = if self.layout_mode == PrintLayoutMode::OnePagePerSheet {
             (
-                ((sheet_dim.x - page_dim.x) * 0.5_f32).max(0.0_f32),
-                ((sheet_dim.y - page_dim.y) * 0.5_f32).max(0.0_f32),
+                ((sheet_dim.x - print_page_dim.x) * 0.5_f32).max(0.0_f32) + cutting_bleed_pt,
+                ((sheet_dim.y - print_page_dim.y) * 0.5_f32).max(0.0_f32) + cutting_bleed_pt,
             )
         } else if self.center_on_sheet {
             let sx = if total_grid_w <= avail_w {
@@ -4087,13 +4134,16 @@ impl PrintSetupSettings {
             } else {
                 ((sheet_dim.y - total_grid_h) * 0.5_f32).max(0.0_f32)
             };
-            (sx, sy)
+            (sx + cutting_bleed_pt, sy + cutting_bleed_pt)
         } else {
-            (margin_left, margin_top)
+            (
+                margin_left + cutting_bleed_pt,
+                margin_top + cutting_bleed_pt,
+            )
         };
 
-        let step_x = page_dim.x + gap_h;
-        let step_y = page_dim.y + gap_v;
+        let step_x = print_page_dim.x + gap_h;
+        let step_y = print_page_dim.y + gap_v;
 
         let start_slot = if self.layout_mode == PrintLayoutMode::OnePagePerSheet {
             0
@@ -4126,6 +4176,8 @@ impl PrintSetupSettings {
         CalculatedTiledGrid {
             sheet_dim,
             page_dim,
+            print_page_dim,
+            cutting_bleed_pt,
             cols,
             rows,
             tiles_per_sheet,
@@ -6600,6 +6652,7 @@ impl PublisherDocument {
                 clamp_num(setup.sheet_margin_right, 0.0, MAX_SHEET_MARGIN_PT);
             setup.tile_gap_h = clamp_num(setup.tile_gap_h, 0.0, MAX_TILE_GAP_PT);
             setup.tile_gap_v = clamp_num(setup.tile_gap_v, 0.0, MAX_TILE_GAP_PT);
+            setup.cutting_bleed_pt = clamp_num(setup.cutting_bleed_pt, 0.0, MAX_CUTTING_BLEED_PT);
             setup.print_job_copies = setup.print_job_copies.clamp(1, MAX_PRINT_JOB_COPIES);
             setup.copies_count = setup.copies_count.clamp(1, MAX_COPIES_COUNT);
             setup.source_page_idx = setup.source_page_idx.min(max_page_idx);
@@ -12879,6 +12932,7 @@ mod tests {
             source_page_idx: 99,
             sheet_margin_left: -10.0,
             tile_gap_h: 1.0e9,
+            cutting_bleed_pt: 1.0e9,
             start_row: 0,
             start_col: 1000,
             ..PrintSetupSettings::default()
@@ -13042,6 +13096,7 @@ mod tests {
         assert_eq!(setup.source_page_idx, 0);
         assert_eq!(setup.sheet_margin_left, 0.0);
         assert_eq!(setup.tile_gap_h, MAX_TILE_GAP_PT);
+        assert_eq!(setup.cutting_bleed_pt, MAX_CUTTING_BLEED_PT);
         assert_eq!(setup.start_row, 1);
         assert_eq!(setup.start_col, MAX_START_ROW_COL);
         assert!(doc.validate_for_save().is_ok());
@@ -13457,6 +13512,106 @@ mod tests {
     }
 
     #[test]
+    fn cutting_bleed_expands_printed_grid_but_keeps_final_trim_size() {
+        let mut setup = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::MultipleCopiesPerSheet,
+            target_paper: PageFormat::PvcIdSheet,
+            auto_calculate_grid: true,
+            center_on_sheet: false,
+            ..PrintSetupSettings::default()
+        };
+        let mut doc = blank_doc();
+        doc.format = PageFormat::Custom {
+            width_pt: 86.0_f32 * POINTS_PER_MM,
+            height_pt: 54.0_f32 * POINTS_PER_MM,
+        };
+        setup.cutting_bleed_pt = POINTS_PER_MM;
+        let grid = setup.calculate_grid(&doc);
+        assert_eq!(
+            (
+                (grid.page_dim.x / POINTS_PER_MM).round() as i32,
+                (grid.page_dim.y / POINTS_PER_MM).round() as i32,
+            ),
+            (86, 54)
+        );
+        assert!((grid.print_page_dim.x / POINTS_PER_MM - 88.0).abs() < 1e-3);
+        assert!((grid.print_page_dim.y / POINTS_PER_MM - 56.0).abs() < 1e-3);
+        assert!((grid.step_x / POINTS_PER_MM - 88.0).abs() < 1e-3);
+        assert!((grid.step_y / POINTS_PER_MM - 56.0).abs() < 1e-3);
+        assert!((grid.cutting_bleed_pt - POINTS_PER_MM).abs() < 1e-4);
+        assert_eq!((grid.cols, grid.rows), (2, 5));
+
+        // The final trim origin is inset by the bleed inside the printed footprint.
+        let first_printed_x = grid.start_x - grid.cutting_bleed_pt;
+        assert!(
+            (first_printed_x - setup.sheet_margin_left).abs() < 1e-3,
+            "printed grid should start at the sheet margin"
+        );
+
+        // The same 1 mm per-side bleed drops a 1x1 grid from 77 to 60 tiles on PVC ID Sheet.
+        let mut one_inch = blank_doc();
+        one_inch.format = PageFormat::Custom {
+            width_pt: 72.0,
+            height_pt: 72.0,
+        };
+        let b = setup.calculate_grid(&one_inch);
+        assert_eq!((b.cols, b.rows), (6, 10));
+        assert_eq!(b.tiles_per_sheet, 60);
+
+        setup.layout_mode = PrintLayoutMode::OnePagePerSheet;
+        let one_page = setup.calculate_grid(&doc);
+        assert_eq!(one_page.cutting_bleed_pt, 0.0);
+        assert_eq!(one_page.print_page_dim, one_page.page_dim);
+        setup.layout_mode = PrintLayoutMode::Booklet;
+        let booklet = setup.calculate_grid(&doc);
+        assert_eq!(booklet.cutting_bleed_pt, 0.0);
+        assert_eq!(booklet.print_page_dim, booklet.page_dim);
+    }
+
+    #[test]
+    fn mixed_tile_cutting_bleed_packs_enlarged_footprints_with_trim_inset() {
+        let doc = blank_doc();
+        let mut setup = PrintSetupSettings::default();
+        setup.layout_mode = PrintLayoutMode::MixedTiles;
+        setup.target_paper = PageFormat::Photo5RPortrait;
+        setup.center_on_sheet = false;
+        setup.cutting_bleed_pt = POINTS_PER_MM;
+        setup.mixed_tiles = vec![MixedTileSpec {
+            source_page_idx: 0,
+            width_pt: 72.0,
+            height_pt: 72.0,
+            copies: 2,
+            fill: false,
+        }];
+        let layout = setup.calculate_mixed_layout(&doc);
+        assert!(layout.error.is_none());
+        assert_eq!(layout.sheets.len(), 1);
+        assert_eq!(layout.sheets[0].placements.len(), 2);
+        let a = layout.sheets[0].placements[0];
+        let b = layout.sheets[0].placements[1];
+        assert!((a.width_pt - 72.0).abs() < 1e-3);
+        assert!((a.height_pt - 72.0).abs() < 1e-3);
+        assert!(
+            (a.x_pt / POINTS_PER_MM - (setup.sheet_margin_left / POINTS_PER_MM + 1.0)).abs() < 1e-3
+        );
+        assert!(
+            (a.y_pt / POINTS_PER_MM - (setup.sheet_margin_top / POINTS_PER_MM + 1.0)).abs() < 1e-3
+        );
+        let trim_gap = b.x_pt - (a.x_pt + a.width_pt);
+        assert!(
+            trim_gap + 0.001_f32 >= POINTS_PER_MM * 2.0_f32,
+            "bleed areas from neighbouring tiles must not intrude into final trim"
+        );
+        let print_left = a.x_pt - layout.bleed_pt;
+        let print_top = a.y_pt - layout.bleed_pt;
+        assert!((print_left - setup.sheet_margin_left).abs() < 1e-3);
+        assert!((print_top - setup.sheet_margin_top).abs() < 1e-3);
+        let print_right = b.x_pt - layout.bleed_pt + b.width_pt + layout.bleed_pt * 2.0_f32;
+        let sheet_w = setup.target_paper.dimensions_pt().x;
+        assert!(print_right <= sheet_w - setup.sheet_margin_right + 0.001_f32);
+    }
+
+    #[test]
     fn calculate_grid_clamps_pathological_inputs() {
         // Tiny custom page with no margins: auto grid would be thousands of tiles; it is capped.
         let mut doc = blank_doc();
@@ -13748,6 +13903,7 @@ mod tests {
         // Legacy JSON without the field still loads.
         let loaded: PrintSetupSettings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(loaded.mixed_tiles.is_empty());
+        assert_eq!(loaded.cutting_bleed_pt, 0.0);
     }
 
     #[test]

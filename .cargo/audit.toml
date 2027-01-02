@@ -7,13 +7,13 @@
 # the app does not expose an "open URL" action. Upgrading webbrowser to >=1.2.2 would require a
 # major eframe/winit upgrade, which is tracked separately. Re-evaluate on the next eframe upgrade.
 #
-# RUSTSEC-2026-0724 and RUSTSEC-2026-0740 (zbus 3.15.2): D-Bus message-handling
-# denial-of-service advisories. zbus is pulled in only by eframe 0.27 -> egui-winit 0.27 ->
+# RUSTSEC-2026-0724, RUSTSEC-2026-0740, and RUSTSEC-2026-0752 (zbus 3.15.2):
+# D-Bus message-handling denial-of-service and deadlock advisories. zbus is pulled in only by eframe 0.27 -> egui-winit 0.27 ->
 # accesskit_winit 0.16 -> accesskit_unix 0.6 (the Linux/BSD AT-SPI accessibility backend).
 # The release targets are Windows-only; accesskit_unix and its D-Bus dependencies are not
 # compiled into the shipped binaries (`cargo tree -i zbus@3.15.2` is empty on the Windows target).
 # RUSTSEC-2026-0741 (zvariant 3.15.2) is the corresponding GVariant handling advisory in the same
-# Unix-only stack. Fixed versions require zbus >=5.19.2 and zvariant >=5.15.2, which need a newer
+# Unix-only stack. Fixed versions require zbus >=5.19.3/6.12.0 and zvariant >=5.15.2, which need a newer
 # accesskit/atspi stack and therefore a major eframe upgrade. Re-evaluate on the next eframe upgrade.
 [advisories]
 ignore = [
@@ -21,4 +21,5 @@ ignore = [
     "RUSTSEC-2026-0724",
     "RUSTSEC-2026-0740",
     "RUSTSEC-2026-0741",
+    "RUSTSEC-2026-0752",
 ]

@@ -3644,6 +3644,15 @@ impl NativePageRasterizer {
             let cols = grid.cols.max(1);
             let rows = grid.rows.max(1);
             let tiles_per_sheet = grid.tiles_per_sheet.max(1);
+            let bleed = grid.cutting_bleed_pt;
+            let content_scale = if bleed > 0.0_f32 {
+                (grid.print_page_dim.x / grid.page_dim.x)
+                    .max(grid.print_page_dim.y / grid.page_dim.y)
+            } else {
+                1.0_f32
+            };
+            let content_off_x = (grid.page_dim.x - grid.page_dim.x * content_scale) * 0.5_f32;
+            let content_off_y = (grid.page_dim.y - grid.page_dim.y * content_scale) * 0.5_f32;
             let start_slot = (settings.start_row.clamp(1, rows) - 1) * cols
                 + (settings.start_col.clamp(1, cols) - 1);
             let is_booklet = settings.layout_mode == PrintLayoutMode::Booklet;
@@ -3677,16 +3686,16 @@ impl NativePageRasterizer {
                         if GdipSaveGraphics(g, &mut tile_state) == 0 {
                             GdipTranslateWorldTransform(
                                 g,
-                                plan.tile_x * scale,
-                                plan.tile_y * scale,
+                                (plan.tile_x + content_off_x) * scale,
+                                (plan.tile_y + content_off_y) * scale,
                                 0,
                             );
                             GdipSetClipRect(
                                 g,
-                                0.0_f32,
-                                0.0_f32,
-                                grid.page_dim.x * scale,
-                                grid.page_dim.y * scale,
+                                (-bleed - content_off_x) * scale,
+                                (-bleed - content_off_y) * scale,
+                                grid.print_page_dim.x * scale,
+                                grid.print_page_dim.y * scale,
                                 0,
                             );
 
@@ -3702,7 +3711,7 @@ impl NativePageRasterizer {
                                 doc,
                                 &elems,
                                 plan.text_idx,
-                                scale,
+                                scale * content_scale,
                                 g,
                                 &mut img_cache,
                             );
@@ -3748,8 +3757,8 @@ impl NativePageRasterizer {
                                 row,
                                 cols,
                                 rows,
-                                plan.gap_h,
-                                settings.tile_gap_v,
+                                plan.gap_h + bleed * 2.0_f32,
+                                settings.tile_gap_v + bleed * 2.0_f32,
                             );
                             if left > 0.0_f32
                                 || right > 0.0_f32
@@ -3934,6 +3943,7 @@ impl NativePageRasterizer {
             }
 
             let page_dim = layout.page_dim;
+            let bleed = layout.bleed_pt;
             let margin_left = settings.sheet_margin_left.max(0.0_f32);
             let margin_right = settings.sheet_margin_right.max(0.0_f32);
             let margin_top = settings.sheet_margin_top.max(0.0_f32);
@@ -3949,7 +3959,19 @@ impl NativePageRasterizer {
                 };
                 let sx = p.width_pt / page_dim.x;
                 let sy = p.height_pt / page_dim.y;
-                let content_scale = if p.fill { sx.max(sy) } else { sx.min(sy) };
+                let final_scale = if p.fill { sx.max(sy) } else { sx.min(sy) };
+                let content_scale = if bleed > 0.0_f32 {
+                    let fills_final = final_scale * page_dim.x >= p.width_pt - 0.001_f32
+                        && final_scale * page_dim.y >= p.height_pt - 0.001_f32;
+                    if p.fill || fills_final {
+                        ((p.width_pt + bleed * 2.0_f32) / page_dim.x)
+                            .max((p.height_pt + bleed * 2.0_f32) / page_dim.y)
+                    } else {
+                        final_scale
+                    }
+                } else {
+                    final_scale
+                };
                 if !content_scale.is_finite() || content_scale <= 0.0_f32 {
                     continue;
                 }
@@ -3968,10 +3990,10 @@ impl NativePageRasterizer {
                     );
                     GdipSetClipRect(
                         g,
-                        -off_x * scale,
-                        -off_y * scale,
-                        p.width_pt * scale,
-                        p.height_pt * scale,
+                        (-off_x - bleed) * scale,
+                        (-off_y - bleed) * scale,
+                        (p.width_pt + bleed * 2.0_f32) * scale,
+                        (p.height_pt + bleed * 2.0_f32) * scale,
                         0,
                     );
                     let mut elems = Vec::new();
@@ -4014,22 +4036,22 @@ impl NativePageRasterizer {
                     let left = if p.x_pt <= margin_left + 0.01_f32 {
                         margin_left.min(mark_limit)
                     } else {
-                        (gap_h * 0.5_f32).min(mark_limit)
+                        ((gap_h + bleed * 2.0_f32) * 0.5_f32).min(mark_limit)
                     };
                     let right = if p.x_pt + p.width_pt >= sheet_dim.x - margin_right - 0.01_f32 {
                         margin_right.min(mark_limit)
                     } else {
-                        (gap_h * 0.5_f32).min(mark_limit)
+                        ((gap_h + bleed * 2.0_f32) * 0.5_f32).min(mark_limit)
                     };
                     let top = if p.y_pt <= margin_top + 0.01_f32 {
                         margin_top.min(mark_limit)
                     } else {
-                        (gap_v * 0.5_f32).min(mark_limit)
+                        ((gap_v + bleed * 2.0_f32) * 0.5_f32).min(mark_limit)
                     };
                     let bottom = if p.y_pt + p.height_pt >= sheet_dim.y - margin_bottom - 0.01_f32 {
                         margin_bottom.min(mark_limit)
                     } else {
-                        (gap_v * 0.5_f32).min(mark_limit)
+                        ((gap_v + bleed * 2.0_f32) * 0.5_f32).min(mark_limit)
                     };
                     if left > 0.0_f32 || right > 0.0_f32 || top > 0.0_f32 || bottom > 0.0_f32 {
                         if let Some(pen) =
@@ -8479,6 +8501,15 @@ impl NativePdfExport {
             }
             let content_obj_id = sheet_content_obj_ids[out_idx];
             let mut stream_ops = String::new();
+            let bleed = grid.cutting_bleed_pt;
+            let content_scale = if bleed > 0.0_f32 {
+                (grid.print_page_dim.x / grid.page_dim.x)
+                    .max(grid.print_page_dim.y / grid.page_dim.y)
+            } else {
+                1.0_f32
+            };
+            let content_off_x = (grid.page_dim.x - grid.page_dim.x * content_scale) * 0.5_f32;
+            let content_off_y = (grid.page_dim.y - grid.page_dim.y * content_scale) * 0.5_f32;
 
             // Mirror the entire sheet (tiles, cut guides and crop marks) when
             // requested, matching the raster path which flips the final image.
@@ -8514,8 +8545,12 @@ impl NativePdfExport {
                             tile_x, pdf_tile_bottom
                         ));
                         stream_ops.push_str(&format!(
-                            "0 0 {:.2} {:.2} re W n\n",
-                            grid.page_dim.x, grid.page_dim.y
+                            "{:.2} {:.2} {:.2} {:.2} re W n\n",
+                            -bleed, -bleed, grid.print_page_dim.x, grid.print_page_dim.y
+                        ));
+                        stream_ops.push_str(&format!(
+                            "{:.6} 0 0 {:.6} {:.2} {:.2} cm\n",
+                            content_scale, content_scale, content_off_x, content_off_y
                         ));
                         // Booklet uses the actual document page index; other modes
                         // keep the running tile index for serial numbering.
@@ -8561,8 +8596,8 @@ impl NativePdfExport {
                                 row,
                                 cols,
                                 rows,
-                                plan.gap_h,
-                                settings.tile_gap_v,
+                                plan.gap_h + bleed * 2.0_f32,
+                                settings.tile_gap_v + bleed * 2.0_f32,
                             );
                             if left > 0.0_f32
                                 || right > 0.0_f32
@@ -10671,6 +10706,104 @@ mod tests {
         assert!(
             text.contains("/Width 2362 /Height 3543"),
             "300 DPI raster must match the 200 x 300 mm sheet"
+        );
+    }
+
+    #[test]
+    fn cutting_bleed_vector_nup_uses_enlarged_clip_and_scaled_content() {
+        let doc = text_page_doc(
+            PageFormat::Custom {
+                width_pt: 72.0,
+                height_pt: 72.0,
+            },
+            1,
+            "ID",
+        );
+        let settings = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::MultipleCopiesPerSheet,
+            target_paper: PageFormat::Photo5RPortrait,
+            auto_calculate_grid: true,
+            copies_count: 1,
+            center_on_sheet: false,
+            cutting_bleed_pt: POINTS_PER_MM,
+            ..PrintSetupSettings::default()
+        };
+        let opts = PdfExportOptions {
+            vector: true,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut noop = |_: usize, _: usize, _: &str| {};
+        let pdf = build_nup_pdf_stream_with_options(&doc, &settings, &opts, &cancel, &mut noop)
+            .expect("vector N-up PDF with cutting bleed");
+        assert_valid_pdf(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/MediaBox [0 0 360.00 504.00]"));
+        assert!(
+            text.contains("-2.83 -2.83 77.67 77.67 re W n"),
+            "vector N-up clip must include the bleed margin"
+        );
+        assert!(
+            text.contains("1.078740 0 0 1.078740 -2.83 -2.83 cm"),
+            "vector N-up page content must scale into the bleed"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn cutting_bleed_scales_tile_artwork_into_bleed_margin() {
+        let mut doc = PublisherDocument::create_blank_document(PageFormat::Custom {
+            width_pt: 72.0,
+            height_pt: 72.0,
+        });
+        let mut shape = simple_text_frame(1, "");
+        shape.x = 0.0_f32;
+        shape.y = 0.0_f32;
+        shape.width = 72.0_f32;
+        shape.height = 72.0_f32;
+        shape.payload = ElementPayload::Shape {
+            kind: ShapeKind::Rectangle { corner_radius: 0.0 },
+            fill: FillStyle::Solid([255, 0, 0, 255]),
+            stroke: StrokeStyle::default(),
+            shadow: ShadowEffect::default(),
+        };
+        doc.pages[0].elements.insert(1, shape);
+
+        let base = PrintSetupSettings {
+            layout_mode: PrintLayoutMode::MultipleCopiesPerSheet,
+            target_paper: PageFormat::Photo5RPortrait,
+            auto_calculate_grid: true,
+            copies_count: 1,
+            center_on_sheet: false,
+            ..PrintSetupSettings::default()
+        };
+        let (w_plain, h_plain, rgb_plain) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &base, 0, 300.0, false)
+                .expect("plain sheet raster");
+        let with_bleed = PrintSetupSettings {
+            cutting_bleed_pt: POINTS_PER_MM,
+            ..base.clone()
+        };
+        let (w_bleed, h_bleed, rgb_bleed) =
+            NativePageRasterizer::render_sheet_layout_to_rgb(&doc, &with_bleed, 0, 300.0, false)
+                .expect("bleed sheet raster");
+        assert_eq!((w_plain, h_plain), (w_bleed, h_bleed));
+
+        // Mid-point of the right bleed margin: inside the enlarged first tile but outside
+        // its final trim. Without bleed it falls in an empty tile slot.
+        let bleed_x = (21.6_f32 + 72.0_f32 + POINTS_PER_MM * 1.5_f32) * 300.0_f32 / POINTS_PER_INCH;
+        let sample_x = bleed_x.round() as u32;
+        let sample_y = 100_u32;
+        let idx = ((sample_y * w_plain + sample_x) * 3) as usize;
+        let plain = [rgb_plain[idx], rgb_plain[idx + 1], rgb_plain[idx + 2]];
+        let bleed = [rgb_bleed[idx], rgb_bleed[idx + 1], rgb_bleed[idx + 2]];
+        assert!(
+            bleed[0] > 180 && bleed[1] < 100 && bleed[2] < 100,
+            "bleed margin should show scaled red artwork, got {bleed:?}"
+        );
+        assert!(
+            plain[0] > 220 && plain[1] > 220 && plain[2] > 220,
+            "without bleed the same point should be empty white, got {plain:?}"
         );
     }
 

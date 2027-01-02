@@ -67,6 +67,15 @@ For each printer, open the generated PDF in the default viewer and print it from
 - [ ] Booklet (2-up saddle stitch): sides are ordered front/back; user prints duplex "flip on short edge"; blank padding pages are blank; creep moves inner pages toward the spine; 4-page and 8-page documents verified. See the Booklet section below.
 - [ ] Mirror output: text/images mirrored when enabled.
 
+### 4a. Cutting bleed (Multiple Copies, Multiple Pages, Mixed Tiles)
+- [ ] Cutting bleed 0: output matches the existing layout exactly.
+- [ ] Cutting bleed 1 mm/side: final 86Ã—54 mm tile prints at 88Ã—56 mm; cut borders/crop marks remain at 86Ã—54 mm.
+- [ ] Printed footprints do not overlap; gaps apply between printed bleed edges; final trim gap includes 2Ã— bleed.
+- [ ] N-up auto capacity changes as expected: 1Ã—1 on PVC ID Sheet drops from 7Ã—11 (77) to 6Ã—10 (60) tiles at 1 mm/side.
+- [ ] Mixed tiles using Fill (or Fit that already fills the final tile) scale artwork into the bleed; letterboxed Fit tiles keep their fit.
+- [ ] One-page and Booklet layouts do not enlarge for cutting bleed.
+- [ ] Preview, Windows print, and PDF all show the same enlarged footprint and final trim marks.
+
 ### 5. Booklet specifics (2-up saddle stitch)
 - [ ] 4 pages: Side 1 = pages 4 | 1, Side 2 = pages 2 | 3.
 - [ ] 8 pages: sides = 8|1, 2|7, 6|3, 4|5.

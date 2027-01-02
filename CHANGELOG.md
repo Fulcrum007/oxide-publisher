@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.191.0] — Cutting bleed for tiled layouts (2027-01-02)
+
+- Added an optional per-side **Cutting bleed** under Print & Multi-Up Layout
+  Setup → Layout Options for Multiple Copies, Multiple Pages, and Mixed-size
+  tiles. Default is 0; quick-set buttons provide 1 mm and 0.
+- At 1 mm per side, a final 86 × 54 mm tile prints as 88 × 56 mm while the
+  final trim size, cut borders, and crop marks remain 86 × 54 mm.
+- Tiles are packed by their enlarged printed footprint, so gaps apply between
+  printed bleed edges and neighboring bleed areas never overlap. Sheet capacity
+  may drop (for example, 1×1 on PVC ID Sheet goes from 77 to 60 tiles).
+- Artwork that fills a tile scales uniformly to cover the enlarged footprint;
+  letterboxed Fit tiles keep their fit. One-page and Booklet layouts are
+  unchanged.
+- Preview, Windows print, N-up vector PDF, and raster PDF use the same
+  bleed geometry.
+- 925 tests pass; fmt/clippy clean.
+
 ## [1.190.0] — Actual-size Windows printing (2026-12-31)
 
 - Removed Windows print fit-to-printable-area scaling. Sheets now print at

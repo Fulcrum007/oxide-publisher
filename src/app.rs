@@ -3116,13 +3116,17 @@ impl OxidePublisherApp {
             return true;
         }
         let page_dim = self.doc.format.dimensions_pt();
+        let cutting_bleed = self.print_setup_settings.effective_cutting_bleed_pt();
         let booklet = self.print_setup_settings.layout_mode == PrintLayoutMode::Booklet;
         // Booklet sides place two document pages side by side; everything else
         // needs room for one page (tiles are placed by the calculated grid).
         let required_dim = if booklet {
             egui::vec2(page_dim.x * 2.0_f32, page_dim.y)
         } else {
-            page_dim
+            egui::vec2(
+                page_dim.x + cutting_bleed * 2.0_f32,
+                page_dim.y + cutting_bleed * 2.0_f32,
+            )
         };
         let mut sheet_dim = self.print_setup_settings.target_paper.dimensions_pt();
         let fits =
@@ -3147,10 +3151,17 @@ impl OxidePublisherApp {
                 required_label, page_label
             ));
         } else {
-            self.notify(format!(
-                "Print Setup target sheet ({}) is smaller than the document page ({}). Choose a larger target paper before printing/exporting.",
-                sheet_label, page_label
-            ));
+            if cutting_bleed > 0.001_f32 {
+                self.notify(format!(
+                    "Print Setup target sheet ({}) is smaller than the document page plus cutting bleed ({}). Choose a larger target paper before printing/exporting.",
+                    sheet_label, required_label
+                ));
+            } else {
+                self.notify(format!(
+                    "Print Setup target sheet ({}) is smaller than the document page ({}). Choose a larger target paper before printing/exporting.",
+                    sheet_label, page_label
+                ));
+            }
         }
         false
     }
